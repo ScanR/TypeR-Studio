@@ -12023,19 +12023,20 @@
       for (let i = 0; i < picture.length; i += 4) picture[i + c] = lut[picture[i + c]];
     }
   };
-  // Inside `hole`, `picture` brought to the brightness of the page that borders it. A model can
-  // draw the inside lighter or darker than its own surroundings (FLUX smooths a screentone into
-  // a paler grey), which no levels matched around the hole can see. Along the hole's edge, the
-  // page's average just outside is set against the picture's just inside; each piece of the hole
-  // gets the correction those differences agree on, a level and a slope (a gradient goes on
-  // across it). The edge points that disagree (a balloon's outline, a line of the art next to
-  // the hole) weigh nothing, so they don't stain it.
+  // Inside `hole`, `picture` brought to the brightness and colour of the page that borders it. A
+  // model can draw the inside lighter, darker or tinted (FLUX's VAE can shift channels unevenly
+  // and leave a tinted rim at the mask edge), which no levels matched around the hole can see.
+  // First, each piece gets a regularized luminance plane plus per-channel constant colour offsets
+  // (clamped to the sampled span so a selection touching a page edge cannot extrapolate a tint).
+  // Then any remaining per-channel colour difference right at the border decays smoothly inward,
+  // ignoring hard line edges so outlines never bleed into the fill.
   const matchTones = (picture, page, hole, width, height) => {
     const n = width * height;
     const inside = new Uint8Array(n);
     for (let p = 0; p < n; p++) if (hole[p * 4 + 3]) inside[p] = 1;
-    // Averages over a square around each point: of the page outside the hole, of the picture in it
-    const r = Math.max(4, Math.min(16, Math.round(Math.sqrt(n) * 0.012)));
+    // Averages over a square wide enough to span several screentone dots and extend past a narrow
+    // edge rim (which Stage B handles separately)
+    const r = Math.max(12, Math.min(24, Math.round(Math.sqrt(n) * 0.03)));
     const W1 = width + 1;
     const sums = (fromPicture) => {
       const table = new Float64Array(W1 * (height + 1) * 4);
@@ -12060,23 +12061,23 @@
     };
     const outer = sums(false);
     const inner = sums(true);
-    const box = (table, x, y, k) => {
-      const a = Math.max(0, x - r);
-      const b = Math.max(0, y - r);
-      const c = Math.min(width, x + r + 1);
-      const d = Math.min(height, y + r + 1);
+    const box = (table, x, y, rad, k) => {
+      const a = Math.max(0, x - rad);
+      const b = Math.max(0, y - rad);
+      const c = Math.min(width, x + rad + 1);
+      const d = Math.min(height, y + rad + 1);
       return table[(d * W1 + c) * 4 + k] - table[(b * W1 + c) * 4 + k] - table[(d * W1 + a) * 4 + k] + table[(b * W1 + a) * 4 + k];
     };
-    const enough = (r * 2 + 1) * (r * 2 + 1) * 0.2;
-    // Each piece of the hole on its own, with its edge points: where it is, and how far the
-    // page's average stands from the picture's there
+    const enough = (r * 2 + 1) * (r * 2 + 1) * 0.12;
+    // Each piece of the hole on its own, with its edge points
     const piece = new Int32Array(n).fill(-1);
     const pieces = [];
     const stack = [];
+    const edgeSeed = new Uint8Array(n);
     for (let start = 0; start < n; start++) {
       if (!inside[start] || piece[start] >= 0) continue;
       const id = pieces.length;
-      const one = { pixels: [], samples: [] };
+      const one = { pixels: [], samples: [], edges: [], openBorder: false };
       pieces.push(one);
       piece[start] = id;
       stack.push(start);
@@ -12085,6 +12086,7 @@
         one.pixels.push(p);
         const x = p % width;
         const y = (p - x) / width;
+        if (x === 0 || y === 0 || x === width - 1 || y === height - 1) one.openBorder = true;
         let edge = false;
         for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
           const nx = x + dx;
@@ -12097,16 +12099,74 @@
             stack.push(q);
           }
         }
-        if (!edge) continue;
-        const outCount = box(outer, x, y, 3);
-        const inCount = box(inner, x, y, 3);
-        if (outCount < enough || inCount < enough) continue;
-        const gap = [0, 1, 2].map((k) => box(outer, x, y, k) / outCount - box(inner, x, y, k) / inCount);
-        one.samples.push({ x, y, gap });
+        if (edge) {
+          one.edges.push(p);
+          edgeSeed[p] = 1;
+        }
       }
     }
+    // Distance inward from the selection boundary: lets Stage A look slightly past a narrow edge
+    // rim when measuring the global shift, and drives Stage B's inward decay
+    const dist = new Uint16Array(n).fill(65535);
+    for (let p = 0; p < n; p++) if (edgeSeed[p]) dist[p] = 0;
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        const p = row + x;
+        if (x > 0 && dist[p - 1] + 1 < dist[p]) dist[p] = dist[p - 1] + 1;
+        if (y > 0 && dist[p - width] + 1 < dist[p]) dist[p] = dist[p - width] + 1;
+      }
+    }
+    for (let y = height - 1; y >= 0; y--) {
+      const row = y * width;
+      for (let x = width - 1; x >= 0; x--) {
+        const p = row + x;
+        if (x + 1 < width && dist[p + 1] + 1 < dist[p]) dist[p] = dist[p + 1] + 1;
+        if (y + 1 < height && dist[p + width] + 1 < dist[p]) dist[p] = dist[p + width] + 1;
+      }
+    }
+    // Summed-area table of interior pixels past the outermost rim (used by Stage A when available)
+    const rimInset = Math.min(8, Math.max(4, Math.floor(r * 0.6)));
+    const innerCore = new Float64Array(W1 * (height + 1) * 4);
+    for (let y = 0; y < height; y++) {
+      const row = [0, 0, 0, 0];
+      for (let x = 0; x < width; x++) {
+        const p = y * width + x;
+        if (inside[p] && dist[p] >= rimInset) {
+          row[0] += picture[p * 4];
+          row[1] += picture[p * 4 + 1];
+          row[2] += picture[p * 4 + 2];
+          row[3]++;
+        }
+        const at = ((y + 1) * W1 + x + 1) * 4;
+        const above = (y * W1 + x + 1) * 4;
+        for (let k = 0; k < 4; k++) innerCore[at + k] = innerCore[above + k] + row[k];
+      }
+    }
+    const coreR = r + rimInset;
     pieces.forEach((one) => {
-      const { pixels, samples } = one;
+      one.edges.forEach((p) => {
+        const x = p % width;
+        const y = (p - x) / width;
+        const outCount = box(outer, x, y, r, 3);
+        if (outCount < enough) return;
+        const coreCount = box(innerCore, x, y, coreR, 3);
+        const useCore = coreCount >= enough;
+        const inTable = useCore ? innerCore : inner;
+        const inRad = useCore ? coreR : r;
+        const inCount = useCore ? coreCount : box(inner, x, y, r, 3);
+        if (inCount < enough) return;
+        const gap = [0, 1, 2].map((k) => box(outer, x, y, r, k) / outCount - box(inTable, x, y, inRad, k) / inCount);
+        one.samples.push({ x, y, gap, mag: Math.hypot(gap[0], gap[1], gap[2]), luma: gap[0] * 0.299 + gap[1] * 0.587 + gap[2] * 0.114 });
+      });
+    });
+    pieces.forEach((one) => {
+      const { pixels, openBorder } = one;
+      // Drop object-boundary discontinuities (e.g. a speech bubble's outline or dark hair beside a
+      // pale wall): real model tone or colour shifts stay well under 60 RGB levels, so if the whole
+      // border disagrees by more than that, leave the piece untouched rather than staining it.
+      const calm = one.samples.filter((s) => s.mag < 60);
+      const samples = calm.length >= 8 ? calm : [];
       if (samples.length < 8) return;
       let cx = 0;
       let cy = 0;
@@ -12115,39 +12175,40 @@
       cy /= samples.length;
       let spread = 0;
       samples.forEach((s) => { spread = Math.max(spread, Math.abs(s.x - cx), Math.abs(s.y - cy)); });
-      // A slope only where the piece is wide enough to show one
-      const sloped = spread > r * 3 && samples.length >= 40;
+      // A slope only when the piece is closed inside the area (not touching an unsampled page
+      // border, where a slope would extrapolate across the corner) and wide enough to show one
+      const sloped = !openBorder && spread > r * 3 && samples.length >= 40;
       const scale = spread || 1;
-      const offsets = [0, 1, 2].map((k) => {
-        // Least squares, again and again, each point weighed by how well it agrees (Tukey):
-        // a level, and in a wide piece a slope along x and y
-        let fit = [0, 0, 0];
-        const values = samples.map((s) => s.gap[k]).sort((a, b) => a - b);
-        fit[0] = values[values.length >> 1];
+      const fitPlane = (vals, allowSlope) => {
+        // Least squares, again and again, each point weighed by how well it agrees (Tukey)
+        const sorted = vals.slice().sort((a, b) => a - b);
+        let fit = [sorted[sorted.length >> 1], 0, 0];
         let cut = 24;
         for (let round = 0; round < 12; round++) {
           const m = [0, 0, 0, 0, 0, 0, 0, 0, 0];
           const v = [0, 0, 0];
           const residuals = [];
-          samples.forEach((s) => {
+          for (let idx = 0; idx < samples.length; idx++) {
+            const s = samples[idx];
             const u = (s.x - cx) / scale;
             const w = (s.y - cy) / scale;
-            const e = s.gap[k] - (fit[0] + fit[1] * u + fit[2] * w);
+            const val = vals[idx];
+            const e = val - (fit[0] + fit[1] * u + fit[2] * w);
             residuals.push(Math.abs(e));
             const t = e / cut;
             const weight = Math.abs(t) < 1 ? (1 - t * t) * (1 - t * t) : 0;
-            if (!weight) return;
+            if (!weight) continue;
             const f = [1, u, w];
             for (let i = 0; i < 3; i++) {
-              v[i] += weight * f[i] * s.gap[k];
+              v[i] += weight * f[i] * val;
               for (let j = 0; j < 3; j++) m[i * 3 + j] += weight * f[i] * f[j];
             }
-          });
+          }
           if (m[0] < 4) break;
-          if (sloped) {
-            // A little held back, so that a few points can't tip it
-            m[4] += m[0] * 0.02;
-            m[8] += m[0] * 0.02;
+          if (allowSlope) {
+            // Held back so edge-only samples can't tip a slope across an unsampled corner
+            m[4] += m[0] * 0.08;
+            m[8] += m[0] * 0.08;
             const det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
             if (Math.abs(det) < 1e-9) break;
             const solve = (col) => {
@@ -12157,37 +12218,168 @@
             };
             fit = [solve(0), solve(1), solve(2)];
           } else fit = [v[0] / m[0], 0, 0];
-          // The cut follows how far the points stray: wide at first, then around the agreeing ones
           residuals.sort((a, b) => a - b);
           cut = Math.max(6, Math.min(48, residuals[residuals.length >> 1] * 4.7));
         }
         return fit;
-      });
+      };
+      const lumaFit = fitPlane(samples.map((s) => s.luma), sloped);
+      // Per-channel colour shift as a constant offset, so R, G and B can't diverge along a ramp
+      const chromaOffsets = [0, 1, 2].map((k) => fitPlane(samples.map((s) => {
+        const u = (s.x - cx) / scale;
+        const w = (s.y - cy) / scale;
+        return s.gap[k] - (lumaFit[0] + lumaFit[1] * u + lumaFit[2] * w);
+      }), false)[0]);
       pixels.forEach((p) => {
         const x = p % width;
-        const u = (x - cx) / scale;
-        const w = ((p - x) / width - cy) / scale;
+        const u = Math.max(-1, Math.min(1, (x - cx) / scale));
+        const w = Math.max(-1, Math.min(1, ((p - x) / width - cy) / scale));
+        const lumaShift = lumaFit[0] + lumaFit[1] * u + lumaFit[2] * w;
         for (let k = 0; k < 3; k++) {
-          const [a, b, c] = offsets[k];
-          const shift = Math.max(-96, Math.min(96, a + b * u + c * w));
+          const shift = Math.max(-96, Math.min(96, lumaShift + chromaOffsets[k]));
           picture[p * 4 + k] = picture[p * 4 + k] + shift;
         }
       });
     });
+    // Local per-channel border correction: cancels any remaining tinted or dark rim along the
+    // selection's edge (like a VAE mask seam) and decays smoothly inward over a narrow band
+    const innerAfter = sums(true);
+    const rb = Math.max(4, Math.min(10, Math.round(r * 0.65)));
+    const bEnough = (rb * 2 + 1) * (rb * 2 + 1) * 0.15;
+    const wPlane = new Float32Array(n);
+    const cPlanes = [new Float32Array(n), new Float32Array(n), new Float32Array(n)];
+    let seeded = 0;
+    pieces.forEach((one) => {
+      one.edges.forEach((p) => {
+        const x = p % width;
+        const y = (p - x) / width;
+        const oc = box(outer, x, y, rb, 3);
+        const ic = box(innerAfter, x, y, rb, 3);
+        if (oc < bEnough || ic < bEnough) return;
+        const o0 = box(outer, x, y, rb, 0) / oc;
+        const o1 = box(outer, x, y, rb, 1) / oc;
+        const o2 = box(outer, x, y, rb, 2) / oc;
+        const i0 = box(innerAfter, x, y, rb, 0) / ic;
+        const i1 = box(innerAfter, x, y, rb, 1) / ic;
+        const i2 = box(innerAfter, x, y, rb, 2) / ic;
+        const oL = o0 * 0.299 + o1 * 0.587 + o2 * 0.114;
+        const iL = i0 * 0.299 + i1 * 0.587 + i2 * 0.114;
+        // Skip pure-white / pure-black matching borders so they don't dilute adjacent mid-tone
+        // seam corrections (white paper and solid ink are already protected below)
+        if ((oL >= 246 && iL >= 246) || (oL <= 10 && iL <= 10)) return;
+        const d0 = o0 - i0;
+        const d1 = o1 - i1;
+        const d2 = o2 - i2;
+        const mag = Math.hypot(d0, d1, d2);
+        if (mag >= 52) return;
+        const t = mag / 52;
+        const wt = (1 - t * t) * (1 - t * t);
+        wPlane[p] = wt;
+        cPlanes[0][p] = wt * Math.max(-42, Math.min(42, d0));
+        cPlanes[1][p] = wt * Math.max(-42, Math.min(42, d1));
+        cPlanes[2][p] = wt * Math.max(-42, Math.min(42, d2));
+        seeded++;
+      });
+    });
+    if (seeded < 8) return;
+    const blur = (plane, rad) => {
+      let src = plane;
+      const tmp = new Float32Array(n);
+      for (let pass = 0; pass < 2; pass++) {
+        const out = new Float32Array(n);
+        for (let y = 0; y < height; y++) {
+          let sum = 0;
+          const row = y * width;
+          for (let x = -rad; x <= rad; x++) sum += src[row + Math.min(width - 1, Math.max(0, x))];
+          for (let x = 0; x < width; x++) {
+            tmp[row + x] = sum / (2 * rad + 1);
+            sum += src[row + Math.min(width - 1, x + rad + 1)] - src[row + Math.max(0, x - rad)];
+          }
+        }
+        for (let x = 0; x < width; x++) {
+          let sum = 0;
+          for (let y = -rad; y <= rad; y++) sum += tmp[Math.min(height - 1, Math.max(0, y)) * width + x];
+          for (let y = 0; y < height; y++) {
+            out[y * width + x] = sum / (2 * rad + 1);
+            sum += tmp[Math.min(height - 1, y + rad + 1) * width + x] - tmp[Math.max(0, y - rad) * width + x];
+          }
+        }
+        src = out;
+      }
+      return src;
+    };
+    const reach = Math.max(24, Math.min(64, Math.round(Math.min(width, height) * 0.25)));
+    const blurR = Math.max(6, Math.round(reach * 0.45));
+    const bw = blur(wPlane, blurR);
+    const bc = cPlanes.map((pl) => blur(pl, blurR));
+    for (let p = 0; p < n; p++) {
+      if (!inside[p] || dist[p] >= reach || bw[p] < 1e-4) continue;
+      const atten = 0.5 * (1 + Math.cos((Math.PI * dist[p]) / reach));
+      const idx = p * 4;
+      const picL = picture[idx] * 0.299 + picture[idx + 1] * 0.587 + picture[idx + 2] * 0.114;
+      // Protect pure white manga paper from being stained grey by ink/debris cut by the mask,
+      // and solid black ink from being washed out
+      const keepWhite = picL <= 232 ? 1 : Math.max(0, (248 - picL) / 16);
+      const keepBlack = picL >= 26 ? 1 : Math.max(0, (picL - 10) / 16);
+      for (let k = 0; k < 3; k++) {
+        let corr = Math.max(-42, Math.min(42, bc[k][p] / bw[p])) * atten;
+        if (corr < 0) corr *= keepWhite;
+        else if (corr > 0) corr *= keepBlack;
+        picture[idx + k] = picture[idx + k] + corr;
+      }
+    }
+  };
+  // A monochrome page stays monochrome: a diffusion model's VAE can add subtle green or blue
+  // chroma even on pure grey scans. If the surrounding page is greyscale and the fill itself
+  // isn't intentionally saturated (e.g. a coloured prompt), drop the residual chroma inside `hole`.
+  const keepGrayscale = (picture, page, hole, width, height) => {
+    const n = width * height;
+    let outChroma = 0;
+    let outColored = 0;
+    let outCount = 0;
+    let inChroma = 0;
+    let inCount = 0;
+    for (let p = 0; p < n; p++) {
+      const idx = p * 4;
+      if (hole[idx + 3]) {
+        inChroma += Math.max(picture[idx], picture[idx + 1], picture[idx + 2]) - Math.min(picture[idx], picture[idx + 1], picture[idx + 2]);
+        inCount++;
+      } else {
+        const c = Math.max(page[idx], page[idx + 1], page[idx + 2]) - Math.min(page[idx], page[idx + 1], page[idx + 2]);
+        outChroma += c;
+        if (c > 6) outColored++;
+        outCount++;
+      }
+    }
+    if (outCount < 64 || !inCount || outChroma / outCount >= 1.5 || outColored / outCount >= 0.01) return false;
+    if (inChroma / inCount >= 28) return false;
+    for (let p = 0; p < n; p++) {
+      const idx = p * 4;
+      if (!hole[idx + 3]) continue;
+      const y = Math.round(picture[idx] * 0.299 + picture[idx + 1] * 0.587 + picture[idx + 2] * 0.114);
+      picture[idx] = y;
+      picture[idx + 1] = y;
+      picture[idx + 2] = y;
+    }
+    return true;
   };
   // Inside `hole`, the picture's fine detail brought to the contrast the page's has around it.
   // A model's picture, brought down to the page's size, keeps a screentone's dots but softens
-  // them: grey dots on a light grey where the page has black dots on white. The detail is what a
-  // small blur takes away; its spread (between the 10th and 90th percentiles, so a few lines of
-  // the art don't decide it) is measured just outside the hole on the page and inside it on the
-  // picture, and the picture's is raised to match, by at most twice. A flat inside (the inside
-  // of a balloon) is left as it is: raising it would raise the ghosts of the letters gone.
-  // Measured on seven sound effects over screentone: sharpness 0.69 to 0.97 of the page's on a
-  // fine tone, the joins at the edge unchanged.
+  // them: grey dots on a light grey where the page has black dots on white. When weakened dots
+  // remain, raising the fine contrast restores them (up to 2x). When the model or downscaling
+  // smoothed a periodic screentone away completely, the page's own periodic dot residual is
+  // measured around the selection, phase-locked to the grid, and reinjected where the fill is
+  // smooth and borders the screentone — leaving flat balloons, line art and sharp fills alone.
   const restoreDetail = (picture, page, hole, width, height) => {
     const n = width * height;
     const inside = new Float32Array(n);
-    for (let p = 0; p < n; p++) inside[p] = hole[p * 4 + 3] ? 1 : 0;
+    const insideBin = new Uint8Array(n);
+    for (let p = 0; p < n; p++) {
+      if (hole[p * 4 + 3]) {
+        inside[p] = 1;
+        insideBin[p] = 1;
+      }
+    }
     // A box blur of radius r over a float plane, twice (close to a gaussian), by running sums
     const blur = (plane, r, passes = 2) => {
       let src = plane;
@@ -12251,19 +12443,791 @@
     const fade = blur(inside, 2);
     const around = spread((p) => !inside[p] && near[p] > 0 && edge[p] === 0, pageGrey, pageLow);
     const within = spread((p) => fade[p] > 0.999, pictureGrey, pictureLow);
-    if (around < 6 || within < 6) return;
-    const gain = Math.min(2, around / within);
-    if (gain <= 1.02) return;
-    // Raised over the hole, fading out over its last pixels, on each channel alike
-    const lows = [0, 1, 2].map((c) => {
-      const plane = new Float32Array(n);
-      for (let p = 0; p < n; p++) plane[p] = picture[p * 4 + c];
-      return [plane, blur(plane, 1)];
-    });
+    if (around >= 6 && within >= 6) {
+      const gain = Math.min(2, around / within);
+      if (gain > 1.02) {
+        // Raised over the hole, fading out over its last pixels, on each channel alike
+        const lows = [0, 1, 2].map((c) => {
+          const plane = new Float32Array(n);
+          for (let p = 0; p < n; p++) plane[p] = picture[p * 4 + c];
+          return [plane, blur(plane, 1)];
+        });
+        for (let p = 0; p < n; p++) {
+          const weight = inside[p] * fade[p] * (gain - 1);
+          if (!weight) continue;
+          for (let c = 0; c < 3; c++) picture[p * 4 + c] = lows[c][0][p] + (lows[c][0][p] - lows[c][1][p]) * weight;
+        }
+      }
+    }
+    // If the surrounding page has a periodic 2D screentone that the fill smoothed away (so local
+    // high-frequency energy is far below the page's, even 0), reinject the phase-locked dot
+    // residual where the fill is smooth, within the screentone's tone range, and bordered by it.
+    // Skip when the surrounding border has no high-frequency texture at all (even in a sub-region
+    // like a hair patch next to white sky); per-pixel checks below leave sharp fills untouched.
+    let borderSq = 0;
+    let borderCnt = 0;
     for (let p = 0; p < n; p++) {
-      const weight = inside[p] * fade[p] * (gain - 1);
-      if (!weight) continue;
-      for (let c = 0; c < 3; c++) picture[p * 4 + c] = lows[c][0][p] + (lows[c][0][p] - lows[c][1][p]) * weight;
+      if (!insideBin[p] && near[p] > 0 && edge[p] === 0) {
+        const d = pageGrey[p] - pageLow[p];
+        borderSq += d * d;
+        borderCnt++;
+      }
+    }
+    if (around < 6 && (!borderCnt || Math.sqrt(borderSq / borderCnt) < 5)) return;
+    const distOut = new Uint16Array(n).fill(65535);
+    for (let p = 0; p < n; p++) if (insideBin[p]) distOut[p] = 0;
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        const p = row + x;
+        if (x > 0 && distOut[p - 1] + 1 < distOut[p]) distOut[p] = distOut[p - 1] + 1;
+        if (y > 0 && distOut[p - width] + 1 < distOut[p]) distOut[p] = distOut[p - width] + 1;
+      }
+    }
+    for (let y = height - 1; y >= 0; y--) {
+      const row = y * width;
+      for (let x = width - 1; x >= 0; x--) {
+        const p = row + x;
+        if (x + 1 < width && distOut[p + 1] + 1 < distOut[p]) distOut[p] = distOut[p + 1] + 1;
+        if (y + 1 < height && distOut[p + width] + 1 < distOut[p]) distOut[p] = distOut[p + width] + 1;
+      }
+    }
+    const ring = [];
+    const inRing = new Uint8Array(n);
+    for (let p = 0; p < n; p++) {
+      if (!insideBin[p] && distOut[p] >= 2 && distOut[p] <= 32) {
+        inRing[p] = 1;
+        ring.push(p);
+      }
+    }
+    if (ring.length < 250) return;
+    const pageLowGrad = blur(pageGrey, 3);
+    const smoothRing = [];
+    const inSmoothRing = new Uint8Array(n);
+    for (let i = 0; i < ring.length; i++) {
+      const p = ring[i];
+      const x = p % width;
+      const y = (p - x) / width;
+      if (x < 1 || y < 1 || x + 1 >= width || y + 1 >= height) continue;
+      const gx = (pageLowGrad[p + 1] - pageLowGrad[p - 1]) * 0.5;
+      const gy = (pageLowGrad[p + width] - pageLowGrad[p - width]) * 0.5;
+      if (Math.hypot(gx, gy) < 7) {
+        inSmoothRing[p] = 1;
+        smoothRing.push(p);
+      }
+    }
+    const activeRing = smoothRing.length >= 250 ? smoothRing : ring;
+    const activeMask = smoothRing.length >= 250 ? inSmoothRing : inRing;
+    const findBasis = (blurRadius, ringList = activeRing, ringMask = activeMask) => {
+      if (ringList.length < 250) return null;
+      const low = blurRadius === 1 ? pageLow : blur(pageGrey, blurRadius);
+      const hp0 = new Float32Array(n);
+      let hpSum = 0;
+      let hpSq = 0;
+      for (let i = 0; i < ringList.length; i++) {
+        const p = ringList[i];
+        const v = pageGrey[p] - low[p];
+        hp0[p] = v;
+        hpSum += v;
+        hpSq += v * v;
+      }
+      const hpMean = hpSum / ringList.length;
+      const hpStd = Math.sqrt(Math.max(0, hpSq / ringList.length - hpMean * hpMean));
+      if (hpStd < 3.5) return null;
+      for (let i = 0; i < ringList.length; i++) hp0[ringList[i]] -= hpMean;
+      const stride = Math.max(1, Math.floor(ringList.length / 4500));
+      const sampleRing = [];
+      for (let i = 0; i < ringList.length; i += stride) sampleRing.push(ringList[i]);
+      const corrAt = (dx, dy) => {
+        let num = 0;
+        let d1 = 0;
+        let d2 = 0;
+        let cnt = 0;
+        for (let i = 0; i < sampleRing.length; i++) {
+          const p = sampleRing[i];
+          const x = p % width;
+          const y = (p - x) / width;
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+          const q = ny * width + nx;
+          if (!ringMask[q]) continue;
+          const av = hp0[p];
+          const bv = hp0[q];
+          num += av * bv;
+          d1 += av * av;
+          d2 += bv * bv;
+          cnt++;
+        }
+        if (cnt < 80 || d1 < 1 || d2 < 1) return 0;
+        return num / Math.sqrt(d1 * d2);
+      };
+      // Reject 1D hatching: continuous stripes stay strongly correlated at steps 1, 2 and 3 along
+      // their direction, whereas a 2D dot pattern dips between dots
+      for (const [ux, uy] of [[1, 0], [0, 1], [1, 1], [-1, 1]]) {
+        if (corrAt(ux, uy) > 0.78 && corrAt(ux * 2, uy * 2) > 0.78 && corrAt(ux * 3, uy * 3) > 0.78) return null;
+      }
+      const MAX_D = blurRadius === 1 ? 8 : 13;
+      const grid = new Float32Array((2 * MAX_D + 1) * (MAX_D + 1));
+      const gIdx = (dx, dy) => dy * (2 * MAX_D + 1) + (dx + MAX_D);
+      for (let dy = 0; dy <= MAX_D; dy++) {
+        for (let dx = -MAX_D; dx <= MAX_D; dx++) {
+          if (dy === 0 && dx <= 0) continue;
+          const d = Math.hypot(dx, dy);
+          if (d < 2.2 || d > MAX_D) continue;
+          grid[gIdx(dx, dy)] = corrAt(dx, dy);
+        }
+      }
+      const peaks = [];
+      for (let dy = 0; dy <= MAX_D; dy++) {
+        for (let dx = -MAX_D; dx <= MAX_D; dx++) {
+          if (dy === 0 && dx <= 0) continue;
+          const d = Math.hypot(dx, dy);
+          if (d < 2.2 || d > MAX_D) continue;
+          const c = grid[gIdx(dx, dy)];
+          if (c < 0.24) continue;
+          // A real dot lattice dips halfway between dots; 1D hatching is constant along its
+          // stripes and stays flat at half the step
+          const hx = Math.round(dx / 2);
+          const hy = Math.round(dy / 2);
+          if ((hx || hy) && corrAt(hx, hy) > c - 0.15) continue;
+          let isMax = true;
+          for (let oy = -1; oy <= 1 && isMax; oy++) {
+            for (let ox = -1; ox <= 1; ox++) {
+              if (!ox && !oy) continue;
+              let ndx = dx + ox;
+              let ndy = dy + oy;
+              if (ndy < 0 || (ndy === 0 && ndx < 0)) {
+                ndx = -ndx;
+                ndy = -ndy;
+              }
+              if (Math.abs(ndx) > MAX_D || ndy > MAX_D) continue;
+              if (grid[gIdx(ndx, ndy)] > c) isMax = false;
+            }
+          }
+          if (isMax) peaks.push({ dx, dy, d, c });
+        }
+      }
+      peaks.sort((p, q) => p.d - q.d);
+      for (let i = 0; i < peaks.length; i++) {
+        const pa = peaks[i];
+        if (pa.c < 0.3) continue;
+        for (let j = i + 1; j < peaks.length; j++) {
+          const pb = peaks[j];
+          if (pb.d > pa.d * 1.33) break;
+          if (pb.d < pa.d * 0.75 || pb.c < 0.24) continue;
+          const lean = Math.abs(pa.dx * pb.dx + pa.dy * pb.dy) / (pa.d * pb.d);
+          if (lean <= 0.22 || Math.abs(lean - 0.5) <= 0.12) {
+            // Also verify the difference vector isn't running along a 1D stripe
+            const ddx = Math.round((pa.dx - pb.dx) / 2);
+            const ddy = Math.round((pa.dy - pb.dy) / 2);
+            if ((ddx || ddy) && corrAt(ddx, ddy) > 0.78) continue;
+            return { basis: [pa, pb], low, sampleRing };
+          }
+        }
+      }
+      return null;
+    };
+    let found = findBasis(1) || findBasis(3);
+    // If a selection straddles a detailed object (e.g. hair) and a screentone background, the
+    // object's edges can dilute full-ring autocorrelation; check the four half-rings as a fallback
+    if (!found && activeRing.length >= 600) {
+      let minX = width;
+      let maxX = 0;
+      let minY = height;
+      let maxY = 0;
+      for (let i = 0; i < activeRing.length; i++) {
+        const p = activeRing[i];
+        const x = p % width;
+        const y = (p - x) / width;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      const midX = (minX + maxX) * 0.5;
+      const midY = (minY + maxY) * 0.5;
+      const halves = [
+        (x, _y) => x <= midX,
+        (x, _y) => x >= midX,
+        (_x, y) => y <= midY,
+        (_x, y) => y >= midY,
+      ];
+      let bestScore = 0;
+      for (const keep of halves) {
+        const sub = [];
+        const subMask = new Uint8Array(n);
+        for (let i = 0; i < activeRing.length; i++) {
+          const p = activeRing[i];
+          const x = p % width;
+          const y = (p - x) / width;
+          if (keep(x, y)) {
+            sub.push(p);
+            subMask[p] = 1;
+          }
+        }
+        const cand = findBasis(1, sub, subMask) || findBasis(3, sub, subMask);
+        if (cand) {
+          const score = cand.basis[0].c + cand.basis[1].c;
+          if (score > bestScore) {
+            bestScore = score;
+            found = cand;
+          }
+        }
+      }
+    }
+    if (!found) return;
+    const { basis, low: pageLow0, sampleRing } = found;
+    let a = [basis[0].dx, basis[0].dy];
+    let b = [basis[1].dx, basis[1].dy];
+    const hpFull = new Float32Array(n);
+    for (let p = 0; p < n; p++) hpFull[p] = pageGrey[p] - pageLow0[p];
+    // Centered square grids (45° halftones) have a dot at (a+b)/2: step down to the primitive cell
+    const mid1 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    const mid2 = [(a[0] - b[0]) / 2, (a[1] - b[1]) / 2];
+    if (Math.hypot(mid1[0], mid1[1]) >= 2) {
+      let num = 0;
+      let d1 = 0;
+      let d2 = 0;
+      let cnt = 0;
+      for (let i = 0; i < Math.min(1200, sampleRing.length); i++) {
+        const p = sampleRing[i];
+        const sx = (p % width) + mid1[0];
+        const sy = (p - (p % width)) / width + mid1[1];
+        const x0 = Math.floor(sx);
+        const y0 = Math.floor(sy);
+        if (x0 < 0 || y0 < 0 || x0 + 1 >= width || y0 + 1 >= height) continue;
+        const p00 = y0 * width + x0;
+        if (!activeMask[p00] || !activeMask[p00 + 1] || !activeMask[p00 + width] || !activeMask[p00 + width + 1]) continue;
+        const fx = sx - x0;
+        const fy = sy - y0;
+        const v = (hpFull[p00] * (1 - fx) + hpFull[p00 + 1] * fx) * (1 - fy) + (hpFull[p00 + width] * (1 - fx) + hpFull[p00 + width + 1] * fx) * fy;
+        const val = hpFull[p];
+        num += val * v;
+        d1 += val * val;
+        d2 += v * v;
+        cnt++;
+      }
+      if (cnt >= 60 && d1 > 1 && d2 > 1 && num / Math.sqrt(d1 * d2) > 0.15) {
+        a = mid1;
+        b = mid2;
+      }
+    }
+    const pitch = Math.max(Math.hypot(a[0], a[1]), Math.hypot(b[0], b[1]));
+    const cross = a[0] * b[1] - a[1] * b[0];
+    if (Math.abs(cross) < 4) return;
+    const U = [b[1] / cross, -b[0] / cross];
+    const V = [-a[1] / cross, a[0] / cross];
+    // Radius wide enough to separate diagonal screentones (horizontal/vertical period = pitch * sqrt(2))
+    // cleanly from local mean brightness without leaking dot depth into pageBase
+    const blurR = Math.max(2, Math.min(10, Math.round(pitch * 0.85)));
+    const pageBase = blurR === 1 ? pageLow : blur(pageGrey, blurR);
+    const hp = new Float32Array(n);
+    for (let p = 0; p < n; p++) hp[p] = pageGrey[p] - pageBase[p];
+    // Wrap-free complex phase-gradient lock: aligns U, V to sub-hundredth-pixel precision
+    const lockR = Math.max(2, Math.round(pitch * 0.8));
+    const lockAxes = (mask) => {
+      for (const stepMult of [1, 2, 4, 8]) {
+        const step = Math.max(2, Math.round(pitch * stepMult));
+        if (step >= Math.min(width, height) / 2) continue;
+        const p0 = new Float32Array(n);
+        const p1 = new Float32Array(n);
+        const p2 = new Float32Array(n);
+        const p3 = new Float32Array(n);
+        for (let i = 0; i < activeRing.length; i++) {
+          const p = activeRing[i];
+          if (!mask[p]) continue;
+          const x = p % width;
+          const y = (p - x) / width;
+          const d = hp[p];
+          const au = 2 * Math.PI * (U[0] * x + U[1] * y);
+          const av = 2 * Math.PI * (V[0] * x + V[1] * y);
+          p0[p] = d * Math.cos(au);
+          p1[p] = -d * Math.sin(au);
+          p2[p] = d * Math.cos(av);
+          p3[p] = -d * Math.sin(av);
+        }
+        const waves = [p0, p1, p2, p3].map((pl) => blur(pl, lockR));
+        [U, V].forEach((axis, which) => {
+          const re = waves[which * 2];
+          const im = waves[which * 2 + 1];
+          let rx = 0;
+          let ix = 0;
+          let ry = 0;
+          let iy = 0;
+          let sumMagX = 0;
+          let sumMagY = 0;
+          let cntX = 0;
+          let cntY = 0;
+          for (let i = 0; i < activeRing.length; i++) {
+            const p = activeRing[i];
+            if (!mask[p]) continue;
+            const x = p % width;
+            const y = (p - x) / width;
+            const r0 = re[p];
+            const i0 = im[p];
+            const m0 = Math.hypot(r0, i0);
+            if (x + step < width && mask[p + step]) {
+              const r1 = re[p + step];
+              const i1 = im[p + step];
+              rx += r1 * r0 + i1 * i0;
+              ix += i1 * r0 - r1 * i0;
+              sumMagX += m0 * Math.hypot(r1, i1);
+              cntX++;
+            }
+            if (y + step < height && mask[p + step * width]) {
+              const r1 = re[p + step * width];
+              const i1 = im[p + step * width];
+              ry += r1 * r0 + i1 * i0;
+              iy += i1 * r0 - r1 * i0;
+              sumMagY += m0 * Math.hypot(r1, i1);
+              cntY++;
+            }
+          }
+          // Only update when enough coherent pairs exist and phase shift stays safely below aliasing
+          if (cntX >= 80 && sumMagX > 1) {
+            const cohX = Math.hypot(rx, ix) / sumMagX;
+            const angX = Math.atan2(ix, rx);
+            if (cohX >= 0.3 && Math.abs(angX) < 1.6) axis[0] += angX / (2 * Math.PI * step);
+          }
+          if (cntY >= 80 && sumMagY > 1) {
+            const cohY = Math.hypot(ry, iy) / sumMagY;
+            const angY = Math.atan2(iy, ry);
+            if (cohY >= 0.3 && Math.abs(angY) < 1.6) axis[1] += angY / (2 * Math.PI * step);
+          }
+        });
+      }
+    };
+    // Phase-invariant local periodicity map identifies which border pixels are screentone
+    const da = [basis[0].dx, basis[0].dy];
+    const db = [basis[1].dx, basis[1].dy];
+    const pScore = new Float32Array(n);
+    const pEnergy = new Float32Array(n);
+    for (let i = 0; i < activeRing.length; i++) {
+      const p = activeRing[i];
+      const x = p % width;
+      const y = (p - x) / width;
+      let sc = 0;
+      let cn = 0;
+      const qa = (y + da[1]) * width + (x + da[0]);
+      const qb = (y + db[1]) * width + (x + db[0]);
+      if (x + da[0] >= 0 && x + da[0] < width && y + da[1] >= 0 && y + da[1] < height && activeMask[qa]) {
+        sc += hp[p] * hp[qa];
+        cn++;
+      }
+      if (x + db[0] >= 0 && x + db[0] < width && y + db[1] >= 0 && y + db[1] < height && activeMask[qb]) {
+        sc += hp[p] * hp[qb];
+        cn++;
+      }
+      if (cn) {
+        pScore[p] = sc / cn;
+        pEnergy[p] = hp[p] * hp[p];
+      }
+    }
+    const mR = Math.max(3, Math.round(pitch * 1.4));
+    const bScore = blur(pScore, mR);
+    const bEnergy = blur(pEnergy, mR);
+    const member = new Uint8Array(n);
+    const toneLumas = [];
+    let mSq = 0;
+    for (let i = 0; i < activeRing.length; i++) {
+      const p = activeRing[i];
+      if (bEnergy[p] > 14 && bScore[p] / bEnergy[p] > 0.22) {
+        member[p] = 1;
+        toneLumas.push(pageBase[p]);
+        mSq += hp[p] * hp[p];
+      }
+    }
+    if (toneLumas.length < 150) return;
+    const memberStd = Math.sqrt(mSq / toneLumas.length);
+    // Fit a continuous 2D Nyquist-filtered Fourier harmonic series on the periodic phase torus
+    // (u, v) and bake it onto a smooth 32x32 bilinear LUT. This avoids discrete bin jumping
+    // (checkered beating on non-integer pitches like 3.24 px), prevents high-harmonic aliasing on
+    // fine pitches, and isolates only the true periodic dot amplitude without amplifying grain.
+    const ALL_HARMONICS = [[1, 0], [0, 1], [1, 1], [1, -1], [2, 0], [0, 2], [2, 1], [2, -1], [1, 2], [1, -2], [2, 2], [2, -2]];
+    const K = 32;
+    const tile = new Float32Array(K * K);
+    const solveSym = (A, b, dim) => {
+      const mat = A.slice();
+      const rhs = b.slice();
+      for (let i = 0; i < dim; i++) {
+        let piv = i;
+        let maxV = Math.abs(mat[i * dim + i]);
+        for (let r = i + 1; r < dim; r++) {
+          const av = Math.abs(mat[r * dim + i]);
+          if (av > maxV) {
+            maxV = av;
+            piv = r;
+          }
+        }
+        if (maxV < 1e-9) return null;
+        if (piv !== i) {
+          for (let c = i; c < dim; c++) {
+            const tmp = mat[i * dim + c];
+            mat[i * dim + c] = mat[piv * dim + c];
+            mat[piv * dim + c] = tmp;
+          }
+          const tr = rhs[i];
+          rhs[i] = rhs[piv];
+          rhs[piv] = tr;
+        }
+        const diag = mat[i * dim + i];
+        for (let r = i + 1; r < dim; r++) {
+          const f = mat[r * dim + i] / diag;
+          if (!f) continue;
+          for (let c = i; c < dim; c++) mat[r * dim + c] -= f * mat[i * dim + c];
+          rhs[r] -= f * rhs[i];
+        }
+      }
+      const x = new Float64Array(dim);
+      for (let i = dim - 1; i >= 0; i--) {
+        let s = rhs[i];
+        for (let c = i + 1; c < dim; c++) s -= mat[i * dim + c] * x[c];
+        x[i] = s / mat[i * dim + i];
+      }
+      return x;
+    };
+    const learnTile = (mask) => {
+      const pts = [];
+      for (let i = 0; i < ring.length; i++) {
+        const p = ring[i];
+        if (mask[p]) pts.push(p);
+      }
+      if (pts.length < 40) return 0;
+      // Keep only harmonics strictly below the pixel Nyquist limit so fine screens don't alias
+      const harmonics = ALL_HARMONICS.filter(([hm, hn]) => {
+        const fx = hm * U[0] + hn * V[0];
+        const fy = hm * U[1] + hn * V[1];
+        return Math.abs(fx) < 0.49 && Math.abs(fy) < 0.49;
+      });
+      if (harmonics.length < 2) harmonics.push([1, 0], [0, 1]);
+      const M = harmonics.length * 2;
+      const stride = Math.max(1, Math.floor(pts.length / 4000));
+      const A = new Float64Array(M * M);
+      const rhs = new Float64Array(M);
+      const phi = new Float64Array(M);
+      let used = 0;
+      for (let idx = 0; idx < pts.length; idx += stride) {
+        const p = pts[idx];
+        const v = hp[p];
+        const x = p % width;
+        const y = (p - x) / width;
+        const u = U[0] * x + U[1] * y;
+        const vv = V[0] * x + V[1] * y;
+        for (let h = 0; h < harmonics.length; h++) {
+          const ang = 2 * Math.PI * (harmonics[h][0] * u + harmonics[h][1] * vv);
+          phi[h * 2] = Math.cos(ang);
+          phi[h * 2 + 1] = Math.sin(ang);
+        }
+        for (let r = 0; r < M; r++) {
+          const pr = phi[r];
+          rhs[r] += pr * v;
+          const row = r * M;
+          for (let c = r; c < M; c++) A[row + c] += pr * phi[c];
+        }
+        used++;
+      }
+      const reg = Math.max(1e-2, used * 0.015);
+      for (let r = 0; r < M; r++) {
+        A[r * M + r] += reg;
+        for (let c = r + 1; c < M; c++) A[c * M + r] = A[r * M + c];
+      }
+      const coeff = solveSym(A, rhs, M);
+      if (!coeff) return 0;
+      let mean = 0;
+      for (let iu = 0; iu < K; iu++) {
+        const u = iu / K;
+        for (let iv = 0; iv < K; iv++) {
+          const vv = iv / K;
+          let val = 0;
+          for (let h = 0; h < harmonics.length; h++) {
+            const ang = 2 * Math.PI * (harmonics[h][0] * u + harmonics[h][1] * vv);
+            val += coeff[h * 2] * Math.cos(ang) + coeff[h * 2 + 1] * Math.sin(ang);
+          }
+          tile[iu * K + iv] = val;
+          mean += val;
+        }
+      }
+      mean /= K * K;
+      let sq = 0;
+      for (let q = 0; q < K * K; q++) {
+        tile[q] -= mean;
+        sq += tile[q] * tile[q];
+      }
+      return Math.sqrt(sq / (K * K));
+    };
+    const sampleTile = (x, y) => {
+      let u = U[0] * x + U[1] * y;
+      u -= Math.floor(u);
+      let vv = V[0] * x + V[1] * y;
+      vv -= Math.floor(vv);
+      const fu = u * K;
+      const fv = vv * K;
+      const u0 = Math.floor(fu) % K;
+      const u1 = (u0 + 1) % K;
+      const tu = fu - Math.floor(fu);
+      const v0 = Math.floor(fv) % K;
+      const v1 = (v0 + 1) % K;
+      const tv = fv - Math.floor(fv);
+      return (tile[u0 * K + v0] * (1 - tu) + tile[u1 * K + v0] * tu) * (1 - tv) + (tile[u0 * K + v1] * (1 - tu) + tile[u1 * K + v1] * tu) * tv;
+    };
+    lockAxes(member);
+    let tileStd = learnTile(member);
+    if (tileStd < memberStd * 0.45) {
+      let bestP = -1;
+      let bestVal = 0;
+      for (let i = 0; i < activeRing.length; i++) {
+        const p = activeRing[i];
+        if (member[p] && bScore[p] > bestVal) {
+          bestVal = bScore[p];
+          bestP = p;
+        }
+      }
+      if (bestP >= 0) {
+        const bx = bestP % width;
+        const by = (bestP - bx) / width;
+        const localMask = new Uint8Array(n);
+        for (let i = 0; i < activeRing.length; i++) {
+          const p = activeRing[i];
+          const x = p % width;
+          const y = (p - x) / width;
+          if (member[p] && Math.abs(x - bx) <= 28 && Math.abs(y - by) <= 28) localMask[p] = 1;
+        }
+        const savedU = U.slice();
+        const savedV = V.slice();
+        U[0] = b[1] / cross;
+        U[1] = -b[0] / cross;
+        V[0] = -a[1] / cross;
+        V[1] = a[0] / cross;
+        lockAxes(localMask);
+        const localStd = learnTile(localMask);
+        if (localStd > tileStd) tileStd = localStd;
+        else {
+          U[0] = savedU[0];
+          U[1] = savedU[1];
+          V[0] = savedV[0];
+          V[1] = savedV[1];
+          tileStd = learnTile(member);
+        }
+      }
+    }
+    if (tileStd < 2.5) return;
+    // Zero-mean the rendered samples at integer coordinates, and only apply a gentle gain recovery
+    // when the periodic fit already explains most of the variance (crisp B&W screens) so noisy
+    // coloured halftones keep their true dot contrast without amplifying background grain
+    let rSum = 0;
+    let rSq = 0;
+    let rCnt = 0;
+    for (let i = 0; i < activeRing.length; i++) {
+      const p = activeRing[i];
+      if (!member[p]) continue;
+      const x = p % width;
+      const y = (p - x) / width;
+      const s = sampleTile(x, y);
+      rSum += s;
+      rSq += s * s;
+      rCnt++;
+    }
+    if (rCnt < 40) return;
+    const rMean = rSum / rCnt;
+    for (let q = 0; q < K * K; q++) tile[q] -= rMean;
+    const renderedStd = Math.sqrt(Math.max(0, rSq / rCnt - rMean * rMean));
+    if (renderedStd < 2.5) return;
+    const explained = renderedStd / memberStd;
+    const gainBlend = Math.max(0, Math.min(1, (explained - 0.45) / 0.25));
+    const tileGain = 1 + (Math.min(1.5, Math.max(1, memberStd / renderedStd)) - 1) * gainBlend;
+    for (let q = 0; q < K * K; q++) tile[q] *= tileGain;
+    tileStd = renderedStd * tileGain;
+    // Measure how strongly coloured halftones scale proportionally per RGB channel vs additively
+    let dotR = 0;
+    let dotG = 0;
+    let dotB = 0;
+    let dotL = 0;
+    let meanR = 0;
+    let meanG = 0;
+    let meanB = 0;
+    let meanL = 0;
+    let colorCnt = 0;
+    for (let i = 0; i < activeRing.length; i++) {
+      const p = activeRing[i];
+      if (!member[p]) continue;
+      const x = p % width;
+      const y = (p - x) / width;
+      const s = sampleTile(x, y);
+      const idx = p * 4;
+      const r = page[idx];
+      const g = page[idx + 1];
+      const bl = page[idx + 2];
+      const pb = pageBase[p];
+      if (Math.max(r, g, bl) - Math.min(r, g, bl) > 8 && pb > 24 && pb < 235) {
+        dotR += r * s;
+        dotG += g * s;
+        dotB += bl * s;
+        dotL += pageGrey[p] * s;
+        meanR += r;
+        meanG += g;
+        meanB += bl;
+        meanL += pageGrey[p];
+        colorCnt++;
+      }
+    }
+    let propMix = 0.5;
+    if (colorCnt >= 60 && dotL > 1 && meanL > 1) {
+      const obs = [dotR / dotL, dotG / dotL, dotB / dotL];
+      const prop = [meanR / meanL, meanG / meanL, meanB / meanL];
+      let num = 0;
+      let den = 0;
+      for (let c = 0; c < 3; c++) {
+        num += (obs[c] - 1) * (prop[c] - 1);
+        den += (prop[c] - 1) * (prop[c] - 1);
+      }
+      if (den > 1e-3) propMix = Math.max(0.25, Math.min(1, num / den));
+    }
+    toneLumas.sort((p, q) => p - q);
+    const loTone = Math.max(8, toneLumas[Math.floor(toneLumas.length * 0.03)] - 35);
+    const hiTone = Math.min(247, toneLumas[Math.floor(toneLumas.length * 0.97)] + 35);
+    const borderNear = Math.max(3, Math.round(pitch * 1.2));
+    let bTone = 0;
+    let bTotal = 0;
+    const seedTone = new Float32Array(n);
+    const seedAll = new Float32Array(n);
+    const seedAmp = new Float32Array(n);
+    const seedLuma = new Float32Array(n);
+    // Only smooth mid-tone non-screentone borders vote against screentone continuity: pure white
+    // sky, solid black ink and ink outlines (already protected by rangeFade/lineKeep) must not
+    // suppress dots inside an adjacent screentone object like hair or clothing
+    // Member-masked normalized local amplitude so neither the selection hole nor adjacent flat
+    // sky can dilute the screentone's true dot contrast along the border
+    const memEnergy = new Float32Array(n);
+    const memScore = new Float32Array(n);
+    const memWeight = new Float32Array(n);
+    for (let i = 0; i < activeRing.length; i++) {
+      const p = activeRing[i];
+      if (!member[p]) continue;
+      memEnergy[p] = hp[p] * hp[p];
+      memScore[p] = Math.max(0, pScore[p]);
+      memWeight[p] = 1;
+    }
+    const bMemE = blur(memEnergy, mR);
+    const bMemS = blur(memScore, mR);
+    const bMemW = blur(memWeight, mR);
+    const energyToTile = tileStd / memberStd;
+    for (let p = 0; p < n; p++) {
+      if (!insideBin[p] && distOut[p] >= 1 && distOut[p] <= borderNear) {
+        const pb = pageBase[p];
+        if (member[p]) {
+          seedAll[p] = 1;
+          seedTone[p] = 1;
+          // Phase-invariant local periodic amplitude: works even on perspective-warped or
+          // multi-region coloured halftones while matching full contrast on crisp B&W screens
+          const wM = bMemW[p];
+          const normE = wM > 0.08 ? bMemE[p] / wM : memberStd * memberStd;
+          const normS = wM > 0.08 ? bMemS[p] / wM : 0;
+          const periodicAmp = Math.sqrt(Math.max(0, normS));
+          const scaledAmp = Math.sqrt(Math.max(0, normE)) * energyToTile;
+          const rawAmp = Math.max(periodicAmp, scaledAmp);
+          seedAmp[p] = Math.max(tileStd * 0.35, Math.min(tileStd * 1.8, rawAmp));
+          seedLuma[p] = pb;
+          bTotal++;
+          bTone++;
+        } else if (activeMask[p] && pb >= loTone && pb <= hiTone && pb > 16 && pb < 242) {
+          seedAll[p] = 1;
+          bTotal++;
+        }
+      }
+    }
+    if (bTotal < 20 || bTone < 32) return;
+    const globalShare = bTone / bTotal >= 0.45 ? bTone / bTotal : 0;
+    // Wide 3-pass Gaussian-like propagation so interior pixels of large selections never hit a
+    // hard box-blur cutoff while still respecting local flat-vs-screentone borders and local
+    // halftone contrast across multi-region scenes
+    const propR = Math.max(24, Math.min(96, Math.round(Math.sqrt(n) * 0.14)));
+    const sTone = blur(seedTone, propR, 3);
+    const sAll = blur(seedAll, propR, 3);
+    const sAmp = blur(seedAmp, propR, 3);
+    const sLuma = blur(seedLuma, propR, 3);
+    const picNow = grey(picture);
+    // Masked blur inside the hole so surrounding page dots never bleed across the border into
+    // `picBase` or `picAmpSq`
+    const inVal = new Float32Array(n);
+    for (let p = 0; p < n; p++) if (insideBin[p]) inVal[p] = picNow[p];
+    const inWeightBase = blur(inside, blurR);
+    const inValBase = blur(inVal, blurR);
+    const picBase = new Float32Array(n);
+    for (let p = 0; p < n; p++) picBase[p] = inWeightBase[p] > 1e-4 ? inValBase[p] / inWeightBase[p] : picNow[p];
+    const picHpSq = new Float32Array(n);
+    const picTileProd = new Float32Array(n);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const p = y * width + x;
+        if (!insideBin[p]) continue;
+        const d = picNow[p] - picBase[p];
+        picHpSq[p] = d * d;
+        picTileProd[p] = d * sampleTile(x, y);
+      }
+    }
+    const refLuma = toneLumas[toneLumas.length >> 1];
+    const inWeightAmp = blur(inside, mR);
+    const inAmpNum = blur(picHpSq, mR);
+    const inCorrNum = blur(picTileProd, mR);
+    for (let y = 1; y < height - 1; y++) {
+      for (let x = 1; x < width - 1; x++) {
+        const p = y * width + x;
+        if (!insideBin[p]) continue;
+        const support = sAll[p] > 1e-6 ? sTone[p] / sAll[p] : globalShare;
+        const toneConf = Math.max(0, Math.min(1, (support - 0.18) / 0.32));
+        if (toneConf <= 0) continue;
+        const base = picBase[p];
+        if (base < loTone || base > hiTone) continue;
+        const rangeFade = Math.min(1, (base - loTone) / 15, (hiTone - base) / 15, base / 16, (255 - base) / 16);
+        if (rangeFade <= 0) continue;
+        const wAmp = inWeightAmp[p];
+        const inAmp = Math.sqrt(Math.max(0, wAmp > 1e-4 ? inAmpNum[p] / wAmp : 0));
+        // Propagated local border amplitude modulated by natural halftone variance sqrt(L*(255-L))
+        // so both B&W gradients and multi-region coloured halftones keep exact local dot contrast
+        const localAmp = sTone[p] > 1e-6 ? sAmp[p] / sTone[p] : tileStd;
+        const localLuma = sTone[p] > 1e-6 ? sLuma[p] / sTone[p] : refLuma;
+        const localShape = Math.sqrt(Math.max(100, localLuma * (255 - localLuma)));
+        const expectedAmp = localAmp * Math.max(0.45, Math.min(1.25, Math.sqrt(Math.max(100, base * (255 - base))) / localShape));
+        const ratio = inAmp / expectedAmp;
+        const phaseCorr = (inAmp > 2 && wAmp > 1e-4) ? (inCorrNum[p] / wAmp) / (inAmp * tileStd) : 0;
+        // Leave already-crisp or phase-locked fills untouched
+        if (ratio >= 0.88) continue;
+        const needAmp = Math.max(0, Math.min(1, (0.88 - ratio) / 0.28));
+        const needPhase = Math.max(0, Math.min(1, (0.5 - phaseCorr) / 0.32)) * Math.max(0, Math.min(1, (0.88 - ratio) / 0.12));
+        const need = Math.max(needAmp, needPhase);
+        if (need <= 0) continue;
+        const gx = insideBin[p - 1] && insideBin[p + 1] ? (picBase[p + 1] - picBase[p - 1]) * 0.5 : 0;
+        const gy = insideBin[p - width] && insideBin[p + width] ? (picBase[p + width] - picBase[p - width]) * 0.5 : 0;
+        const grad = Math.hypot(gx, gy);
+        const lineKeep = grad <= 12 ? 1 : Math.max(0, 1 - (grad - 12) / 14);
+        if (lineKeep <= 0) continue;
+        const curHp = picNow[p] - base;
+        // Protect crisp dark ink strokes (e.g. thin hair lines inside a screentone)
+        if (picNow[p] < 75 && base > 130 && curHp < -expectedAmp * 1.1) continue;
+        const wt = toneConf * rangeFade * need * lineKeep;
+        // Blend high-frequency residual toward the phase-locked tile instead of adding on top of
+        // blurry out-of-phase dots (which would create moire)
+        const targetHp = sampleTile(x, y) * (expectedAmp / tileStd);
+        const delta = (targetHp - curHp) * wt;
+        const idx = p * 4;
+        const r = picture[idx];
+        const g = picture[idx + 1];
+        const bl = picture[idx + 2];
+        const ch = Math.max(r, g, bl) - Math.min(r, g, bl);
+        if (ch > 6 && base > 24 && base < 235) {
+          // Blend proportional and additive RGB modulation to match the page's halftone blend mode
+          const scale = 1 + (delta / base) * propMix;
+          const add = delta * (1 - propMix);
+          picture[idx] = r * scale + add;
+          picture[idx + 1] = g * scale + add;
+          picture[idx + 2] = bl * scale + add;
+        } else {
+          picture[idx] = r + delta;
+          picture[idx + 1] = g + delta;
+          picture[idx + 2] = bl + delta;
+        }
+      }
     }
   };
 
@@ -15293,9 +16257,9 @@
       let y0 = b.top - reach;
       let x1 = b.right + reach;
       let y1 = b.bottom + reach;
-      // Grown to the model's nearest shape, then slid inside the page, then cut by it
-      const shape = (ratios || [{ label: "1:1", value: 1 }]).reduce((best, one) => (Math.abs(Math.log(one.value / ((x1 - x0) / (y1 - y0)))) < Math.abs(Math.log(best.value / ((x1 - x0) / (y1 - y0)))) ? one : best));
-      if (tuned && !tuned.snap) {
+      // Grown to the model's nearest shape (when it requires one), then slid inside the page
+      const shape = ratios ? ratios.reduce((best, one) => (Math.abs(Math.log(one.value / ((x1 - x0) / (y1 - y0)))) < Math.abs(Math.log(best.value / ((x1 - x0) / (y1 - y0)))) ? one : best)) : null;
+      if (!shape || (tuned && !tuned.snap)) {
         // Its own shape, as the margin gives it
       } else if ((x1 - x0) / (y1 - y0) < shape.value) {
         const grow = (y1 - y0) * shape.value - (x1 - x0);
@@ -15364,6 +16328,12 @@
       }
       hctx.drawImage(clip, b.left - x0, b.top - y0);
       const holeData = hctx.getImageData(0, 0, width, height).data;
+      // The exact selection inside `area`: where the result will actually be laid and joined to
+      // the page, so tone, colour and screentone are matched across the real seam rather than the
+      // dilated model mask
+      const selCanvas = newCanvas(width, height);
+      selCanvas.getContext("2d", { willReadFrequently: true }).drawImage(clip, b.left - x0, b.top - y0);
+      const selData = selCanvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, width, height).data;
       const mask = newCanvas(sent.width, sent.height);
       const kctx = mask.getContext("2d", { willReadFrequently: true });
       const black = newCanvas(width, height);
@@ -15381,11 +16351,11 @@
       // screentone: half the sharpness at 1K, and a patch paler than the page)
       const size = tuned && tuned.size !== "auto" ? tuned.size : "2K";
       if (run) {
-        run.facts({ area: [width, height], sent: [sent.width, sent.height], share: (b.width * b.height) / (width * height), sizeAsked: size, ratio: shape.label });
+        run.facts({ area: [width, height], sent: [sent.width, sent.height], share: (b.width * b.height) / (width * height), sizeAsked: size, ratio: shape ? shape.label : "" });
         run.stage("sent", sent);
         run.stage("mask", mask);
       }
-      const picture = await draw(sent, { ratio: shape.label, size, mask, inside: { left: (b.left - x0) * scale, top: (b.top - y0) * scale, width: b.width * scale, height: b.height * scale } });
+      const picture = await draw(sent, { ratio: shape ? shape.label : "", size, mask, inside: { left: (b.left - x0) * scale, top: (b.top - y0) * scale, width: b.width * scale, height: b.height * scale } });
       // Meanwhile the page may have closed
       if (!app.docs.includes(doc)) {
         if (run) run.end({ outcome: "page closed" });
@@ -15473,8 +16443,9 @@
         const laidData = lctx.getImageData(0, 0, width, height);
         const pageData = actx.getImageData(0, 0, width, height).data;
         if (tuned && tuned.histogram && !fixed) matchLevels(laidData.data, pageData, holeData);
-        if (tones) matchTones(laidData.data, pageData, holeData, width, height);
-        if (!fixed && !(tuned && tuned.detail === false)) restoreDetail(laidData.data, pageData, holeData, width, height);
+        if (tones) matchTones(laidData.data, pageData, selData, width, height);
+        if (!fixed) keepGrayscale(laidData.data, pageData, selData, width, height);
+        if (!fixed && !(tuned && tuned.detail === false)) restoreDetail(laidData.data, pageData, selData, width, height);
         lctx.putImageData(laidData, 0, 0);
       }
       progress(0.95);
@@ -15489,7 +16460,47 @@
       if (!app.docs.includes(doc)) return { outcome: "gone" };
       // A page cropped or resized meanwhile has moved its places: the picture would land wrong
       if (doc.width !== sizeAtStart[0] || doc.height !== sizeAtStart[1]) return { outcome: "resized" };
-      const op = { t: "patch", source: { canvas: pixels, x: b.left, y: b.top }, clip: clipOf(selection, 0, 0) };
+      // Narrow inward feather (2 px) strictly inside the selection so the join never shows a hard
+      // 1-pixel cut, while keeping document borders opaque and never painting outside the selection
+      let patchClip = clipOf(selection, 0, 0);
+      if (b.width >= 12 && b.height >= 12) {
+        const fCanvas = newCanvas(b.width, b.height);
+        const fctx = fCanvas.getContext("2d", { willReadFrequently: true });
+        fctx.drawImage(clip, 0, 0);
+        const fImg = fctx.getImageData(0, 0, b.width, b.height);
+        const fd = fImg.data;
+        const bw = b.width;
+        const bh = b.height;
+        const dist = new Uint8Array(bw * bh).fill(3);
+        const hasZero = (x, y) => {
+          if (x < 0) return b.left > 0;
+          if (y < 0) return b.top > 0;
+          if (x >= bw) return b.right < doc.width;
+          if (y >= bh) return b.bottom < doc.height;
+          return fd[(y * bw + x) * 4 + 3] === 0;
+        };
+        for (let y = 0; y < bh; y++) {
+          for (let x = 0; x < bw; x++) {
+            const p = y * bw + x;
+            if (!fd[p * 4 + 3]) dist[p] = 0;
+            else if (hasZero(x - 1, y) || hasZero(x + 1, y) || hasZero(x, y - 1) || hasZero(x, y + 1)) dist[p] = 1;
+          }
+        }
+        for (let y = 0; y < bh; y++) {
+          for (let x = 0; x < bw; x++) {
+            const p = y * bw + x;
+            if (dist[p] !== 3) continue;
+            if ((x > 0 && dist[p - 1] === 1) || (x + 1 < bw && dist[p + 1] === 1) || (y > 0 && dist[p - bw] === 1) || (y + 1 < bh && dist[p + bw] === 1)) dist[p] = 2;
+          }
+        }
+        for (let p = 0; p < bw * bh; p++) {
+          if (dist[p] === 1) fd[p * 4 + 3] = Math.round(fd[p * 4 + 3] * 0.38);
+          else if (dist[p] === 2) fd[p * 4 + 3] = Math.round(fd[p * 4 + 3] * 0.78);
+        }
+        fctx.putImageData(fImg, 0, 0);
+        patchClip = { canvas: fCanvas, x: b.left, y: b.top };
+      }
+      const op = { t: "patch", source: { canvas: pixels, x: b.left, y: b.top }, clip: patchClip };
       const layer = newRaster(name || "Generative Fill", { paint: [op] });
       // Above the layer active at the start, or the one active now, or on top
       const layers = doc.state.layers.slice();
