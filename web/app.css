@@ -115,6 +115,8 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .mbar__support img { display: block; opacity: 0.7; }
 .mbar__support:hover img { opacity: 1; }
 @media (max-width: 1240px) { .mbar__title, .mbar__support span { display: none; } .mbar__end { gap: 16px; } }
+/* The Plugins menu takes the room the title had on a window this wide */
+@media (max-width: 1370px) { .mbar__title { display: none; } }
 @media (max-width: 760px) { .mbar__download span { display: none; } .mbar__download { padding: 0 6px; } }
 
 /* the options bar */
@@ -1798,3 +1800,16 @@ html.touch .levels__values input { width: 72px; height: 40px; }
 .themes__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .themes__actions:empty { display: none; }
 .modal__body .themes__hint { margin: 12px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+/* Plugins > Installed Plugins, and what is asked before a plugin is installed (plugins.js) */
+.plugins { display: grid; gap: 12px; width: min(460px, calc(100vw - 64px)); max-height: 60vh; overflow-y: auto; }
+.plugins__row { display: grid; gap: 4px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.plugins__row:last-child { padding-bottom: 0; border-bottom: 0; }
+.modal__body label.plugins__head { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.modal__body label.plugins__head input { flex: none; width: auto; height: auto; margin: 0; }
+.plugins__name { font-weight: 600; }
+.plugins__version, .modal__body .plugins__about, .modal__body .plugins__none { color: var(--muted); }
+.modal__body .plugins__about { font-size: 12px; }
+.modal__body .plugins__text, .modal__body .plugins__error, .plugins__ask p { line-height: 1.4; overflow-wrap: anywhere; }
+.modal__body .plugins__error { color: var(--warn); }
+.plugins__buttons { display: flex; gap: 8px; margin-top: 4px; }
+.plugins__ask { display: grid; gap: 8px; width: min(420px, calc(100vw - 64px)); }

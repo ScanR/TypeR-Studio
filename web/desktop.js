@@ -527,7 +527,8 @@
           checked: item.check ? Boolean(item.check()) : undefined,
         }
         : null)),
-    }));
+      // Not the Plugins menu before plugins.js has filled it
+    })).filter((menu) => menu.items.length);
     const signature = JSON.stringify(model);
     if (signature === syncMenu.last) return;
     syncMenu.last = signature;
@@ -604,6 +605,8 @@
       window.TypeRPhotoshop.on(syncSoon);
       // TypeR's modes, switched in its panel
       window.addEventListener("typer-modes", syncSoon);
+      // The plugins' commands, as they come and go
+      window.addEventListener("typer-menus", syncSoon);
       const menuAction = (id) => {
         const [m, n] = id.split(":").map(Number);
         const item = App.MENUS[m][1][n];

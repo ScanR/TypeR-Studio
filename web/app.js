@@ -13835,6 +13835,11 @@
         await window.TypeRSwatches.loadFile(file);
         continue;
       }
+      // A plugin someone shared: asked about, then installed (plugins.js)
+      if (/\.typerplugin$/i.test(file.name) && window.TypeRPlugins) {
+        await window.TypeRPlugins.installFile(file);
+        continue;
+      }
       // A Word or a text file is a script: it becomes the panel's
       if (SCRIPT_FILE.test(file.name)) {
         await importScriptFile(file);
@@ -20305,8 +20310,12 @@
   // Photoshop has no key for it: Shift+W, as Shift+P is Perspective's
   const warpTextItem = { label: "Warp Text…", keys: "Shift+W", enabled: () => warpTargets().length > 0, action: () => showWarpText() };
   const searchItem = { label: "Search…", keys: "Cmd+F", anywhere: true, keepsTransform: true, enabled: () => !panelModal(), action: () => openSearch() };
+  // The Plugins menu's rows, and every command the plugins add, wherever it is shown: both
+  // filled by setPluginItems as plugins come and go (plugins.js)
+  const PLUGIN_MENU = [];
+  const PLUGIN_ITEMS = [];
   // Edit > Clear's keys, as the user set them
-  const clearKeys = () => { const clear = SHORTCUTS.find((one) => one.id === "Edit:Clear"); return (clear && clear.item.keys) || ""; };
+  const clearKeys =() => { const clear = SHORTCUTS.find((one) => one.id === "Edit:Clear"); return (clear && clear.item.keys) || ""; };
   const MENUS = [
     ["File", [
       { label: "New…", keys: DESKTOP ? "Cmd+N" : "Alt+Cmd+N", action: newDocument },
@@ -20522,6 +20531,9 @@
       { label: "Show Bubble Distances", check: () => settings.bubbleRoom, action: () => setBubbleRoom(!settings.bubbleRoom) },
       { label: "Show Hidden Characters", keys: "Alt+Shift+Cmd+I", anywhere: true, check: () => settings.hiddenChars, action: () => setHiddenChars(!settings.hiddenChars) },
     ]],
+    // What the community adds, where Photoshop has its own Plugins menu. A computer's, mouse
+    // and keys: not the touch interface's, nor the phone app's.
+    ...(Shell.touch || IN_APP ? [] : [["Plugins", PLUGIN_MENU]]),
     ["Window", [
       { label: "Next Document", keys: "Alt+Shift+ArrowRight", alias: "Cmd+Tab", enabled: () => app.docs.length > 1, action: () => stepDoc(1) },
       { label: "Previous Document", keys: "Alt+Shift+ArrowLeft", alias: "Shift+Cmd+Tab", enabled: () => app.docs.length > 1, action: () => stepDoc(-1) },
@@ -20662,7 +20674,9 @@
   // setActionItems as the actions change. Their keys are the action's own (item.setKeys), kept
   // with it, never in customShortcuts.
   const ACTION_ITEMS = [];
-  const SHORTCUT_GROUPS = [["Tools", TOOL_ITEMS], ...MENUS.filter(([name]) => name !== "TypeR").map(([name, items]) => [name, menuGroupItems(items)]), ["Colours and brush", MORE_ITEMS], ["Layers and text", LAYER_AND_TEXT_ITEMS], ["Actions", ACTION_ITEMS], ["Mouse", MOUSE_ITEMS]];
+  // The plugins' commands are one group, whichever menu shows them: PLUGIN_ITEMS, filled by
+  // setPluginItems
+  const SHORTCUT_GROUPS = [["Tools", TOOL_ITEMS], ...MENUS.filter(([name]) => name !== "TypeR" && name !== "Plugins").map(([name, items]) => [name, menuGroupItems(items)]), ["Colours and brush", MORE_ITEMS], ["Layers and text", LAYER_AND_TEXT_ITEMS], ["Plugins", PLUGIN_ITEMS], ["Actions", ACTION_ITEMS], ["Mouse", MOUSE_ITEMS]];
   const SHORTCUTS = SHORTCUT_GROUPS.flatMap(([group, items]) => items.map((item) => ({ id: `${group}:${item.id || item.label}`, group, item, keys: item.keys || "", alias: item.alias })));
   // What the Shortcuts tab shows first: the keys of every day. The rest waits under Other
   // shortcuts, and the search goes through everything.
@@ -20679,7 +20693,7 @@
     "Mouse:Left click", "Mouse:Right click",
   ]);
   // The actions too: the user made them, they come first
-  const featuredShortcut = (one) => one.group === "Actions" || FEATURED_SHORTCUTS.has(one.id);
+  const featuredShortcut = (one) => one.group === "Actions" || one.group === "Plugins" || FEATURED_SHORTCUTS.has(one.id);
   const STORE_MORE_SHORTCUTS = "typer.web.shortcutsMore";
   const shortcutName = (item) => (item.parent ? `${T(item.parent.label)} › ${T(item.label)}` : T(item.label));
   const STORE_SHORTCUTS = "typer.web.shortcuts";
@@ -20723,6 +20737,59 @@
     given.forEach(([item]) => delete customShortcuts[`Actions:${item.id}`]);
     storeShortcuts();
     given.forEach(([item, keys]) => item.setKeys(keys));
+  };
+  // The plugins' commands (plugins.js), each { id, label, keys, enabled, action } as any
+  // command's: `menu` is the Plugins menu's rows, `placed` the commands a plugin put in another
+  // menu ({ menu, after, item }; after the row of that label, or at the end), `commands` all of
+  // them. Keyboard Shortcuts, the search and the actions know each one as `Plugins:<id>`. Keys
+  // that a command of TypeR Studio's own already has are not a plugin's to take: it gets none,
+  // until the user gives it some.
+  const menuBase = new Map();
+  let menusBuilt = false;
+  const setPluginItems = ({ menu, placed, commands }) => {
+    menuBase.forEach((base, name) => {
+      const items = MENUS.find(([known]) => known === name)[1];
+      items.length = 0;
+      items.push(...base);
+    });
+    menuBase.clear();
+    PLUGIN_MENU.length = 0;
+    PLUGIN_MENU.push(...menu);
+    const theirs = new Set();
+    (placed || []).forEach(({ menu: name, after, item }) => {
+      const entry = MENUS.find(([known]) => known === name);
+      if (!entry || entry[1] === PLUGIN_MENU || entry[1] === TYPER_MENU) return;
+      const items = entry[1];
+      if (!menuBase.has(name)) menuBase.set(name, items.slice());
+      const base = menuBase.get(name);
+      let at = after ? items.findIndex((known) => known && (known.id || known.label) === after) : -1;
+      theirs.add(item);
+      if (at < 0) {
+        // At the end, apart from the menu's own
+        if (items.length === base.length) items.push(null);
+        items.push(item);
+        return;
+      }
+      // After the row asked for, and after what other plugins put there before
+      while (theirs.has(items[at + 1])) at++;
+      items.splice(at + 1, 0, item);
+    });
+    for (let at = SHORTCUTS.length - 1; at >= 0; at--) if (SHORTCUTS[at].group === "Plugins") SHORTCUTS.splice(at, 1);
+    PLUGIN_ITEMS.length = 0;
+    const taken = new Set(SHORTCUTS.flatMap(({ item }) => [item.keys, item.alias]).filter(Boolean));
+    commands.forEach((item) => {
+      const id = `Plugins:${item.id || item.label}`;
+      const free = item.keys && !taken.has(item.keys);
+      if (free) taken.add(item.keys);
+      PLUGIN_ITEMS.push(item);
+      SHORTCUTS.push({ id, group: "Plugins", item, keys: free ? item.keys : "", alias: undefined });
+    });
+    applyShortcuts();
+    menuItems = null;
+    if (!menusBuilt) return;
+    buildMenus();
+    // The Mac's menu bar follows (desktop.js)
+    window.dispatchEvent(new Event("typer-menus"));
   };
   // The id a command is known by in the shortcuts, which the Actions panel records it by
   const commandIdOf = (item) => {
@@ -21345,7 +21412,8 @@
     const Stats = window.TypeRStats;
     if (!Stats || !item) return;
     if (!usageNames) {
-      usageNames = new Map(SHORTCUTS.filter(({ group }) => group !== "Actions").map((known) => [known.item, known.id]));
+      // Nor the plugins' commands: they come and go, and their names are theirs
+      usageNames = new Map(SHORTCUTS.filter(({ group }) => group !== "Actions" && group !== "Plugins").map((known) => [known.item, known.id]));
       MENUS.filter(([name]) => name === "TypeR").forEach(([name, items]) => {
         items.filter(Boolean).flatMap((known) => (known.submenu ? known.submenu.filter(Boolean) : [known])).forEach((known) => usageNames.set(known, `${name}:${known.id || known.label}`));
       });
@@ -21359,8 +21427,11 @@
   const runCommand = (item) => (window.TypeRActions ? window.TypeRActions.command(item) : item.action());
 
   const buildMenus = () => {
+    closeMenus();
     ui.menus.textContent = "";
     MENUS.forEach(([name, items]) => {
+      // The Plugins menu before plugins.js has filled it, or without it
+      if (!items.length) return;
       const menu = document.createElement("div");
       menu.className = "menu";
       const button = document.createElement("button");
@@ -21447,6 +21518,9 @@
       menu.append(button, list);
       ui.menus.appendChild(menu);
     });
+    // Built again when the keys or the plugins change: one listener for all the times
+    if (menusBuilt) return;
+    menusBuilt = true;
     document.addEventListener("pointerdown", (event) => {
       if (openMenu && !event.target.closest(".menu")) closeMenus();
     });
@@ -23325,6 +23399,19 @@
     fill,
     ICON,
     MENUS,
+    // For the plugins (plugins.js): their commands in the menus, the keys and the search, and
+    // every command there is, by the id the actions know it by
+    plugins: {
+      setItems: setPluginItems,
+      commandById,
+      commandIds: () => SHORTCUTS.filter(({ item }) => item.mouse === undefined).map(({ id }) => id),
+      run: (item) => runCommand(item),
+      keyLabel,
+      background,
+      lang,
+      IS_MAC,
+      DESKTOP,
+    },
     KOFI,
     dialog,
     toast,

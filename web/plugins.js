@@ -1,0 +1,1066 @@
+// The plugins: what the community adds to TypeR Studio. A plugin is a folder: a manifest.json
+// that names it, a main.js that runs with `typer` in scope, and whatever else it needs
+// (other scripts, images, translations in locales/<language>.json). It runs in the page, as
+// free as TypeR Studio's own code. `typer` is what TypeR Studio promises to keep working from
+// one version to the next (plugins/api.md says what is in it); `typer.internals` is the rest,
+// without that promise.
+//
+// Where a plugin comes from:
+//   - a .typerplugin file, the folder zipped, that someone shared: asked about first, as
+//     nobody reviewed it;
+//   - a folder on this computer, for whoever is writing it: read again each time one of its
+//     files is saved.
+//
+// A plugin is kept whole in IndexedDB ("typer-web-plugins"), so it works offline, in the
+// browser and in the desktop app alike. What it keeps for itself (typer.storage) is in
+// localStorage, under its id.
+//
+// What a plugin adds (a command, a style sheet, a listener) is taken back when it stops: a
+// plugin is turned off, removed or loaded again without the page being reloaded.
+//
+// Changing `typer`: plugins/api.md is its contract with the plugins' authors, changed in the
+// same commit, with an example, and scripts/test-plugins.js checks it. Whatever `typer` adds
+// for a plugin is undone through the plugin's `cleanups`; whatever a plugin gives to be called
+// later is called through `guarded`, so that its errors are told and stop nothing else.
+//
+// manifest.json: { id, name, version, author, description, api, main, network }
+//   id       lowercase letters, digits and dashes: what the plugin is known by, for good
+//   version  "1.0.0"
+//   api      the version of `typer` it was written for (API below); a plugin written for a
+//            later one isn't loaded
+//   main     its first script, "main.js" unless said
+//   network  the sites it talks to, shown before it is installed
+(function () {
+  "use strict";
+
+  const App = window.TypeRApp;
+  const PS = window.TypeRPhotoshop;
+  const Kit = window.TypeRKit;
+  // The touch interface and the phone app have no Plugins menu; a page still in a browser's
+  // cache may have an app.js from before the plugins
+  if (!App || !App.plugins || !App.MENUS.some(([name]) => name === "Plugins")) return;
+
+  const { T, fill } = App;
+  const { lang } = App.plugins;
+  const API = 1;
+  const DATA = "typer.plugins.data.";
+  const AUTHOR = "typer.plugins.author";
+  // The plugin whose first lines are running: still there at the next start, it never came
+  // back from them, and stays off
+  const STARTING = "typer.plugins.starting";
+  const MAX_FILES = 400;
+  const MAX_BYTES = 64 * 1024 * 1024;
+  const WATCH_EVERY = 1500;
+  const ID = /^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$/;
+  const VERSION = /^\d+\.\d+\.\d+$/;
+  // What a Mac or a text editor leaves in a folder
+  const SKIPPED = /(^|\/)(\.[^/]*|__MACOSX|node_modules|Thumbs\.db)(\/|$)/;
+
+  const read = (key) => {
+    try {
+      return window.localStorage.getItem(key);
+    } catch (error) {
+      return null;
+    }
+  };
+  const write = (key, value) => {
+    try {
+      if (value === null) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, value);
+      return true;
+    } catch (error) {
+      console.warn("TypeR plugins: could not keep", key, error);
+      return false;
+    }
+  };
+
+  /* ------------------------------- what is kept ------------------------------ */
+
+  let opening = null;
+  const openDb = () => {
+    if (!opening) {
+      opening = new Promise((done, fail) => {
+        const request = indexedDB.open("typer-web-plugins", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("plugins", { keyPath: "id" });
+        request.onsuccess = () => done(request.result);
+        request.onerror = () => fail(request.error);
+      });
+    }
+    return opening;
+  };
+  const inStore = async (mode, act) => {
+    const db = await openDb();
+    return new Promise((done, fail) => {
+      const tx = db.transaction("plugins", mode);
+      const request = act(tx.objectStore("plugins"));
+      tx.oncomplete = () => done(request && request.result);
+      tx.onabort = () => fail(tx.error);
+      tx.onerror = () => fail(tx.error);
+    });
+  };
+  // { id, manifest, files: { path: Blob }, source: "file" | "folder", enabled, failed, handle }
+  const records = new Map();
+  const keep = (record) => inStore("readwrite", (store) => store.put(record)).catch((error) => {
+    console.warn("TypeR plugins: could not keep", record.id, error);
+    App.toast(T("This plugin can't be kept on this device: it will be gone when the page closes."), true);
+  });
+  const forget = (id) => inStore("readwrite", (store) => store.delete(id)).catch((error) => console.warn("TypeR plugins: could not remove", id, error));
+
+  /* ------------------------------- the manifest ------------------------------ */
+
+  const problem = (text, values) => new Error(values ? fill(text, values) : text);
+  const readManifest = (text) => {
+    let given;
+    try {
+      given = JSON.parse(text);
+    } catch (error) {
+      throw problem(T("Its manifest.json can't be read: {error}"), { error: error.message });
+    }
+    if (!given || typeof given !== "object" || Array.isArray(given)) throw problem(T("Its manifest.json can't be read: {error}"), { error: "not an object" });
+    const need = (key, test, example) => {
+      if (typeof given[key] !== "string" || !test(given[key].trim())) throw problem(T("Its manifest.json needs \"{key}\", such as {example}."), { key, example });
+      return given[key].trim();
+    };
+    const manifest = {
+      id: need("id", (value) => ID.test(value), "\"my-plugin\""),
+      name: need("name", (value) => value.length > 0 && value.length <= 60, "\"My Plugin\""),
+      version: need("version", (value) => VERSION.test(value), "\"1.0.0\""),
+      author: typeof given.author === "string" ? given.author.trim().slice(0, 60) : "",
+      description: typeof given.description === "string" ? given.description.trim().slice(0, 300) : "",
+      api: Number.isInteger(given.api) && given.api > 0 ? given.api : 1,
+      main: typeof given.main === "string" && given.main.trim() ? given.main.trim().replace(/^\.?\//, "") : "main.js",
+      network: Array.isArray(given.network) ? given.network.filter((site) => typeof site === "string" && site.trim()).map((site) => site.trim().slice(0, 100)).slice(0, 20) : [],
+    };
+    if (manifest.api > API) throw problem(T("It was written for a newer TypeR Studio. Update TypeR Studio first."));
+    return manifest;
+  };
+  // A folder's files as a plugin: the manifest read, the main script there. `files` is
+  // { path: Blob }, the paths from the folder that holds manifest.json.
+  const asPlugin = async (files) => {
+    if (!files["manifest.json"]) throw problem(T("It has no manifest.json."));
+    const manifest = readManifest(await files["manifest.json"].text());
+    if (!files[manifest.main]) throw problem(T("{file} is missing."), { file: manifest.main });
+    return { manifest, files };
+  };
+  // An archive's files, from the folder that holds manifest.json: zipping a folder puts its
+  // name in front of everything
+  const readArchive = async (file) => {
+    const zip = Kit.zipEntries(await file.arrayBuffer());
+    const entries = zip.entries.filter((entry) => !SKIPPED.test(entry.name));
+    const manifest = entries.map((entry) => entry.name).filter((name) => /(^|\/)manifest\.json$/.test(name)).sort((a, b) => a.length - b.length)[0];
+    if (manifest === undefined) throw problem(T("It has no manifest.json."));
+    const root = manifest.slice(0, manifest.length - "manifest.json".length);
+    const files = {};
+    for (const entry of entries) {
+      if (!entry.name.startsWith(root)) continue;
+      files[entry.name.slice(root.length)] = new Blob([await zip.read(entry)], { type: typeOf(entry.name) });
+    }
+    return asPlugin(files);
+  };
+  const TYPES = { js: "text/javascript", json: "application/json", css: "text/css", html: "text/html", md: "text/markdown", txt: "text/plain", svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", woff2: "font/woff2", woff: "font/woff", ttf: "font/ttf", otf: "font/otf", wasm: "application/wasm", mp4: "video/mp4" };
+  const typeOf = (name) => TYPES[name.slice(name.lastIndexOf(".") + 1).toLowerCase()] || "application/octet-stream";
+  const sized = (files) => {
+    const paths = Object.keys(files);
+    if (paths.length > MAX_FILES || paths.reduce((total, path) => total + files[path].size, 0) > MAX_BYTES) throw problem(T("This folder is too large for a plugin."));
+    return files;
+  };
+
+  /* ------------------------------- a folder ------------------------------ */
+
+  // A folder's files and what tells one save from the next, by its handle (Chrome, Edge and
+  // the desktop app)
+  const readHandle = async (handle) => {
+    const files = {};
+    const stamp = [];
+    const walk = async (dir, prefix) => {
+      for await (const [name, entry] of dir.entries()) {
+        const path = prefix + name;
+        if (SKIPPED.test(path)) continue;
+        if (entry.kind === "directory") await walk(entry, `${path}/`);
+        else {
+          const file = await entry.getFile();
+          files[path] = new Blob([file], { type: typeOf(name) });
+          stamp.push(`${path}:${file.lastModified}:${file.size}`);
+          if (stamp.length > MAX_FILES) throw problem(T("This folder is too large for a plugin."));
+        }
+      }
+    };
+    await walk(handle, "");
+    return { files: sized(files), stamp: stamp.sort().join("|") };
+  };
+  const stampOf = async (handle) => {
+    const stamp = [];
+    const walk = async (dir, prefix) => {
+      for await (const [name, entry] of dir.entries()) {
+        const path = prefix + name;
+        if (SKIPPED.test(path)) continue;
+        if (entry.kind === "directory") await walk(entry, `${path}/`);
+        else {
+          const file = await entry.getFile();
+          stamp.push(`${path}:${file.lastModified}:${file.size}`);
+          if (stamp.length > MAX_FILES) return;
+        }
+      }
+    };
+    await walk(handle, "");
+    return stamp.sort().join("|");
+  };
+  const allowed = async (handle, ask) => {
+    try {
+      if ((await handle.queryPermission({ mode: "read" })) === "granted") return true;
+      return ask ? (await handle.requestPermission({ mode: "read" })) === "granted" : false;
+    } catch (error) {
+      return false;
+    }
+  };
+
+  /* ------------------------------- a plugin running ------------------------------ */
+
+  // id → { record, manifest, strings, cleanups, commands, urls, error }
+  const live = new Map();
+  const nameOf = (plugin) => (plugin.strings && plugin.strings[plugin.manifest.name]) || plugin.manifest.name;
+  // Where in the plugin an error came from, by the name its scripts run under
+  const placeOf = (plugin, error) => {
+    const found = error && typeof error.stack === "string" && error.stack.match(new RegExp(`typer-plugin:///${plugin.manifest.id}/([^\\s:)]+):(\\d+)`));
+    return found ? `${found[1]}:${found[2]}` : "";
+  };
+  const report = (plugin, error) => {
+    const place = error && error.place ? error.place : placeOf(plugin, error);
+    const message = `${(error && error.message) || error}${place ? ` (${place})` : ""}`;
+    plugin.error = message;
+    console.error(`TypeR plugin "${plugin.manifest.id}":`, error);
+    App.toast(fill(T("{plugin}: {error}"), { plugin: nameOf(plugin), error: message }), true);
+    return message;
+  };
+  // What a plugin gave to be called later, called without its errors stopping anything else
+  const guarded = (plugin, act) => (...values) => {
+    try {
+      const result = act(...values);
+      if (result && typeof result.then === "function") return result.catch((error) => { report(plugin, error); });
+      return result;
+    } catch (error) {
+      report(plugin, error);
+      return undefined;
+    }
+  };
+
+  // "ctrl+shift+k", "Cmd+Shift+K": the way the shortcuts are written here, Alt+Shift+Cmd+K.
+  // Cmd is the Mac's ⌘ and Ctrl everywhere else.
+  const keysOf = (keys) => {
+    if (typeof keys !== "string" || !keys.trim()) return "";
+    const parts = keys.split("+").map((part) => part.trim()).filter(Boolean);
+    let key = keys.trim().endsWith("+") ? "+" : parts.pop();
+    if (!key) return "";
+    const held = new Set(parts.map((part) => part.toLowerCase()));
+    if (key.length === 1) key = key.toUpperCase();
+    else key = key.charAt(0).toUpperCase() + key.slice(1);
+    const out = [];
+    if (held.has("alt") || held.has("option") || held.has("opt")) out.push("Alt");
+    if (held.has("shift")) out.push("Shift");
+    if (["cmd", "ctrl", "command", "control", "meta", "mod"].some((name) => held.has(name))) out.push("Cmd");
+    out.push(key);
+    return out.join("+");
+  };
+  const WHEN = {
+    document: () => Boolean(PS.app.doc),
+    layer: () => Boolean(PS.app.doc) && PS.app.doc.state.activeIds.length > 0,
+    text: () => Boolean(PS.app.doc) && PS.app.doc.state.layers.some((layer) => layer.kind === "text" && PS.app.doc.state.activeIds.includes(layer.id)),
+    selection: () => Boolean(PS.app.doc) && Boolean(PS.app.doc.state.selection),
+  };
+  const menuNames = () => App.MENUS.map(([name]) => name).filter((name) => name !== "TypeR");
+
+  // A command run: what it changed on the page is one step of the history, under its name
+  const runCommand = (plugin, command) => {
+    const doc = PS.app.doc;
+    const from = doc && doc.history[doc.historyIndex];
+    const settle = () => {
+      if (doc && from && PS.app.docs.includes(doc)) PS.ops.groupHistory(doc, from.id, command.item.label);
+    };
+    let result;
+    try {
+      result = command.run();
+    } catch (error) {
+      settle();
+      report(plugin, error);
+      return undefined;
+    }
+    if (result && typeof result.then === "function") return result.then(settle, (error) => { settle(); report(plugin, error); });
+    settle();
+    return undefined;
+  };
+
+  // The page open in front, as a plugin sees it
+  const faces = new WeakMap();
+  const faceOf = (doc) => {
+    if (!doc) return null;
+    if (!faces.has(doc)) {
+      faces.set(doc, Object.freeze({
+        get name() { return doc.name; },
+        get width() { return doc.width; },
+        get height() { return doc.height; },
+        get resolution() { return doc.resolution; },
+      }));
+    }
+    return faces.get(doc);
+  };
+  // PS.on's events, under the names a plugin listens to
+  const EVENTS = { document: "document", history: "change", selection: "selection", saved: "save" };
+
+  const pending = new Map();
+  let runs = 0;
+  // One of the plugin's scripts, run with `typer` in scope: what it returns is the answer. Its
+  // lines are numbered as in its file, and named after it in the errors and the debugger.
+  const runFile = (plugin, typer, path, starting) => new Promise((done, fail) => {
+    const blob = plugin.record.files[path];
+    if (!blob) {
+      fail(problem(T("{file} is missing."), { file: path }));
+      return;
+    }
+    blob.text().then((source) => {
+      const key = `${plugin.manifest.id}/${path}#${++runs}`;
+      const name = `typer-plugin:///${plugin.manifest.id}/${path}`;
+      const code = `TypeRPlugins.define(${JSON.stringify(key)}, async function (typer) {"use strict";${source}\n});\n//# sourceURL=${name}`;
+      const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+      const script = document.createElement("script");
+      // A script that can't be read as JavaScript says so to the window, not to its tag
+      let unread = null;
+      const heard = (event) => {
+        if (event.filename === url || event.filename === name) unread = event;
+      };
+      const settle = () => {
+        window.removeEventListener("error", heard, true);
+        URL.revokeObjectURL(url);
+        script.remove();
+      };
+      window.addEventListener("error", heard, true);
+      script.onload = () => {
+        settle();
+        const run = pending.get(key);
+        pending.delete(key);
+        if (!run) {
+          const error = new Error(unread ? String(unread.message).replace(/^Uncaught /, "") : "it can't be read as JavaScript");
+          error.place = unread && unread.lineno ? `${path}:${unread.lineno}` : path;
+          fail(error);
+          return;
+        }
+        let result;
+        try {
+          if (starting) write(STARTING, plugin.manifest.id);
+          result = run(typer);
+        } finally {
+          if (starting) write(STARTING, null);
+        }
+        result.then(done, fail);
+      };
+      script.onerror = () => {
+        settle();
+        fail(problem(T("{file} is missing."), { file: path }));
+      };
+      script.src = url;
+      document.head.appendChild(script);
+    }, fail);
+  });
+
+  // What a plugin is given: `typer`
+  const apiFor = (plugin) => {
+    const { manifest, record } = plugin;
+    const later = (undo) => { plugin.cleanups.push(undo); };
+    const fileOf = (path) => {
+      const blob = record.files[String(path).replace(/^\.?\//, "")];
+      if (!blob) throw problem(T("{file} is missing."), { file: path });
+      return blob;
+    };
+    const stored = () => {
+      try {
+        const kept = JSON.parse(read(DATA + manifest.id));
+        return kept && typeof kept === "object" ? kept : {};
+      } catch (error) {
+        return {};
+      }
+    };
+    const fieldsOf = (fields) => (fields || []).map((field) => {
+      const type = field.type === "select" || field.options ? undefined : field.type === "checkbox" ? "checkbox" : field.type === "number" || field.type === "range" || field.type === "color" ? field.type : "text";
+      return {
+        id: field.id,
+        label: String(field.label === undefined ? field.id : field.label),
+        type,
+        value: field.value === undefined ? (type === "number" || type === "range" ? 0 : "") : field.value,
+        checked: Boolean(field.value),
+        min: field.min,
+        step: field.step,
+        max: field.max,
+        placeholder: field.placeholder,
+        options: field.options ? field.options.map((option) => (Array.isArray(option) ? [String(option[0]), String(option[1])] : option && typeof option === "object" ? [String(option.value), String(option.label === undefined ? option.value : option.label)] : [String(option), String(option)])) : undefined,
+        numeric: type === "number" || type === "range" || (field.options && typeof field.value === "number"),
+      };
+    });
+    const typer = {
+      api: API,
+      plugin: Object.freeze({ id: manifest.id, name: manifest.name, version: manifest.version }),
+      language: lang,
+      platform: App.plugins.DESKTOP ? "desktop" : "web",
+      mac: App.plugins.IS_MAC,
+      // A text of the plugin's in the user's language: locales/<language>.json gives it by
+      // its English wording, as TypeR Studio's own texts are
+      t(text, values) {
+        const said = (plugin.strings && plugin.strings[text]) || text;
+        return values ? fill(said, values) : said;
+      },
+      commands: {
+        // { id, label, keys, menu, after, when, enabled, run }
+        add(given) {
+          if (!given || typeof given.id !== "string" || !/^[A-Za-z0-9_-]+$/.test(given.id)) throw new Error("typer.commands.add: a command needs an id made of letters, digits, dashes or underscores");
+          if (typeof given.run !== "function") throw new Error(`typer.commands.add: the command "${given.id}" needs a run() function`);
+          if (plugin.commands.some((known) => known.id === given.id)) throw new Error(`typer.commands.add: the command "${given.id}" is already there`);
+          const when = given.when ? WHEN[given.when] : null;
+          if (given.when && !when) throw new Error(`typer.commands.add: "when" is one of ${Object.keys(WHEN).join(", ")}`);
+          const enabled = typeof given.enabled === "function" ? given.enabled : null;
+          const command = { id: given.id, run: given.run, menu: menuNames().includes(given.menu) && given.menu !== "Plugins" ? given.menu : null, after: typeof given.after === "string" ? given.after : null };
+          command.item = {
+            id: `${manifest.id}.${given.id}`,
+            label: String(given.label || given.id),
+            keys: keysOf(given.keys),
+            enabled: () => {
+              if (when && !when()) return false;
+              if (!enabled) return true;
+              try {
+                return Boolean(enabled());
+              } catch (error) {
+                return false;
+              }
+            },
+            action: () => runCommand(plugin, command),
+          };
+          plugin.commands.push(command);
+          syncSoon();
+          const remove = () => {
+            const at = plugin.commands.indexOf(command);
+            if (at < 0) return;
+            plugin.commands.splice(at, 1);
+            syncSoon();
+          };
+          return { remove };
+        },
+        // One of the plugin's own by its id, or any command of TypeR Studio's by the id the
+        // actions know it by ("Layer:Merge Down"): false when it is greyed or unknown
+        run(id) {
+          const own = plugin.commands.find((command) => command.id === id);
+          const item = own ? own.item : App.plugins.commandById(String(id));
+          if (!item || (item.enabled && !item.enabled())) return false;
+          const result = App.plugins.run(item);
+          return result && typeof result.then === "function" ? result.then(() => true) : true;
+        },
+        list: () => App.plugins.commandIds(),
+      },
+      ui: {
+        toast(text, options) {
+          App.toast(String(text), Boolean(options && options.long));
+        },
+        // The line that says TypeR Studio is busy, until working(null)
+        working(text) {
+          App.working(text ? String(text) : null);
+        },
+        // Long work that stops nothing: a line at the bottom of the page. { say(text), done() }
+        task(text) {
+          const task = App.plugins.background(String(text));
+          later(() => task.done());
+          return task;
+        },
+        async alert(given) {
+          const { title, text } = typeof given === "object" && given ? given : { text: given };
+          await App.dialog({ title: String(title || nameOf(plugin)), body: String(text === undefined ? "" : text), cancel: false });
+        },
+        async confirm(given) {
+          const { title, text, ok, cancel } = typeof given === "object" && given ? given : { text: given };
+          return Boolean(await App.dialog({ title: String(title || nameOf(plugin)), body: String(text === undefined ? "" : text), ok: ok ? String(ok) : undefined, cancel: cancel ? String(cancel) : undefined }));
+        },
+        // A dialog with fields: their values by their ids, or null when cancelled.
+        // { title, text, fields: [{ id, label, type, value, min, max, step, options, placeholder }], ok, cancel }
+        async dialog(given) {
+          const fields = fieldsOf(given && given.fields);
+          const values = await App.dialog({
+            title: String((given && given.title) || nameOf(plugin)),
+            body: given && given.text ? String(given.text) : undefined,
+            fields,
+            ok: given && given.ok ? String(given.ok) : undefined,
+            cancel: given && given.cancel ? String(given.cancel) : undefined,
+            ready(inputs) {
+              fields.forEach((field) => {
+                const input = inputs[field.id];
+                if (field.max !== undefined) input.max = field.max;
+                if (field.placeholder) input.placeholder = String(field.placeholder);
+                if (field.options && field.value !== undefined) input.value = String(field.value);
+              });
+            },
+          });
+          if (!values) return null;
+          fields.forEach((field) => {
+            if (field.numeric) values[field.id] = Number(values[field.id]);
+          });
+          return values;
+        },
+        // A style sheet of the plugin's, there while it runs
+        style(css) {
+          const sheet = document.createElement("style");
+          sheet.dataset.plugin = manifest.id;
+          sheet.textContent = String(css);
+          document.head.appendChild(sheet);
+          later(() => sheet.remove());
+          return sheet;
+        },
+      },
+      // What the plugin keeps on this device from one time to the next: anything JSON can hold
+      storage: {
+        get(key, otherwise) {
+          const kept = stored();
+          return Object.prototype.hasOwnProperty.call(kept, key) ? kept[key] : otherwise;
+        },
+        set(key, value) {
+          const kept = stored();
+          kept[key] = value;
+          return write(DATA + manifest.id, JSON.stringify(kept));
+        },
+        remove(key) {
+          const kept = stored();
+          delete kept[key];
+          write(DATA + manifest.id, JSON.stringify(kept));
+        },
+      },
+      // The files of the plugin's folder
+      files: {
+        list: () => Object.keys(record.files).sort(),
+        has: (path) => Boolean(record.files[String(path).replace(/^\.?\//, "")]),
+        blob: async (path) => fileOf(path),
+        text: async (path) => fileOf(path).text(),
+        json: async (path) => JSON.parse(await fileOf(path).text()),
+        bytes: async (path) => new Uint8Array(await fileOf(path).arrayBuffer()),
+        // An address for an <img>, a font or a worker, good while the plugin runs
+        url(path) {
+          const name = String(path).replace(/^\.?\//, "");
+          if (!plugin.urls.has(name)) plugin.urls.set(name, URL.createObjectURL(fileOf(name)));
+          return plugin.urls.get(name);
+        },
+      },
+      // Another script of the plugin's, run as main.js is, `typer` in scope: what it returns
+      load: (path) => runFile(plugin, typer, String(path).replace(/^\.?\//, "")),
+      // "document" (another page in front, or none), "change" (the page changed, undo and redo
+      // too), "selection", "save". Gives back what stops the listening.
+      on(name, listener) {
+        if (!Object.values(EVENTS).includes(name)) throw new Error(`typer.on: the events are ${Object.values(EVENTS).join(", ")}`);
+        if (typeof listener !== "function") throw new Error("typer.on: a function is needed");
+        const heard = guarded(plugin, listener);
+        const stop = PS.on((type) => {
+          if (EVENTS[type] === name) heard();
+        });
+        later(stop);
+        return stop;
+      },
+      // What to take back when the plugin stops, that `typer` doesn't know it added
+      onUnload(undo) {
+        if (typeof undo !== "function") throw new Error("typer.onUnload: a function is needed");
+        later(guarded(plugin, undo));
+      },
+      get document() {
+        return faceOf(PS.app.doc);
+      },
+      get documents() {
+        return PS.app.docs.map(faceOf);
+      },
+      // TypeR Studio's own parts, as its own code uses them: everything is there, nothing is
+      // promised to stay
+      internals: {
+        get App() { return window.TypeRApp; },
+        get Photoshop() { return window.TypeRPhotoshop; },
+      },
+    };
+    return typer;
+  };
+
+  const stringsOf = async (record) => {
+    const file = record.files[`locales/${lang}.json`];
+    if (!file) return null;
+    try {
+      const given = JSON.parse(await file.text());
+      return given && typeof given === "object" ? given : null;
+    } catch (error) {
+      console.warn(`TypeR plugin "${record.id}": locales/${lang}.json can't be read`, error);
+      return null;
+    }
+  };
+
+  const stop = (id) => {
+    const plugin = live.get(id);
+    if (!plugin) return;
+    live.delete(id);
+    plugin.cleanups.reverse().forEach((undo) => {
+      try {
+        undo();
+      } catch (error) {
+        console.error(`TypeR plugin "${id}":`, error);
+      }
+    });
+    plugin.urls.forEach((url) => URL.revokeObjectURL(url));
+    plugin.commands.length = 0;
+    syncSoon();
+  };
+  // A plugin started: true when its first script ran to its end
+  const start = async (record) => {
+    stop(record.id);
+    const plugin = { record, manifest: record.manifest, strings: await stringsOf(record), cleanups: [], commands: [], urls: new Map(), error: "" };
+    live.set(record.id, plugin);
+    try {
+      await runFile(plugin, apiFor(plugin), record.manifest.main, true);
+      return true;
+    } catch (error) {
+      const message = report(plugin, error);
+      // Not there by halves. One being written stays on: its next save is read again.
+      if (live.get(record.id) === plugin) stop(record.id);
+      record.failed = message;
+      if (record.source !== "folder") record.enabled = false;
+      await keep(record);
+      return false;
+    }
+  };
+
+  /* ------------------------------- the menu ------------------------------ */
+
+  const sorted = () => Array.from(records.values()).sort((a, b) => a.manifest.name.localeCompare(b.manifest.name));
+  let syncing = false;
+  const sync = () => {
+    syncing = false;
+    const own = [];
+    const placed = [];
+    const commands = FIXED.filter(Boolean);
+    sorted().forEach((record) => {
+      const plugin = live.get(record.id);
+      if (!plugin || !plugin.commands.length) return;
+      const here = plugin.commands.filter((command) => !command.menu);
+      if (here.length) own.push(null, ...here.map((command) => command.item));
+      plugin.commands.filter((command) => command.menu).forEach((command) => placed.push({ menu: command.menu, after: command.after, item: command.item }));
+      commands.push(...plugin.commands.map((command) => command.item));
+    });
+    App.plugins.setItems({ menu: [...FIXED, ...own], placed, commands });
+  };
+  // Once for all that a plugin adds as it starts
+  const syncSoon = () => {
+    if (syncing) return;
+    syncing = true;
+    Promise.resolve().then(sync);
+  };
+
+  /* ------------------------------- installing ------------------------------ */
+
+  const install = async ({ manifest, files }, source, more) => {
+    const before = records.get(manifest.id);
+    const record = Object.assign({ id: manifest.id, manifest, files, source, enabled: true, failed: "", handle: null, stamp: "" }, more);
+    records.set(record.id, record);
+    await keep(record);
+    if (before && before.source === "folder" && source !== "folder") unwatch();
+    await start(record);
+    syncSoon();
+    return record;
+  };
+  const remove = async (id) => {
+    stop(id);
+    records.delete(id);
+    write(DATA + id, null);
+    await forget(id);
+    syncSoon();
+  };
+
+  const paragraphs = (...texts) => {
+    const box = document.createElement("div");
+    box.className = "plugins__ask";
+    texts.filter(Boolean).forEach((text) => {
+      const p = document.createElement("p");
+      p.textContent = text;
+      box.appendChild(p);
+    });
+    return box;
+  };
+  // A plugin someone shared: nobody reviewed it, and it can do what TypeR Studio can
+  const installFile = async (file) => {
+    let pack;
+    try {
+      pack = await readArchive(file);
+    } catch (error) {
+      App.toast(fill(T("{name} can't be installed. {error}"), { name: file.name, error: error.message }), true);
+      return false;
+    }
+    const { manifest } = pack;
+    const before = records.get(manifest.id);
+    const sure = await App.dialog({
+      title: fill(T("Install {name}?"), { name: manifest.name }),
+      body: paragraphs(
+        manifest.author ? fill(T("{name} {version}, by {author}."), manifest) : fill(T("{name} {version}."), manifest),
+        manifest.description,
+        T("Nobody has reviewed this plugin. A plugin can do anything TypeR Studio can: read your open pages and what is kept on this device, such as your API keys. Install it only if you trust who made it."),
+        manifest.network.length ? fill(T("It says it connects to: {sites}."), { sites: manifest.network.join(", ") }) : "",
+        before ? fill(T("It replaces version {version}."), { version: before.manifest.version }) : "",
+      ),
+      ok: T("Install"),
+    });
+    if (!sure) return false;
+    const record = await install(pack, "file");
+    if (!record.failed) App.toast(fill(T("{name} is installed."), { name: manifest.name }));
+    return !record.failed;
+  };
+  const pick = (attributes) => new Promise((done) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    Object.assign(input, attributes);
+    input.hidden = true;
+    input.addEventListener("change", () => {
+      done(Array.from(input.files));
+      input.remove();
+    });
+    input.addEventListener("cancel", () => {
+      done([]);
+      input.remove();
+    });
+    document.body.appendChild(input);
+    input.click();
+  });
+  const pickFile = async () => {
+    const [file] = await pick({ accept: ".typerplugin,.zip" });
+    if (file) await installFile(file);
+  };
+
+  /* ------------------------------- a folder, for who writes a plugin ------------------------------ */
+
+  let watching = 0;
+  const unwatch = () => {
+    if (Array.from(records.values()).some((record) => record.source === "folder" && record.handle && record.enabled)) return;
+    clearInterval(watching);
+    watching = 0;
+  };
+  // A folder read again: its plugin as it is now, running or saying what stops it
+  const reread = async (record, quiet) => {
+    let pack;
+    try {
+      const { files, stamp } = await readHandle(record.handle);
+      record.stamp = stamp;
+      pack = await asPlugin(files);
+      if (pack.manifest.id !== record.id) throw problem(T("Its id changed to \"{id}\": load its folder again."), { id: pack.manifest.id });
+    } catch (error) {
+      stop(record.id);
+      record.failed = error.message;
+      App.toast(fill(T("{plugin}: {error}"), { plugin: record.manifest.name, error: error.message }), true);
+      return false;
+    }
+    Object.assign(record, { manifest: pack.manifest, files: pack.files, failed: "" });
+    await keep(record);
+    const ran = record.enabled ? await start(record) : false;
+    if (ran && !quiet) App.toast(fill(T("{name} loaded again."), { name: record.manifest.name }));
+    return ran;
+  };
+  let looking = false;
+  const look = async () => {
+    if (looking) return;
+    looking = true;
+    try {
+      for (const record of Array.from(records.values())) {
+        if (record.source !== "folder" || !record.handle || !record.enabled) continue;
+        if (!(await allowed(record.handle, false))) continue;
+        const stamp = await stampOf(record.handle).catch(() => null);
+        if (stamp !== null && stamp !== undefined && stamp !== record.stamp && records.get(record.id) === record) await reread(record);
+      }
+    } finally {
+      looking = false;
+    }
+  };
+  const watch = () => {
+    if (!watching) watching = setInterval(look, WATCH_EVERY);
+  };
+  window.addEventListener("focus", () => { if (watching) look(); });
+
+  const linkFolder = async (handle) => {
+    const { files, stamp } = await readHandle(handle);
+    const pack = await asPlugin(files);
+    const record = await install(pack, "folder", { handle, stamp });
+    watch();
+    return record;
+  };
+  const canPickFolders = () => typeof window.showDirectoryPicker === "function";
+  const pickFolder = async () => {
+    try {
+      if (canPickFolders()) {
+        const handle = await window.showDirectoryPicker({ id: "typer-plugin", mode: "read" });
+        const record = await linkFolder(handle);
+        if (!record.failed) App.toast(fill(T("{name} is loaded. It loads again each time you save one of its files."), { name: record.manifest.name }), true);
+        return;
+      }
+      // A browser that only hands the files over once: loaded again by choosing the folder again
+      const chosen = await pick({ webkitdirectory: true, multiple: true });
+      if (!chosen.length) return;
+      const files = {};
+      chosen.forEach((file) => {
+        const path = (file.webkitRelativePath || file.name).split("/").slice(1).join("/") || file.name;
+        if (!SKIPPED.test(path)) files[path] = new Blob([file], { type: typeOf(path) });
+      });
+      const record = await install(await asPlugin(sized(files)), "folder");
+      if (!record.failed) App.toast(fill(T("{name} is loaded. Choose its folder again to load your changes."), { name: record.manifest.name }), true);
+    } catch (error) {
+      if (error && error.name === "AbortError") return;
+      App.toast(fill(T("This folder can't be loaded. {error}"), { error: (error && error.message) || error }), true);
+    }
+  };
+  // Every plugin started again, the folders read again first
+  const reloadAll = async () => {
+    for (const record of sorted()) {
+      if (!record.enabled) continue;
+      if (record.source === "folder" && record.handle && await allowed(record.handle, true)) await reread(record, true);
+      else await start(record);
+    }
+    App.toast(T("Plugins loaded again."));
+  };
+
+  /* ------------------------------- a new plugin ------------------------------ */
+
+  const slug = (name) => name.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+  const text = (value) => new TextEncoder().encode(value);
+  // What a new plugin starts from: one command, and what tells its author where to go next
+  const starter = async ({ id, name, author }) => {
+    const manifest = { id, name, version: "1.0.0", author, description: "", api: API, main: "main.js", network: [] };
+    const main = [
+      `// ${name}: a TypeR Studio plugin.`,
+      "//",
+      "// `typer` is everything TypeR Studio offers a plugin: typer-api.md, next to this file, lists it",
+      "// with examples. Give that file to an AI assistant along with what you want to build.",
+      "//",
+      "// Each time you save this file, TypeR Studio loads the plugin again.",
+      "",
+      "typer.commands.add({",
+      "  id: \"hello\",",
+      "  label: typer.t(\"Say Hello\"),",
+      "  run() {",
+      "    const page = typer.document;",
+      "    typer.ui.toast(page ? typer.t(\"Hello from {name}!\", { name: page.name }) : typer.t(\"Hello! Open a page to see its name here.\"));",
+      "  },",
+      "});",
+      "",
+    ].join("\n");
+    const files = { "manifest.json": text(`${JSON.stringify(manifest, null, 2)}\n`), "main.js": text(main) };
+    // The texts in the author's language, to show how a plugin speaks several
+    if (lang === "fr") files["locales/fr.json"] = text(`${JSON.stringify({ [name]: name, "Say Hello": "Dire bonjour", "Hello from {name}!": "Bonjour de la part de {name} !", "Hello! Open a page to see its name here.": "Bonjour ! Ouvrez une page pour voir son nom ici." }, null, 2)}\n`);
+    try {
+      const api = await fetch("plugins/api.md");
+      if (api.ok) files["typer-api.md"] = new Uint8Array(await api.arrayBuffer());
+    } catch (error) {
+      console.warn("TypeR plugins: the API's description didn't come", error);
+    }
+    return files;
+  };
+  const download = (blob, name) => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  };
+  // The new plugin's folder, made in the folder chosen, and loaded from there
+  const createIn = async (parent, id, files) => {
+    const taken = await parent.getDirectoryHandle(id).then(() => true, () => false);
+    if (taken) {
+      App.toast(fill(T("There is already a folder named {name} there."), { name: id }), true);
+      return null;
+    }
+    const folder = await parent.getDirectoryHandle(id, { create: true });
+    for (const path of Object.keys(files)) {
+      const parts = path.split("/");
+      let dir = folder;
+      for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true });
+      const writable = await (await dir.getFileHandle(parts[parts.length - 1], { create: true })).createWritable();
+      await writable.write(files[path]);
+      await writable.close();
+    }
+    return linkFolder(folder);
+  };
+  const newPlugin = async () => {
+    const values = await App.dialog({
+      title: T("New Plugin"),
+      body: canPickFolders()
+        ? T("TypeR Studio creates the plugin's folder where you choose, with a first command to start from, and loads it.")
+        : T("TypeR Studio downloads the plugin's folder as a zip, with a first command to start from."),
+      fields: [
+        { id: "name", label: T("Plugin name"), value: T("My Plugin") },
+        { id: "author", label: T("Your name"), value: read(AUTHOR) || "" },
+      ],
+      ok: canPickFolders() ? T("Choose a Place…") : T("Download"),
+    });
+    if (!values) return;
+    const name = values.name.trim().slice(0, 60);
+    const author = values.author.trim().slice(0, 60);
+    const id = slug(name);
+    if (!ID.test(id)) {
+      App.toast(T("Give the plugin a name with a few letters or digits."), true);
+      return;
+    }
+    if (author) write(AUTHOR, author);
+    const files = await starter({ id, name, author });
+    if (!canPickFolders()) {
+      download(await Kit.writeArchive(Object.keys(files).map((path) => ({ name: `${id}/${path}`, data: files[path] }))), `${id}.zip`);
+      await App.dialog({ title: fill(T("{name} is ready"), { name }), body: T("Unzip the file you just got, then choose its folder with Plugins > Load Plugin Folder…. Chrome, Edge and the desktop app load your changes each time you save; this browser needs the folder chosen again."), cancel: false });
+      return;
+    }
+    try {
+      const record = await createIn(await window.showDirectoryPicker({ id: "typer-plugin", mode: "readwrite" }), id, files);
+      if (!record || record.failed) return;
+      await App.dialog({
+        title: fill(T("{name} is ready"), { name }),
+        body: paragraphs(
+          fill(T("Its folder is {folder}, in the place you chose. Open main.js in a text editor: each time you save, TypeR Studio loads the plugin again."), { folder: id }),
+          T("Its first command is in the Plugins menu: Say Hello."),
+          T("typer-api.md, in the same folder, lists everything a plugin can do. Give it to an AI assistant along with what you want to build."),
+        ),
+        cancel: false,
+      });
+    } catch (error) {
+      if (error && error.name === "AbortError") return;
+      App.toast(fill(T("The plugin's folder can't be created. {error}"), { error: (error && error.message) || error }), true);
+    }
+  };
+  // A plugin as the file to share, or to send to the hub
+  const exportPlugin = async (record) => {
+    const entries = [];
+    for (const path of Object.keys(record.files).sort()) {
+      // Its copy of the API's description is TypeR Studio's, not the plugin's
+      if (path === "typer-api.md") continue;
+      entries.push({ name: path, data: new Uint8Array(await record.files[path].arrayBuffer()) });
+    }
+    download(await Kit.writeArchive(entries), `${record.id}-${record.manifest.version}.typerplugin`);
+  };
+
+  /* ------------------------------- Plugins > Installed Plugins ------------------------------ */
+
+  const make = (tag, className, parent, content) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (content !== undefined) node.textContent = content;
+    if (parent) parent.appendChild(node);
+    return node;
+  };
+  const showInstalled = () => {
+    const body = make("div", "plugins");
+    const render = () => {
+      body.textContent = "";
+      if (!records.size) {
+        make("p", "plugins__none", body, T("No plugins yet. Install one from a file, or write your own with Plugins > New Plugin…."));
+        return;
+      }
+      sorted().forEach((record) => {
+        const plugin = live.get(record.id);
+        const { manifest } = record;
+        const row = make("div", "plugins__row", body);
+        const head = make("label", "plugins__head", row);
+        const on = make("input", "", head);
+        on.type = "checkbox";
+        on.checked = record.enabled;
+        on.setAttribute("aria-label", fill(T("Turn {name} on or off"), { name: manifest.name }));
+        make("span", "plugins__name", head, plugin ? nameOf(plugin) : manifest.name);
+        make("span", "plugins__version", head, manifest.version);
+        const about = [manifest.author ? fill(T("by {author}"), { author: manifest.author }) : "", record.source === "folder" ? T("From a folder on this computer") : T("Installed from a file, not reviewed")].filter(Boolean).join(" · ");
+        make("p", "plugins__about", row, about);
+        if (manifest.description) make("p", "plugins__text", row, (plugin && plugin.strings && plugin.strings[manifest.description]) || manifest.description);
+        const error = record.failed || (plugin && plugin.error);
+        if (error) make("p", "plugins__error", row, record.failed && !record.enabled ? fill(T("Turned off after an error: {error}"), { error }) : fill(T("Last error: {error}"), { error }));
+        const buttons = make("div", "plugins__buttons", row);
+        const share = make("button", "btn btn--small", buttons, T("Export…"));
+        share.type = "button";
+        share.title = T("Saves the plugin as a .typerplugin file, to share it");
+        share.addEventListener("click", () => exportPlugin(record));
+        const gone = make("button", "btn btn--small", buttons, T("Remove"));
+        gone.type = "button";
+        gone.addEventListener("click", async () => {
+          await remove(record.id);
+          unwatch();
+          render();
+        });
+        on.addEventListener("change", async () => {
+          record.enabled = on.checked;
+          record.failed = "";
+          await keep(record);
+          if (!record.enabled) {
+            stop(record.id);
+            unwatch();
+          } else if (record.source === "folder" && record.handle && await allowed(record.handle, true)) {
+            await reread(record, true);
+            watch();
+          } else await start(record);
+          render();
+        });
+      });
+    };
+    render();
+    return App.dialog({ title: T("Installed Plugins"), body, cancel: false, ok: T("Close") });
+  };
+
+  const FIXED = [
+    { label: "Installed Plugins…", action: () => { showInstalled(); } },
+    { label: "Install Plugin from File…", action: () => { pickFile(); } },
+    null,
+    { label: "New Plugin…", action: () => { newPlugin(); } },
+    { label: "Load Plugin Folder…", action: () => { pickFolder(); } },
+    { label: "Reload Plugins", enabled: () => Array.from(records.values()).some((record) => record.enabled), action: () => { reloadAll(); } },
+  ];
+
+  /* ------------------------------- starting ------------------------------ */
+
+  // ?plugins=off: the page without its plugins, for when one of them is in the way
+  const off = /[?&]plugins=off(&|$)/.test(window.location.search);
+  const boot = async () => {
+    sync();
+    let rows = [];
+    try {
+      rows = await inStore("readonly", (store) => store.getAll());
+    } catch (error) {
+      console.warn("TypeR plugins: nothing can be read", error);
+    }
+    rows.forEach((record) => records.set(record.id, record));
+    // The one that never came back from its first lines last time
+    const stuck = read(STARTING);
+    write(STARTING, null);
+    if (stuck && records.has(stuck)) {
+      const record = records.get(stuck);
+      record.enabled = false;
+      record.failed = T("TypeR Studio didn't finish starting with it.");
+      await keep(record);
+      App.toast(fill(T("{plugin} is turned off: TypeR Studio didn't finish starting with it."), { plugin: record.manifest.name }), true);
+    }
+    if (off) {
+      if (records.size) App.toast(T("Plugins are off for now: reload the page to get them back."), true);
+      return;
+    }
+    for (const record of sorted()) {
+      if (!record.enabled) continue;
+      // What a folder holds now, when the browser still lets it be read; else as it was last
+      if (record.source === "folder" && record.handle && await allowed(record.handle, false)) {
+        await reread(record, true);
+        watch();
+      } else await start(record);
+    }
+    sync();
+  };
+
+  window.TypeRPlugins = {
+    API,
+    define: (key, run) => { pending.set(key, run); },
+    installFile,
+    // For tests and scripts: a plugin from its files ({ path: text or Blob }), as if its folder
+    // had been loaded
+    async loadFiles(given) {
+      const files = {};
+      Object.keys(given).forEach((path) => { files[path] = given[path] instanceof Blob ? given[path] : new Blob([given[path]], { type: typeOf(path) }); });
+      return install(await asPlugin(files), "folder");
+    },
+    // For tests too: a new plugin made in a folder (a directory handle), as New Plugin… does
+    // once the place is chosen
+    createIn: async (parent, { name, author }) => createIn(parent, slug(name), await starter({ id: slug(name), name, author: author || "" })),
+    remove,
+    list: () => sorted().map((record) => ({ id: record.id, name: record.manifest.name, version: record.manifest.version, source: record.source, enabled: record.enabled, running: live.has(record.id), failed: record.failed || "" })),
+    showInstalled,
+    ready: boot(),
+  };
+})();

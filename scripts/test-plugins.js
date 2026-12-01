@@ -1,0 +1,324 @@
+// Checks the plugins (web/plugins.js) in a real page: a plugin loaded from its files gets its
+// commands in the menus, the shortcuts and the search; what a command changes is one step of
+// the history; a plugin that fails stops alone; a .typerplugin file is asked about, then
+// installed; and what is installed is still there after the page is reloaded.
+//
+//   node scripts/test-plugins.js [-v]        -v lists every check
+//
+// Needs Google Chrome (CHROME) and desktop/node_modules (npm install in desktop/, or PLAYWRIGHT
+// for playwright-core elsewhere).
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const REPO = path.resolve(__dirname, "..");
+const { chromium } = require(process.env.PLAYWRIGHT || path.join(REPO, "desktop", "node_modules", "playwright-core"));
+const CHROME = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".wasm": "application/wasm", ".md": "text/markdown" };
+
+const first = async () => {
+  const App = window.TypeRApp;
+  const PS = window.TypeRPhotoshop;
+  const Plugins = window.TypeRPlugins;
+  const Kit = window.TypeRKit;
+  const log = [];
+  const ok = (name, cond, extra) => log.push(`${cond ? "ok  " : "FAIL"} ${name}${extra ? "  " + extra : ""}`);
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  const manifest = (more) => JSON.stringify(Object.assign({ id: "test-plugin", name: "Test Plugin", version: "1.0.0", author: "Someone", api: 1 }, more));
+  const rows = (menu) => {
+    const button = Array.from(document.querySelectorAll(".menu__button")).find((one) => one.textContent === menu);
+    return button ? Array.from(button.parentElement.querySelectorAll(":scope > .menu__list > .menu__item, :scope > .menu__list > .menu__subwrap > .menu__item")).map((row) => row.firstElementChild.textContent.trim()) : null;
+  };
+  const keysOf = (menu, label) => {
+    const button = Array.from(document.querySelectorAll(".menu__button")).find((one) => one.textContent === menu);
+    const row = Array.from(button.parentElement.querySelectorAll(".menu__item")).find((one) => one.firstElementChild.textContent.trim() === label);
+    const keys = row && row.querySelector("kbd");
+    return keys ? keys.textContent : "";
+  };
+  await Plugins.ready;
+
+  ok("the Plugins menu is there before any plugin", JSON.stringify(rows("Plugins")) === JSON.stringify(["Installed Plugins…", "Install Plugin from File…", "New Plugin…", "Load Plugin Folder…", "Reload Plugins"]), JSON.stringify(rows("Plugins")));
+  ok("its commands can be given keys", App.plugins.commandIds().includes("Plugins:Installed Plugins…"));
+
+  const main = `
+    window.testPlugin = { ran: 0, events: [] };
+    typer.commands.add({ id: "hello", label: typer.t("Say Hello"), keys: "ctrl+shift+alt+y", run() { window.testPlugin.ran++; } });
+    typer.commands.add({ id: "save", label: "Takes Save's Keys", keys: "Cmd+S", run() {} });
+    typer.commands.add({ id: "merge", label: "After Merge Down", menu: "Layer", after: "Merge Down", run() {} });
+    typer.commands.add({ id: "filter", label: "In Filter", menu: "Filter", when: "document", run() {} });
+    typer.commands.add({ id: "two", label: "Two Layers", when: "document", run() {
+      typer.internals.Photoshop.ops.newLayer("one");
+      typer.internals.Photoshop.ops.newLayer("two");
+    } });
+    typer.commands.add({ id: "later", label: "Two Layers Later", async run() {
+      typer.internals.Photoshop.ops.newLayer("three");
+      await new Promise((done) => setTimeout(done, 30));
+      typer.internals.Photoshop.ops.newLayer("four");
+    } });
+    typer.commands.add({ id: "throws", label: "Throws", run() { throw new Error("on purpose"); } });
+    typer.ui.style(".test-plugin { color: red; }");
+    typer.on("change", () => window.testPlugin.events.push("change"));
+    typer.onUnload(() => { window.testPlugin.unloaded = true; });
+    typer.storage.set("kept", { amount: 3 });
+    const lib = await typer.load("lib.js");
+    window.testPlugin.lib = lib.double(4);
+    window.testPlugin.text = await typer.files.text("data/note.txt");
+    window.testPlugin.files = typer.files.list();
+    window.testPlugin.kept = typer.storage.get("kept").amount + typer.storage.get("missing", 10);
+    window.testPlugin.typer = typer;
+  `;
+  const record = await Plugins.loadFiles({ "manifest.json": manifest(), "main.js": main, "lib.js": "return { double: (value) => value * 2 };", "data/note.txt": "a note", "locales/fr.json": JSON.stringify({ "Say Hello": "Dire bonjour" }) });
+  await wait(50);
+  ok("a plugin loads from its files", record && !record.failed && Plugins.list()[0].running, record && record.failed);
+  ok("its other script ran and answered", window.testPlugin.lib === 8);
+  ok("it reads its own files", window.testPlugin.text === "a note" && window.testPlugin.files.join() === "data/note.txt,lib.js,locales/fr.json,main.js,manifest.json", window.testPlugin.files.join());
+  ok("it keeps what it stores", window.testPlugin.kept === 13);
+  ok("its commands are in the Plugins menu", ["Say Hello", "Takes Save's Keys", "Two Layers", "Throws"].every((label) => rows("Plugins").includes(label)), JSON.stringify(rows("Plugins")));
+  ok("a command placed after a row comes after it", rows("Layer").indexOf("After Merge Down") === rows("Layer").indexOf("Merge Down") + 1 && rows("Layer").indexOf("Merge Down") >= 0);
+  ok("a command placed in a menu goes at its end", rows("Filter")[rows("Filter").length - 1] === "In Filter", JSON.stringify(rows("Filter")));
+  ok("placed commands are not in the Plugins menu too", !rows("Plugins").includes("In Filter") && !rows("Plugins").includes("After Merge Down"));
+  ok("its keys are written TypeR Studio's way", App.plugins.commandById("Plugins:test-plugin.hello").keys === "Alt+Shift+Cmd+Y", App.plugins.commandById("Plugins:test-plugin.hello").keys);
+  ok("the menu shows them", keysOf("Plugins", "Say Hello").length > 0, keysOf("Plugins", "Say Hello"));
+  ok("keys TypeR Studio uses are not a plugin's", App.plugins.commandById("Plugins:test-plugin.save").keys === "" && App.plugins.commandById("File:Save").keys === "Cmd+S");
+  ok("every command is known by its id", ["hello", "save", "merge", "filter", "two", "throws"].every((id) => App.plugins.commandIds().includes(`Plugins:test-plugin.${id}`)));
+
+  const typer = window.testPlugin.typer;
+  ok("typer.commands.run runs the plugin's own", typer.commands.run("hello") === true && window.testPlugin.ran === 1);
+  ok("a command that needs a page is greyed without one", typer.commands.run("two") === false);
+  ok("typer.document is null without a page", typer.document === null && typer.documents.length === 0);
+
+  PS.ops.newDocument({ name: "page", width: 300, height: 200, resolution: 72, background: "#ffffff" });
+  await wait(50);
+  const doc = PS.app.doc;
+  ok("typer.document is the page in front", typer.document && typer.document.name === "page" && typer.document.width === 300 && typer.document.height === 200 && typer.documents.length === 1);
+  let at = doc.historyIndex;
+  let count = doc.state.layers.length;
+  typer.commands.run("two");
+  ok("what a command changes is one step of the history", doc.historyIndex === at + 1 && doc.state.layers.length === count + 2 && doc.history[doc.historyIndex].name === "Two Layers", `${doc.historyIndex - at} steps, "${doc.history[doc.historyIndex].name}"`);
+  PS.ops.undo();
+  ok("one Undo takes it back", doc.state.layers.length === count);
+  at = doc.historyIndex;
+  count = doc.state.layers.length;
+  await typer.commands.run("later");
+  ok("an async command's too", doc.historyIndex === at + 1 && doc.state.layers.length === count + 2 && doc.history[doc.historyIndex].name === "Two Layers Later", `${doc.historyIndex - at} steps`);
+  ok("typer.on hears the page change", window.testPlugin.events.includes("change"));
+  ok("a command of TypeR Studio runs by its id", typer.commands.run("Select:All") === true && Boolean(doc.state.selection));
+  ok("an unknown command doesn't", typer.commands.run("Nothing:There") === false);
+
+  typer.commands.run("throws");
+  ok("a command that throws is told, and nothing else stops", /on purpose/.test(document.getElementById("toast").textContent) && Plugins.list()[0].running, document.getElementById("toast").textContent);
+
+  // A dialog with fields: filled and accepted
+  const asked = typer.ui.dialog({ title: "Ask", fields: [{ id: "amount", label: "Amount", type: "number", value: 5, max: 9 }, { id: "keep", label: "Keep", type: "checkbox", value: true }, { id: "mode", label: "Mode", options: [["a", "A"], ["b", "B"]], value: "b" }] });
+  await wait(50);
+  const modal = document.getElementById("modal");
+  const inputs = Array.from(modal.querySelectorAll("input, select"));
+  ok("typer.ui.dialog shows its fields", modal.open && inputs.length === 3 && inputs[0].max === "9" && inputs[2].value === "b");
+  inputs[0].value = "7";
+  modal.querySelector(".btn--main").click();
+  const values = await asked;
+  ok("and gives their values, numbers as numbers", values && values.amount === 7 && values.keep === true && values.mode === "b", JSON.stringify(values));
+
+  // A style sheet of the plugin's is there while it runs
+  ok("typer.ui.style adds a style sheet", document.querySelectorAll('style[data-plugin="test-plugin"]').length === 1);
+
+  // The same plugin loaded again: nothing of the first time is left
+  await Plugins.loadFiles({ "manifest.json": manifest({ version: "1.0.1" }), "main.js": "typer.commands.add({ id: \"only\", label: \"Only One\", run() {} });" });
+  await wait(50);
+  ok("loaded again, what it had added is taken back", window.testPlugin.unloaded === true && document.querySelectorAll('style[data-plugin="test-plugin"]').length === 0 && !rows("Plugins").includes("Say Hello") && rows("Plugins").includes("Only One") && !rows("Layer").includes("After Merge Down") && !rows("Filter").includes("In Filter"), JSON.stringify(rows("Plugins")));
+  ok("the menus it was in are as they were", rows("Filter")[rows("Filter").length - 1] !== "In Filter" && Plugins.list().length === 1 && Plugins.list()[0].version === "1.0.1");
+
+  // Plugins that fail
+  const broken = await Plugins.loadFiles({ "manifest.json": manifest({ id: "broken-plugin", name: "Broken" }), "main.js": "typer.commands.add({ id: \"a\", label: \"Never\", run() {} });\nconst x = ;\n" });
+  ok("a script that isn't JavaScript stops its plugin, with the line", Boolean(broken.failed) && /main\.js:2/.test(broken.failed) && !Plugins.list().find((one) => one.id === "broken-plugin").running, broken.failed);
+  const thrower = await Plugins.loadFiles({ "manifest.json": manifest({ id: "thrower-plugin", name: "Thrower" }), "main.js": "typer.commands.add({ id: \"a\", label: \"Half There\", run() {} });\n\nnoSuchThing();\n" });
+  await wait(50);
+  ok("a plugin that throws as it starts stops, with the line", /noSuchThing/.test(thrower.failed) && /main\.js:3/.test(thrower.failed), thrower.failed);
+  ok("and leaves nothing behind", !rows("Plugins").includes("Half There"));
+  let refused = "";
+  try {
+    await Plugins.loadFiles({ "manifest.json": manifest({ id: "Bad Id" }), "main.js": "" });
+  } catch (error) {
+    refused = error.message;
+  }
+  ok("a manifest without a proper id is refused", /"id"/.test(refused), refused);
+  try {
+    refused = "";
+    await Plugins.loadFiles({ "manifest.json": manifest({ id: "newer-plugin", api: 99 }), "main.js": "" });
+  } catch (error) {
+    refused = error.message;
+  }
+  ok("a plugin written for a later TypeR Studio is refused", /newer/.test(refused), refused);
+  await Plugins.remove("broken-plugin");
+  await Plugins.remove("thrower-plugin");
+
+  // A .typerplugin file: asked about, then installed
+  const bytes = (text) => new TextEncoder().encode(text);
+  const archive = await Kit.writeArchive([
+    { name: "shared-plugin/manifest.json", data: bytes(manifest({ id: "shared-plugin", name: "Shared Plugin", network: ["api.example.com"] })) },
+    { name: "shared-plugin/main.js", data: bytes("typer.commands.add({ id: \"shared\", label: \"Shared Command\", run() { window.sharedRan = true; } });") },
+    { name: "__MACOSX/shared-plugin/._main.js", data: bytes("junk") },
+  ]);
+  const installing = Plugins.installFile(new File([archive], "shared-plugin-1.0.0.typerplugin"));
+  await wait(150);
+  const said = modal.textContent;
+  ok("a shared plugin is asked about first", modal.open && /Install Shared Plugin\?/.test(said) && /Nobody has reviewed/.test(said) && /api\.example\.com/.test(said) && !rows("Plugins").includes("Shared Command"), said.slice(0, 120));
+  modal.querySelector(".btn--main").click();
+  ok("and installed once agreed to", (await installing) === true && rows("Plugins").includes("Shared Command"));
+  const cancelled = Plugins.installFile(new File([archive], "shared-plugin-1.0.0.typerplugin"));
+  await wait(150);
+  ok("installing it again says what it replaces", /replaces version 1\.0\.0/.test(modal.textContent));
+  Array.from(modal.querySelectorAll(".btn")).find((button) => !button.classList.contains("btn--main")).click();
+  ok("cancelled, nothing changes", (await cancelled) === false);
+  const notOne = await Plugins.installFile(new File([bytes("not a zip")], "nothing.typerplugin"));
+  ok("a file that isn't a plugin is refused", notOne === false && /can't be installed/.test(document.getElementById("toast").textContent));
+
+  // Installed Plugins: turning one off takes its commands away
+  Plugins.showInstalled();
+  await wait(50);
+  const shared = Array.from(modal.querySelectorAll(".plugins__row")).find((row) => /Shared Plugin/.test(row.textContent));
+  ok("Installed Plugins lists them", modal.querySelectorAll(".plugins__row").length === 2 && Boolean(shared) && /not reviewed/.test(shared.textContent));
+  shared.querySelector("input").click();
+  await wait(100);
+  ok("a plugin turned off loses its commands", !rows("Plugins").includes("Shared Command") && Plugins.list().find((one) => one.id === "shared-plugin").enabled === false);
+  Array.from(modal.querySelectorAll(".plugins__row")).find((row) => /Shared Plugin/.test(row.textContent)).querySelector("input").click();
+  await wait(100);
+  ok("turned on again, it has them back", rows("Plugins").includes("Shared Command"));
+  modal.querySelector(".btn--main").click();
+
+  // A new plugin, in a folder (the browser's own, which needs no one to choose it): made,
+  // loaded, and loaded again when one of its files is saved
+  const parent = await navigator.storage.getDirectory();
+  await parent.removeEntry("my-plugin", { recursive: true }).catch(() => {});
+  const made = await Plugins.createIn(parent, { name: "My Plugin", author: "Me" });
+  await wait(50);
+  const folder = await parent.getDirectoryHandle("my-plugin");
+  const names = [];
+  for await (const name of folder.keys()) names.push(name);
+  ok("New Plugin makes its folder", made && !made.failed && ["main.js", "manifest.json", "typer-api.md"].every((name) => names.includes(name)), names.join());
+  ok("and loads it, its first command in the menu", rows("Plugins").includes("Say Hello") && Plugins.list().find((one) => one.id === "my-plugin").source === "folder");
+  typer.commands.run("Plugins:my-plugin.hello");
+  ok("which says hello from the page", /Hello from page/.test(document.getElementById("toast").textContent), document.getElementById("toast").textContent);
+  const save = async (name, content) => {
+    const writable = await (await folder.getFileHandle(name)).createWritable();
+    await writable.write(content);
+    await writable.close();
+  };
+  await wait(1100);
+  await save("main.js", "typer.commands.add({ id: \"saved\", label: \"Saved Again\", keys: \"Alt+Shift+Cmd+Y\", run() { window.savedRan = (window.savedRan || 0) + 1; } });");
+  await wait(3500);
+  ok("a file saved loads the plugin again", rows("Plugins").includes("Saved Again") && !rows("Plugins").includes("Say Hello"), JSON.stringify(rows("Plugins")));
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Y", code: "KeyY", altKey: true, shiftKey: true, metaKey: true, bubbles: true, cancelable: true }));
+  ok("its keys run the command", window.savedRan === 1);
+  typer.commands.run("Edit:Search…");
+  await wait(50);
+  const field = document.querySelector(".search input");
+  field.value = "saved again";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(50);
+  ok("Edit > Search finds it", /Saved Again/.test(document.querySelector(".search").textContent), document.querySelector(".search").textContent.slice(0, 80));
+  field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await wait(1100);
+  await save("main.js", "typer.commands.add({ id: \"saved\", label: \"Saved Again\", run() {} });\nthis is not JavaScript\n");
+  await wait(3500);
+  ok("a save that breaks it says where, and takes its commands away", !rows("Plugins").includes("Saved Again") && /main\.js:2/.test(Plugins.list().find((one) => one.id === "my-plugin").failed), Plugins.list().find((one) => one.id === "my-plugin").failed);
+  await wait(1100);
+  await save("main.js", "typer.commands.add({ id: \"saved\", label: \"Mended\", run() {} });");
+  await wait(3500);
+  ok("and the next save mends it", rows("Plugins").includes("Mended") && Plugins.list().find((one) => one.id === "my-plugin").failed === "");
+  await Plugins.remove("my-plugin");
+  await parent.removeEntry("my-plugin", { recursive: true }).catch(() => {});
+  ok("removed, it is gone", !rows("Plugins").includes("Mended") && Plugins.list().length === 2);
+  return log;
+};
+
+// After the page is reloaded
+const second = async () => {
+  const App = window.TypeRApp;
+  const Plugins = window.TypeRPlugins;
+  const log = [];
+  const ok = (name, cond, extra) => log.push(`${cond ? "ok  " : "FAIL"} ${name}${extra ? "  " + extra : ""}`);
+  await Plugins.ready;
+  await new Promise((done) => setTimeout(done, 100));
+  const list = Plugins.list();
+  ok("the plugins are still there after a reload", list.length === 2 && list.every((one) => one.running), JSON.stringify(list));
+  ok("with their commands", App.plugins.commandIds().includes("Plugins:shared-plugin.shared") && App.plugins.commandIds().includes("Plugins:test-plugin.only"));
+  const item = App.plugins.commandById("Plugins:shared-plugin.shared");
+  App.plugins.run(item);
+  ok("which run", window.sharedRan === true);
+  // As if this one had never come back from its first lines
+  window.localStorage.setItem("typer.plugins.starting", "shared-plugin");
+  return log;
+};
+
+// After a start that one plugin didn't finish
+const third = async () => {
+  const Plugins = window.TypeRPlugins;
+  const log = [];
+  const ok = (name, cond, extra) => log.push(`${cond ? "ok  " : "FAIL"} ${name}${extra ? "  " + extra : ""}`);
+  await Plugins.ready;
+  const shared = Plugins.list().find((one) => one.id === "shared-plugin");
+  const other = Plugins.list().find((one) => one.id === "test-plugin");
+  ok("a plugin that never came back from its start is turned off", shared && shared.enabled === false && !shared.running && Boolean(shared.failed), JSON.stringify(shared));
+  ok("the others still run", other && other.running);
+  return log;
+};
+
+// With ?plugins=off
+const fourth = async () => {
+  const Plugins = window.TypeRPlugins;
+  const log = [];
+  const ok = (name, cond, extra) => log.push(`${cond ? "ok  " : "FAIL"} ${name}${extra ? "  " + extra : ""}`);
+  await Plugins.ready;
+  ok("?plugins=off starts without them", Plugins.list().length === 2 && Plugins.list().every((one) => !one.running), JSON.stringify(Plugins.list()));
+  return log;
+};
+
+(async () => {
+  const server = http.createServer((req, res) => {
+    const file = path.join(REPO, decodeURIComponent(new URL(req.url, "http://x").pathname));
+    if (!file.startsWith(REPO) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+      res.statusCode = 404;
+      return res.end();
+    }
+    res.setHeader("Content-Type", MIME[path.extname(file)] || "application/octet-stream");
+    res.setHeader("Cache-Control", "no-store");
+    fs.createReadStream(file).pipe(res);
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const browser = await chromium.launch({ executablePath: CHROME, headless: true });
+  const context = await browser.newContext({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: 1, locale: "en-US" });
+  await context.addInitScript(() => {
+    try {
+      ["typer.web.onboarding=done", "typer.web.betaNotice=1", "typer.web.whatsNew.off=1", "typer.web.flowOffered=1", "typer-lang=en"].forEach((pair) => localStorage.setItem(...pair.split("=")));
+    } catch (error) {}
+  });
+  // Nothing but this repository's own files
+  await context.route((url) => !/^(http:\/\/127\.0\.0\.1|data:|blob:|about:)/.test(url.href), (route) => route.abort());
+  const page = await context.newPage();
+  const errors = [];
+  // The errors the test plugins throw on purpose are theirs
+  page.on("pageerror", (error) => { if (!/on purpose|noSuchThing|Unexpected token|Unexpected identifier/.test(String(error))) errors.push(String((error && error.stack) || error)); });
+  const address = `http://127.0.0.1:${server.address().port}/web/index.html`;
+  const log = [];
+  const run = async (inPage, query = "") => {
+    await page.goto(address + query);
+    await page.waitForFunction(() => window.TypeRApp && window.TypeRPhotoshop && window.TypeRApp.booted, null, { timeout: 30000 });
+    await page.waitForTimeout(300);
+    try {
+      log.push(...await page.evaluate(inPage));
+    } catch (error) {
+      errors.push(String((error && error.stack) || error));
+    }
+  };
+  await run(first);
+  await run(second);
+  await run(third);
+  await run(fourth, "?plugins=off");
+  await browser.close();
+  server.close();
+  const failed = log.filter((line) => line.startsWith("FAIL"));
+  console.log((process.argv.includes("-v") ? log : failed).join("\n"));
+  if (errors.length) console.log(errors.join("\n"));
+  console.log(failed.length || errors.length ? `${failed.length} of ${log.length} checks failed` : `ok: ${log.length} checks`);
+  process.exit(failed.length || errors.length ? 1 : 0);
+})();
