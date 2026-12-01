@@ -682,6 +682,41 @@
         },
         list: () => App.plugins.commandIds(),
       },
+      panels: {
+        // A panel of the plugin's among TypeR Studio's: { id, title, width, height, icon }.
+        // `element` is the empty box to fill. The user moves it, docks it and closes it as any
+        // other, and finds it where it was left; the Plugins menu shows and hides it.
+        add(given) {
+          if (!given || typeof given.id !== "string" || !/^[A-Za-z0-9_-]+$/.test(given.id)) throw new Error("typer.panels.add: a panel needs an id made of letters, digits, dashes or underscores");
+          const id = `plugin-${manifest.id}--${given.id}`;
+          if (plugin.panels.has(id)) throw new Error(`typer.panels.add: the panel "${given.id}" is already there`);
+          const Workspace = window.TypeRWorkspace;
+          const title = String(given.title || nameOf(plugin));
+          const element = Workspace.addPanel({ id, title, icon: typeof given.icon === "string" ? given.icon : null, width: Number(given.width) || 0, height: Number(given.height) || 0 });
+          element.textContent = "";
+          element.dataset.plugin = manifest.id;
+          plugin.panels.add(id);
+          const command = { id: `panel:${given.id}`, run: () => Workspace.toggle(id), menu: null, after: null };
+          command.item = { id: `${manifest.id}.panel-${given.id}`, label: title, keys: keysOf(given.keys), check: () => Workspace.isVisible(id), action: () => { Workspace.toggle(id); } };
+          plugin.commands.push(command);
+          syncSoon();
+          const remove = () => {
+            if (!plugin.panels.delete(id)) return;
+            Workspace.removePanel(id);
+            const at = plugin.commands.indexOf(command);
+            if (at >= 0) plugin.commands.splice(at, 1);
+            syncSoon();
+          };
+          later(remove);
+          return {
+            element,
+            get visible() { return Workspace.isVisible(id); },
+            show() { if (!Workspace.isVisible(id)) Workspace.setVisible(id, true); },
+            hide() { if (plugin.panels.has(id)) Workspace.setVisible(id, false); },
+            remove,
+          };
+        },
+      },
       ui: {
         toast(text, options) {
           App.toast(String(text), Boolean(options && options.long));
@@ -836,7 +871,7 @@
   // A plugin started: true when its first script ran to its end
   const start = async (record) => {
     stop(record.id);
-    const plugin = { record, manifest: record.manifest, strings: await stringsOf(record), cleanups: [], commands: [], urls: new Map(), error: "" };
+    const plugin = { record, manifest: record.manifest, strings: await stringsOf(record), cleanups: [], commands: [], panels: new Set(), urls: new Map(), error: "" };
     live.set(record.id, plugin);
     try {
       await runFile(plugin, apiFor(plugin), record.manifest.main, true);

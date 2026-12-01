@@ -5,10 +5,10 @@ person or handed as it is to an AI assistant, along with a sentence saying what 
 should do.
 
 TypeR Studio is an image editor for typesetters of manga, manhwa and comics. A plugin adds
-to it: commands in the menus, with their keyboard shortcuts, that read and change the pages,
-their layers, their text and their pixels.
+to it: commands in the menus, with their keyboard shortcuts, and panels, that read and
+change the pages, their layers, their text and their pixels.
 
-> The API is in beta: it can still change. More is coming (panels, tools, file formats).
+> The API is in beta: it can still change. More is coming (tools, file formats).
 
 ## What a plugin is
 
@@ -142,6 +142,49 @@ typer.commands.list();                   // every command id there is
 
 `run` gives `false` when the command is unknown or greyed. A command of TypeR Studio is
 named `Menu:Label` in English, as in `typer.commands.list()`.
+
+### `typer.panels`: a panel of the plugin's
+
+A panel sits among TypeR Studio's own (Layers, Character…): the user drags it, docks it in
+a column, groups it with others as tabs, closes it, and finds it where it was left. Its name
+is in the Plugins menu, to show and hide it.
+
+```js
+const panel = typer.panels.add({
+  id: "count",            // letters, digits, dashes, underscores; unique in the plugin
+  title: "Word Count",    // on its title bar and in the Plugins menu
+  width: 260,             // optional: its size the first time, in pixels
+  height: 160,
+  keys: "Alt+Shift+W",    // optional: keys to show and hide it
+});
+
+panel.element;   // an empty <div>: put anything in it
+panel.visible;   // true when the user can see it
+panel.show();
+panel.hide();
+```
+
+The panel is filled with ordinary DOM. It keeps TypeR Studio's look with its buttons
+(`class="btn"`, `"btn btn--main"` for the main one, `"btn btn--small"` for a small one) and
+its colours (`var(--text)`, `var(--muted)`, `var(--ui)`, `var(--ui-dark)`, `var(--line)`,
+`var(--blue)`), which follow the user's theme.
+
+A complete panel that counts the words of the page:
+
+```js
+const panel = typer.panels.add({ id: "count", title: "Word Count", width: 240, height: 120 });
+
+function show() {
+  const page = typer.document;
+  const texts = page ? page.layers.filter((layer) => layer.kind === "text") : [];
+  const words = texts.reduce((total, layer) => total + layer.text.split(/\s+/).filter(Boolean).length, 0);
+  panel.element.textContent = page ? `${texts.length} text layers, ${words} words` : "No page open.";
+}
+
+typer.on("change", show);     // the page changed
+typer.on("document", show);   // another page is in front
+show();
+```
 
 ### `typer.ui`
 

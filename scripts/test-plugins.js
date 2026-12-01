@@ -152,6 +152,26 @@ const first = async () => {
   added.remove();
   ok("the page is as it was", page.layers.length === 1);
 
+  // A panel of the plugin's, among TypeR Studio's
+  const panel = typer.panels.add({ id: "notes", title: "Notes", width: 260, height: 180 });
+  panel.element.textContent = "what the plugin shows";
+  await wait(50);
+  const pane = document.getElementById("pane-plugin-test-plugin--notes");
+  const paneBox = pane && pane.getBoundingClientRect();
+  ok("typer.panels.add shows a panel, with its title and its box", pane && !pane.hidden && pane.querySelector(".dock__head > span").textContent === "Notes" && pane.contains(panel.element) && panel.visible === true && Math.round(paneBox.width) === 260, pane ? `${Math.round(paneBox.width)}x${Math.round(paneBox.height)}` : "no pane");
+  ok("with what a panel's title bar has", Boolean(pane.querySelector(".dock__float")) && Boolean(pane.querySelector(".tab__close")) && pane.classList.contains("is-floating"));
+  ok("the Plugins menu shows and hides it", rows("Plugins").includes("Notes") && App.plugins.commandIds().includes("Plugins:test-plugin.panel-notes"));
+  typer.commands.run("Plugins:test-plugin.panel-notes");
+  ok("hidden from the menu", pane.hidden && panel.visible === false);
+  panel.show();
+  ok("shown again by the plugin", !pane.hidden && panel.visible === true);
+  pane.querySelector(".tab__close").click();
+  ok("closed by its own button", pane.hidden && panel.visible === false);
+  panel.show();
+  pane.querySelector(".dock__float").click();
+  await wait(50);
+  ok("docked like any other", !pane.hidden && !pane.classList.contains("is-floating") && panel.visible === true);
+
   let at = doc.historyIndex;
   let count = doc.state.layers.length;
   typer.commands.run("two");
@@ -188,6 +208,11 @@ const first = async () => {
   await wait(50);
   ok("loaded again, what it had added is taken back", window.testPlugin.unloaded === true && document.querySelectorAll('style[data-plugin="test-plugin"]').length === 0 && !rows("Plugins").includes("Say Hello") && rows("Plugins").includes("Only One") && !rows("Layer").includes("After Merge Down") && !rows("Filter").includes("In Filter"), JSON.stringify(rows("Plugins")));
   ok("the menus it was in are as they were", rows("Filter")[rows("Filter").length - 1] !== "In Filter" && Plugins.list().length === 1 && Plugins.list()[0].version === "1.0.1");
+  ok("its panel is out of sight, and out of the menu", document.getElementById("pane-plugin-test-plugin--notes").hidden && !rows("Plugins").includes("Notes") && document.getElementById("pane-plugin-test-plugin--notes").querySelector(".pane__plugin").textContent === "");
+  // The plugin back with its panel: found where it was left, docked
+  await Plugins.loadFiles({ "manifest.json": manifest({ version: "1.0.2" }), "main.js": "typer.commands.add({ id: \"only\", label: \"Only One\", run() {} });\nwindow.testPanel = typer.panels.add({ id: \"notes\", title: \"Notes\" });\nwindow.testPanel.element.textContent = \"back\";" });
+  await wait(50);
+  ok("back, its panel is where it was left", !document.getElementById("pane-plugin-test-plugin--notes").hidden && !document.getElementById("pane-plugin-test-plugin--notes").classList.contains("is-floating") && window.testPanel.visible === true);
 
   // Plugins that fail
   const broken = await Plugins.loadFiles({ "manifest.json": manifest({ id: "broken-plugin", name: "Broken" }), "main.js": "typer.commands.add({ id: \"a\", label: \"Never\", run() {} });\nconst x = ;\n" });
@@ -304,6 +329,8 @@ const second = async () => {
   const list = Plugins.list();
   ok("the plugins are still there after a reload", list.length === 2 && list.every((one) => one.running), JSON.stringify(list));
   ok("with their commands", App.plugins.commandIds().includes("Plugins:shared-plugin.shared") && App.plugins.commandIds().includes("Plugins:test-plugin.only"));
+  const pane = document.getElementById("pane-plugin-test-plugin--notes");
+  ok("and their panels, where they were left", pane && !pane.hidden && !pane.classList.contains("is-floating") && window.testPanel.visible === true && pane.querySelector(".pane__plugin").textContent === "back");
   const item = App.plugins.commandById("Plugins:shared-plugin.shared");
   App.plugins.run(item);
   ok("which run", window.sharedRan === true);

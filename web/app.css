@@ -1813,3 +1813,6 @@ html.touch .levels__values input { width: 72px; height: 40px; }
 .modal__body .plugins__error { color: var(--warn); }
 .plugins__buttons { display: flex; gap: 8px; margin-top: 4px; }
 .plugins__ask { display: grid; gap: 8px; width: min(420px, calc(100vw - 64px)); }
+/* A panel a plugin adds (workspace.js, plugins.js): its box scrolls when what it holds is taller */
+.pane__plugin { flex: 1; min-height: 0; overflow: auto; padding: 8px; font-size: 12px; line-height: 1.4; }
+.work:not(.is-custom) .pane--plugin { display: none; }

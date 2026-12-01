@@ -74,6 +74,39 @@
     pane.append(head, frame);
     $("dock-side").appendChild(pane);
   });
+  // The panels that plugins add (plugins.js), each named `plugin-<plugin>--<panel>`: a pane
+  // like the others, with a title bar and an empty box for the plugin to fill. A workspace that
+  // kept the place of one has its pane from the start, so that it is found where it was left;
+  // it stays out of sight (`absent`) until its plugin is there to fill it.
+  const PLUGIN_PANEL = /^plugin-[a-z0-9-]+--[A-Za-z0-9_-]+$/;
+  const PLUGIN_ICON = '<path d="M6.500 2.500h3v2a1.500 1.500 0 0 0 3 0h1v4h-2a1.500 1.500 0 0 0 0 3h2v2h-4v-2a1.500 1.500 0 0 0-3 0v2h-4v-4h2a1.500 1.500 0 0 0 0-3h-2v-2h4z"/>';
+  const pluginIcons = {};
+  const absent = new Set();
+  const makePluginPane = (id) => {
+    const pane = document.createElement("section");
+    pane.className = "pane pane--plugin";
+    pane.id = `pane-${id}`;
+    pane.hidden = true;
+    const head = document.createElement("div");
+    head.className = "dock__head";
+    head.appendChild(document.createElement("span"));
+    const body = document.createElement("div");
+    body.className = "pane__plugin";
+    pane.append(head, body);
+    $("dock-side").appendChild(pane);
+    ELEMENTS[id] = pane.id;
+    MIN[id] = [160, 120];
+    HEIGHTS[id] = 260;
+    PANELS.push(id);
+    SIDE.push(id);
+    absent.add(id);
+  };
+  try {
+    const kept = (window.localStorage.getItem(STORE) || "").match(/"plugin-[a-z0-9-]+--[A-Za-z0-9_-]+"/g) || [];
+    Array.from(new Set(kept.map((quoted) => quoted.slice(1, -1)))).forEach(makePluginPane);
+  } catch (error) {
+    console.warn("TypeR web: the plugins' panels kept by the workspace can't be read", error);
+  }
   const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
   const sum = (list) => list.reduce((total, value) => total + value, 0);
 
@@ -237,7 +270,8 @@
     });
     allColumns(out).forEach((column) => { if (!column.id) column.id = newColumnId(out); });
     PANELS.forEach((id) => {
-      if (seen.has(id) || TYPER_PARTS[id]) return;
+      // A plugin's panel takes its place when its plugin adds it (addPanel)
+      if (seen.has(id) || TYPER_PARTS[id] || PLUGIN_PANEL.test(id)) return;
       // A panel this layout never had goes to the column at the far right; the SFX one waits
       // for its tool, the Actions, Styles, Swatches and Library ones to be asked for (Window menu)
       if (id === "sfx" || id === "actions" || id === "styles" || id === "swatches" || id === "library") out.hidden[id] = true;
@@ -300,7 +334,7 @@
   // The tools hidden with Tab: back with the next Tab or a reload, never kept out of sight
   let toolsOff = false;
 
-  const isOpen = (id) => !layout.hidden[id];
+  const isOpen = (id) => !layout.hidden[id] && !absent.has(id);
   const tabsOf = (group) => group.tabs.filter((id) => isOpen(id) && id !== pulled);
   const frontOf = (group) => {
     const tabs = tabsOf(group);
@@ -497,7 +531,7 @@
         icon.type = "button";
         icon.className = "ws-icon";
         icon.classList.toggle("is-on", on);
-        icon.innerHTML = svg(ICON_PATHS[id]);
+        icon.innerHTML = svg(ICON_PATHS[id] || pluginIcons[id] || PLUGIN_ICON);
         icon.title = titleOf(id);
         icon.setAttribute("aria-label", icon.title);
         icon.setAttribute("aria-pressed", String(on));
@@ -691,7 +725,7 @@
     if (touch) {
       PANELS.forEach((id) => {
         const el = element(id);
-        el.hidden = Boolean(TYPER_PARTS[id]);
+        el.hidden = Boolean(TYPER_PARTS[id]) || PLUGIN_PANEL.test(id);
         el.classList.remove("is-flyout", "is-min");
         const head = el.querySelector(".dock__head");
         if (head) head.classList.remove("is-tabbed");
@@ -1243,6 +1277,8 @@
     } catch (error) {
       console.warn("TypeR web: could not reset the workspace", error);
     }
+    // The plugins' panels that are there float again, as when they first came
+    PANELS.filter((id) => PLUGIN_PANEL.test(id) && !absent.has(id)).forEach((id) => floatPanel(id, widths[id] || 280));
     apply();
   };
 
@@ -1252,7 +1288,55 @@
     apply();
   };
 
-  const FLOAT_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.500" y="2.500" width="8" height="8"/><path d="M2.500 5.500v8h8"/></svg>';
+  // What init gives each panel, for the panels that come after it
+  let wirePanel = null;
+  let wireElement = null;
+  // Where a plugin's panel goes the first time, or after the workspace is reset: floating over
+  // the page, each a little lower than the last
+  const floatPanel = (id, width) => {
+    const count = layout.floats.length;
+    const right = work.clientWidth || window.innerWidth;
+    layout.floats.push(Object.assign(makeGroup([id], HEIGHTS[id]), { x: Math.max(60, right - 620 - width - count * 24), y: 60 + count * 30, w: width }));
+  };
+  const widths = {};
+  // A plugin's panel: { id, title, icon, width, height, min }. Gives the box the plugin fills.
+  // Found where the user left it; shown the first time, then as the user left it.
+  const addPanel = ({ id, title, icon, width, height, min }) => {
+    if (!PLUGIN_PANEL.test(id)) throw new Error(`Not a plugin's panel: ${id}`);
+    const isNew = !ELEMENTS[id];
+    if (isNew) {
+      makePluginPane(id);
+      if (wirePanel) {
+        wirePanel(id);
+        wireElement(id);
+      }
+    }
+    absent.delete(id);
+    const el = element(id);
+    el.querySelector(".dock__head > span").textContent = title;
+    if (icon) pluginIcons[id] = icon;
+    else delete pluginIcons[id];
+    MIN[id] = Array.isArray(min) ? [clamp(min[0], 120, 600), clamp(min[1], 40, 600)] : [160, 120];
+    HEIGHTS[id] = clamp(height || 260, MIN[id][1], 1200);
+    widths[id] = clamp(width || 280, MIN[id][0], 1200);
+    if (!locate(id)) {
+      floatPanel(id, widths[id]);
+      layout.hidden[id] = false;
+    }
+    apply();
+    save();
+    return el.querySelector(".pane__plugin");
+  };
+  // Its plugin stopped: out of sight, its place kept for when it comes back
+  const removePanel = (id) => {
+    if (!ELEMENTS[id] || absent.has(id)) return;
+    absent.add(id);
+    element(id).querySelector(".pane__plugin").textContent = "";
+    if (flyout && !tabsOf(flyout).length) flyout = null;
+    apply();
+  };
+
+  const FLOAT_ICON ='<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.500" y="2.500" width="8" height="8"/><path d="M2.500 5.500v8h8"/></svg>';
 
   const init = (translate) => {
     T = translate;
@@ -1262,7 +1346,9 @@
     work.appendChild(hintBox);
     // Two presses on the same title bar, close together: the group shrinks to it, or opens again
     let pressed = { group: null, at: 0 };
-    PANELS.forEach((id) => {
+    // A panel's title bar: its tabs, its buttons, and what a press on it does. For a panel a
+    // plugin adds later too (addPanel).
+    wirePanel = (id) => {
       const el = element(id);
       const head = el.querySelector(".dock__head");
       const tabs = document.createElement("div");
@@ -1323,13 +1409,14 @@
         event.preventDefault();
         setVisible(tab.dataset.panel, true);
       });
-    });
+    };
+    PANELS.forEach(wirePanel);
     const tools = element("tools");
     const grip = document.createElement("div");
     grip.className = "tools__grip";
     tools.insertBefore(grip, tools.firstChild);
     grip.addEventListener("pointerdown", (event) => startMove("tools", true, event, null));
-    Object.keys(ELEMENTS).forEach((id) => {
+    wireElement = (id) => {
       const el = element(id);
       EDGES.forEach((edge) => {
         const handle = document.createElement("div");
@@ -1347,7 +1434,8 @@
         raise(where.group);
         layout.floats.forEach((group, index) => { element(frontOf(group) || group.tabs[0]).style.zIndex = 12 + index; });
       }, true);
-    });
+    };
+    Object.keys(ELEMENTS).forEach(wireElement);
     // A panel open beside its icons closes with a click anywhere else in the workspace, or Escape
     document.addEventListener("pointerdown", (event) => {
       if (!flyout || !work.contains(event.target) || event.target.closest(".ws-strip")) return;
@@ -1419,5 +1507,5 @@
     return geometry.clear.map((rect) => ({ x: box.left + rect.x, y: box.top + rect.y, w: rect.w, h: rect.h }));
   };
 
-  window.TypeRWorkspace = { init, apply, clearAreas, isVisible, toggle, setVisible, sideVisible, toggleSide, toolsVisible, setTools, toggleFloat, reset, typerParts, typerPartFrame, openTypeRPart, typerDialog };
+  window.TypeRWorkspace = { init, apply, clearAreas, addPanel, removePanel, isVisible, toggle, setVisible, sideVisible, toggleSide, toolsVisible, setTools, toggleFloat, reset, typerParts, typerPartFrame, openTypeRPart, typerDialog };
 })();
