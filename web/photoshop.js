@@ -15608,6 +15608,7 @@
     // setAside)
     async openBlob(file, name, path, handle, aside = false) {
       handle = handle || fileHandles.get(handleKey(file)) || null;
+      if (handle) ops.rememberHandle(file, handle);
       const named = path || "web-file://" + file.name;
       // The same name isn't the same file: every chapter has its 01.psd, and a file can
       // change on disk while its document is kept in the browser
@@ -15698,6 +15699,9 @@
         app.files.set(doc.path, file);
       } else doc.path = ops.registerFile(file);
       doc.stamp = fileStamp(file);
+      // Saving changes the fingerprint used by the panel's File-copy lookup.
+      // A later auto-close/reopen must find the handle for this new snapshot.
+      if (doc.handle) ops.rememberHandle(file, doc.handle);
     },
     // Every chapter has its 01.psd, 02.psd…: an open document of the name of a page of another
     // chapter would be taken for that page (the pager, Flow, the script). Set aside, it keeps a
@@ -15713,6 +15717,9 @@
     fileStamp,
     rememberHandle(file, handle) {
       fileHandles.set(handleKey(file), handle);
+    },
+    fileHandle(file) {
+      return fileHandles.get(handleKey(file)) || null;
     },
     registerFile(file) {
       const key = "web-file://" + file.name;
@@ -16795,27 +16802,48 @@
       }
       return "none";
     },
-    openFile(path) {
+    openFile(path, autoClose = false, fromPanel = false) {
       const raw = String(path);
+      const name = raw.split(/[\\/]/).pop();
+      const fail = (error) => JSON.stringify({ ok: false, path: raw, error: String((error && error.message) || error) });
+      const api = window.TypeRApp;
+      const pages = api && api.pagesComing && api.pagesComing();
+      if (pages) return pages.then(() => host.openFile(raw, autoClose, fromPanel));
+      // Restore any unsaved document before reading a chapter page from disk.
+      const restoring = window.TypeRSession && window.TypeRSession.restoring();
+      if (restoring) return restoring.catch(() => null).then(() => host.openFile(raw, autoClose, fromPanel));
+      // Only the bridge's panel requests carry the stale startup position: an editor command or a
+      // direct evalScript call is intentional and must never be arbitrated away. A skip answers
+      // with the document that really stayed in front, actual path and key, so the panel aligns.
+      if (fromPanel) {
+        const verdict = api && typeof api.reconcileStartupPage === "function" && api.reconcileStartupPage(raw);
+        if (verdict && verdict.action === "skip") {
+          return JSON.stringify({ ok: true, path: verdict.keep, documentKey: "web:" + app.doc.id });
+        }
+      }
+      const previous = app.doc;
       const known = app.docs.find((doc) => doc.path === raw);
-      const done = (doc) => JSON.stringify({ ok: true, path: raw, documentKey: "web:" + doc.id });
+      const done = async (doc) => {
+        // Script-driven page changes use this host call, not the app's pager. Close through the
+        // app so pending saves and unsaved changes are respected.
+        if (autoClose && previous && previous !== doc && app.docs.includes(previous)) {
+          // The script-aware close never pulls the old page into front for its save question, so
+          // the new page stays selected: no compensating setDoc, nothing stale to reactivate.
+          await api?.closeDocFromScript?.(previous);
+        }
+        return JSON.stringify({ ok: true, path: raw, documentKey: "web:" + doc.id });
+      };
       if (known) {
         setDoc(known);
         return done(known);
       }
-      const name = raw.split(/[\\/]/).pop();
+      const source = api?.chapterHandle?.(raw);
+      if (source) return source.getFile().then((file) => ops.openBlob(file, name, raw, source)).then(done, fail);
       const file = app.files.get(raw);
-      const fail = (error) => JSON.stringify({ ok: false, path: raw, error: String((error && error.message) || error) });
       if (file) return ops.openBlob(file, name, raw).then(done, fail);
       if (raw.indexOf("/typer/app/assets/") === 0) {
         return ops.loadImage((window.TypeRPhotoshop.panelBase || "panel/") + "assets/" + raw.split("/").pop(), name, raw).then(done, fail);
       }
-      // At startup, the page may be among the documents still coming back from last time
-      const restoring = window.TypeRSession && window.TypeRSession.restoring();
-      if (restoring) return restoring.catch(() => null).then(() => host.openFile(raw));
-      // So may be the chapter's pages, read again from their files (restoreChapter in app.js)
-      const pages = window.TypeRApp && window.TypeRApp.pagesComing && window.TypeRApp.pagesComing();
-      if (pages) return pages.then(() => host.openFile(raw));
       // The tutorial's practice pages aren't kept after a reload: they are drawn again
       const practice = window.TypeRGuide && window.TypeRGuide.practiceFile && window.TypeRGuide.practiceFile(raw);
       if (practice) return practice.then((drawn) => ops.openBlob(drawn, name)).then(done, fail);
@@ -16825,10 +16853,11 @@
     },
     // A document already open is read as it is now, unsaved work included, as in Photoshop
     async scanPsdFonts(path) {
-      const file = app.files.get(path);
-      if (!file) return JSON.stringify({ error: "notFound", file: path });
-      const open = app.docs.find((doc) => doc.path === path && doc.stamp === fileStamp(file));
       try {
+        const source = window.TypeRApp?.chapterHandle?.(path);
+        const file = source ? await source.getFile() : app.files.get(path);
+        if (!file) return JSON.stringify({ error: "notFound", file: path });
+        const open = app.docs.find((doc) => doc.path === path && doc.stamp === fileStamp(file));
         const { resolution, layers } = open
           ? { resolution: open.resolution, layers: open.state.layers.filter((layer) => layer.kind === "text") }
           : await window.TypeRPSD.readText(await file.arrayBuffer());
@@ -17014,8 +17043,9 @@
   // A smart paste doesn't hold clicks back: the panel queues the ones made meanwhile
   const SMART_PASTE_CALL = /^\s*(smartPasteCapture|smartPasteMeasure|smartPasteCommit|restoreHistoryState)\s*\(/;
 
-  // ExtendScript's evalScript: the panel sends a line of JavaScript
-  const evalScript = (script, callback) => {
+  // ExtendScript's evalScript: the panel sends a line of JavaScript. `fromPanel` is set by the
+  // bridge for the panel's own calls; direct editor/test calls leave it unset.
+  const evalScript = (script, callback, fromPanel) => {
     const source = String(script);
     const quiet = QUIET_CALL.test(source) || SMART_PASTE_CALL.test(source);
     if (!quiet) {
@@ -17024,8 +17054,15 @@
     }
     let result;
     try {
+      // Only a panel page request needs the marked call; other scripts keep the real host (and
+      // its `this`), so the override cannot change what they do.
+      let scope = host;
+      if (fromPanel && /^\s*openFile\s*\(/.test(source)) {
+        scope = Object.create(host);
+        scope.openFile = (path, autoClose = false) => host.openFile(path, autoClose, true);
+      }
       // eslint-disable-next-line no-new-func
-      result = new Function("host", "with (host) { return (" + source + "\n); }")(host);
+      result = new Function("host", "with (host) { return (" + source + "\n); }")(scope);
     } catch (error) {
       if (!(error instanceof ReferenceError)) console.warn("TypeR demo:", error, source.slice(0, 120));
       result = "";

@@ -14874,9 +14874,9 @@
     return { pane, save: () => (panelBridge() ? setTheme(chosen) : null) };
   };
 
-  const setPages = (entries, fromPanel, back) => {
+  const setPages = (entries, fromPanel, { restoring = false } = {}) => {
     const pages = Array.from(entries || [])
-      .map((entry) => ({ file: entry.file || entry, handle: entry.handle || null }))
+      .map((entry) => ({ file: entry.file || entry, handle: entry.handle || ops.fileHandle(entry.file || entry) }))
       .filter((page) => PAGE_FILES.test(page.file.name))
       .sort((a, b) => NATURAL_ORDER.compare(a.file.name, b.file.name));
     // A raw and its PSD (01.jpg, and the 01.psd Remove Text on several pages saved beside it)
@@ -14904,7 +14904,7 @@
     // Another chapter's pages bear the same names (01.psd, 02.psd…): an open document is one of
     // these pages only if it is that very file. Any other is set aside, a document apart, and the
     // page reads its own file.
-    if (pages.length > 1) {
+    if (!restoring && pages.length > 1) {
       pages.forEach((page) => {
         const key = pageKey(page);
         const stamp = ops.fileStamp(page.file);
@@ -14917,17 +14917,22 @@
         if (same) same.path = key;
       });
     }
+    // The panel receives File copies and opens them by path. Keep their handles where
+    // openBlob can recover them, as with the panel's own Import pages picker.
+    if (!restoring) for (const page of pages) {
+      if (page.handle) ops.rememberHandle(page.file, page.handle);
+    }
     const had = Boolean(chapter);
     chapter = pages.length > 1 ? { pages, at: 0 } : null;
+    if (chapter && pageOf(app.doc) >= 0) chapter.at = pageOf(app.doc);
     if (Flow) Flow.pagesChanged(true);
     renderStatus();
     renderMenusState();
     const bridge = !fromPanel && panelBridge();
     if (bridge && !chapter && had) bridge.unlinkPages();
     if (window.TypeRTouch) window.TypeRTouch.chapterChanged();
-    keepChapter();
-    // Back from last time (restoreChapter): nothing was imported
-    if (!chapter || back) return;
+    if (!restoring) keepChapter(pages);
+    if (!chapter || restoring) return;
     // Without a keyboard, the pages are in the top bar
     const next = !Shell.touch && windowItem("Next Page").keys;
     const previous = !Shell.touch && windowItem("Previous Page").keys;
@@ -14953,7 +14958,10 @@
       chapter.at = target;
       // Kept open: a page with changes to save, or saved only as a download
       if (left && left !== app.doc && app.docs.includes(left) && !savingDocs.has(left) && !PS.isDirty(left) && (left.handle || left.historyIndex === 0)) {
-        if (left.handle) chapter.pages[at].handle = left.handle;
+        if (left.handle && chapter.pages[at].handle !== left.handle) {
+          chapter.pages[at].handle = left.handle;
+          keepChapter();
+        }
         ops.closeDoc(left);
       }
     } catch (error) {
@@ -14962,7 +14970,6 @@
       paging = false;
       renderStatus();
       if (window.TypeRTouch) window.TypeRTouch.chapterChanged();
-      keepChapter();
     }
   };
   const stepPage = (direction) => {
@@ -14983,41 +14990,86 @@
     if (bridge && chapter) bridge.importPages(chapter.pages.map((page) => page.file));
     keepChapter();
   };
-  // The chapter comes back at the next start, like the open documents (session.js), wherever
-  // a file can be found again: the phone app, a browser that still lets the page read it.
-  // Kept: each page's handle, beside the default folder. Its pages are read again once the
-  // documents are back (boot), and the script, still linked to them, goes on.
-  let keepingChapter = 0;
-  function keepChapter() {
-    clearTimeout(keepingChapter);
-    keepingChapter = setTimeout(() => {
-      const pages = chapter ? chapter.pages.filter((page) => page.handle && page.handle.kind === "file") : [];
-      folderStore("readwrite", (store) => (pages.length > 1 ? store.put({ pages: pages.map((page) => ({ name: page.file.name, handle: page.handle })) }, "chapter") : store.delete("chapter")))
-        .catch((error) => console.warn("TypeR web: the chapter can't be kept", error));
-    }, 300);
+  function keepChapter(pages = chapter?.pages || []) {
+    if (!window.TypeRSession) return;
+    const readable = pages.filter((page) => page.handle?.kind === "file");
+    window.TypeRSession.keepChapter(readable, chapter?.pages[chapter.at]?.file.name);
+    // Also keep the official record readable across a return to an upstream build.
+    folderStore("readwrite", (store) => (readable.length > 1
+      ? store.put({ pages: readable.map((page) => ({ name: page.file.name, handle: page.handle })) }, "chapter")
+      : store.delete("chapter"))).catch((error) => console.warn("TypeR web: the chapter can't be kept", error));
   }
-  const keptChapter = folderStore("readonly", (store) => store.get("chapter")).catch(() => null);
   // While the pages come back: a page TypeR asks for meanwhile waits for them (openFile in
   // photoshop.js)
   let pagesComing = null;
+  // The panel restores its own position. Keep the editor's restored chapter page in front
+  // until the panel acknowledges it, the document changes, or the user takes over.
+  let startupPage = null;
+  let startupAlignTimer = 0;
+  const disarmStartupArbitration = () => {
+    startupPage = null;
+    clearTimeout(startupAlignTimer);
+    startupAlignTimer = 0;
+  };
+  const reconcileStartupPage = (raw) => {
+    if (!startupPage) return { action: "proceed" };
+    if (raw === startupPage || app.doc?.path !== startupPage) {
+      disarmStartupArbitration();
+      return { action: "proceed" };
+    }
+    if (!chapter?.pages.some((page) => pageKey(page) === raw)) return { action: "proceed" };
+    // Coalesce stale requests, and don't call back into the panel while it's asking to open.
+    if (!startupAlignTimer) {
+      startupAlignTimer = setTimeout(() => {
+        startupAlignTimer = 0;
+        if (startupPage && app.doc?.path === startupPage) panelBridge()?.showPage?.(startupPage);
+      }, 0);
+    }
+    return { action: "skip", keep: startupPage };
+  };
+  // Listen in both documents: input in the panel doesn't bubble to the editor.
+  const trustedNavigationInput = (event) => {
+    if (startupPage && event.isTrusted) disarmStartupArbitration();
+  };
+  for (const type of ["pointerdown", "keydown"]) {
+    window.addEventListener(type, trustedNavigationInput, true);
+    ui.frame.addEventListener("load", () => ui.frame.contentDocument?.addEventListener(type, trustedNavigationInput, true));
+  }
   const restoreChapter = async () => {
-    const kept = await keptChapter;
+    const kept = await window.TypeRSession.lastChapter(() => folderStore("readonly", (store) => store.get("chapter")));
     if (!kept || !Array.isArray(kept.pages)) return;
     const entries = [];
-    for (const { handle } of kept.pages) {
+    for (const { name, handle } of kept.pages) {
       if (chapter) return;
+      if (typeof name !== "string" || handle?.kind !== "file") continue;
       try {
         // Never asked for here: a browser only asks at a click. A page moved or deleted since
-        // is left out, the others still make the chapter.
+        // may still have a handle, so check it when that page is requested.
         if (handle.queryPermission && (await handle.queryPermission({ mode: "read" })) !== "granted") continue;
-        entries.push({ file: await handle.getFile(), handle });
+        const file = { name };
+        const key = pageKey({ file });
+        for (const doc of app.docs.filter((doc) => ops.sharedPath(doc.path) === key)) {
+          const same = doc.handle?.isSameEntry
+            ? await doc.handle.isSameEntry(handle)
+            : doc.stamp && ops.fileStamp(await handle.getFile()) === doc.stamp;
+          if (same) doc.path = key;
+          else ops.setAside(doc);
+        }
+        entries.push({ file, handle });
       } catch (error) {
         console.warn("TypeR web: a page of the chapter is gone", error);
       }
     }
     if (chapter) return;
-    setPages(entries, false, true);
-    if (chapter && pageOf(app.doc) >= 0) chapter.at = pageOf(app.doc);
+    setPages(entries, false, { restoring: true });
+    if (chapter && pageOf(app.doc) < 0) chapter.at = Math.max(0, chapter.pages.findIndex((page) => page.file.name === kept.active));
+    if (!app.doc && !app.pendingActions) {
+      if (chapter) await goToPage(chapter.at);
+      else if (entries.length === 1) {
+        const { handle } = entries[0];
+        await openFiles([{ file: await handle.getFile(), handle }]);
+      }
+    }
   };
   // TypeR asked for a page that is no longer here (photoshop.js): its script is linked to a
   // chapter that didn't come back. The script is unlinked, so it asks no more, and it is said
@@ -15042,6 +15094,7 @@
   const openChapter = async (entries) => {
     const isPage = (entry) => PAGE_FILES.test((entry.file || entry).name);
     if (entries.filter(isPage).length < 2) {
+      setPages(entries.filter(isPage));
       await openFiles(entries);
       return;
     }
@@ -16966,7 +17019,12 @@
     if (PS.isDirty(doc)) {
       let answer = batch && batch.answer;
       if (!answer) {
-        PS.setActiveDoc(doc);
+        // A script's auto-close asks about a page that is not in front. Activating it just for
+        // the question echoes the temporary page into the panel and persists it as this
+        // session's page (the document listeners in session.js). save() is given the document
+        // explicitly and the dialog already names it, so nothing here needs it selected.
+        // Ordinary Close keeps selecting the page as before.
+        if (!batch || !batch.fromScript) PS.setActiveDoc(doc);
         let all = null;
         answer = await dialog({
           title: doc.name,
@@ -22542,6 +22600,12 @@
     else if (type === "confirm") {
       dialog({ title: "TypeR", body: detail.text }).then((answer) => detail.answer(Boolean(answer)));
     } else if (type === "document") {
+      const at = pageOf(detail);
+      if (startupPage && detail?.path !== startupPage) disarmStartupArbitration();
+      if (at >= 0) {
+        chapter.at = at;
+        if (window.TypeRSession) window.TypeRSession.chapterPage(chapter.pages[at].file.name);
+      }
       layersKey = "";
       historyKey = "";
       characterKey = "";
@@ -23159,7 +23223,8 @@
     });
     // The chapter's pages after them: the documents that are its pages are found again
     pagesComing = documents.catch(() => null).then(restoreChapter).catch((error) => console.warn("TypeR web: the chapter", error)).finally(() => { pagesComing = null; });
-    await documents;
+    await pagesComing;
+    startupPage = pageOf(app.doc) >= 0 ? app.doc.path : null;
     renderStartRecent();
     registerWorker();
     window.TypeRApp.booted = true;
@@ -23290,6 +23355,7 @@
     setPages,
     linkPages,
     pagesComing: () => pagesComing,
+    chapterHandle: (path) => chapter?.pages.find((page) => pageKey(page) === path)?.handle,
     openChapter,
     openPages,
     goToPage,
@@ -23310,6 +23376,11 @@
     startTextBatch,
     openInPhotoshop,
     closeDoc,
+    // A script's auto-close, via openFile(path, true) in photoshop.js: ask to save/discard the
+    // page being closed without selecting it first, so the question cannot change the page the
+    // panel and the session think is in front.
+    closeDocFromScript: (doc) => closeDoc(doc, { fromScript: true }),
+    reconcileStartupPage,
     switchDoc,
     newDocument,
     setTool,

@@ -281,7 +281,9 @@
     getSystemPath: () => ROOT,
     getExtensionId: () => photoshop.extensionId,
     getHostCapabilities: () => JSON.stringify({ EXTENDED_PANEL_MENU: false, EXTENDED_PANEL_ICONS: false, DELEGATE_APE_ENGINE: false, SUPPORT_HTML_EXTENSIONS: true, DISABLE_FLASH_EXTENSIONS: true }),
-    evalScript: (script, callback) => photoshop.evalScript(script, callback),
+    // Everything the panel sends goes through here. Tell the host so only these calls are
+    // offered its startup page arbitration: direct editor/test evalScript calls are intentional.
+    evalScript: (script, callback) => photoshop.evalScript(script, callback, true),
     addEventListener: (type, listener, obj) => photoshop.addPanelListener(type, listener, obj),
     removeEventListener: (type, listener) => photoshop.removePanelListener(type, listener),
     dispatchEvent() {},
@@ -313,9 +315,11 @@
   };
 
   // Files the visitor imports stay in the browser: their "path" is a blob URL
+  const chapterFileRefs = new WeakSet();
   Object.defineProperty(File.prototype, "path", {
     configurable: true,
     get() {
+      if (chapterFileRefs.has(this)) return "web-file://" + this.name;
       return photoshop.ops.registerFile(this);
     },
   });
@@ -544,10 +548,16 @@
       const input = document.querySelector('[data-tour="import-pages-input"]');
       if (!input) return;
       const list = new DataTransfer();
-      files.forEach((file) => list.items.add(new File([file], file.name, { type: file.type, lastModified: file.lastModified })));
+      files.forEach((file) => list.items.add(new File(file instanceof window.parent.Blob ? [file] : [], file.name, {
+        type: file.type,
+        lastModified: file.lastModified,
+      })));
       fromApp = true;
       try {
         input.files = list.files;
+        Array.from(input.files).forEach((file, at) => {
+          if (!(files[at] instanceof window.parent.Blob)) chapterFileRefs.add(file);
+        });
         input.dispatchEvent(new Event("change", { bubbles: true }));
       } finally {
         fromApp = false;
