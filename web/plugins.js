@@ -536,6 +536,60 @@
   // PS.on's events, under the names a plugin listens to
   const EVENTS = { document: "document", history: "change", selection: "selection", saved: "save" };
 
+  /* ------------------------------- the formats plugins read and write ------------------------------ */
+
+  // { plugin, id, name, extensions, open, save }: a file with one of the extensions goes to
+  // `open`, which gives its pictures, each one a page; `save` makes a file of the page in front
+  const formats = [];
+  const extensionOf = (name) => (/\.([^./\\]+)$/.exec(String(name)) || ["", ""])[1].toLowerCase();
+  const readerOf = (name) => formats.find((format) => format.open && format.extensions.includes(extensionOf(name))) || null;
+  const blobOf = (made, extension) => {
+    if (made instanceof Blob) return made;
+    if (typeof made === "string" || made instanceof ArrayBuffer || ArrayBuffer.isView(made)) return new Blob([made], { type: typeOf(`file.${extension}`) });
+    throw new Error("save() gives the file: a Blob, a Uint8Array, an ArrayBuffer or a text");
+  };
+  // A file read by a plugin's format: the pages it made
+  const openFile = async (file) => {
+    const format = readerOf(file.name);
+    if (!format) return [];
+    let made;
+    try {
+      made = await format.open(file);
+    } catch (error) {
+      report(format.plugin, error);
+      return [];
+    }
+    const pictures = (Array.isArray(made) ? made : [made]).filter(Boolean);
+    const base = file.name.replace(/\.[^.]+$/, "");
+    const docs = [];
+    for (const [at, given] of pictures.entries()) {
+      const picture = given && given.image ? given : { image: given };
+      let image;
+      try {
+        image = picture.image instanceof Blob ? await createImageBitmap(picture.image) : canvasOf(picture.image);
+      } catch (error) {
+        report(format.plugin, error);
+        continue;
+      }
+      const name = picture.name ? String(picture.name) : pictures.length > 1 ? `${base}-${String(at + 1).padStart(String(pictures.length).length, "0")}` : base;
+      docs.push(PS.ops.imageDocument(image, name, null, null, Number(picture.resolution) > 0 ? Number(picture.resolution) : undefined));
+    }
+    return docs;
+  };
+  // The page in front as a file of a plugin's format: { blob, name }, or null when it failed
+  const exportWith = async (format) => {
+    const doc = PS.app.doc;
+    if (!doc || !format.save) return null;
+    App.plugins.endEdit();
+    try {
+      const blob = blobOf(await format.save(faceOf(doc)), format.extensions[0]);
+      return { blob, name: `${doc.name.replace(/\.[^.]+$/, "")}.${format.extensions[0]}` };
+    } catch (error) {
+      report(format.plugin, error);
+      return null;
+    }
+  };
+
   const pending = new Map();
   let runs = 0;
   // One of the plugin's scripts, run with `typer` in scope: what it returns is the answer. Its
@@ -681,6 +735,48 @@
           return result && typeof result.then === "function" ? result.then(() => true) : true;
         },
         list: () => App.plugins.commandIds(),
+      },
+      formats: {
+        // A kind of file the plugin reads, writes, or both: { id, name, extensions, open, save,
+        // label }. `open(file)` gives its pictures, each one a page; `save(page)` gives the
+        // file, and File > Export as <name>… offers it.
+        add(given) {
+          if (!given || typeof given.id !== "string" || !/^[A-Za-z0-9_-]+$/.test(given.id)) throw new Error("typer.formats.add: a format needs an id made of letters, digits, dashes or underscores");
+          const extensions = (Array.isArray(given.extensions) ? given.extensions : []).map((extension) => String(extension).replace(/^\./, "").toLowerCase()).filter((extension) => /^[a-z0-9]+$/.test(extension));
+          if (!extensions.length) throw new Error(`typer.formats.add: the format "${given.id}" needs its extensions, such as ["cbz"]`);
+          if (typeof given.open !== "function" && typeof given.save !== "function") throw new Error(`typer.formats.add: the format "${given.id}" needs open(file), save(page) or both`);
+          if (formats.some((known) => known.plugin === plugin && known.id === given.id)) throw new Error(`typer.formats.add: the format "${given.id}" is already there`);
+          const name = String(given.name || extensions[0].toUpperCase());
+          const format = { plugin, id: given.id, name, extensions, open: typeof given.open === "function" ? given.open : null, save: typeof given.save === "function" ? given.save : null };
+          formats.push(format);
+          let command = null;
+          if (format.save) {
+            command = { id: `format:${given.id}`, run: () => {}, menu: "File", after: "Export as WebP…" };
+            command.item = {
+              id: `${manifest.id}.export-${given.id}`,
+              label: given.label ? String(given.label) : fill(T("Export as {format}…"), { format: name }),
+              keys: keysOf(given.keys),
+              enabled: () => Boolean(PS.app.doc),
+              action: async () => {
+                const made = await exportWith(format);
+                if (made) await App.plugins.saveExport(made.blob, made.name, name, `.${extensions[0]}`);
+              },
+            };
+            plugin.commands.push(command);
+            syncSoon();
+          }
+          const remove = () => {
+            const at = formats.indexOf(format);
+            if (at < 0) return;
+            formats.splice(at, 1);
+            if (command) {
+              plugin.commands.splice(plugin.commands.indexOf(command), 1);
+              syncSoon();
+            }
+          };
+          later(remove);
+          return { remove };
+        },
       },
       panels: {
         // A panel of the plugin's among TypeR Studio's: { id, title, width, height, icon }.
@@ -1313,6 +1409,15 @@
     API,
     define: (key, run) => { pending.set(key, run); },
     installFile,
+    // The formats that plugins read: for opening a file (app.js), and the Open window's list
+    reads: (name) => Boolean(readerOf(name)),
+    openFile,
+    openTypes: () => formats.filter((format) => format.open).map((format) => ({ description: format.name, accept: { "application/octet-stream": format.extensions.map((extension) => `.${extension}`) } })),
+    // For tests: the page in front as a plugin's format makes it, { blob, name }
+    exportAs: (pluginId, formatId) => {
+      const format = formats.find((known) => known.plugin.manifest.id === pluginId && known.id === formatId);
+      return format ? exportWith(format) : null;
+    },
     // For tests and scripts: a plugin from its files ({ path: text or Blob }), as if its folder
     // had been loaded
     async loadFiles(given) {

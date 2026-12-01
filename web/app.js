@@ -13845,7 +13845,23 @@
         await importScriptFile(file);
         continue;
       }
-      if (!/\.(psd|psb|png|jpe?g|webp)$/i.test(file.name) && !/^image\/(png|jpeg|webp)$/.test(file.type) && !InDesign.isInDesignName(file.name)) {
+      const known = /\.(psd|psb|png|jpe?g|webp)$/i.test(file.name) || /^image\/(png|jpeg|webp)$/.test(file.type) || InDesign.isInDesignName(file.name);
+      // A format a plugin reads (plugins.js): each picture it gives is a page. TypeR Studio's own
+      // formats stay its own.
+      if (!known && window.TypeRPlugins && window.TypeRPlugins.reads(file.name)) {
+        if (quiet !== true) working(fill(T("Opening {name}…"), { name: file.name }));
+        try {
+          await nextPaint();
+          opened.push(...(await window.TypeRPlugins.openFile(file)));
+        } catch (error) {
+          console.error(error);
+          if (error.tooLarge) toast(tooLargeText(error.tooLarge.width, error.tooLarge.height), true);
+          else unreadable.push(file.name);
+        }
+        working(null);
+        continue;
+      }
+      if (!known) {
         toast(fill(T("{name} can't be opened. Use a PSD, an InDesign file, PNG, JPEG or WebP."), { name: file.name }));
         continue;
       }
@@ -14139,7 +14155,9 @@
   const openDialog = async () => {
     if (canPickFiles) {
       try {
-        const handles = await pickIn("showOpenFilePicker", { id: "typer-open-pages", multiple: true, types: OPEN_TYPES, excludeAcceptAllOption: false });
+        // With the formats that plugins read (plugins.js)
+        const types = window.TypeRPlugins ? OPEN_TYPES.concat(window.TypeRPlugins.openTypes()) : OPEN_TYPES;
+        const handles = await pickIn("showOpenFilePicker", { id: "typer-open-pages", multiple: true, types, excludeAcceptAllOption: false });
         const entries = [];
         for (const handle of handles) entries.push({ file: await handle.getFile(), handle });
         await openFiles(entries);
@@ -16067,6 +16085,26 @@
         reportError(error);
         toast(fill(T("Could not save: {error}"), { error: whyNot(error) }), true);
       }
+    }
+  };
+
+  // A file a plugin's format made of the page in front (plugins.js): asked where it goes, as an
+  // export is
+  const saveExport = async (blob, name, description, extension) => {
+    const doc = app.doc;
+    try {
+      if (window.showSaveFilePicker) {
+        const handle = await pickIn("showSaveFilePicker", { id: "typer-export", suggestedName: name, types: [{ description, accept: { [blob.type || "application/octet-stream"]: [extension] } }] }, doc && doc.handle && doc.handle.kind === "file" ? doc.handle : null);
+        await writeTo(handle, blob);
+      } else await shareOrDownload([{ blob, name }]);
+      toast(fill(T(window.showSaveFilePicker ? "Saved {name}." : "Downloaded {name}."), { name }));
+      return true;
+    } catch (error) {
+      if (error.name !== "AbortError") {
+        reportError(error);
+        toast(fill(T("Could not save: {error}"), { error: whyNot(error) }), true);
+      }
+      return false;
     }
   };
 
@@ -23406,6 +23444,8 @@
       commandById,
       commandIds: () => SHORTCUTS.filter(({ item }) => item.mouse === undefined).map(({ id }) => id),
       run: (item) => runCommand(item),
+      saveExport,
+      endEdit: () => { if (!ui.editor.hidden) endEdit(); },
       keyLabel,
       background,
       lang,

@@ -1793,6 +1793,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Try Again": "Réessayer",
     "Quit": "Quitter",
     "Plugins": "Plugins",
+    "Export as {format}…": "Exporter en {format}…",
     "Installed Plugins…": "Plugins installés…",
     "Installed Plugins": "Plugins installés",
     "Install Plugin from File…": "Installer un plugin depuis un fichier…",

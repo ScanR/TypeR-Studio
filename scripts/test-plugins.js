@@ -172,6 +172,42 @@ const first = async () => {
   await wait(50);
   ok("docked like any other", !pane.hidden && !pane.classList.contains("is-floating") && panel.visible === true);
 
+  // A kind of file of the plugin's: read, each picture a page, and written from the page
+  typer.formats.add({
+    id: "list",
+    name: "Picture List",
+    extensions: [".PicList"],
+    async open(file) {
+      return (await file.text()).trim().split("\n").map((line, index) => {
+        const [width, height] = line.split("x").map(Number);
+        const image = new ImageData(width, height);
+        image.data.fill(255);
+        return { name: `made-${index + 1}`, image };
+      });
+    },
+    save: (shown) => `${shown.name}:${shown.width}x${shown.height}`,
+  });
+  await wait(50);
+  ok("a format that writes is in File, after the other exports", rows("File").indexOf("Export as Picture List…") === rows("File").indexOf("Export as WebP…") + 1 && rows("File").indexOf("Export as WebP…") >= 0, JSON.stringify(rows("File").slice(8, 16)));
+  ok("its extension is known, whatever the case", Plugins.reads("pages.PICLIST") && !Plugins.reads("pages.png") && Plugins.openTypes().length === 1);
+  const written = await Plugins.exportAs("test-plugin", "list");
+  ok("save() makes the file of the page in front", written && written.name === "page.piclist" && (await written.blob.text()) === "page:300x200", written && written.name);
+  const openBefore = PS.app.docs.length;
+  await App.openFiles([new File(["40x30\n50x20"], "two.piclist")]);
+  const one = PS.app.docs.find((other) => other.name === "made-1");
+  const two = PS.app.docs.find((other) => other.name === "made-2");
+  ok("a file of its extension opens through open(), each picture a page", PS.app.docs.length === openBefore + 2 && one && one.width === 40 && one.height === 30 && two && two.width === 50 && two.height === 20 && typer.documents.length === 3, PS.app.docs.map((other) => other.name).join());
+  ok("only the page in front can be changed", (() => {
+    try {
+      page.addLayer({ name: "no" });
+      return false;
+    } catch (error) {
+      return /not the page in front/.test(error.message);
+    }
+  })());
+  PS.setActiveDoc(doc);
+  await wait(50);
+
   let at = doc.historyIndex;
   let count = doc.state.layers.length;
   typer.commands.run("two");

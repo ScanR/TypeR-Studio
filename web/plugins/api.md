@@ -5,10 +5,10 @@ person or handed as it is to an AI assistant, along with a sentence saying what 
 should do.
 
 TypeR Studio is an image editor for typesetters of manga, manhwa and comics. A plugin adds
-to it: commands in the menus, with their keyboard shortcuts, and panels, that read and
-change the pages, their layers, their text and their pixels.
+to it: commands in the menus, with their keyboard shortcuts, panels, and kinds of files to
+open and export, that read and change the pages, their layers, their text and their pixels.
 
-> The API is in beta: it can still change. More is coming (tools, file formats).
+> The API is in beta: it can still change. More is coming (tools on the page).
 
 ## What a plugin is
 
@@ -185,6 +185,79 @@ typer.on("change", show);     // the page changed
 typer.on("document", show);   // another page is in front
 show();
 ```
+
+### `typer.formats`: a kind of file
+
+A plugin can teach TypeR Studio to open a kind of file, to export the page as one, or both.
+
+```js
+typer.formats.add({
+  id: "cbz",                  // letters, digits, dashes, underscores; unique in the plugin
+  name: "Comic Archive",      // what the Open and Save windows call it
+  extensions: ["cbz"],
+
+  // Optional. A file with one of the extensions was opened or dropped: give its pictures,
+  // and each one opens as a page.
+  async open(file) {
+    const pictures = await unpack(file);   // the plugin's own work
+    return pictures.map((picture) => ({ name: picture.name, image: picture.blob }));
+  },
+
+  // Optional. File > Export as Comic Archive… was chosen: give the file made from the page.
+  async save(page) {
+    const { image } = page.pixels();
+    return await pack(image);   // the plugin's own work
+  },
+});
+```
+
+- `open(file)` gets a `File` and gives one picture or a list of them. A picture is
+  `{ name, image, resolution }` or the image alone; `image` is a `Blob` of a PNG, JPEG or
+  WebP, an `ImageData`, a canvas or an `ImageBitmap`. `name` and `resolution` (pixels per
+  inch) are optional.
+- `save(page)` gets the page in front (see `typer.document`) and gives a `Blob`, a
+  `Uint8Array`, an `ArrayBuffer` or a text. TypeR Studio asks where to save it.
+- `label` and `keys` can be given too: the menu row's text when "Export as <name>…" doesn't
+  suit, and its keys.
+- TypeR Studio's own formats (PSD, PNG, JPEG, WebP, InDesign) stay its own.
+
+### Talking to a service
+
+A plugin calls a service with the browser's own `fetch`. Say which sites it talks to in
+`network`, in `manifest.json`, and keep the user's key with `typer.storage`.
+
+```js
+typer.commands.add({
+  id: "translate",
+  label: "Translate Text…",
+  when: "text",
+  async run() {
+    let key = typer.storage.get("key", "");
+    if (!key) {
+      const asked = await typer.ui.dialog({ title: "Translation service", fields: [{ id: "key", label: "API key", type: "text", value: "" }] });
+      if (!asked || !asked.key) return;
+      key = asked.key;
+      typer.storage.set("key", key);
+    }
+    const task = typer.ui.task("Translating…");
+    try {
+      for (const layer of typer.document.activeLayers.filter((one) => one.kind === "text")) {
+        const response = await fetch("https://api.example.com/translate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+          body: JSON.stringify({ text: layer.text, to: "en" }),
+        });
+        if (!response.ok) throw new Error(`The service answered ${response.status}`);
+        layer.set({ text: (await response.json()).text });
+      }
+    } finally {
+      task.done();
+    }
+  },
+});
+```
+
+In a browser, a service must allow calls from web pages (CORS), or the call fails.
 
 ### `typer.ui`
 
