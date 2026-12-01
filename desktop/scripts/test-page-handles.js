@@ -35,6 +35,7 @@ const setup = () => vm.runInNewContext(`
   ops.markSaved = () => {};
   const host = ops;
   let chapter = null;
+  let chapterSelectionChanged = false;
   const PAGE_FILES = /\\.(psd|psb|png|jpe?g|webp)$/i;
   const NATURAL_ORDER = new Intl.Collator(undefined, { numeric: true });
   const renderStatus = () => {};

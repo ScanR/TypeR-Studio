@@ -14874,7 +14874,11 @@
     return { pane, save: () => (panelBridge() ? setTheme(chosen) : null) };
   };
 
+  // An explicit selection takes precedence over startup restoration, even if it
+  // unlinks the chapter or leaves only one page and therefore no pager.
+  let chapterSelectionChanged = false;
   const setPages = (entries, fromPanel, { restoring = false } = {}) => {
+    if (!restoring) chapterSelectionChanged = true;
     const pages = Array.from(entries || [])
       .map((entry) => ({ file: entry.file || entry, handle: entry.handle || ops.fileHandle(entry.file || entry) }))
       .filter((page) => PAGE_FILES.test(page.file.name))
@@ -15040,7 +15044,7 @@
     if (!kept || !Array.isArray(kept.pages)) return;
     const entries = [];
     for (const { name, handle } of kept.pages) {
-      if (chapter) return;
+      if (chapterSelectionChanged) return;
       if (typeof name !== "string" || handle?.kind !== "file") continue;
       try {
         // Never asked for here: a browser only asks at a click. A page moved or deleted since
@@ -15052,6 +15056,7 @@
           const same = doc.handle?.isSameEntry
             ? await doc.handle.isSameEntry(handle)
             : doc.stamp && ops.fileStamp(await handle.getFile()) === doc.stamp;
+          if (chapterSelectionChanged) return;
           if (same) doc.path = key;
           else ops.setAside(doc);
         }
@@ -15060,14 +15065,15 @@
         console.warn("TypeR web: a page of the chapter is gone", error);
       }
     }
-    if (chapter) return;
+    if (chapterSelectionChanged) return;
     setPages(entries, false, { restoring: true });
     if (chapter && pageOf(app.doc) < 0) chapter.at = Math.max(0, chapter.pages.findIndex((page) => page.file.name === kept.active));
     if (!app.doc && !app.pendingActions) {
       if (chapter) await goToPage(chapter.at);
       else if (entries.length === 1) {
         const { handle } = entries[0];
-        await openFiles([{ file: await handle.getFile(), handle }]);
+        const file = await handle.getFile();
+        if (!chapterSelectionChanged) await openFiles([{ file, handle }]);
       }
     }
   };

@@ -183,12 +183,29 @@ const snapshot = () => page.evaluate(() => ({
   assert.deepEqual((await snapshot()).docs, [{ name: "02.psd", dirty: false }]);
   console.log("ok last page reopens when no document snapshot remains");
 
-  await page.evaluate(() => window.TypeRApp.setPages(null));
+  // Hold the saved chapter's first permission check so unlink runs after
+  // restoration has read the old record but before it can install the pages.
+  await page.addInitScript(() => {
+    if (window !== window.top) return;
+    const queryPermission = FileSystemFileHandle.prototype.queryPermission;
+    FileSystemFileHandle.prototype.queryPermission = async function (options) {
+      if (this.name === "01.psd" && options?.mode === "read" && !window.resumeChapterRestore) {
+        await new Promise(resolve => { window.resumeChapterRestore = resolve; });
+      }
+      return queryPermission.call(this, options);
+    };
+  });
+  await page.reload();
+  await page.waitForFunction(() => window.resumeChapterRestore, null, { timeout: 10000 });
+  await page.evaluate(() => window.TypeRApp.setPages(null, true)); // same unlink call as the panel bridge
   assert.equal(await page.evaluate(() => window.TypeRSession.lastChapter()), null);
+  await page.evaluate(() => window.resumeChapterRestore());
+  await page.waitForFunction(() => window.TypeRApp.booted);
+  assert.equal((await snapshot()).chapter, null, "an in-flight restore must not reinstate the unlinked chapter");
   await exit();
   await launch();
   assert.equal((await snapshot()).chapter, null);
-  console.log("ok unlink stays cleared after restart");
+  console.log("ok unlink wins over an in-flight restoration and stays cleared after restart");
   await exit();
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
   if (app) await stop();
