@@ -5,10 +5,11 @@ person or handed as it is to an AI assistant, along with a sentence saying what 
 should do.
 
 TypeR Studio is an image editor for typesetters of manga, manhwa and comics. A plugin adds
-to it: commands in the menus, with their keyboard shortcuts, panels, and kinds of files to
-open and export, that read and change the pages, their layers, their text and their pixels.
+to it: commands in the menus, with their keyboard shortcuts, panels, tools on the page, and
+kinds of files to open and export, that read and change the pages, their layers, their text
+and their pixels.
 
-> The API is in beta: it can still change. More is coming (tools on the page).
+> The API is in beta: it can still change.
 
 ## What a plugin is
 
@@ -184,6 +185,57 @@ function show() {
 typer.on("change", show);     // the page changed
 typer.on("document", show);   // another page is in front
 show();
+```
+
+### `typer.tools`: a tool on the page
+
+A tool has its button in the toolbar, after TypeR Studio's own, and is told what the
+pointer does on the page while it is the tool in hand.
+
+```js
+const tool = typer.tools.add({
+  id: "dot",                 // letters, digits, dashes, underscores; unique in the plugin
+  label: "Dot",              // its name, on its button and in the Plugins menu
+  keys: "Shift+D",           // optional: the keys that take it
+  icon: '<circle cx="12" cy="12" r="5"/>',   // optional: what is inside a 24 × 24 <svg>, drawn with strokes
+  cursor: "crosshair",       // optional: any CSS cursor
+
+  down(point, event) {},     // the button is pressed on the page
+  move(point, event) {},     // the pointer moves while it is pressed
+  up(point, event, cancelled) {},   // it is released
+  hover(point, event) {},    // the pointer moves over the page, not pressed
+
+  options(bar) {},           // fill the options bar, above the page: `bar` is an empty <div>
+  selected() {},             // the tool was taken
+  deselected() {},           // another tool was taken
+});
+
+tool.active;     // true while it is the tool in hand
+tool.select();   // take it
+tool.refresh();  // draw its options again
+```
+
+- `point` is where the pointer is on the page, `{ x, y }` in the page's pixels, whatever the
+  zoom. It can be outside the page.
+- `event` is the browser's own pointer event: `event.shiftKey`, `event.altKey`,
+  `event.pressure`…
+- Everything the tool changes between `down` and `up` is one step of the history, named
+  after the tool.
+- All the functions are optional.
+
+A complete tool that stamps a small black square where the page is clicked:
+
+```js
+typer.tools.add({
+  id: "stamp",
+  label: "Square Stamp",
+  up(point) {
+    const size = 24;
+    const image = new ImageData(size, size);
+    for (let i = 0; i < image.data.length; i += 4) image.data.set([0, 0, 0, 255], i);
+    typer.document.addLayer({ name: "Square", image, left: point.x - size / 2, top: point.y - size / 2 });
+  },
+});
 ```
 
 ### `typer.formats`: a kind of file

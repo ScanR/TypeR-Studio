@@ -2828,6 +2828,10 @@
 
   /* -------------------------------- tools -------------------------------- */
 
+  // The tools that plugins add (plugins.js), by their ids: each { id, label, keys, icon,
+  // cursor, down, move, up, hover, options, chosen, left }, with a button of its own after the
+  // toolbar's tools. Filled by setPluginTools.
+  const PLUGIN_TOOLS = new Map();
   // In sections, from what is done first on a page to what is done last: select, clean,
   // draw, type, then look around. A null is the line between two sections.
   const TOOLS = [
@@ -2980,6 +2984,7 @@
       crop = null;
     }
     ui.stage.style.cursor = "";
+    const leaving = app.tool;
     app.tool = tool;
     ui.stage.dataset.tool = tool;
     rememberPairTool(tool);
@@ -3002,9 +3007,50 @@
     if (window.TypeRPen) window.TypeRPen.toolChosen(tool);
     if (window.TypeRRetouch) window.TypeRRetouch.toolChosen(tool);
     if (window.TypeRQuickSelect) window.TypeRQuickSelect.toolChosen(tool);
+    // A plugin's tool is told when it is left and when it is taken, and has its own pointer
+    if (leaving !== tool && PLUGIN_TOOLS.has(leaving)) PLUGIN_TOOLS.get(leaving).left();
+    if (PLUGIN_TOOLS.has(tool)) {
+      ui.stage.style.cursor = PLUGIN_TOOLS.get(tool).cursor;
+      if (leaving !== tool) PLUGIN_TOOLS.get(tool).chosen();
+    }
     renderOptions();
     renderStatus();
     schedule(false);
+  };
+  // The plugins' tools as they are now: their buttons after the toolbar's own, and the Move
+  // tool when the one in hand is gone
+  const setPluginTools = (tools) => {
+    Array.from(PLUGIN_TOOLS.keys()).forEach((id) => delete ICON[id]);
+    PLUGIN_TOOLS.clear();
+    tools.forEach((tool) => {
+      PLUGIN_TOOLS.set(tool.id, tool);
+      ICON[tool.id] = SVG(tool.icon);
+    });
+    renderPluginTools();
+    if (/^plugin:/.test(app.tool) && !PLUGIN_TOOLS.has(app.tool)) setTool("move");
+    else if (PLUGIN_TOOLS.has(app.tool)) renderOptions();
+  };
+  const renderPluginTools = () => {
+    if (!ui.toolsEnd) return;
+    ui.tools.querySelectorAll(".tool--plugin").forEach((node) => node.remove());
+    let after = ui.toolsEnd;
+    PLUGIN_TOOLS.forEach((tool) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "tool tool--plugin";
+      button.dataset.tool = tool.id;
+      button.dataset.name = tool.label;
+      button.innerHTML = ICON[tool.id];
+      const on = app.tool === tool.id;
+      button.classList.toggle("is-on", on);
+      button.setAttribute("aria-pressed", String(on));
+      const keys = tool.item && tool.item.keys;
+      button.title = keys ? `${tool.label} (${keyLabel(keys)})` : tool.label;
+      button.setAttribute("aria-label", button.title);
+      button.addEventListener("click", () => setTool(tool.id));
+      after.after(button);
+      after = button;
+    });
   };
 
   /* ---- the toolbar's places: tools moved and grouped by hand, as Photoshop groups its own ---- */
@@ -8148,6 +8194,8 @@
     if (tool === "reshape" && window.TypeRReshapeTool) window.TypeRReshapeTool.options(bar);
     if (tool === "perspective" && window.TypeRPerspectiveTool) window.TypeRPerspectiveTool.options(bar);
     if (tool === "pen" && window.TypeRPen) window.TypeRPen.options(bar);
+    // A plugin's tool fills the bar with its own options
+    if (PLUGIN_TOOLS.has(tool)) PLUGIN_TOOLS.get(tool).options(bar);
     if (SELECTION_TOOLS.has(tool)) {
       const modes = document.createElement("span");
       modes.className = "obar__group";
@@ -9253,6 +9301,14 @@
       event.preventDefault();
       return;
     }
+    // A plugin's tool: the press, what follows it and its release are its own
+    if (PLUGIN_TOOLS.has(tool) && event.button === 0) {
+      gesture = Object.assign(base, { kind: "plugin", tool });
+      ui.stage.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      PLUGIN_TOOLS.get(tool).down(point, event);
+      return;
+    }
     if (tool === "pen" && window.TypeRPen) {
       const made = window.TypeRPen.down(event, point, base);
       if (made) {
@@ -9472,6 +9528,10 @@
     if (tool === "perspective" && !gesture && app.doc && window.TypeRPerspectiveTool) window.TypeRPerspectiveTool.hover(event, toDoc(event));
     if (tool === "gradient" && !gesture && app.doc && window.TypeRRetouch) window.TypeRRetouch.hover(event, toDoc(event));
     if (tool === "pen" && !gesture && !pinch && app.doc && ui.editor.hidden && window.TypeRPen) window.TypeRPen.hover(event, toDoc(event));
+    if (PLUGIN_TOOLS.has(tool) && !gesture && !pinch && app.doc && ui.editor.hidden) {
+      ui.stage.style.cursor = PLUGIN_TOOLS.get(tool).cursor;
+      PLUGIN_TOOLS.get(tool).hover(toDoc(event), event);
+    }
     if (!gesture || event.pointerId !== gesture.id) {
       const adding = app.selectionMode === "add" || app.selectionMode === "subtract";
       if (SELECTION_TOOLS.has(tool) && app.doc && !event.shiftKey && !event.altKey && (app.selectionMode === "new" || (adding && LEAVE_TOOLS.has(tool)))) {
@@ -9497,6 +9557,10 @@
     if (current.kind === "pen") {
       if (Math.hypot(event.clientX - current.x, event.clientY - current.y) > current.slop) current.moved = true;
       if (current.moved) window.TypeRPen.move(current, event, toDoc(event));
+      return;
+    }
+    if (current.kind === "plugin") {
+      if (PLUGIN_TOOLS.has(current.tool)) PLUGIN_TOOLS.get(current.tool).move(toDoc(event), event);
       return;
     }
     if (current.kind === "sfx") {
@@ -9839,6 +9903,10 @@
     }
     if (kind === "pen") {
       window.TypeRPen.up(current, event, point, cancelled);
+      return;
+    }
+    if (kind === "plugin") {
+      if (PLUGIN_TOOLS.has(current.tool)) PLUGIN_TOOLS.get(current.tool).up(point, event, cancelled);
       return;
     }
     if (kind === "sfx") {
@@ -23441,6 +23509,9 @@
     // every command there is, by the id the actions know it by
     plugins: {
       setItems: setPluginItems,
+      // Their tools, and the tool in hand
+      setTools: setPluginTools,
+      tool: () => app.tool,
       commandById,
       commandIds: () => SHORTCUTS.filter(({ item }) => item.mouse === undefined).map(({ id }) => id),
       run: (item) => runCommand(item),

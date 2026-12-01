@@ -398,6 +398,68 @@ const fourth = async () => {
   return log;
 };
 
+// A plugin's tool: set up here, used with the mouse from outside, then looked at
+const toolSetup = async () => {
+  const PS = window.TypeRPhotoshop;
+  const Plugins = window.TypeRPlugins;
+  await Plugins.ready;
+  PS.ops.newDocument({ name: "tooled", width: 300, height: 200, resolution: 72, background: "#ffffff" });
+  await Plugins.loadFiles({
+    "manifest.json": JSON.stringify({ id: "tool-plugin", name: "Tool Plugin", version: "1.0.0", api: 1 }),
+    "main.js": `
+      window.toolLog = [];
+      const place = (point) => [Math.round(point.x), Math.round(point.y)].join();
+      window.toolApi = typer.tools.add({
+        id: "dot",
+        label: "Dot",
+        cursor: "cell",
+        down(point) { window.toolLog.push("down " + place(point)); typer.document.addLayer({ name: "first" }); },
+        move(point) { window.toolMoved = place(point); },
+        up(point, event, cancelled) { window.toolLog.push("up " + place(point) + " " + cancelled); typer.document.addLayer({ name: "second" }); },
+        hover(point) { window.toolHovered = place(point); },
+        options(bar) { const label = document.createElement("span"); label.textContent = "Dot options"; bar.appendChild(label); },
+        selected() { window.toolLog.push("selected"); },
+        deselected() { window.toolLog.push("deselected"); },
+      });
+    `,
+  });
+  await new Promise((done) => setTimeout(done, 100));
+  window.TypeRApp.fitView();
+  await new Promise((done) => setTimeout(done, 100));
+  const box = document.getElementById("stage").getBoundingClientRect();
+  const on = (x, y) => {
+    const [sx, sy] = window.TypeRApp.toScreen(x, y);
+    return [box.left + sx, box.top + sy];
+  };
+  return { from: on(50, 40), to: on(80, 60), over: on(20, 20) };
+};
+const toolChosen = async () => {
+  const log = [];
+  const ok = (name, cond, extra) => log.push(`${cond ? "ok  " : "FAIL"} ${name}${extra ? "  " + extra : ""}`);
+  const button = document.querySelector('.tool--plugin[data-tool="plugin:tool-plugin.dot"]');
+  ok("a plugin's tool has its button, chosen by a click", button && button.classList.contains("is-on") && window.TypeRApp.plugins.tool() === "plugin:tool-plugin.dot" && window.toolApi.active === true);
+  ok("it is told so, and has its pointer and its options", window.toolLog.join() === "selected" && document.getElementById("stage").style.cursor === "cell" && /Dot options/.test(document.getElementById("options").textContent), `${window.toolLog.join()} ${document.getElementById("stage").style.cursor}`);
+  ok("the Plugins menu and the search know it", window.TypeRApp.plugins.commandIds().includes("Plugins:tool-plugin.tool-dot"));
+  return log;
+};
+const toolUsed = async () => {
+  const PS = window.TypeRPhotoshop;
+  const log = [];
+  const ok = (name, cond, extra) => log.push(`${cond ? "ok  " : "FAIL"} ${name}${extra ? "  " + extra : ""}`);
+  const doc = PS.app.doc;
+  ok("the pointer over the page is told to hover(), until the press", window.toolHovered === "50,40", window.toolHovered);
+  ok("a press, a drag and a release reach the tool, in the page's pixels", window.toolLog.join("|") === "selected|down 50,40|up 80,60 false" && window.toolMoved === "80,60", `${window.toolLog.join("|")} moved ${window.toolMoved}`);
+  ok("what they changed is one step of the history, under the tool's name", doc.history[doc.historyIndex].name === "Dot" && doc.state.layers.length === 3 && doc.historyIndex === 1, `${doc.history[doc.historyIndex].name}, step ${doc.historyIndex}, ${doc.state.layers.length} layers`);
+  window.TypeRApp.setTool("move");
+  ok("another tool taken, it is told it is left", window.toolLog[window.toolLog.length - 1] === "deselected" && window.toolApi.active === false && !document.querySelector(".tool--plugin").classList.contains("is-on"));
+  window.toolApi.select();
+  ok("select() takes it again", window.toolApi.active === true);
+  await window.TypeRPlugins.remove("tool-plugin");
+  await new Promise((done) => setTimeout(done, 50));
+  ok("its plugin gone, its button is too, and the Move tool is in hand", !document.querySelector(".tool--plugin") && window.TypeRApp.plugins.tool() === "move");
+  return log;
+};
+
 (async () => {
   const server = http.createServer((req, res) => {
     const file = path.join(REPO, decodeURIComponent(new URL(req.url, "http://x").pathname));
@@ -439,6 +501,25 @@ const fourth = async () => {
   await run(second);
   await run(third);
   await run(fourth, "?plugins=off");
+  // A plugin's tool, with the mouse
+  await page.goto(address);
+  await page.waitForFunction(() => window.TypeRApp && window.TypeRPhotoshop && window.TypeRApp.booted, null, { timeout: 30000 });
+  await page.waitForTimeout(300);
+  try {
+    const spots = await page.evaluate(toolSetup);
+    await page.click('.tool--plugin[data-tool="plugin:tool-plugin.dot"]');
+    log.push(...await page.evaluate(toolChosen));
+    await page.mouse.move(spots.over[0], spots.over[1]);
+    await page.mouse.move(spots.from[0], spots.from[1]);
+    await page.mouse.down();
+    await page.mouse.move((spots.from[0] + spots.to[0]) / 2, (spots.from[1] + spots.to[1]) / 2);
+    await page.mouse.move(spots.to[0], spots.to[1]);
+    await page.mouse.up();
+    await page.waitForTimeout(100);
+    log.push(...await page.evaluate(toolUsed));
+  } catch (error) {
+    errors.push(String((error && error.stack) || error));
+  }
   await browser.close();
   server.close();
   const failed = log.filter((line) => line.startsWith("FAIL"));

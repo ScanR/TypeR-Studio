@@ -538,6 +538,9 @@
 
   /* ------------------------------- the formats plugins read and write ------------------------------ */
 
+  // The tools that plugins add: { plugin, key, command, face }, `face` what app.js takes
+  // (setPluginTools)
+  const tools = [];
   // { plugin, id, name, extensions, open, save }: a file with one of the extensions goes to
   // `open`, which gives its pictures, each one a page; `save` makes a file of the page in front
   const formats = [];
@@ -735,6 +738,77 @@
           return result && typeof result.then === "function" ? result.then(() => true) : true;
         },
         list: () => App.plugins.commandIds(),
+      },
+      tools: {
+        // A tool of the plugin's on the page, with its button after the toolbar's own:
+        // { id, label, keys, icon, cursor, down, move, up, hover, options, selected, deselected }.
+        // down, move, up and hover get the pointer's place on the page, { x, y } in its pixels,
+        // and the browser's event. What a press changes until its release is one step of the
+        // history.
+        add(given) {
+          if (!given || typeof given.id !== "string" || !/^[A-Za-z0-9_-]+$/.test(given.id)) throw new Error("typer.tools.add: a tool needs an id made of letters, digits, dashes or underscores");
+          const key = `plugin:${manifest.id}.${given.id}`;
+          if (tools.some((known) => known.key === key)) throw new Error(`typer.tools.add: the tool "${given.id}" is already there`);
+          const label = String(given.label || given.id);
+          const call = (name) => (typeof given[name] === "function" ? guarded(plugin, given[name]) : () => {});
+          const handlers = { down: call("down"), move: call("move"), up: call("up"), hover: call("hover"), options: call("options"), selected: call("selected"), deselected: call("deselected") };
+          const at = (point) => ({ x: point[0], y: point[1] });
+          // The page and the step a press started from
+          let pressed = null;
+          const command = { id: `tool:${given.id}`, run: () => {}, menu: null, after: null };
+          command.item = { id: `${manifest.id}.tool-${given.id}`, label, keys: keysOf(given.keys), check: () => App.plugins.tool() === key, action: () => { App.setTool(key); } };
+          const tool = { plugin, key, command };
+          tool.face = {
+            id: key,
+            label,
+            item: command.item,
+            icon: typeof given.icon === "string" && given.icon.trim() ? given.icon : '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 8v8M8 12h8"/>',
+            cursor: typeof given.cursor === "string" && given.cursor.trim() ? given.cursor : "crosshair",
+            down(point, event) {
+              const doc = PS.app.doc;
+              pressed = doc ? { doc, from: doc.history[doc.historyIndex] } : null;
+              handlers.down(at(point), event);
+            },
+            move: (point, event) => handlers.move(at(point), event),
+            up(point, event, cancelled) {
+              const began = pressed;
+              pressed = null;
+              const settle = () => {
+                if (began && began.from && PS.app.docs.includes(began.doc)) PS.ops.groupHistory(began.doc, began.from.id, label);
+              };
+              const result = handlers.up(at(point), event, Boolean(cancelled));
+              if (result && typeof result.then === "function") result.then(settle);
+              else settle();
+            },
+            hover: (point, event) => handlers.hover(at(point), event),
+            options(bar) {
+              const box = document.createElement("div");
+              box.className = "obar__plugin";
+              bar.appendChild(box);
+              handlers.options(box);
+            },
+            chosen: () => handlers.selected(),
+            left: () => handlers.deselected(),
+          };
+          tools.push(tool);
+          plugin.commands.push(command);
+          syncSoon();
+          const remove = () => {
+            const index = tools.indexOf(tool);
+            if (index < 0) return;
+            tools.splice(index, 1);
+            plugin.commands.splice(plugin.commands.indexOf(command), 1);
+            syncSoon();
+          };
+          later(remove);
+          return {
+            get active() { return App.plugins.tool() === key; },
+            select() { App.setTool(key); },
+            // The options bar drawn again, when what it shows changed
+            refresh() { if (App.plugins.tool() === key) App.renderOptions(); },
+            remove,
+          };
+        },
       },
       formats: {
         // A kind of file the plugin reads, writes, or both: { id, name, extensions, open, save,
@@ -1001,6 +1075,8 @@
       commands.push(...plugin.commands.map((command) => command.item));
     });
     App.plugins.setItems({ menu: [...FIXED, ...own], placed, commands });
+    // Their tools after their keys, which their buttons show
+    App.plugins.setTools(tools.map((tool) => tool.face));
   };
   // Once for all that a plugin adds as it starts
   const syncSoon = () => {
