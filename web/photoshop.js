@@ -12422,6 +12422,17 @@
       if (!layer) return;
       commitState(doc, name || "Layer Properties", { layers: replaceLayer(doc, layer, changes) }, coalesce);
     },
+    // A pixel layer's own pixels replaced by a picture at (left, top) of the page, as one step:
+    // for what works on pixels from outside (plugins.js). What was painted on the layer is in the
+    // picture it was read as, so nothing of it is kept beside.
+    setLayerPixels(id, bitmap, left, top, name) {
+      const doc = app.doc;
+      const layer = doc && doc.state.layers.find((item) => item.id === id && item.kind === "raster");
+      if (!layer) return { error: "none" };
+      if (lockOf(layer, "pixels")) return { error: "locked" };
+      commitState(doc, name || "Pixels", { layers: replaceLayer(doc, layer, withPixels(layer, bitmap, left, top, pageMask(layer, doc))) });
+      return {};
+    },
     // A whole new list of layers in one step, as an SFX lays out its letters again. `amend`
     // puts it in the step just made instead, as when a pasted line turns into an SFX.
     setLayers(layers, name, { coalesce, activeIds, amend, selection } = {}) {

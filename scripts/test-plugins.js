@@ -90,6 +90,68 @@ const first = async () => {
   await wait(50);
   const doc = PS.app.doc;
   ok("typer.document is the page in front", typer.document && typer.document.name === "page" && typer.document.width === 300 && typer.document.height === 200 && typer.documents.length === 1);
+
+  // The page's layers, their pixels and their text
+  const page = typer.document;
+  ok("the page lists its layers", page.layers.length === 1 && page.layers[0].kind === "pixels" && page.active === true, page.layers.map((layer) => `${layer.kind}:${layer.name}`).join());
+  const red = new ImageData(20, 10);
+  for (let i = 0; i < red.data.length; i += 4) red.data.set([255, 0, 0, 255], i);
+  const added = page.addLayer({ name: "Red", image: red, left: 30, top: 40 });
+  ok("addLayer adds a pixel layer with its picture, on top", page.layers.length === 2 && page.layers[0] === added && added.name === "Red" && added.kind === "pixels" && JSON.stringify(added.bounds) === JSON.stringify({ left: 30, top: 40, width: 20, height: 10 }), JSON.stringify(added.bounds));
+  const seen = added.pixels();
+  ok("pixels() reads it back", seen && seen.left === 30 && seen.top === 40 && seen.image.width === 20 && seen.image.height === 10 && Array.from(seen.image.data.slice(0, 4)).join() === "255,0,0,255");
+  for (let i = 0; i < seen.image.data.length; i += 4) seen.image.data.set([0, 0, 255, 255], i);
+  added.setPixels(seen.image, { left: 50, top: 60 });
+  const moved = added.pixels();
+  ok("setPixels writes new ones, where asked", moved.left === 50 && moved.top === 60 && Array.from(moved.image.data.slice(0, 4)).join() === "0,0,255,255", `${moved.left},${moved.top} ${Array.from(moved.image.data.slice(0, 4)).join()}`);
+  const whole = page.pixels();
+  const pixelAt = (x, y) => Array.from(whole.image.data.slice((y * 300 + x) * 4, (y * 300 + x) * 4 + 4)).join();
+  ok("page.pixels() is the page as it looks", whole.image.width === 300 && whole.image.height === 200 && pixelAt(55, 65) === "0,0,255,255" && pixelAt(5, 5) === "255,255,255,255", `${pixelAt(55, 65)} ${pixelAt(5, 5)}`);
+  added.set({ name: "Blue", opacity: 50, visible: false });
+  ok("set() changes a layer", added.name === "Blue" && added.opacity === 50 && added.visible === false);
+  ok("a layer is the same object each time", page.layers[0] === added && page.layer(added.id) === added && typer.document === page);
+  page.layers[1].select();
+  added.select({ add: true });
+  ok("select() chooses layers", page.activeLayers.length === 2 && page.activeLayers[0] === added);
+  added.select();
+  added.move(5, -5);
+  ok("move() moves one", added.bounds.left === 55 && added.bounds.top === 55, JSON.stringify(added.bounds));
+  const stepsBefore = doc.historyIndex;
+  page.batch("Three Things", () => {
+    added.set({ visible: true });
+    added.move(1, 1);
+    added.set({ opacity: 80 });
+  });
+  ok("batch() makes one step of several changes", doc.historyIndex === stepsBefore + 1 && doc.history[doc.historyIndex].name === "Three Things" && added.opacity === 80, `${doc.historyIndex - stepsBefore} steps`);
+  const words = page.addText({ text: "Hello\nthere", x: 100, y: 100, size: 20, color: "#ff0000", align: "center" });
+  ok("addText adds a text layer in the style asked", words.kind === "text" && words.text === "Hello\nthere" && words.style.size === 20 && words.style.color === "#ff0000" && words.style.align === "center" && page.layers.length === 3, JSON.stringify(words.style));
+  words.set({ text: "Changed", size: 30, tracking: 50, leading: 40 });
+  ok("set() changes a text and its style", words.text === "Changed" && words.style.size === 30 && words.style.tracking === 50 && words.style.leading === 40, `${words.text} ${JSON.stringify(words.style)}`);
+  words.set({ leading: "auto" });
+  ok("and gives the leading back to Auto", words.style.leading === null);
+  ok("a pixel layer has no text", added.text === null && added.style === null);
+  let complaint = "";
+  try {
+    added.set({ text: "no" });
+  } catch (error) {
+    complaint = error.message;
+  }
+  ok("and says so when given one", /text layer/.test(complaint), complaint);
+  page.select({ left: 10, top: 10, width: 50, height: 40 });
+  ok("select() selects a rectangle", JSON.stringify(page.selection) === JSON.stringify({ left: 10, top: 10, width: 50, height: 40 }), JSON.stringify(page.selection));
+  page.deselect();
+  ok("deselect() drops it", page.selection === null);
+  words.remove();
+  complaint = "";
+  try {
+    complaint = words.name;
+  } catch (error) {
+    complaint = error.message;
+  }
+  ok("remove() takes a layer away, and it says it is gone", words.exists === false && page.layers.length === 2 && /no longer/.test(complaint), complaint);
+  added.remove();
+  ok("the page is as it was", page.layers.length === 1);
+
   let at = doc.historyIndex;
   let count = doc.state.layers.length;
   typer.commands.run("two");

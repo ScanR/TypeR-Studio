@@ -5,10 +5,10 @@ person or handed as it is to an AI assistant, along with a sentence saying what 
 should do.
 
 TypeR Studio is an image editor for typesetters of manga, manhwa and comics. A plugin adds
-to it: commands in the menus, with their keyboard shortcuts.
+to it: commands in the menus, with their keyboard shortcuts, that read and change the pages,
+their layers, their text and their pixels.
 
-> The API is in beta: it can still change. More is coming (layers and pixels, panels, tools,
-> file formats).
+> The API is in beta: it can still change. More is coming (panels, tools, file formats).
 
 ## What a plugin is
 
@@ -246,19 +246,134 @@ lib.double(4);   // 8
 A loaded script runs like `main.js`, with `typer` in scope. What it returns is what
 `typer.load` gives.
 
-### `typer.document` and `typer.documents`
+### `typer.document` and `typer.documents`: the pages
 
-The page in front, or `null` when none is open; and every open page.
+`typer.document` is the page in front, or `null` when none is open. `typer.documents` is
+every open page. Any page can be read; only the page in front can be changed, and each change
+is a step of its history, as if the user had made it (inside a command, all the steps become
+one).
 
 ```js
 const page = typer.document;
-if (page) {
-  page.name;        // "page-01.psd"
-  page.width;       // pixels
-  page.height;
-  page.resolution;  // pixels per inch
+if (!page) return;
+
+page.name;          // "page-01.psd"
+page.width;         // pixels
+page.height;
+page.resolution;    // pixels per inch
+page.active;        // true: it is the page in front
+page.layers;        // every layer, from the top of the Layers panel to its bottom
+page.activeLayers;  // the layers chosen in the Layers panel
+page.layer(id);     // a layer by its id, or null
+page.selection;     // { left, top, width, height }, or null without a selection
+```
+
+```js
+// The page as it looks: an ImageData the size of the page
+const { image } = page.pixels();
+// The same without its text layers: the artwork alone, as the cleaning tools see it
+const art = page.pixels({ text: false }).image;
+
+page.select({ left: 10, top: 10, width: 200, height: 120 });  // at least 4 pixels each way
+page.selectAll();
+page.deselect();
+
+// A new pixel layer above the chosen one. Everything is optional.
+const layer = page.addLayer({ name: "Clean", image: imageData, left: 0, top: 0 });
+
+// A new text layer, in the style the Type tool would give it. (x, y) is where its first
+// line starts.
+const text = page.addText({ text: "Hello\nthere", x: 120, y: 300, size: 24, color: "#000000", align: "center" });
+
+// Outside a command: several changes as one step of the history
+page.batch("Tidy Up", () => {
+  layer.set({ name: "Cleaning" });
+  text.move(0, 12);
+});
+```
+
+`image` can be an `ImageData`, a canvas, an `ImageBitmap` or an `<img>`.
+
+### Layers
+
+A layer object stays the same from one call to the next, and always says what the layer is
+now.
+
+```js
+const layer = page.activeLayers[0];
+
+layer.id;        // a number, the same as long as the page is open
+layer.exists;    // false once the layer is gone; anything else then throws an error
+layer.name;
+layer.kind;      // "pixels", "text" or "group"
+layer.visible;   // true or false
+layer.opacity;   // 0 to 100
+layer.blend;     // "normal", "multiply", "screen", "color dodge"…: Photoshop's names, in lowercase
+layer.locked;
+layer.parent;    // the group it is in, or null
+layer.bounds;    // { left, top, width, height } on the page
+
+layer.set({ name: "Bubbles", visible: true, opacity: 80, blend: "multiply" });
+layer.select();              // chosen alone in the Layers panel
+layer.select({ add: true }); // …or with those that already are
+layer.move(10, -4);          // pixels to the right and down
+layer.remove();
+```
+
+#### Pixels
+
+```js
+const pixels = layer.pixels();   // null when the layer is empty
+if (pixels) {
+  const { image, left, top } = pixels;   // an ImageData, and where its corner is on the page
+  for (let i = 0; i < image.data.length; i += 4) {
+    image.data[i] = 255 - image.data[i];           // red
+    image.data[i + 1] = 255 - image.data[i + 1];   // green
+    image.data[i + 2] = 255 - image.data[i + 2];   // blue
+  }
+  layer.setPixels(image, { left, top });
 }
-typer.documents.length;
+```
+
+`pixels()` gives a pixel layer's own pixels, without its mask. For a text layer or a group
+it gives what the layer looks like. `setPixels` is for pixel layers; it throws when the
+layer is locked.
+
+#### Text
+
+```js
+if (layer.kind === "text") {
+  layer.text;    // "Hello\nthere": the lines apart by "\n"
+  layer.style;   // { font, family, size, color, tracking, leading, align }
+
+  layer.set({ text: layer.text.toUpperCase() });
+  layer.set({ size: 28, color: "#1a1a1a", tracking: 20, leading: 30, align: "center" });
+  layer.set({ leading: "auto" });
+}
+```
+
+- `size` and `leading` are in points; `leading` is `null` when it is Auto.
+- `color` is `"#rrggbb"`.
+- `align` is `"left"`, `"center"`, `"right"`, `"justifyLeft"`, `"justifyCenter"`,
+  `"justifyRight"` or `"justifyAll"`.
+- `font` is the font's PostScript name and `family` its family; they can be read, not yet
+  set.
+- `style` is the style of the first letter: a text can hold several.
+- For another kind of layer, `text` and `style` are `null`.
+
+A complete command, "Uppercase Text":
+
+```js
+typer.commands.add({
+  id: "upper",
+  label: "Uppercase Text",
+  when: "text",
+  run() {
+    typer.document.activeLayers
+      .filter((layer) => layer.kind === "text")
+      .forEach((layer) => layer.set({ text: layer.text.toUpperCase() }));
+  },
+});
 ```
 
 ### `typer.on`: when something happens

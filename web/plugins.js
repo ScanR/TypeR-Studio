@@ -289,19 +289,249 @@
     return undefined;
   };
 
-  // The page open in front, as a plugin sees it
+  /* ------------------------------- the pages, as a plugin sees them ------------------------------ */
+
+  // A page and its layers, each an object that stays the same from one call to the next and
+  // always says what is there now. Reading works on any open page; changing, on the one in
+  // front, each change a step of the history as if the user had made it.
+  const KINDS = { raster: "pixels", text: "text", group: "group" };
+  const rectOf = (box) => ({ left: box.left, top: box.top, width: box.right - box.left, height: box.bottom - box.top });
+  const hexOf = (color) => `#${["red", "green", "blue"].map((part) => Math.max(0, Math.min(255, Math.round((color && color[part]) || 0))).toString(16).padStart(2, "0")).join("")}`;
+  const colorOf = (value) => {
+    const found = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(value).trim());
+    if (!found) throw new Error(`a colour is written "#rrggbb": ${value}`);
+    const digits = found[1].length === 3 ? found[1].split("").map((digit) => digit + digit).join("") : found[1];
+    return { red: parseInt(digits.slice(0, 2), 16), green: parseInt(digits.slice(2, 4), 16), blue: parseInt(digits.slice(4, 6), 16) };
+  };
+  // A picture a plugin gives, as the canvas a layer holds
+  const canvasOf = (image) => {
+    const width = image && (image.naturalWidth || image.width);
+    const height = image && (image.naturalHeight || image.height);
+    if (!width || !height) throw new Error("an image is needed: an ImageData, a canvas, an ImageBitmap or an <img>");
+    const canvas = PS.newCanvas(width, height);
+    const ctx = canvas.getContext("2d");
+    if (typeof ImageData !== "undefined" && image instanceof ImageData) ctx.putImageData(image, 0, 0);
+    else ctx.drawImage(image, 0, 0);
+    return canvas;
+  };
+  // A layer's picture as the pixels a plugin reads: null for a layer with nothing on it
+  const pixelsOf = (visual) => {
+    if (!visual || !visual.canvas || !visual.canvas.width || !visual.canvas.height) return null;
+    return { image: visual.canvas.getContext("2d").getImageData(0, 0, visual.canvas.width, visual.canvas.height), left: Math.round(visual.x), top: Math.round(visual.y) };
+  };
+  const inFront = (doc) => {
+    if (PS.app.doc !== doc) throw new Error(`"${doc.name}" is not the page in front: only that one can be changed`);
+  };
+  const refused = (result, what) => {
+    if (result && result.error) throw new Error(result.error === "locked" ? `${what}: the layer is locked` : `${what}: ${result.error}`);
+  };
+  const ALIGNS = ["left", "center", "right", "justifyLeft", "justifyCenter", "justifyRight", "justifyAll"];
+  const layerFaces = new WeakMap();
+  const layerFace = (doc, id) => {
+    if (!layerFaces.has(doc)) layerFaces.set(doc, new Map());
+    const known = layerFaces.get(doc);
+    if (known.has(id)) return known.get(id);
+    const find = () => doc.state.layers.find((layer) => layer.id === id) || null;
+    const need = () => {
+      const layer = find();
+      if (!layer) throw new Error("this layer is no longer on the page");
+      return layer;
+    };
+    const textOnly = (layer, what) => {
+      if (layer.kind !== "text") throw new Error(`${what} is a text layer's: "${layer.name}" is not one`);
+    };
+    const face = Object.freeze({
+      id,
+      get exists() { return Boolean(find()); },
+      get name() { return need().name; },
+      get kind() { return KINDS[need().kind] || need().kind; },
+      get visible() { return need().visible !== false; },
+      // 0 to 100, as the Layers panel shows it
+      get opacity() { return Math.round((need().opacity === undefined ? 1 : need().opacity) * 100); },
+      get blend() { return need().blend || "normal"; },
+      get locked() { return Boolean(need().locked); },
+      // The group it is in, or null
+      get parent() { return need().group ? layerFace(doc, need().group) : null; },
+      // Where it is on the page: { left, top, width, height }
+      get bounds() { return rectOf(PS.boxOf(need(), doc)); },
+      // A text layer's text, its lines apart by "\n"; null for another layer
+      get text() {
+        const layer = need();
+        return layer.kind === "text" ? String(layer.params.layerText.textKey || "").replace(/\r\n?/g, "\n") : null;
+      },
+      // A text layer's style, as its first letter has it; null for another layer
+      get style() {
+        const layer = need();
+        if (layer.kind !== "text") return null;
+        const lt = layer.params.layerText;
+        const style = (lt.textStyleRange && lt.textStyleRange[0] && lt.textStyleRange[0].textStyle) || {};
+        const paragraph = (lt.paragraphStyleRange && lt.paragraphStyleRange[0] && lt.paragraphStyleRange[0].paragraphStyle) || {};
+        return {
+          font: style.fontPostScriptName || "",
+          family: style.fontName || "",
+          size: style.impliedFontSize || style.size || 0,
+          color: hexOf(style.color),
+          tracking: style.tracking || 0,
+          leading: style.autoLeading === false ? style.impliedLeading || style.leading || null : null,
+          align: paragraph.alignment || "left",
+        };
+      },
+      // The layer's own pixels: { image (an ImageData), left, top }, or null when it is empty.
+      // A text layer or a group gives what it looks like.
+      pixels() {
+        const layer = need();
+        if (layer.kind === "group") return pixelsOf(PS.groupVisual(layer, doc));
+        return pixelsOf(PS.visualOf(layer.kind === "raster" ? Object.assign({}, layer, { mask: null, vectorMask: null }) : layer, doc));
+      },
+      // New pixels in place of the layer's: an ImageData, a canvas, an ImageBitmap or an <img>,
+      // its top left corner at (left, top) of the page
+      setPixels(image, where) {
+        const layer = need();
+        inFront(doc);
+        if (layer.kind !== "raster") throw new Error(`setPixels is a pixel layer's: "${layer.name}" is not one`);
+        refused(PS.ops.setLayerPixels(id, canvasOf(image), Math.round((where && where.left) || 0), Math.round((where && where.top) || 0)), "setPixels");
+      },
+      // { name, visible, opacity, blend }, and for a text layer { text, size, color, tracking,
+      // leading, align }
+      set(changes) {
+        const layer = need();
+        inFront(doc);
+        const given = changes || {};
+        const props = {};
+        if (given.name !== undefined) props.name = String(given.name);
+        if (given.visible !== undefined) props.visible = Boolean(given.visible);
+        if (given.opacity !== undefined) props.opacity = Math.max(0, Math.min(100, Number(given.opacity) || 0)) / 100;
+        if (given.blend !== undefined) props.blend = String(given.blend);
+        if (Object.keys(props).length) PS.ops.setLayerProps(id, props, Object.keys(props).length === 1 && props.name !== undefined ? "Rename Layer" : "Layer Properties");
+        const patch = {};
+        if (given.size !== undefined) {
+          if (!(Number(given.size) > 0)) throw new Error("set: size is a number of points above 0");
+          patch.size = Number(given.size);
+        }
+        if (given.color !== undefined) patch.color = colorOf(given.color);
+        if (given.tracking !== undefined) patch.tracking = Number(given.tracking) || 0;
+        if (given.leading !== undefined) {
+          if (given.leading === null || given.leading === "auto") patch.autoLeading = true;
+          else Object.assign(patch, { autoLeading: false, leading: Number(given.leading) });
+        }
+        if (given.align !== undefined && !ALIGNS.includes(given.align)) throw new Error(`set: align is one of ${ALIGNS.join(", ")}`);
+        const styled = Object.keys(patch).length > 0 || given.align !== undefined;
+        if (given.text !== undefined || styled) textOnly(layer, "set({ text, size, color, tracking, leading, align })");
+        if (given.text !== undefined) PS.ops.setText(id, String(given.text));
+        if (styled) PS.ops.setTextStyle([id], Object.keys(patch).length ? patch : null, given.align !== undefined ? { alignment: given.align } : null);
+      },
+      // The layer chosen in the Layers panel, alone or (add: true) with those that are
+      select(options) {
+        need();
+        inFront(doc);
+        if (options && options.add) {
+          if (!doc.state.activeIds.includes(id)) PS.ops.chooseLayers(doc.state.activeIds.concat([id]));
+        } else PS.ops.chooseLayers([id]);
+        PS.announce("history");
+      },
+      move(dx, dy) {
+        need();
+        inFront(doc);
+        PS.ops.moveLayers([id], Math.round(Number(dx) || 0), Math.round(Number(dy) || 0));
+      },
+      // Gone, with what it holds when it is a group
+      remove() {
+        need();
+        inFront(doc);
+        const chosen = doc.state.activeIds.filter((other) => other !== id);
+        PS.ops.chooseLayers([id]);
+        PS.ops.deleteLayers();
+        if (find()) throw new Error("remove: the layer is locked");
+        const left = chosen.filter((other) => doc.state.layers.some((layer) => layer.id === other));
+        if (left.length) PS.ops.chooseLayers(left);
+        PS.announce("history");
+      },
+    });
+    known.set(id, face);
+    return face;
+  };
   const faces = new WeakMap();
   const faceOf = (doc) => {
     if (!doc) return null;
-    if (!faces.has(doc)) {
-      faces.set(doc, Object.freeze({
-        get name() { return doc.name; },
-        get width() { return doc.width; },
-        get height() { return doc.height; },
-        get resolution() { return doc.resolution; },
-      }));
-    }
-    return faces.get(doc);
+    if (faces.has(doc)) return faces.get(doc);
+    const face = Object.freeze({
+      get name() { return doc.name; },
+      get width() { return doc.width; },
+      get height() { return doc.height; },
+      // Pixels per inch
+      get resolution() { return doc.resolution; },
+      // Whether it is the page in front, the only one a plugin can change
+      get active() { return PS.app.doc === doc; },
+      // From the top of the Layers panel to its bottom
+      get layers() { return doc.state.layers.slice().reverse().map((layer) => layerFace(doc, layer.id)); },
+      get activeLayers() { return doc.state.layers.slice().reverse().filter((layer) => doc.state.activeIds.includes(layer.id)).map((layer) => layerFace(doc, layer.id)); },
+      layer: (id) => (doc.state.layers.some((layer) => layer.id === id) ? layerFace(doc, id) : null),
+      // The selection's box, { left, top, width, height }, or null without one
+      get selection() { return doc.state.selection ? rectOf(doc.state.selection.bounds) : null; },
+      // The page as it looks, { image (an ImageData the size of the page), left: 0, top: 0 }:
+      // with `text: false`, without its text layers, as the cleaning tools see it
+      pixels(options) {
+        const canvas = PS.newCanvas(doc.width, doc.height);
+        const ctx = canvas.getContext("2d");
+        const bare = options && options.text === false;
+        PS.paintDoc(doc, ctx, bare ? { keep: true, skip: (layer) => layer.kind === "text" } : { keep: true });
+        return { image: ctx.getImageData(0, 0, doc.width, doc.height), left: 0, top: 0 };
+      },
+      // A new pixel layer above the chosen one: { name, image, left, top }, all optional
+      addLayer(given) {
+        inFront(doc);
+        const { name, image, left, top } = given || {};
+        const layer = PS.ops.newLayer(name ? String(name) : undefined, undefined, image ? { bitmap: canvasOf(image), left: Math.round(left || 0), top: Math.round(top || 0) } : undefined);
+        return layerFace(doc, layer.id);
+      },
+      // A new text layer, in the style the Type tool would give it: { text, x, y } says where its
+      // first line starts, then { size, color, tracking, leading, align } as layer.set takes them
+      addText(given) {
+        inFront(doc);
+        const { text, x, y } = given || {};
+        const layer = PS.ops.newText(Number(x) || 0, Number(y) || 0, String(text === undefined ? "" : text));
+        const face = layerFace(doc, layer.id);
+        const style = {};
+        ["size", "color", "tracking", "leading", "align"].forEach((key) => { if (given && given[key] !== undefined) style[key] = given[key]; });
+        if (Object.keys(style).length) face.set(style);
+        return face;
+      },
+      // A rectangle selected: { left, top, width, height }
+      select(box) {
+        inFront(doc);
+        if (!box || !(box.width > 0) || !(box.height > 0)) throw new Error("select: { left, top, width, height } is needed");
+        PS.ops.rectangle(box.left || 0, box.top || 0, (box.left || 0) + box.width, (box.top || 0) + box.height, "new");
+      },
+      selectAll() {
+        inFront(doc);
+        PS.ops.selectAll();
+      },
+      deselect() {
+        inFront(doc);
+        PS.ops.deselect();
+      },
+      // Everything `change` does to the page as one step of the history, named `name`. A
+      // command's run() is one already.
+      batch(name, change) {
+        inFront(doc);
+        const from = doc.history[doc.historyIndex];
+        const settle = () => {
+          if (from && PS.app.docs.includes(doc)) PS.ops.groupHistory(doc, from.id, String(name));
+        };
+        let result;
+        try {
+          result = change();
+        } catch (error) {
+          settle();
+          throw error;
+        }
+        if (result && typeof result.then === "function") return result.then((value) => { settle(); return value; }, (error) => { settle(); throw error; });
+        settle();
+        return result;
+      },
+    });
+    faces.set(doc, face);
+    return face;
   };
   // PS.on's events, under the names a plugin listens to
   const EVENTS = { document: "document", history: "change", selection: "selection", saved: "save" };
