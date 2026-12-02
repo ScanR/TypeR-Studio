@@ -32,6 +32,7 @@ my-plugin/
   manifest.json     what the plugin is: its name, its version, its author
   main.js           its code
   typer-api.md      everything a plugin can do, with examples
+  typer.d.ts        the same for your editor, which then completes what you type
 ```
 
 Look in the **Plugins** menu: **Say Hello** is there. It is your plugin's first command.

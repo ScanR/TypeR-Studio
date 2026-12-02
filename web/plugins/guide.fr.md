@@ -35,6 +35,7 @@ my-plugin/
   manifest.json     ce qu'est le plugin : son nom, sa version, son auteur
   main.js           son code
   typer-api.md      tout ce qu'un plugin peut faire, avec des exemples
+  typer.d.ts        la même chose pour votre éditeur, qui complète alors ce que vous tapez
 ```
 
 Regardez dans le menu **Plugins** : **Dire bonjour** s'y trouve. C'est la première commande

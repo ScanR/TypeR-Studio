@@ -340,7 +340,7 @@ const first = async () => {
   const folder = await parent.getDirectoryHandle("my-plugin");
   const names = [];
   for await (const name of folder.keys()) names.push(name);
-  ok("New Plugin makes its folder", made && !made.failed && ["main.js", "manifest.json", "typer-api.md"].every((name) => names.includes(name)), names.join());
+  ok("New Plugin makes its folder", made && !made.failed && ["main.js", "manifest.json", "typer-api.md", "typer.d.ts"].every((name) => names.includes(name)), names.join());
   ok("and loads it, its first command in the menu", rows("Plugins").includes("Say Hello") && Plugins.list().find((one) => one.id === "my-plugin").source === "folder");
   typer.commands.run("Plugins:my-plugin.hello");
   ok("which says hello from the page", /Hello from page/.test(document.getElementById("toast").textContent), document.getElementById("toast").textContent);

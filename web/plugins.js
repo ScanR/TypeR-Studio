@@ -22,7 +22,8 @@
 // plugin is turned off, removed or loaded again without the page being reloaded.
 //
 // Changing `typer`: plugins/api.md is its contract with the plugins' authors, changed in the
-// same commit, with an example, and scripts/test-plugins.js checks it. Whatever `typer` adds
+// same commit, with an example, and scripts/test-plugins.js checks it. So are api.fr.md, its
+// French version, and typer.d.ts, the same for the editors that complete code. Whatever `typer` adds
 // for a plugin is undone through the plugin's `cleanups`; whatever a plugin gives to be called
 // later is called through `guarded`, so that its errors are told and stop nothing else.
 //
@@ -1366,11 +1367,15 @@
     const files = { "manifest.json": text(`${JSON.stringify(manifest, null, 2)}\n`), "main.js": text(main) };
     // Its texts in the author's language, to show how a plugin speaks several
     if (lang !== "en") files[`locales/${lang}.json`] = text(`${JSON.stringify(Object.assign({ [name]: name }, ...STARTER_TEXTS.map((english) => ({ [english]: T(english) }))), null, 2)}\n`);
-    try {
-      const api = await fetch("plugins/api.md");
-      if (api.ok) files["typer-api.md"] = new Uint8Array(await api.arrayBuffer());
-    } catch (error) {
-      console.warn("TypeR plugins: the API's description didn't come", error);
+    // What `typer` is: for a person or an AI assistant to read, and for a code editor to
+    // complete what is typed
+    for (const [from, to] of [["plugins/api.md", "typer-api.md"], ["plugins/typer.d.ts", "typer.d.ts"]]) {
+      try {
+        const given = await fetch(from);
+        if (given.ok) files[to] = new Uint8Array(await given.arrayBuffer());
+      } catch (error) {
+        console.warn("TypeR plugins: the API's description didn't come", error);
+      }
     }
     return files;
   };
@@ -1452,7 +1457,7 @@
   const archiveOf = async (record, forHub) => {
     const entries = [];
     for (const path of Object.keys(record.files).sort()) {
-      if (path === "typer-api.md" || (!forHub && path.startsWith("hub/"))) continue;
+      if (path === "typer-api.md" || path === "typer.d.ts" || (!forHub && path.startsWith("hub/"))) continue;
       entries.push({ name: forHub ? `${record.id}/${path}` : path, data: new Uint8Array(await record.files[path].arrayBuffer()) });
     }
     return Kit.writeArchive(entries);
