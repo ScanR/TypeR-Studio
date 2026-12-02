@@ -1813,6 +1813,33 @@ html.touch .levels__values input { width: 72px; height: 40px; }
 .modal__body .plugins__error { color: var(--warn); }
 .plugins__buttons { display: flex; gap: 8px; margin-top: 4px; }
 .plugins__ask { display: grid; gap: 8px; width: min(420px, calc(100vw - 64px)); }
+/* Plugins > Browse Plugins…: the hub's shelves and a plugin's page (plugins.js) */
+.modal.modal--hub { width: min(720px, calc(100vw - 32px)); max-height: min(680px, calc(100vh - 48px)); }
+.modal--hub[open] { display: flex; flex-direction: column; }
+.modal--hub .modal__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.hub { display: grid; gap: 12px; min-height: 320px; align-content: start; }
+.hub__bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.modal__body .hub__find, .modal__body .hub__shelf { height: 28px; padding: 0 8px; background: var(--ui-dark); border: 1px solid var(--line); border-radius: 5px; }
+.hub__list { display: grid; gap: 8px; }
+.hub__card, .hub__head { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 12px; }
+.hub__card { padding: 10px 12px; background: var(--ui-dark); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.hub__card:hover, .hub__card:focus-visible { border-color: var(--blue); outline: none; }
+.hub__icon { display: grid; place-items: center; width: 44px; height: 44px; overflow: hidden; background: var(--ui); border: 1px solid var(--line); border-radius: 10px; color: var(--muted); font-size: 20px; font-weight: 600; }
+.hub__icon img { width: 100%; height: 100%; object-fit: cover; }
+.hub__names { display: grid; gap: 2px; min-width: 0; }
+.hub__name { font-weight: 600; overflow-wrap: anywhere; }
+.hub__head .hub__name { font-size: 16px; }
+.hub__by { color: var(--muted); font-size: 12px; }
+.hub__about { display: -webkit-box; overflow: hidden; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.hub__act { white-space: nowrap; }
+.hub__back { justify-self: start; }
+.hub__media { display: flex; gap: 8px; padding-bottom: 4px; overflow-x: auto; }
+.hub__media img, .hub__media video { flex: none; height: 240px; max-width: 100%; background: var(--ui-dark); border: 1px solid var(--line); border-radius: 6px; }
+.modal__body .hub__text { line-height: 1.5; overflow-wrap: anywhere; }
+.hub__facts { display: grid; gap: 4px; margin: 0; padding-left: 18px; color: var(--muted); line-height: 1.4; }
+.hub__facts .hub__warn { color: var(--warn); }
+.hub__links { display: flex; flex-wrap: wrap; gap: 8px; }
+.modal__body .hub__none { color: var(--muted); line-height: 1.4; }
 /* A panel a plugin adds (workspace.js, plugins.js): its box scrolls when what it holds is taller */
 .pane__plugin { flex: 1; min-height: 0; overflow: auto; padding: 8px; font-size: 12px; line-height: 1.4; }
 .work:not(.is-custom) .pane--plugin { display: none; }

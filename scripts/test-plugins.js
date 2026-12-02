@@ -7,6 +7,7 @@
 //
 // Needs Google Chrome (CHROME) and desktop/node_modules (npm install in desktop/, or PLAYWRIGHT
 // for playwright-core elsewhere).
+const crypto = require("crypto");
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
@@ -36,7 +37,7 @@ const first = async () => {
   };
   await Plugins.ready;
 
-  ok("the Plugins menu is there before any plugin", JSON.stringify(rows("Plugins")) === JSON.stringify(["Installed Plugins…", "Install Plugin from File…", "New Plugin…", "Load Plugin Folder…", "Reload Plugins"]), JSON.stringify(rows("Plugins")));
+  ok("the Plugins menu is there before any plugin", JSON.stringify(rows("Plugins")) === JSON.stringify(["Browse Plugins…", "Installed Plugins…", "Install Plugin from File…", "New Plugin…", "Load Plugin Folder…", "Reload Plugins"]), JSON.stringify(rows("Plugins")));
   ok("its commands can be given keys", App.plugins.commandIds().includes("Plugins:Installed Plugins…"));
 
   const main = `
@@ -460,9 +461,163 @@ const toolUsed = async () => {
   return log;
 };
 
+/* ------------------------------- the hub ------------------------------ */
+
+// A hub of this test's own, served next to the page: its list signed with a key made here,
+// which the page is told to trust (?hub=, ?hubkey=: only a page on this computer can be).
+const crc32 = (bytes) => {
+  let crc = -1;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let k = 0; k < 8; k++) crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+  }
+  return (crc ^ -1) >>> 0;
+};
+// A zip of { name: text }, stored as they are
+const zipOf = (files) => {
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const [name, text] of Object.entries(files)) {
+    const data = Buffer.from(text);
+    const encoded = Buffer.from(name);
+    const fields = (buffer, at) => {
+      buffer.writeUInt16LE(20, at);
+      buffer.writeUInt16LE(0x0800, at + 2);
+      buffer.writeUInt16LE(0x21, at + 8);
+      buffer.writeUInt32LE(crc32(data), at + 10);
+      buffer.writeUInt32LE(data.length, at + 14);
+      buffer.writeUInt32LE(data.length, at + 18);
+      buffer.writeUInt16LE(encoded.length, at + 22);
+    };
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    fields(local, 4);
+    const header = Buffer.alloc(46);
+    header.writeUInt32LE(0x02014b50, 0);
+    header.writeUInt16LE(20, 4);
+    fields(header, 6);
+    header.writeUInt32LE(offset, 42);
+    parts.push(local, encoded, data);
+    central.push(header, encoded);
+    offset += 30 + encoded.length + data.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(central.length / 2, 8);
+  end.writeUInt16LE(central.length / 2, 10);
+  end.writeUInt32LE(central.reduce((size, part) => size + part.length, 0), 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, ...central, end]);
+};
+const keys = crypto.generateKeyPairSync("ed25519");
+const others = crypto.generateKeyPairSync("ed25519");
+const HUB_KEY = keys.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+// What the test hub serves now: { "index.json": …, "packages/…": … }
+let hubFiles = {};
+const hubPlugin = (id, version, more) => {
+  const manifest = Object.assign({ id, name: "Hub Plugin", version, author: "Someone", description: "A plugin of the test hub.", category: "other", license: "MIT", api: 1 }, more);
+  const archive = zipOf({
+    "manifest.json": JSON.stringify(manifest),
+    "main.js": `window.hubPlugin = ${JSON.stringify(version)}; typer.commands.add({ id: "hello", label: "Hub Hello", run() {} });`,
+    "locales/fr.json": JSON.stringify({ "Hub Plugin": "Plugin du hub" }),
+  });
+  const file = `packages/${id}-${version}.typerplugin`;
+  return { file, archive, entry: { id, name: manifest.name, version, author: manifest.author, description: manifest.description, category: "other", api: manifest.api, network: [], internals: false, locales: { fr: { name: "Plugin du hub" } }, icon: "", pictures: [], video: "", package: file, size: archive.length, sha256: crypto.createHash("sha256").update(archive).digest("hex"), added: "2026-12-01", updated: "2026-12-02" } };
+};
+// The hub as it is from now on: these plugins, these ids taken down, signed by `key`
+const setHub = (builtAt, plugins, removed = [], key = keys.privateKey) => {
+  const payload = JSON.stringify({ hub: 1, builtAt, plugins: plugins.map((plugin) => plugin.entry), removed });
+  hubFiles = { "index.json": Buffer.from(JSON.stringify({ payload, signature: crypto.sign(null, Buffer.from(`typer-plugins-index\n${payload}`), key).toString("base64") })) };
+  plugins.forEach((plugin) => { hubFiles[plugin.file] = plugin.archive; });
+};
+
+const hubFirst = async () => {
+  const Plugins = window.TypeRPlugins;
+  const log = [];
+  const ok = (name, cond, extra) => log.push(`${cond ? "ok  " : "FAIL"} ${name}${extra ? "  " + extra : ""}`);
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  await Plugins.ready;
+  for (const plugin of Plugins.list()) await Plugins.remove(plugin.id);
+  const index = await Plugins.hub.list().catch((error) => ({ error: error.message }));
+  ok("the hub's list is read once its signature is checked", index.plugins && index.plugins.length === 2, index.error);
+  const record = await Plugins.hub.install("hub-plugin").catch((error) => ({ failed: error.message }));
+  ok("a plugin is installed from the hub and runs", record && !record.failed && window.hubPlugin === "1.0.0" && Plugins.list().some((one) => one.id === "hub-plugin" && one.source === "hub" && one.running), record && record.failed);
+  const bad = await Plugins.hub.install("other-plugin").then(() => "installed", (error) => error.message);
+  ok("an archive that isn't the one the list names is refused", /isn't the file the hub's list names/.test(bad) && !Plugins.list().some((one) => one.id === "other-plugin"), bad);
+
+  Plugins.showHub();
+  await wait(300);
+  const cards = Array.from(document.querySelectorAll(".hub__card"));
+  ok("Browse Plugins shows the hub's plugins", cards.length === 2 && document.querySelector("dialog[open].modal--hub"), String(cards.length));
+  const mine = cards.find((card) => /Hub Plugin/.test(card.textContent));
+  ok("one already installed says so", mine && mine.querySelector(".hub__act").textContent === "Installed" && mine.querySelector(".hub__act").disabled, mine && mine.querySelector(".hub__act").textContent);
+  const find = document.querySelector(".hub__find");
+  find.value = "zzz";
+  find.dispatchEvent(new Event("input"));
+  ok("searching narrows the list", document.querySelectorAll(".hub__card").length === 0 && /No plugin matches/.test(document.querySelector(".hub__list").textContent));
+  find.value = "";
+  find.dispatchEvent(new Event("input"));
+  Array.from(document.querySelectorAll(".hub__card")).find((card) => /Hub Plugin/.test(card.textContent)).click();
+  await wait(50);
+  const sheet = document.querySelector(".hub");
+  ok("a plugin's page says what it connects to and who read it", /It connects to no site\./.test(sheet.textContent) && /Read by TypeR Studio's team/.test(sheet.textContent) && /Version 1\.0\.0/.test(sheet.textContent), sheet.textContent.slice(0, 200));
+  document.querySelector("dialog[open] .modal__foot .btn--main").click();
+  return log;
+};
+const hubLinked = async () => {
+  const log = [];
+  const ok = (name, cond, extra) => log.push(`${cond ? "ok  " : "FAIL"} ${name}${extra ? "  " + extra : ""}`);
+  await window.TypeRPlugins.ready;
+  await new Promise((done) => setTimeout(done, 400));
+  const name = document.querySelector("dialog[open].modal--hub .hub__head .hub__name");
+  ok("a plugin's link opens its page", name && name.textContent === "Hub Plugin", name && name.textContent);
+  ok("and is taken out of the address", !/plugin=/.test(window.location.search) && /hubkey=/.test(window.location.search), window.location.search);
+  document.querySelector("dialog[open] .modal__foot .btn--main").click();
+  return log;
+};
+const hubUpdated = async () => {
+  const Plugins = window.TypeRPlugins;
+  const log = [];
+  const ok = (name, cond, extra) => log.push(`${cond ? "ok  " : "FAIL"} ${name}${extra ? "  " + extra : ""}`);
+  await Plugins.ready;
+  await Plugins.hub.followed();
+  await new Promise((done) => setTimeout(done, 100));
+  const now = Plugins.list().find((one) => one.id === "hub-plugin");
+  ok("a newer version on the hub is installed at the start", now && now.version === "1.1.0" && now.running && window.hubPlugin === "1.1.0", JSON.stringify(now));
+  return log;
+};
+const hubRemoved = async () => {
+  const Plugins = window.TypeRPlugins;
+  const log = [];
+  const ok = (name, cond, extra) => log.push(`${cond ? "ok  " : "FAIL"} ${name}${extra ? "  " + extra : ""}`);
+  await Plugins.ready;
+  await Plugins.hub.followed();
+  await new Promise((done) => setTimeout(done, 100));
+  const now = Plugins.list().find((one) => one.id === "hub-plugin");
+  ok("a plugin the hub took down is turned off", now && !now.enabled && !now.running && /taken down/.test(now.failed), JSON.stringify(now));
+  Plugins.showInstalled();
+  await new Promise((done) => setTimeout(done, 50));
+  const box = document.querySelector(".plugins__row input[type=checkbox]");
+  ok("and can't be turned back on", box && box.disabled && !box.checked);
+  document.querySelector("dialog[open] .modal__foot .btn--main").click();
+  return log;
+};
+const hubRefused = async () => {
+  const error = await window.TypeRPlugins.hub.list().then(() => "read", (failed) => failed.message);
+  return error;
+};
+
 (async () => {
   const server = http.createServer((req, res) => {
-    const file = path.join(REPO, decodeURIComponent(new URL(req.url, "http://x").pathname));
+    const asked = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    if (asked.startsWith("/__hub/")) {
+      const bytes = hubFiles[asked.slice(7)];
+      res.statusCode = bytes ? 200 : 404;
+      res.setHeader("Cache-Control", "no-store");
+      return res.end(bytes);
+    }
+    const file = path.join(REPO, asked);
     if (!file.startsWith(REPO) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
       res.statusCode = 404;
       return res.end();
@@ -520,6 +675,26 @@ const toolUsed = async () => {
   } catch (error) {
     errors.push(String((error && error.stack) || error));
   }
+  // The hub: installing, following its updates, and what it takes down
+  const hub = `?hub=${encodeURIComponent(`http://127.0.0.1:${server.address().port}/__hub/`)}&hubkey=${encodeURIComponent(HUB_KEY)}`;
+  const other = hubPlugin("other-plugin", "1.0.0");
+  other.entry.sha256 = "0".repeat(64);
+  setHub(1000, [hubPlugin("hub-plugin", "1.0.0"), other]);
+  await run(hubFirst, hub);
+  await run(hubLinked, `${hub}&plugin=hub-plugin`);
+  setHub(2000, [hubPlugin("hub-plugin", "1.1.0")]);
+  await run(hubUpdated, hub);
+  setHub(3000, [], ["hub-plugin"]);
+  await run(hubRemoved, hub);
+  const said = (name, cond, extra) => log.push(`${cond ? "ok  " : "FAIL"} ${name}${extra ? "  " + extra : ""}`);
+  setHub(4000, [hubPlugin("hub-plugin", "2.0.0")], [], others.privateKey);
+  await page.goto(address + hub);
+  await page.waitForFunction(() => window.TypeRPlugins && window.TypeRApp.booted, null, { timeout: 30000 });
+  let refused = await page.evaluate(hubRefused);
+  said("a list signed by another key is refused", /isn't signed by TypeR Studio/.test(refused), refused);
+  setHub(1000, [hubPlugin("hub-plugin", "1.0.0")]);
+  refused = await page.evaluate(hubRefused);
+  said("an older list than the last one read is refused", /being updated/.test(refused), refused);
   await browser.close();
   server.close();
   const failed = log.filter((line) => line.startsWith("FAIL"));

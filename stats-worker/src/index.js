@@ -4,6 +4,9 @@
 // ran into, without what they were about). Nothing about the person or their files. One row per
 // number and per day (UTC) in D1. The address isn't kept: only the country Cloudflare reads from it.
 //
+// It also counts the installs of the hub's plugins (web/plugins.js): POST /plugin when one is
+// installed, one row per plugin and per number, and GET /plugins for the totals the hub shows.
+//
 // Deploy: npx wrangler deploy (in this folder). The table: npx wrangler d1 execute typer-stats
 // --remote --file schema.sql. Reading the numbers: queries.sql.
 
@@ -55,11 +58,36 @@ const errorsOf = (value) => {
   return Object.keys(errors).length ? errors : null;
 };
 
+// A plugin of the hub, by its id (the hub's scripts/lib.js)
+const PLUGIN = /^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$/;
+// The hub's installs are read by every open hub: asked of the database this often at most
+const COUNTS_FOR = 600;
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, context) {
     const origin = request.headers.get("Origin") || "";
     if (!ORIGINS.has(origin)) return reply(403);
     if (request.method === "OPTIONS") return reply(204, origin);
+    const { pathname } = new URL(request.url);
+
+    // GET /plugins: how many times each plugin of the hub was installed, { id: n }. The same
+    // answer for everyone, kept by Cloudflare's cache between two readings of the database.
+    if (pathname === "/plugins") {
+      if (request.method !== "GET") return reply(405, origin);
+      const key = new Request(new URL("/plugins", request.url).toString());
+      let kept = await caches.default.match(key);
+      if (!kept) {
+        const { results } = await env.DB.prepare("SELECT plugin, COUNT(*) AS n FROM plugin_installs GROUP BY plugin").all();
+        const counts = {};
+        for (const row of results) counts[row.plugin] = row.n;
+        kept = new Response(JSON.stringify(counts), { headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${COUNTS_FOR}` } });
+        context.waitUntil(caches.default.put(key, kept.clone()));
+      }
+      const answer = new Response(kept.body, kept);
+      for (const [name, value] of Object.entries(cors(origin))) answer.headers.set(name, value);
+      answer.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      return answer;
+    }
     if (request.method !== "POST") return reply(405, origin);
 
     if (env.LIMIT) {
@@ -79,6 +107,16 @@ export default {
     if (!id || !APPS.has(data.app)) return reply(400, origin);
     // The desktop app runs only from its own address, the web only from the site's
     if ((data.app === "desktop") !== (origin === "typer://app")) return reply(400, origin);
+
+    // POST /plugin: a plugin installed from the hub. One row per plugin and per number: the
+    // same person installing it again changes nothing.
+    if (pathname === "/plugin") {
+      const plugin = clip(data.plugin, PLUGIN);
+      if (!plugin) return reply(400, origin);
+      await env.DB.prepare("INSERT OR IGNORE INTO plugin_installs (plugin, id, day) VALUES (?, ?, ?)").bind(plugin, id, new Date().toISOString().slice(0, 10)).run();
+      return reply(204, origin);
+    }
+    if (pathname !== "/") return reply(404, origin);
 
     const now = Date.now();
     const today = new Date(now).toISOString().slice(0, 10);

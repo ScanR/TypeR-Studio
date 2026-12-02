@@ -16,3 +16,12 @@ CREATE TABLE IF NOT EXISTS opens (
 ) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS opens_id ON opens (id, day);
+
+-- One row per plugin of the hub and per app (its random number) that installed it, with the
+-- day it did: the installs the hub shows
+CREATE TABLE IF NOT EXISTS plugin_installs (
+  plugin TEXT NOT NULL,
+  id TEXT NOT NULL,
+  day TEXT NOT NULL,
+  PRIMARY KEY (plugin, id)
+) WITHOUT ROWID;

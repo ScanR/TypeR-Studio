@@ -6,6 +6,9 @@
 // without that promise.
 //
 // Where a plugin comes from:
+//   - the hub (Plugins > Browse Plugins…), where each one is read by a person before it is
+//     listed: installed in one click, kept up to date at each start, and turned off
+//     everywhere if the hub takes it down (see "the hub" below);
 //   - a .typerplugin file, the folder zipped, that someone shared: asked about first, as
 //     nobody reviewed it;
 //   - a folder on this computer, for whoever is writing it: read again each time one of its
@@ -23,9 +26,10 @@
 // for a plugin is undone through the plugin's `cleanups`; whatever a plugin gives to be called
 // later is called through `guarded`, so that its errors are told and stop nothing else.
 //
-// manifest.json: { id, name, version, author, description, api, main, network }
+// manifest.json: { id, name, version, author, description, category, license, api, main, network }
 //   id       lowercase letters, digits and dashes: what the plugin is known by, for good
 //   version  "1.0.0"
+//   category, license   for the hub: its shelf there (CATEGORIES below), and "MIT"
 //   api      the version of `typer` it was written for (API below); a plugin written for a
 //            later one isn't loaded
 //   main     its first script, "main.js" unless said
@@ -127,6 +131,8 @@
       version: need("version", (value) => VERSION.test(value), "\"1.0.0\""),
       author: typeof given.author === "string" ? given.author.trim().slice(0, 60) : "",
       description: typeof given.description === "string" ? given.description.trim().slice(0, 300) : "",
+      category: typeof given.category === "string" ? given.category.trim().slice(0, 20) : "",
+      license: typeof given.license === "string" ? given.license.trim().slice(0, 40) : "",
       api: Number.isInteger(given.api) && given.api > 0 ? given.api : 1,
       main: typeof given.main === "string" && given.main.trim() ? given.main.trim().replace(/^\.?\//, "") : "main.js",
       network: Array.isArray(given.network) ? given.network.filter((site) => typeof site === "string" && site.trim()).map((site) => site.trim().slice(0, 100)).slice(0, 20) : [],
@@ -1093,7 +1099,9 @@
     records.set(record.id, record);
     await keep(record);
     if (before && before.source === "folder" && source !== "folder") unwatch();
-    await start(record);
+    // One that was off stays off: an update doesn't turn it back on
+    if (record.enabled) await start(record);
+    else stop(record.id);
     syncSoon();
     return record;
   };
@@ -1258,7 +1266,7 @@
   const text = (value) => new TextEncoder().encode(value);
   // What a new plugin starts from: one command, and what tells its author where to go next
   const starter = async ({ id, name, author }) => {
-    const manifest = { id, name, version: "1.0.0", author, description: "", api: API, main: "main.js", network: [] };
+    const manifest = { id, name, version: "1.0.0", author, description: "", category: "other", license: "MIT", api: API, main: "main.js", network: [] };
     const main = [
       `// ${name}: a TypeR Studio plugin.`,
       "//",
@@ -1359,16 +1367,18 @@
       App.toast(fill(T("The plugin's folder can't be created. {error}"), { error: (error && error.message) || error }), true);
     }
   };
-  // A plugin as the file to share, or to send to the hub
-  const exportPlugin = async (record) => {
+  // A plugin's files as an archive. Its copy of the API's description is TypeR Studio's, not
+  // the plugin's; hub/, what its page on the hub shows, goes to the hub only.
+  const archiveOf = async (record, forHub) => {
     const entries = [];
     for (const path of Object.keys(record.files).sort()) {
-      // Its copy of the API's description is TypeR Studio's, not the plugin's
-      if (path === "typer-api.md") continue;
-      entries.push({ name: path, data: new Uint8Array(await record.files[path].arrayBuffer()) });
+      if (path === "typer-api.md" || (!forHub && path.startsWith("hub/"))) continue;
+      entries.push({ name: forHub ? `${record.id}/${path}` : path, data: new Uint8Array(await record.files[path].arrayBuffer()) });
     }
-    download(await Kit.writeArchive(entries), `${record.id}-${record.manifest.version}.typerplugin`);
+    return Kit.writeArchive(entries);
   };
+  // A plugin as the file to share
+  const exportPlugin = async (record) => download(await archiveOf(record, false), `${record.id}-${record.manifest.version}.typerplugin`);
 
   /* ------------------------------- Plugins > Installed Plugins ------------------------------ */
 
@@ -1395,10 +1405,12 @@
         const on = make("input", "", head);
         on.type = "checkbox";
         on.checked = record.enabled;
+        // Taken down from the hub: it can be removed, not turned back on
+        on.disabled = Boolean(record.revoked);
         on.setAttribute("aria-label", fill(T("Turn {name} on or off"), { name: manifest.name }));
         make("span", "plugins__name", head, plugin ? nameOf(plugin) : manifest.name);
         make("span", "plugins__version", head, manifest.version);
-        const about = [manifest.author ? fill(T("by {author}"), { author: manifest.author }) : "", record.source === "folder" ? T("From a folder on this computer") : T("Installed from a file, not reviewed")].filter(Boolean).join(" · ");
+        const about = [manifest.author ? fill(T("by {author}"), { author: manifest.author }) : "", record.source === "folder" ? T("From a folder on this computer") : record.source === "hub" ? T("From the hub") : T("Installed from a file, not reviewed")].filter(Boolean).join(" · ");
         make("p", "plugins__about", row, about);
         if (manifest.description) make("p", "plugins__text", row, (plugin && plugin.strings && plugin.strings[manifest.description]) || manifest.description);
         const error = record.failed || (plugin && plugin.error);
@@ -1408,6 +1420,12 @@
         share.type = "button";
         share.title = T("Saves the plugin as a .typerplugin file, to share it");
         share.addEventListener("click", () => exportPlugin(record));
+        if (record.source === "folder") {
+          const send = make("button", "btn btn--small", buttons, T("Send to the Hub…"));
+          send.type = "button";
+          send.title = T("Offers the plugin to everyone, once it has been reviewed");
+          send.addEventListener("click", () => sendToHub(record));
+        }
         const gone = make("button", "btn btn--small", buttons, T("Remove"));
         gone.type = "button";
         gone.addEventListener("click", async () => {
@@ -1434,7 +1452,404 @@
     return App.dialog({ title: T("Installed Plugins"), body, cancel: false, ok: T("Close") });
   };
 
+  /* ------------------------------- the hub ------------------------------ */
+
+  // The hub is a repository (HUB_SOURCE) where each plugin is read by a person before it is
+  // listed. TypeR Studio reads its list, index.json, which names each plugin's archive and
+  // that archive's SHA-256, and is signed with the key that signs the desktop app's updates
+  // (the hub's scripts/publish.js, run on the maintainer's computer). A list that isn't
+  // signed, or an archive that isn't the one named, is never installed: whoever gets hold
+  // of the repository or of what serves it still can't hand out a plugin.
+  const HUB = "https://scanr.github.io/TypeR-Plugins/";
+  const HUB_SOURCE = "https://github.com/ScanR/TypeR-Plugins";
+  const HUB_KEY = "MCowBQYDK2VwAyEAqbtQ28SsUCV+klZc6YdD6dGGOx9ZNUNrtll2advbBuU=";
+  // What is signed starts with this: a signature made for something else isn't a list's
+  const HUB_PREFIX = "typer-plugins-index\n";
+  // { builtAt }: the date of the last list read, an older one isn't taken
+  const HUB_SEEN = "typer.plugins.hub";
+  const COUNTS = "https://stats.teamscanr.fr/plugins";
+  const SHARE = "https://typer.hayasaku.fr/web/?plugin=";
+  // The hub's shelves: a plugin's "category" in its manifest.json
+  const CATEGORIES = [["text", "Text and Lettering"], ["cleaning", "Cleaning and Redraw"], ["effects", "Filters and Effects"], ["files", "Files and Formats"], ["workflow", "Workflow"], ["services", "Online Services"], ["other", "Other"]];
+  const asked = new URLSearchParams(window.location.search);
+  // A copy of the page on this computer may be pointed at another hub, with its key: for
+  // the tests (scripts/test-plugins.js). Nowhere else.
+  const onThisComputer = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname);
+  const hub = { base: (onThisComputer && asked.get("hub")) || HUB, key: (onThisComputer && asked.get("hubkey")) || HUB_KEY };
+
+  const bytesOf = (base64) => Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+  const newer = (version, than) => {
+    const a = version.split(".").map(Number);
+    const b = than.split(".").map(Number);
+    for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
+    return false;
+  };
+  // What the hub may name: its own files, by their path
+  const hubPath = (path) => (typeof path === "string" && /^(plugins|packages)\/[A-Za-z0-9._/-]+$/.test(path) && !path.includes("..") ? hub.base + path : "");
+
+  // The hub's list, its signature checked: { plugins: [...], removed: [ids] }
+  const fetchIndex = async () => {
+    let signed;
+    try {
+      const response = await fetch(`${hub.base}index.json`, { cache: "no-cache" });
+      if (!response.ok) throw new Error(String(response.status));
+      signed = await response.json();
+    } catch (error) {
+      throw problem(T("The hub can't be reached. Check your connection and try again."));
+    }
+    let signedByTypeR = false;
+    try {
+      const key = await window.crypto.subtle.importKey("spki", bytesOf(hub.key), { name: "Ed25519" }, false, ["verify"]);
+      signedByTypeR = await window.crypto.subtle.verify({ name: "Ed25519" }, key, bytesOf(signed.signature), new TextEncoder().encode(HUB_PREFIX + signed.payload));
+    } catch (error) {
+      if (error && error.name === "NotSupportedError") throw problem(T("This browser can't check the hub's signature. Update it, or use the desktop app."));
+      console.warn("TypeR plugins: the hub's list", error);
+    }
+    if (!signedByTypeR) throw problem(T("The hub's list isn't signed by TypeR Studio: nothing was taken from it."));
+    const index = JSON.parse(signed.payload);
+    if (index.hub !== 1 || !Array.isArray(index.plugins) || !Array.isArray(index.removed)) throw problem(T("The hub's list was made for a newer TypeR Studio. Update TypeR Studio first."));
+    let seen = 0;
+    try {
+      seen = Number((JSON.parse(read(HUB_SEEN)) || {}).builtAt) || 0;
+    } catch (error) {
+      // Nothing kept yet
+    }
+    // An older list than the last: what serves the hub hasn't caught up, or someone plays
+    // back a list from before a plugin was taken down
+    if (index.builtAt < seen) throw problem(T("The hub is being updated. Try again in a few minutes."));
+    write(HUB_SEEN, JSON.stringify({ builtAt: index.builtAt }));
+    index.plugins = index.plugins.filter((entry) => entry && ID.test(entry.id) && VERSION.test(entry.version) && typeof entry.name === "string" && typeof entry.sha256 === "string" && hubPath(entry.package));
+    return index;
+  };
+  // A plugin's archive from the hub, only if it is the one the list names
+  const fetchPackage = async (entry) => {
+    const name = entry.name;
+    let buffer;
+    try {
+      const response = await fetch(hubPath(entry.package), { cache: "no-cache" });
+      if (!response.ok) throw new Error(String(response.status));
+      buffer = await response.arrayBuffer();
+    } catch (error) {
+      throw problem(T("{name} couldn't be downloaded. Check your connection and try again."), { name });
+    }
+    const digest = Array.from(new Uint8Array(await window.crypto.subtle.digest("SHA-256", buffer)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (digest !== entry.sha256) throw problem(T("{name} isn't the file the hub's list names: it wasn't installed."), { name });
+    const pack = await readArchive(new Blob([buffer]));
+    if (pack.manifest.id !== entry.id || pack.manifest.version !== entry.version) throw problem(T("{name} isn't the file the hub's list names: it wasn't installed."), { name });
+    return pack;
+  };
+  // How many times each plugin was installed, when the counter answers
+  const fetchCounts = async () => {
+    try {
+      const response = await fetch(COUNTS);
+      const counts = response.ok ? await response.json() : null;
+      return counts && typeof counts === "object" ? counts : {};
+    } catch (error) {
+      return {};
+    }
+  };
+
+  const installFromHub = async (entry) => {
+    const before = records.get(entry.id);
+    const pack = await fetchPackage(entry);
+    const record = await install(pack, "hub", before && before.source === "hub" ? { enabled: before.enabled || Boolean(before.failed) } : {});
+    // Counted once per person, and never for who turned the statistics off (stats.js)
+    if (!before && window.TypeRStats && window.TypeRStats.plugin) window.TypeRStats.plugin(entry.id);
+    return record;
+  };
+
+  // At each start: the plugins from the hub brought to their latest version, and those the
+  // hub took down turned off, wherever they came from
+  const followHub = async () => {
+    const mine = Array.from(records.values()).filter((record) => record.source !== "folder");
+    if (!mine.length) return;
+    let index;
+    try {
+      index = await fetchIndex();
+    } catch (error) {
+      console.warn("TypeR plugins: the hub wasn't read,", error.message);
+      return;
+    }
+    for (const record of mine) {
+      if (records.get(record.id) !== record) continue;
+      if (index.removed.includes(record.id)) {
+        if (record.revoked) continue;
+        stop(record.id);
+        Object.assign(record, { enabled: false, revoked: true, failed: T("It was taken down from the hub.") });
+        await keep(record);
+        syncSoon();
+        App.toast(fill(T("{plugin} is turned off: it was taken down from the hub."), { plugin: record.manifest.name }), true);
+        continue;
+      }
+      if (record.source !== "hub") continue;
+      const entry = index.plugins.find((one) => one.id === record.id);
+      if (!entry || entry.api > API || !newer(entry.version, record.manifest.version)) continue;
+      try {
+        // One that an error turned off gets its chance again; one turned off by hand stays off
+        const updated = await install(await fetchPackage(entry), "hub", { enabled: record.enabled || Boolean(record.failed) });
+        if (!updated.failed) App.toast(fill(T("{name} was updated to version {version}."), { name: entry.name, version: entry.version }));
+      } catch (error) {
+        console.warn(`TypeR plugins: ${record.id} wasn't updated,`, error.message);
+      }
+    }
+  };
+
+  const countText = (count) => (count === 1 ? T("1 install") : fill(T("{count} installs"), { count: count.toLocaleString(lang) }));
+  const categoryName = (id) => T((CATEGORIES.find(([known]) => known === id) || CATEGORIES[CATEGORIES.length - 1])[1]);
+  const copy = async (text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      App.toast(T("Link copied."));
+    } catch (error) {
+      App.toast(text, true);
+    }
+  };
+
+  // Plugins > Browse Plugins…: the hub's shelves, and a plugin's page. `first` is the id of
+  // the plugin whose page a shared link asks for.
+  const showHub = (first) => {
+    const body = make("div", "hub");
+    const state = { index: null, counts: {}, find: "", shelf: "", open: typeof first === "string" ? first : "", busy: "" };
+    const said = (entry, key) => (entry.locales && entry.locales[lang] && entry.locales[lang][key]) || entry[key] || "";
+    const iconOf = (entry, parent) => {
+      const box = make("span", "hub__icon", parent);
+      const url = hubPath(entry.icon);
+      if (url) {
+        const picture = make("img", "", box);
+        picture.alt = "";
+        picture.loading = "lazy";
+        picture.src = url;
+      } else box.textContent = said(entry, "name").trim().charAt(0).toUpperCase();
+      return box;
+    };
+    // What can be done with a plugin now, in words: never by its colour alone
+    const stateOf = (entry) => {
+      const record = records.get(entry.id);
+      if (entry.api > API) return { text: T("Needs a newer TypeR Studio"), off: true };
+      if (!record || record.source !== "hub") return { text: record ? T("Install the Hub's Version") : T("Install"), act: true };
+      if (newer(entry.version, record.manifest.version)) return { text: T("Update"), act: true };
+      return { text: T("Installed"), off: true, installed: true };
+    };
+    const act = async (entry) => {
+      if (state.busy) return;
+      state.busy = entry.id;
+      render();
+      try {
+        const record = await installFromHub(entry);
+        if (!record.failed) App.toast(fill(T("{name} is installed."), { name: said(entry, "name") }));
+      } catch (error) {
+        App.toast(error.message, true);
+      }
+      state.busy = "";
+      render();
+    };
+    const button = (entry, parent) => {
+      const now = stateOf(entry);
+      const busy = state.busy === entry.id;
+      const node = make("button", now.act ? "btn btn--main hub__act" : "btn hub__act", parent, busy ? T("Installing…") : now.text);
+      node.type = "button";
+      node.disabled = Boolean(now.off) || Boolean(state.busy);
+      node.addEventListener("click", (event) => {
+        event.stopPropagation();
+        act(entry);
+      });
+      return node;
+    };
+
+    const sheet = (entry) => {
+      const back = make("button", "btn btn--small hub__back", body, `‹ ${T("All Plugins")}`);
+      back.type = "button";
+      back.addEventListener("click", () => {
+        state.open = "";
+        render();
+      });
+      const head = make("div", "hub__head", body);
+      iconOf(entry, head);
+      const names = make("div", "hub__names", head);
+      make("div", "hub__name", names, said(entry, "name"));
+      make("div", "hub__by", names, [fill(T("by {author}"), { author: entry.author }), categoryName(entry.category), state.counts[entry.id] ? countText(state.counts[entry.id]) : ""].filter(Boolean).join(" · "));
+      button(entry, head);
+      const media = [hubPath(entry.video), ...(Array.isArray(entry.pictures) ? entry.pictures.map(hubPath) : [])].filter(Boolean);
+      if (media.length) {
+        const strip = make("div", "hub__media", body);
+        media.forEach((url, at) => {
+          if (at === 0 && hubPath(entry.video)) {
+            const video = make("video", "", strip);
+            video.controls = true;
+            video.muted = true;
+            video.preload = "metadata";
+            video.src = url;
+          } else {
+            const picture = make("img", "", strip);
+            picture.alt = "";
+            picture.loading = "lazy";
+            picture.src = url;
+          }
+        });
+      }
+      make("p", "hub__text", body, said(entry, "description"));
+      const facts = make("ul", "hub__facts", body);
+      const record = records.get(entry.id);
+      make("li", "", facts, fill(T("Version {version}, updated on {date}"), { version: entry.version, date: new Date(entry.updated).toLocaleDateString(lang, { year: "numeric", month: "long", day: "numeric" }) }));
+      if (record && record.source === "hub" && record.manifest.version !== entry.version) make("li", "", facts, fill(T("You have version {version}."), { version: record.manifest.version }));
+      make("li", "", facts, Array.isArray(entry.network) && entry.network.length ? fill(T("It connects to: {sites}."), { sites: entry.network.join(", ") }) : T("It connects to no site."));
+      if (entry.internals) make("li", "hub__warn", facts, T("It uses parts of TypeR Studio that can change: an update of TypeR Studio may break it until its author follows."));
+      make("li", "", facts, T("Read by TypeR Studio's team before it was listed. Free, under the MIT licence."));
+      const links = make("div", "hub__links", body);
+      const share = make("button", "btn btn--small", links, T("Copy Its Link"));
+      share.type = "button";
+      share.title = T("A link that opens this page in TypeR Studio");
+      share.addEventListener("click", () => copy(SHARE + entry.id));
+      const code = make("a", "btn btn--small", links, T("Read Its Code"));
+      code.href = `${HUB_SOURCE}/tree/main/plugins/${entry.id}`;
+      code.target = "_blank";
+      code.rel = "noopener";
+      if (record && record.source === "hub") {
+        const gone = make("button", "btn btn--small", links, T("Remove"));
+        gone.type = "button";
+        gone.addEventListener("click", async () => {
+          await remove(entry.id);
+          render();
+        });
+      }
+    };
+
+    const shelves = () => {
+      const bar = make("div", "hub__bar", body);
+      const find = make("input", "hub__find", bar);
+      find.type = "search";
+      find.placeholder = T("Search the plugins");
+      find.value = state.find;
+      find.setAttribute("aria-label", T("Search the plugins"));
+      const shelf = make("select", "hub__shelf", bar);
+      shelf.setAttribute("aria-label", T("Category"));
+      [["", "All Categories"], ...CATEGORIES].forEach(([id, name]) => {
+        if (id && !state.index.plugins.some((entry) => entry.category === id)) return;
+        const option = make("option", "", shelf, T(name));
+        option.value = id;
+      });
+      shelf.value = state.shelf;
+      const list = make("div", "hub__list", body);
+      const fillList = () => {
+        list.textContent = "";
+        const wanted = state.find.trim().toLowerCase();
+        const shown = state.index.plugins
+          .filter((entry) => !state.shelf || entry.category === state.shelf)
+          .filter((entry) => !wanted || [entry.name, entry.description, entry.author, said(entry, "name"), said(entry, "description")].some((text) => String(text).toLowerCase().includes(wanted)))
+          .sort((a, b) => (state.counts[b.id] || 0) - (state.counts[a.id] || 0) || said(a, "name").localeCompare(said(b, "name")));
+        if (!shown.length) {
+          make("p", "hub__none", list, state.index.plugins.length ? T("No plugin matches.") : T("The hub has no plugins yet."));
+          return;
+        }
+        shown.forEach((entry) => {
+          const card = make("div", "hub__card", list);
+          card.tabIndex = 0;
+          card.setAttribute("role", "button");
+          iconOf(entry, card);
+          const names = make("div", "hub__names", card);
+          make("div", "hub__name", names, said(entry, "name"));
+          make("div", "hub__by", names, [fill(T("by {author}"), { author: entry.author }), state.counts[entry.id] ? countText(state.counts[entry.id]) : ""].filter(Boolean).join(" · "));
+          make("div", "hub__about", names, said(entry, "description"));
+          button(entry, card);
+          const open = () => {
+            state.open = entry.id;
+            render();
+          };
+          card.addEventListener("click", open);
+          card.addEventListener("keydown", (event) => {
+            if (event.target === card && (event.key === "Enter" || event.key === " ")) {
+              event.preventDefault();
+              open();
+            }
+          });
+        });
+      };
+      find.addEventListener("input", () => {
+        state.find = find.value;
+        fillList();
+      });
+      shelf.addEventListener("change", () => {
+        state.shelf = shelf.value;
+        fillList();
+      });
+      fillList();
+    };
+
+    const render = () => {
+      body.textContent = "";
+      if (state.error) {
+        make("p", "hub__none", body, state.error);
+        const again = make("button", "btn", body, T("Try Again"));
+        again.type = "button";
+        again.addEventListener("click", load);
+        return;
+      }
+      if (!state.index) {
+        make("p", "hub__none", body, T("Reading the hub…"));
+        return;
+      }
+      const entry = state.open && state.index.plugins.find((one) => one.id === state.open);
+      if (entry) sheet(entry);
+      else shelves();
+    };
+    const load = async () => {
+      state.error = "";
+      state.index = null;
+      render();
+      try {
+        [state.index, state.counts] = await Promise.all([fetchIndex(), fetchCounts()]);
+        if (state.open && !state.index.plugins.some((one) => one.id === state.open)) {
+          App.toast(T("This plugin isn't on the hub."), true);
+          state.open = "";
+        }
+      } catch (error) {
+        state.error = error.message;
+      }
+      render();
+    };
+    load();
+    const shown = App.dialog({ title: T("Plugins"), body, cancel: false, ok: T("Close"), link: { href: `${HUB_SOURCE}#readme`, label: T("Publish Yours…") } });
+    // Wider than a question: the dialog is on the page as soon as it is asked for
+    const modal = body.closest("dialog");
+    if (modal) modal.classList.add("modal--hub");
+    return shown;
+  };
+
+  // A plugin sent to the hub by who wrote it: as the .zip its form takes
+  const sendToHub = async (record) => {
+    const { manifest } = record;
+    const missing = [];
+    if (!manifest.author) missing.push(T("\"author\": your name"));
+    if (!manifest.description) missing.push(T("\"description\": one sentence that says what it does"));
+    if (!CATEGORIES.some(([id]) => id === manifest.category)) missing.push(fill(T("\"category\": one of {list}"), { list: CATEGORIES.map(([id]) => id).join(", ") }));
+    if (manifest.license !== "MIT") missing.push(T("\"license\": \"MIT\", the licence of every plugin on the hub"));
+    if (missing.length) {
+      await App.dialog({ title: T("Before Sending It"), body: paragraphs(T("The hub needs these in manifest.json:"), ...missing), cancel: false });
+      return;
+    }
+    const sure = await App.dialog({
+      title: fill(T("Send {name} to the Hub"), { name: manifest.name }),
+      body: paragraphs(
+        T("TypeR Studio saves the plugin as a .zip. Drop it in the hub's form: the hub checks it, tells you there what to fix if anything, and it is listed once someone of TypeR Studio's team has read it."),
+        T("Screenshots or a short video in a folder named hub, in the plugin's folder, are shown on its page."),
+        T("Everything on the hub is free, with its code readable, under the MIT licence."),
+      ),
+      ok: T("Save the .zip"),
+    });
+    if (!sure) return;
+    const file = `${record.id}-${manifest.version}.zip`;
+    download(await archiveOf(record, true), file);
+    await App.dialog({
+      title: fill(T("Send {name} to the Hub"), { name: manifest.name }),
+      body: fill(T("{file} is saved. Open the hub's form and drop it in its first box."), { file }),
+      link: { href: `${HUB_SOURCE}/issues/new?template=publish.yml&title=${encodeURIComponent(`Publish: ${manifest.name} ${manifest.version}`)}`, label: T("Open the Form") },
+      cancel: false,
+      ok: T("Close"),
+    });
+  };
+
   const FIXED = [
+    { label: "Browse Plugins…", action: () => { showHub(); } },
     { label: "Installed Plugins…", action: () => { showInstalled(); } },
     { label: "Install Plugin from File…", action: () => { pickFile(); } },
     null,
@@ -1447,6 +1862,8 @@
 
   // ?plugins=off: the page without its plugins, for when one of them is in the way
   const off = /[?&]plugins=off(&|$)/.test(window.location.search);
+  // The start's look at the hub, for who waits for its end
+  let followed = Promise.resolve();
   const boot = async () => {
     sync();
     let rows = [];
@@ -1479,6 +1896,16 @@
       } else await start(record);
     }
     sync();
+    // Not waited for: the page is ready, the hub is asked in its own time
+    followed = followHub();
+    // A plugin's link (the hub's Copy Its Link): its page, once, and the address left clean
+    const wanted = asked.get("plugin");
+    if (wanted && ID.test(wanted)) {
+      asked.delete("plugin");
+      const rest = asked.toString();
+      window.history.replaceState(null, "", window.location.pathname + (rest ? `?${rest}` : "") + window.location.hash);
+      showHub(wanted);
+    }
   };
 
   window.TypeRPlugins = {
@@ -1507,6 +1934,15 @@
     remove,
     list: () => sorted().map((record) => ({ id: record.id, name: record.manifest.name, version: record.manifest.version, source: record.source, enabled: record.enabled, running: live.has(record.id), failed: record.failed || "" })),
     showInstalled,
+    showHub,
+    // For tests: the hub's list as it is read, a plugin installed from it by its id, and the
+    // start's look at the hub (updates, plugins taken down) once it is over
+    hub: {
+      list: fetchIndex,
+      install: async (id) => installFromHub((await fetchIndex()).plugins.find((entry) => entry.id === id)),
+      follow: followHub,
+      followed: () => followed,
+    },
     ready: boot(),
   };
 })();

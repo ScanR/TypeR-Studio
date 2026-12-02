@@ -219,6 +219,25 @@
     count,
     // An error the app caught but that stopped what the user asked for (an open, a save)
     error: (error) => failed(error instanceof Error ? error : null, error instanceof Error ? "" : String(error)),
+    // A plugin installed from the hub (plugins.js), by its id: counted once per plugin and
+    // per number, for the installs the hub shows. Said at once, and never said again.
+    plugin(name) {
+      const state = read();
+      if (!state || state.off || !allowed() || !/^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$/.test(name)) return;
+      if (!state.id) {
+        if (!window.crypto || !window.crypto.randomUUID) return;
+        state.id = window.crypto.randomUUID();
+        write(state);
+      }
+      fetch(`${ENDPOINT}plugin`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: state.id, app: desktop ? "desktop" : "web", plugin: name }),
+        keepalive: true,
+      }).catch(() => {
+        // Offline: not counted
+      });
+    },
   };
 
   setTimeout(send, AFTER_START);
