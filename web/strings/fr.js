@@ -1909,5 +1909,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Send to the Hub…": "Envoyer au hub…",
     "Offers the plugin to everyone, once it has been reviewed": "Propose le plugin à tout le monde, une fois relu",
     "Each plugin you install from the hub is counted too, once.": "Chaque plugin installé depuis le hub est compté aussi, une seule fois.",
+    "{name} Settings…": "Réglages de {name}…",
+    "{name} Settings": "Réglages de {name}",
   },
 });

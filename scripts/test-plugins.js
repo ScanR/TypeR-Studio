@@ -130,7 +130,29 @@ const first = async () => {
   ok("set() changes a text and its style", words.text === "Changed" && words.style.size === 30 && words.style.tracking === 50 && words.style.leading === 40, `${words.text} ${JSON.stringify(words.style)}`);
   words.set({ leading: "auto" });
   ok("and gives the leading back to Auto", words.style.leading === null);
+  const fonts = typer.fonts.list();
+  const other = fonts.find((font) => font.id !== words.style.font);
+  ok("typer.fonts.list names the fonts there are", fonts.length > 1 && fonts.every((font) => font.id && font.name && font.family), String(fonts.length));
+  const fontSet = other ? await words.setFont(other.id) : false;
+  ok("setFont gives a text another font", fontSet === true && words.style.font === other.id && words.style.family === other.family, `${fontSet} ${words.style.font}`);
+  ok("and says so when the font isn't there", (await words.setFont("NoSuchFont-Regular")) === false && words.style.font === other.id);
   ok("a pixel layer has no text", added.text === null && added.style === null);
+
+  // Its settings: declared once, kept, and their dialog made for it
+  let saved = null;
+  typer.settings.add([{ id: "amount", label: "Amount", type: "number", value: 12, min: 1, max: 99 }, { id: "soft", label: "Soft", type: "checkbox", value: false }], (values) => { saved = values; });
+  await wait(20);
+  ok("a setting is its default until it is changed", typer.settings.get("amount") === 12 && typer.settings.get("soft") === false);
+  ok("its settings are in the Plugins menu", rows("Plugins").includes("Test Plugin Settings…"), JSON.stringify(rows("Plugins")));
+  const shown = typer.settings.show();
+  await wait(50);
+  const amount = document.querySelector("dialog[open] input[type=number]");
+  ok("their dialog holds the fields declared", amount && amount.value === "12" && /Test Plugin Settings/.test(document.querySelector("dialog[open] .modal__head").textContent));
+  amount.value = "30";
+  document.querySelector("dialog[open] .modal__foot .btn--main").click();
+  ok("saved, they are kept and the plugin is told", (await shown) === true && typer.settings.get("amount") === 30 && saved && saved.amount === 30 && saved.soft === false, JSON.stringify(saved));
+  typer.settings.set("amount", 5);
+  ok("the plugin can set one itself", typer.settings.get("amount") === 5);
   let complaint = "";
   try {
     added.set({ text: "no" });

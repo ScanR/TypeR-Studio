@@ -40,6 +40,7 @@
   const App = window.TypeRApp;
   const PS = window.TypeRPhotoshop;
   const Kit = window.TypeRKit;
+  const Fonts = window.TypeRFonts;
   // The touch interface and the phone app have no Plugins menu; a page still in a browser's
   // cache may have an app.js from before the plugins
   if (!App || !App.plugins || !App.MENUS.some(([name]) => name === "Plugins")) return;
@@ -435,6 +436,17 @@
         } else PS.ops.chooseLayers([id]);
         PS.announce("history");
       },
+      // A text's font, by its id as typer.fonts.list() gives it. It waits for the font to be
+      // ready to draw: false when TypeR Studio doesn't have that font.
+      async setFont(font) {
+        textOnly(need(), "setFont");
+        const known = Fonts.list().find((one) => one.postScriptName === font);
+        if (!known || (await Fonts.ensure(known.postScriptName)) === false) return false;
+        need();
+        inFront(doc);
+        PS.ops.setTextStyle([id], { fontPostScriptName: known.postScriptName, fontName: known.family, fontStyleName: known.style }, null);
+        return true;
+      },
       move(dx, dy) {
         need();
         inFront(doc);
@@ -654,6 +666,73 @@
     }, fail);
   });
 
+  // The fields of a dialog as a plugin gives them, as App.dialog takes them
+  const fieldsOf = (fields) => (fields || []).map((field) => {
+    const type = field.type === "select" || field.options ? undefined : field.type === "checkbox" ? "checkbox" : field.type === "number" || field.type === "range" || field.type === "color" ? field.type : "text";
+    return {
+      id: field.id,
+      label: String(field.label === undefined ? field.id : field.label),
+      type,
+      value: field.value === undefined ? (type === "number" || type === "range" ? 0 : "") : field.value,
+      checked: Boolean(field.value),
+      min: field.min,
+      step: field.step,
+      max: field.max,
+      placeholder: field.placeholder,
+      options: field.options ? field.options.map((option) => (Array.isArray(option) ? [String(option[0]), String(option[1])] : option && typeof option === "object" ? [String(option.value), String(option.label === undefined ? option.value : option.label)] : [String(option), String(option)])) : undefined,
+      numeric: type === "number" || type === "range" || (field.options && typeof field.value === "number"),
+    };
+  });
+  // A dialog made of fields: their values by their ids, numbers as numbers, or null when it
+  // is cancelled
+  const ask = async ({ title, text, fields: given, ok, cancel }) => {
+    const fields = fieldsOf(given);
+    const values = await App.dialog({
+      title,
+      body: text ? String(text) : undefined,
+      fields,
+      ok: ok ? String(ok) : undefined,
+      cancel: cancel ? String(cancel) : undefined,
+      ready(inputs) {
+        fields.forEach((field) => {
+          const input = inputs[field.id];
+          if (field.max !== undefined) input.max = field.max;
+          if (field.placeholder) input.placeholder = String(field.placeholder);
+          if (field.options && field.value !== undefined) input.value = String(field.value);
+        });
+      },
+    });
+    if (!values) return null;
+    fields.forEach((field) => {
+      if (field.numeric) values[field.id] = Number(values[field.id]);
+    });
+    return values;
+  };
+  // What the user chose in a plugin's settings, by the fields' ids
+  const SETTINGS = "typer.plugins.settings.";
+  const settingsOf = (id) => {
+    try {
+      const kept = JSON.parse(read(SETTINGS + id));
+      return kept && typeof kept === "object" ? kept : {};
+    } catch (error) {
+      return {};
+    }
+  };
+  // A plugin's settings, as the fields it declared (typer.settings.add): true once saved
+  const showSettings = async (plugin) => {
+    const { fields, changed } = plugin.settings;
+    const kept = settingsOf(plugin.manifest.id);
+    const values = await ask({
+      title: fill(T("{name} Settings"), { name: nameOf(plugin) }),
+      fields: fields.map((field) => Object.assign({}, field, Object.prototype.hasOwnProperty.call(kept, field.id) ? { value: kept[field.id] } : {})),
+      ok: T("Save"),
+    });
+    if (!values) return false;
+    write(SETTINGS + plugin.manifest.id, JSON.stringify(Object.assign(kept, values)));
+    if (changed && live.get(plugin.manifest.id) === plugin) changed(values);
+    return true;
+  };
+
   // What a plugin is given: `typer`
   const apiFor = (plugin) => {
     const { manifest, record } = plugin;
@@ -671,22 +750,6 @@
         return {};
       }
     };
-    const fieldsOf = (fields) => (fields || []).map((field) => {
-      const type = field.type === "select" || field.options ? undefined : field.type === "checkbox" ? "checkbox" : field.type === "number" || field.type === "range" || field.type === "color" ? field.type : "text";
-      return {
-        id: field.id,
-        label: String(field.label === undefined ? field.id : field.label),
-        type,
-        value: field.value === undefined ? (type === "number" || type === "range" ? 0 : "") : field.value,
-        checked: Boolean(field.value),
-        min: field.min,
-        step: field.step,
-        max: field.max,
-        placeholder: field.placeholder,
-        options: field.options ? field.options.map((option) => (Array.isArray(option) ? [String(option[0]), String(option[1])] : option && typeof option === "object" ? [String(option.value), String(option.label === undefined ? option.value : option.label)] : [String(option), String(option)])) : undefined,
-        numeric: type === "number" || type === "range" || (field.options && typeof field.value === "number"),
-      };
-    });
     const typer = {
       api: API,
       plugin: Object.freeze({ id: manifest.id, name: manifest.name, version: manifest.version }),
@@ -917,29 +980,7 @@
         },
         // A dialog with fields: their values by their ids, or null when cancelled.
         // { title, text, fields: [{ id, label, type, value, min, max, step, options, placeholder }], ok, cancel }
-        async dialog(given) {
-          const fields = fieldsOf(given && given.fields);
-          const values = await App.dialog({
-            title: String((given && given.title) || nameOf(plugin)),
-            body: given && given.text ? String(given.text) : undefined,
-            fields,
-            ok: given && given.ok ? String(given.ok) : undefined,
-            cancel: given && given.cancel ? String(given.cancel) : undefined,
-            ready(inputs) {
-              fields.forEach((field) => {
-                const input = inputs[field.id];
-                if (field.max !== undefined) input.max = field.max;
-                if (field.placeholder) input.placeholder = String(field.placeholder);
-                if (field.options && field.value !== undefined) input.value = String(field.value);
-              });
-            },
-          });
-          if (!values) return null;
-          fields.forEach((field) => {
-            if (field.numeric) values[field.id] = Number(values[field.id]);
-          });
-          return values;
-        },
+        dialog: (given) => ask({ title: String((given && given.title) || nameOf(plugin)), text: given && given.text, fields: given && given.fields, ok: given && given.ok, cancel: given && given.cancel }),
         // A style sheet of the plugin's, there while it runs
         style(css) {
           const sheet = document.createElement("style");
@@ -966,6 +1007,39 @@
           delete kept[key];
           write(DATA + manifest.id, JSON.stringify(kept));
         },
+      },
+      // The plugin's settings: it says what they are, TypeR Studio makes their dialog (Plugins
+      // > <its name> Settings…, and Installed Plugins) and keeps their values
+      settings: {
+        // The fields as typer.ui.dialog takes them, `value` being what a setting is until the
+        // user changes it; `changed(values)` is called when they are saved
+        add(fields, changed) {
+          if (!Array.isArray(fields) || !fields.length || fields.some((field) => !field || typeof field.id !== "string" || !field.id)) throw new Error("typer.settings.add: a list of fields is needed, each with an id");
+          if (plugin.settings) throw new Error("typer.settings.add: the settings are already there");
+          plugin.settings = { fields, changed: typeof changed === "function" ? guarded(plugin, changed) : null };
+          const command = { id: "typer-settings", run: () => showSettings(plugin), menu: null, after: null };
+          command.item = { id: `${manifest.id}.typer-settings`, label: fill(T("{name} Settings…"), { name: nameOf(plugin) }), keys: "", enabled: () => true, action: () => { showSettings(plugin); } };
+          plugin.commands.push(command);
+          syncSoon();
+          later(() => { plugin.settings = null; });
+        },
+        get(id) {
+          const field = plugin.settings && plugin.settings.fields.find((one) => one.id === id);
+          const kept = settingsOf(manifest.id);
+          return Object.prototype.hasOwnProperty.call(kept, id) ? kept[id] : field ? field.value : undefined;
+        },
+        set(id, value) {
+          const kept = settingsOf(manifest.id);
+          kept[id] = value;
+          write(SETTINGS + manifest.id, JSON.stringify(kept));
+        },
+        // The dialog, opened by the plugin: true when the user saved
+        show: () => (plugin.settings ? showSettings(plugin) : Promise.resolve(false)),
+      },
+      // The fonts TypeR Studio has: [{ id, name, family, style }]. `id` is what a text layer's
+      // style.font and setFont use.
+      fonts: {
+        list: () => Fonts.list().map((font) => ({ id: font.postScriptName, name: font.name, family: font.family, style: font.style })),
       },
       // The files of the plugin's folder
       files: {
@@ -1047,7 +1121,7 @@
   // A plugin started: true when its first script ran to its end
   const start = async (record) => {
     stop(record.id);
-    const plugin = { record, manifest: record.manifest, strings: await stringsOf(record), cleanups: [], commands: [], panels: new Set(), urls: new Map(), error: "" };
+    const plugin = { record, manifest: record.manifest, strings: await stringsOf(record), cleanups: [], commands: [], panels: new Set(), urls: new Map(), settings: null, error: "" };
     live.set(record.id, plugin);
     try {
       await runFile(plugin, apiFor(plugin), record.manifest.main, true);
@@ -1109,6 +1183,7 @@
     stop(id);
     records.delete(id);
     write(DATA + id, null);
+    write(SETTINGS + id, null);
     await forget(id);
     syncSoon();
   };
@@ -1416,6 +1491,15 @@
         const error = record.failed || (plugin && plugin.error);
         if (error) make("p", "plugins__error", row, record.failed && !record.enabled ? fill(T("Turned off after an error: {error}"), { error }) : fill(T("Last error: {error}"), { error }));
         const buttons = make("div", "plugins__buttons", row);
+        if (plugin && plugin.settings) {
+          const settings = make("button", "btn btn--small", buttons, T("Settings…"));
+          settings.type = "button";
+          // One dialog at a time: its settings, then this list again
+          settings.addEventListener("click", async () => {
+            await showSettings(plugin);
+            showInstalled();
+          });
+        }
         const share = make("button", "btn btn--small", buttons, T("Export…"));
         share.type = "button";
         share.title = T("Saves the plugin as a .typerplugin file, to share it");

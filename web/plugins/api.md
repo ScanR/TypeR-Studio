@@ -36,6 +36,8 @@ the file.
   "version": "1.0.0",
   "author": "Your name",
   "description": "One sentence that says what it does.",
+  "category": "other",
+  "license": "MIT",
   "api": 1,
   "main": "main.js",
   "network": []
@@ -44,7 +46,11 @@ the file.
 
 - `id`: lowercase letters, digits and dashes, 3 to 50 characters. It never changes: it is
   what the plugin is known by.
-- `version`: three numbers, `1.0.0`.
+- `version`: three numbers, `1.0.0`. Raise it each time a new version is published.
+- `category`: where the plugin is on the hub. One of `text` (text and lettering),
+  `cleaning` (cleaning and redraw), `effects` (filters and effects), `files` (files and
+  formats), `workflow`, `services` (online services), `other`.
+- `license`: `MIT`, the licence of every plugin on the hub.
 - `api`: the version of this API the plugin was written for, `1`.
 - `main`: the first script to run. `main.js` when left out.
 - `network`: the sites the plugin talks to, such as `["api.example.com"]`. Empty when it
@@ -388,6 +394,28 @@ typer.storage.get("amount", 25);   // 50; 25 is what comes back when nothing was
 typer.storage.remove("amount");
 ```
 
+### `typer.settings`: the plugin's settings
+
+Say what the settings are, and TypeR Studio makes their dialog and keeps their values. The
+dialog is in Plugins > *the plugin's name* Settings…, and in Plugins > Installed Plugins….
+
+```js
+typer.settings.add([
+  { id: "size", label: "Square size", type: "number", value: 12, min: 2, max: 500 },
+  { id: "key", label: "API key", type: "text", value: "" },
+  { id: "soft", label: "Soften the edges", type: "checkbox", value: false },
+], (values) => {
+  // optional: the user just saved them
+});
+
+typer.settings.get("size");      // what the user chose, or 12
+typer.settings.set("size", 20);
+await typer.settings.show();     // opens the dialog; true when the user saved
+```
+
+The fields are those of `typer.ui.dialog`. `value` is what a setting is until the user
+changes it. `typer.settings.add` is called once, when the plugin starts.
+
 ### `typer.files`: the plugin's own files
 
 ```js
@@ -524,10 +552,22 @@ if (layer.kind === "text") {
 - `color` is `"#rrggbb"`.
 - `align` is `"left"`, `"center"`, `"right"`, `"justifyLeft"`, `"justifyCenter"`,
   `"justifyRight"` or `"justifyAll"`.
-- `font` is the font's PostScript name and `family` its family; they can be read, not yet
-  set.
+- `font` is the font's id and `family` its family. They are changed with `setFont`, below.
 - `style` is the style of the first letter: a text can hold several.
 - For another kind of layer, `text` and `style` are `null`.
+
+The fonts are those TypeR Studio has: its own, and the ones the user added.
+
+```js
+typer.fonts.list();   // [{ id: "CCWildWords-Roman", name: "CC Wild Words Roman", family: "CC Wild Words", style: "Roman" }, …]
+
+if (!(await layer.setFont("CCWildWords-Roman"))) {
+  typer.ui.toast("This font isn't installed.");
+}
+```
+
+`setFont` takes a font's `id`, waits for the font to be ready, and gives `false` when TypeR
+Studio doesn't have it.
 
 A complete command, "Uppercase Text":
 
@@ -576,6 +616,48 @@ TypeR Studio is updated. Use `typer` whenever it can do the job.
 
 ## Sharing a plugin
 
+### With a file
+
 Plugins > Installed Plugins… > Export… saves the folder as a `.typerplugin` file. Whoever
 receives it drops it on TypeR Studio, or uses Plugins > Install Plugin from File…. TypeR
 Studio warns them that nobody reviewed it.
+
+### On the hub
+
+The hub is where everyone finds plugins: Plugins > Browse Plugins…. Each plugin there was
+read by TypeR Studio's team first, is free, and is under the MIT licence. Its users get new
+versions by themselves.
+
+To publish, or to update: Plugins > Installed Plugins… > Send to the Hub…. TypeR Studio
+saves a `.zip` and opens the hub's form, where the `.zip` is dropped. The hub checks the
+plugin at once and says in the form what to fix; then a person reviews it. (Those who use
+git can open a pull request instead: github.com/ScanR/TypeR-Plugins.)
+
+What the hub checks:
+
+- `manifest.json` has `author`, `description`, `category` and `"license": "MIT"`, and for
+  an update a higher `version`.
+- The code is the code its author writes: not minified, not generated, in `.js` files.
+- All the code is in the folder: no `eval`, no `new Function`, no `import()`, no script
+  loaded from an address.
+- Every site the code names is in `network`, and is reached with `https`.
+- The folder holds at most 200 files and 5 MB: scripts, JSON, CSS, HTML, SVG, pictures,
+  fonts, text.
+- Only who published a plugin can update it.
+
+A plugin that uses `typer.internals` is accepted: its page says that an update of TypeR
+Studio may break it.
+
+A folder named `hub`, in the plugin's folder, holds what its page on the hub shows. It is
+not installed with the plugin.
+
+```
+my-plugin/
+  hub/
+    icon.png          optional: a square picture, 300 KB at most
+    1.png, 2.png…     up to 6 screenshots (png, jpg, webp), 2 MB each at most
+    demo.mp4          optional: one short video (mp4, webm), 20 MB at most
+```
+
+The plugin's `name` and `description` are shown in the user's language when
+`locales/<language>.json` translates them.
