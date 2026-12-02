@@ -1811,7 +1811,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "It replaces version {version}.": "Il remplace la version {version}.",
     "It says it connects to: {sites}.": "Il déclare se connecter à : {sites}.",
     "It was written for a newer TypeR Studio. Update TypeR Studio first.": "Il a été écrit pour un TypeR Studio plus récent. Mettez d’abord TypeR Studio à jour.",
-    "Its first command is in the Plugins menu: Say Hello.": "Sa première commande est dans le menu Plugins : Dire bonjour.",
     "Its folder is {folder}, in the place you chose. Open main.js in a text editor: each time you save, TypeR Studio loads the plugin again.": "Son dossier est {folder}, à l’emplacement choisi. Ouvrez main.js dans un éditeur de texte : à chaque enregistrement, TypeR Studio recharge le plugin.",
     "Its id changed to \"{id}\": load its folder again.": "Son id est devenu « {id} » : chargez à nouveau son dossier.",
     "Its manifest.json can't be read: {error}": "Son manifest.json est illisible : {error}",
@@ -1911,5 +1910,10 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Each plugin you install from the hub is counted too, once.": "Chaque plugin installé depuis le hub est compté aussi, une seule fois.",
     "{name} Settings…": "Réglages de {name}…",
     "{name} Settings": "Réglages de {name}",
+    "Say Hello": "Dire bonjour",
+    "Hello from {name}!": "Bonjour de la part de {name} !",
+    "Hello! Open a page to see its name here.": "Bonjour ! Ouvrez une page pour voir son nom ici.",
+    "Its first command is in the Plugins menu: {command}.": "Sa première commande est dans le menu Plugins : {command}.",
+    "Plugin Guide": "Guide des plugins",
   },
 });

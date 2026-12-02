@@ -37,7 +37,7 @@ const first = async () => {
   };
   await Plugins.ready;
 
-  ok("the Plugins menu is there before any plugin", JSON.stringify(rows("Plugins")) === JSON.stringify(["Browse Plugins…", "Installed Plugins…", "Install Plugin from File…", "New Plugin…", "Load Plugin Folder…", "Reload Plugins"]), JSON.stringify(rows("Plugins")));
+  ok("the Plugins menu is there before any plugin", JSON.stringify(rows("Plugins")) === JSON.stringify(["Browse Plugins…", "Installed Plugins…", "Install Plugin from File…", "New Plugin…", "Load Plugin Folder…", "Reload Plugins", "Plugin Guide"]), JSON.stringify(rows("Plugins")));
   ok("its commands can be given keys", App.plugins.commandIds().includes("Plugins:Installed Plugins…"));
 
   const main = `

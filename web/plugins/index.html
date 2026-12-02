@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TypeR Studio plugins</title>
+  <meta name="description" content="Write a plugin for TypeR Studio: the guide, and the reference of everything a plugin can use.">
+  <link rel="icon" href="../../assets/brand/typer-studio-icon.png">
+  <style>
+    :root { --page: #ffffff; --text: #1d1d1f; --muted: #6b6b70; --line: #dcdce0; --soft: #f4f4f6; --blue: #1976d2; --code: #f4f4f6; }
+    @media (prefers-color-scheme: dark) {
+      :root { --page: #1e1e1e; --text: #e8e8e8; --muted: #a5a4a4; --line: #3a3a3a; --soft: #2a2a2a; --blue: #8cc6f5; --code: #2a2a2a; }
+    }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 72px; }
+    body { margin: 0; background: var(--page); color: var(--text); font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    a { color: var(--blue); }
+    .top { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 10px 20px; background: var(--page); border-bottom: 1px solid var(--line); }
+    .top__name { font-weight: 600; }
+    .top__beta { margin-left: 6px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+    .top__tabs { display: flex; gap: 4px; }
+    .top__tabs a { padding: 4px 12px; border-radius: 6px; color: var(--text); text-decoration: none; }
+    .top__tabs a[aria-current="page"] { background: var(--soft); font-weight: 600; box-shadow: inset 0 -2px var(--blue); }
+    .top__more { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-left: auto; font-size: 14px; }
+    .top__more button { padding: 0; border: 0; background: none; color: var(--blue); font: inherit; text-decoration: underline; cursor: pointer; }
+    .layout { display: grid; grid-template-columns: 240px minmax(0, 760px); gap: 40px; max-width: 1080px; margin: 0 auto; padding: 24px 20px 80px; }
+    .toc { position: sticky; top: 72px; align-self: start; max-height: calc(100vh - 96px); overflow-y: auto; font-size: 14px; }
+    .toc a { display: block; padding: 3px 0; color: var(--muted); text-decoration: none; overflow-wrap: anywhere; }
+    .toc a:hover { color: var(--text); }
+    .toc a.is-sub { padding-left: 14px; }
+    @media (max-width: 860px) {
+      .layout { grid-template-columns: minmax(0, 1fr); }
+      .toc { display: none; }
+    }
+    .doc h1 { margin: 0 0 16px; font-size: 30px; line-height: 1.25; }
+    .doc h2 { margin: 44px 0 12px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 23px; line-height: 1.3; }
+    .doc h3 { margin: 32px 0 8px; font-size: 18px; }
+    .doc h4 { margin: 24px 0 8px; font-size: 16px; }
+    .doc p, .doc ul, .doc ol, .doc pre, .doc blockquote, .doc table { margin: 0 0 16px; }
+    .doc li { margin-bottom: 4px; }
+    .doc code { padding: 1px 5px; background: var(--code); border-radius: 4px; font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .doc pre { padding: 14px 16px; overflow-x: auto; background: var(--code); border: 1px solid var(--line); border-radius: 8px; }
+    .doc pre code { padding: 0; background: none; white-space: pre; }
+    .doc blockquote { padding: 10px 16px; background: var(--soft); border-left: 3px solid var(--blue); border-radius: 0 8px 8px 0; }
+    .doc blockquote p:last-child { margin-bottom: 0; }
+    .doc table { width: 100%; border-collapse: collapse; }
+    .doc th, .doc td { padding: 8px 10px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+    .doc th:empty { border: 0; }
+    .doc__wait { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <span><span class="top__name">TypeR Studio plugins</span><span class="top__beta">Beta</span></span>
+    <nav class="top__tabs" id="tabs"></nav>
+    <div class="top__more" id="more"></div>
+  </header>
+  <div class="layout">
+    <nav class="toc" id="toc"></nav>
+    <main class="doc" id="doc"></main>
+  </div>
+  <script>
+    // The plugins' documentation: the guide (guide.md) and the reference (api.md), which is
+    // also the file a new plugin's folder gets (plugins.js), shown as pages. Their French
+    // versions are guide.fr.md and api.fr.md. An address is #guide or #api, then the heading:
+    // #api/typer-commands.
+    (function () {
+      "use strict";
+
+      const TEXTS = {
+        en: { name: "TypeR Studio plugins", guide: "Guide", api: "Reference", open: "Open TypeR Studio", hub: "The hub on GitHub", other: "Français", wait: "Loading…", failed: "This page couldn't be loaded. Check your connection and reload." },
+        fr: { name: "Plugins TypeR Studio", guide: "Guide", api: "Référence", open: "Ouvrir TypeR Studio", hub: "Le hub sur GitHub", other: "English", wait: "Chargement…", failed: "Cette page n'a pas pu être chargée. Vérifiez votre connexion et rechargez." },
+      };
+      const PAGES = ["guide", "api"];
+      const asked = new URLSearchParams(window.location.search).get("lang");
+      let kept = null;
+      try {
+        kept = window.localStorage.getItem("typer-lang");
+      } catch (error) {
+        // A private window: the browser's language
+      }
+      let lang = [asked, kept, (navigator.language || "en").slice(0, 2)].find((code) => code === "fr" || code === "en") || "en";
+
+      const escape = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      const slug = (text) => text.toLowerCase().replace(/`/g, "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+      // What is inside a line: `code`, **bold**, *italic*, [links](address)
+      const inline = (text) => {
+        const codes = [];
+        let out = escape(text).replace(/`([^`]+)`/g, (all, code) => `\u0000${codes.push(code) - 1}\u0000`);
+        out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/(^|[^*\w])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>");
+        out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (all, label, href) => (/^(https?:|#|mailto:)/.test(href) ? `<a href="${href}"${href.startsWith("#") ? "" : " target=\"_blank\" rel=\"noopener\""}>${label}</a>` : all));
+        return out.replace(/\u0000(\d+)\u0000/g, (all, at) => `<code>${codes[Number(at)]}</code>`);
+      };
+      // The Markdown these two files use: headings, paragraphs, lists, quotes, tables and
+      // fenced code. Nothing else, and no HTML of theirs.
+      const render = (markdown) => {
+        const lines = markdown.replace(/\r/g, "").split("\n");
+        const html = [];
+        const headings = [];
+        let at = 0;
+        const isList = (line) => /^(\s*)([-*]|\d+\.)\s+/.test(line);
+        while (at < lines.length) {
+          const line = lines[at];
+          if (!line.trim()) {
+            at++;
+          } else if (line.startsWith("```")) {
+            const code = [];
+            at++;
+            while (at < lines.length && !lines[at].startsWith("```")) code.push(lines[at++]);
+            at++;
+            html.push(`<pre><code>${escape(code.join("\n"))}</code></pre>`);
+          } else if (/^#{1,4} /.test(line)) {
+            const level = line.indexOf(" ");
+            const text = line.slice(level + 1).trim();
+            const id = slug(text);
+            if (level === 2 || level === 3) headings.push({ id, level, text });
+            html.push(`<h${level} id="${id}">${inline(text)}</h${level}>`);
+            at++;
+          } else if (line.startsWith(">")) {
+            const quote = [];
+            while (at < lines.length && lines[at].startsWith(">")) quote.push(lines[at++].replace(/^>\s?/, ""));
+            html.push(`<blockquote><p>${inline(quote.join(" "))}</p></blockquote>`);
+          } else if (line.startsWith("|")) {
+            const rows = [];
+            while (at < lines.length && lines[at].startsWith("|")) rows.push(lines[at++].trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim()));
+            const body = rows.filter((row, index) => index !== 1 || !row.every((cell) => /^:?-+:?$/.test(cell)));
+            html.push(`<table><thead><tr>${body[0].map((cell) => `<th>${inline(cell)}</th>`).join("")}</tr></thead><tbody>${body.slice(1).map((row) => `<tr>${row.map((cell) => `<td>${inline(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
+          } else if (isList(line)) {
+            const ordered = /^\s*\d+\./.test(line);
+            const items = [];
+            while (at < lines.length && (isList(lines[at]) || (/^\s+\S/.test(lines[at]) && items.length))) {
+              if (isList(lines[at])) items.push(lines[at].replace(/^(\s*)([-*]|\d+\.)\s+/, ""));
+              else items[items.length - 1] += ` ${lines[at].trim()}`;
+              at++;
+            }
+            html.push(`<${ordered ? "ol" : "ul"}>${items.map((item) => `<li>${inline(item)}</li>`).join("")}</${ordered ? "ol" : "ul"}>`);
+          } else {
+            const text = [];
+            while (at < lines.length && lines[at].trim() && !/^(```|#{1,4} |>|\|)/.test(lines[at]) && !isList(lines[at])) text.push(lines[at++].trim());
+            html.push(`<p>${inline(text.join(" "))}</p>`);
+          }
+        }
+        return { html: html.join("\n"), headings };
+      };
+
+      const doc = document.getElementById("doc");
+      const toc = document.getElementById("toc");
+      const where = () => {
+        const [page, heading] = window.location.hash.slice(1).split("/");
+        return { page: PAGES.includes(page) ? page : "guide", heading: heading || "" };
+      };
+      const chrome = (page) => {
+        const texts = TEXTS[lang];
+        document.documentElement.lang = lang;
+        document.title = texts.name;
+        document.querySelector(".top__name").textContent = texts.name;
+        document.getElementById("tabs").innerHTML = PAGES.map((name) => `<a href="#${name}"${name === page ? " aria-current=\"page\"" : ""}>${texts[name]}</a>`).join("");
+        const more = document.getElementById("more");
+        more.innerHTML = `<a href="../">${texts.open}</a><a href="https://github.com/ScanR/TypeR-Plugins" target="_blank" rel="noopener">${texts.hub}</a><button type="button">${texts.other}</button>`;
+        more.querySelector("button").addEventListener("click", () => {
+          lang = lang === "fr" ? "en" : "fr";
+          shown = "";
+          show();
+        });
+      };
+      let shown = "";
+      const show = async () => {
+        const { page, heading } = where();
+        const key = `${page}.${lang}`;
+        if (shown !== key) {
+          shown = key;
+          chrome(page);
+          doc.innerHTML = `<p class="doc__wait">${TEXTS[lang].wait}</p>`;
+          toc.innerHTML = "";
+          try {
+            const response = await fetch(`${page}${lang === "en" ? "" : `.${lang}`}.md`);
+            if (!response.ok) throw new Error(String(response.status));
+            const { html, headings } = render(await response.text());
+            if (shown !== key) return;
+            doc.innerHTML = html;
+            // A link to a page of this documentation goes there; a heading's address names its page
+            doc.querySelectorAll("a[href^='#']").forEach((link) => {
+              const target = link.getAttribute("href").slice(1);
+              if (!PAGES.includes(target.split("/")[0])) link.setAttribute("href", `#${page}/${target}`);
+            });
+            toc.innerHTML = headings.map((one) => `<a href="#${page}/${one.id}"${one.level === 3 ? " class=\"is-sub\"" : ""}>${inline(one.text)}</a>`).join("");
+          } catch (error) {
+            doc.innerHTML = `<p class="doc__wait">${TEXTS[lang].failed}</p>`;
+            shown = "";
+            return;
+          }
+        }
+        const target = heading && document.getElementById(heading);
+        if (target) target.scrollIntoView();
+        else window.scrollTo(0, 0);
+      };
+      window.addEventListener("hashchange", show);
+      show();
+    })();
+  </script>
+</body>
+</html>

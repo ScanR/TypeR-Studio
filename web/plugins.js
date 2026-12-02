@@ -1339,6 +1339,9 @@
 
   const slug = (name) => name.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
   const text = (value) => new TextEncoder().encode(value);
+  // The texts of a new plugin's first command, which its main.js says in English: T("Say
+  // Hello"), T("Hello from {name}!"), T("Hello! Open a page to see its name here.")
+  const STARTER_TEXTS = ["Say Hello", "Hello from {name}!", "Hello! Open a page to see its name here."];
   // What a new plugin starts from: one command, and what tells its author where to go next
   const starter = async ({ id, name, author }) => {
     const manifest = { id, name, version: "1.0.0", author, description: "", category: "other", license: "MIT", api: API, main: "main.js", network: [] };
@@ -1361,8 +1364,8 @@
       "",
     ].join("\n");
     const files = { "manifest.json": text(`${JSON.stringify(manifest, null, 2)}\n`), "main.js": text(main) };
-    // The texts in the author's language, to show how a plugin speaks several
-    if (lang === "fr") files["locales/fr.json"] = text(`${JSON.stringify({ [name]: name, "Say Hello": "Dire bonjour", "Hello from {name}!": "Bonjour de la part de {name} !", "Hello! Open a page to see its name here.": "Bonjour ! Ouvrez une page pour voir son nom ici." }, null, 2)}\n`);
+    // Its texts in the author's language, to show how a plugin speaks several
+    if (lang !== "en") files[`locales/${lang}.json`] = text(`${JSON.stringify(Object.assign({ [name]: name }, ...STARTER_TEXTS.map((english) => ({ [english]: T(english) }))), null, 2)}\n`);
     try {
       const api = await fetch("plugins/api.md");
       if (api.ok) files["typer-api.md"] = new Uint8Array(await api.arrayBuffer());
@@ -1413,11 +1416,13 @@
     if (!values) return;
     const name = values.name.trim().slice(0, 60);
     const author = values.author.trim().slice(0, 60);
-    const id = slug(name);
-    if (!ID.test(id)) {
+    if (!name) {
       App.toast(T("Give the plugin a name with a few letters or digits."), true);
       return;
     }
+    // An id is made of Latin letters and digits: a name with none of them gets one drawn
+    const named = slug(name);
+    const id = ID.test(named) ? named : `plugin-${Math.random().toString(36).slice(2, 8).padEnd(6, "0")}`;
     if (author) write(AUTHOR, author);
     const files = await starter({ id, name, author });
     if (!canPickFolders()) {
@@ -1432,7 +1437,7 @@
         title: fill(T("{name} is ready"), { name }),
         body: paragraphs(
           fill(T("Its folder is {folder}, in the place you chose. Open main.js in a text editor: each time you save, TypeR Studio loads the plugin again."), { folder: id }),
-          T("Its first command is in the Plugins menu: Say Hello."),
+          fill(T("Its first command is in the Plugins menu: {command}."), { command: T("Say Hello") }),
           T("typer-api.md, in the same folder, lists everything a plugin can do. Give it to an AI assistant along with what you want to build."),
         ),
         cancel: false,
@@ -1553,6 +1558,7 @@
   const HUB_SEEN = "typer.plugins.hub";
   const COUNTS = "https://stats.teamscanr.fr/plugins";
   const SHARE = "https://typer.hayasaku.fr/web/?plugin=";
+  const DOCS = "https://typer.hayasaku.fr/web/plugins/";
   // The hub's shelves: a plugin's "category" in its manifest.json
   const CATEGORIES = [["text", "Text and Lettering"], ["cleaning", "Cleaning and Redraw"], ["effects", "Filters and Effects"], ["files", "Files and Formats"], ["workflow", "Workflow"], ["services", "Online Services"], ["other", "Other"]];
   const asked = new URLSearchParams(window.location.search);
@@ -1940,6 +1946,8 @@
     { label: "New Plugin…", action: () => { newPlugin(); } },
     { label: "Load Plugin Folder…", action: () => { pickFolder(); } },
     { label: "Reload Plugins", enabled: () => Array.from(records.values()).some((record) => record.enabled), action: () => { reloadAll(); } },
+    // The guide and the reference (web/plugins/index.html), in French or in English
+    { label: "Plugin Guide", action: () => { window.open(`${DOCS}?lang=${lang === "fr" ? "fr" : "en"}`, "_blank", "noopener"); } },
   ];
 
   /* ------------------------------- starting ------------------------------ */
