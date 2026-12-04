@@ -84,6 +84,71 @@ const manage = async label => {
   await frame.click('[data-tour="sync-txt"]');
   await frame.getByRole("button", { name: label, exact: true }).click();
 };
+const waitForWorkPage = (marker, name, images) => page.waitForFunction(({ marker, name, images }) => {
+  const panel = document.querySelector('iframe').contentWindow;
+  const state = panel.testStore.getState();
+  const doc = window.TypeRPhotoshop.app.doc;
+  return !panel.__typerWeb.switchingPages() && state.text.includes(marker) &&
+    state.images.length === images && doc?.name === name && doc.handle &&
+    (async () => {
+      const tx = await new Promise((resolve, reject) => {
+        const request = indexedDB.open("typer-script-sources", 1);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const saved = await new Promise((resolve) => {
+        const request = tx.transaction("sources").objectStore("sources").get(window.TypeRKit.activeStoragePath() + ":" + state.currentTabId);
+        request.onsuccess = () => resolve(request.result);
+      });
+      tx.close();
+      return saved?.folder?.name === marker && (await saved.folder.resolve(doc.handle))?.[0] === name;
+    })();
+}, { marker, name, images }).catch(async (error) => {
+  const state = await frame.evaluate(() => {
+    const { currentTabId, text, images, currentLineIndex, lastOpenedImagePath, notice } = window.testStore.getState();
+    const { TypeRApp, TypeRPhotoshop } = window.parent;
+    return { currentTabId, text, images, currentLineIndex, lastOpenedImagePath, notice,
+      workFolder: TypeRApp.workFolderOpen(), switching: window.__typerWeb.switchingPages(), doc: TypeRPhotoshop.app.doc?.path,
+      pending: TypeRPhotoshop.app.pendingActions, restoring: Boolean(TypeRApp.pagesComing()),
+      dialogs: Array.from(window.parent.document.querySelectorAll("dialog[open]"), dialog => dialog.textContent.trim()) };
+  });
+  throw new Error(`Expected ${marker}/${name}: ${JSON.stringify(state)}`, { cause: error });
+});
+
+const linkWorkFolder = async (folder, script, marker, psdFirst) => {
+  await page.evaluate(() => {
+    window.workHandles = null;
+    window.addEventListener("drop", async (event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      window.workHandles = await Promise.all(Array.from(event.dataTransfer.items, item => item.getAsFileSystemHandle()));
+    }, { capture: true, once: true });
+  });
+  await app.evaluate((_, paths) => global.typerTest.openPaths(paths), [folder, script]);
+  await page.waitForFunction(() => window.workHandles?.length === 2);
+  await frame.evaluate(() => {
+    window.showOpenFilePicker = async () => [window.parent.workHandles.find(handle => handle.kind === "file")];
+    window.parent.showDirectoryPicker = async () => {
+      if (!window.parent.navigator.userActivation.isActive) throw new Error("Missing picker activation");
+      return window.parent.workHandles.find(handle => handle.kind === "directory");
+    };
+  });
+  const syncPsd = async () => {
+    await frame.click('[data-tour="import-pages"]');
+    await page.getByRole("button", { name: "Choose a Folder…", exact: true }).click();
+    await page.waitForFunction(() => window.TypeRApp.workFolderOpen());
+  };
+  if (psdFirst) {
+    await syncPsd();
+    await frame.click('[data-tour="sync-txt"]');
+    await frame.getByText(`Work folder: ${marker}`, { exact: true }).waitFor();
+    await frame.getByRole("button", { name: "Close", exact: true }).click();
+  }
+  await manage("Choose TXT…");
+  await waitText(`Page 1\n"": ${marker}\n\nPage 2\n"": Second page\n`);
+  if (!psdFirst) await syncPsd();
+};
+
 (async () => {
   await launch();
   if (opfs) {
@@ -256,6 +321,60 @@ const manage = async label => {
   }
   await waitText(changed);
   if (!opfs) console.log("ok atomic native file replacement is read correctly");
+  if (!opfs) {
+    const replacement = path.join(work, "replacement.txt");
+    const replacementText = 'Page 1\n"": A different script.\n';
+    fs.writeFileSync(replacement, replacementText);
+    await page.evaluate(() => {
+      Object.defineProperty(window, "TypeRDesktopOpening", { configurable: true, get: () => false, set() {} });
+    });
+    const pickReplacement = async (candidate, holdWriteAccess = false) => {
+      await page.evaluate(() => {
+        window.replacementHandle = null;
+        window.addEventListener("drop", async (event) => {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          window.replacementHandle = await event.dataTransfer.items[0].getAsFileSystemHandle();
+        }, { capture: true, once: true });
+      });
+      await app.evaluate((_, candidate) => global.typerTest.openPaths([candidate]), candidate);
+      await page.waitForFunction(() => window.replacementHandle);
+      await frame.evaluate((holdWriteAccess) => {
+        const handle = window.parent.replacementHandle;
+        if (holdWriteAccess) {
+          const query = handle.queryPermission.bind(handle);
+          const request = handle.requestPermission.bind(handle);
+          let canWrite = false;
+          handle.queryPermission = (options) => options.mode === "readwrite" && !canWrite ? Promise.resolve("prompt") : query(options);
+          handle.requestPermission = (options) => options.mode === "readwrite" && !canWrite ? Promise.resolve("denied") : request(options);
+          window.allowReplacementWrites = () => { canWrite = true; };
+        }
+        window.showOpenFilePicker = async () => [handle];
+      }, holdWriteAccess);
+      await manage("Choose another TXT…");
+    };
+    await pickReplacement(replacement, true);
+    await waitText(replacementText);
+    await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "TXT paused");
+    assert.match(await frame.locator('[data-tour="sync-txt"]').getAttribute("title"), /write access/);
+    const replacementEdit = replacementText.replace("different", "revised");
+    await frame.evaluate(text => window.testStore.dispatch({ type: "setText", text }), replacementEdit);
+    assert.equal(fs.readFileSync(replacement, "utf8"), replacementText);
+    await frame.evaluate(() => window.allowReplacementWrites());
+    await manage("Grant write access…");
+    await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "replacement.txt");
+    assert.equal(fs.readFileSync(replacement, "utf8"), replacementEdit);
+    assert.equal(fs.readFileSync(file, "utf8"), changed);
+    await pickReplacement(file);
+    await waitText(changed);
+    const textAfterRelink = changed.replace("Saved outside TypeR!", "Saved after relinking!");
+    await frame.evaluate(text => window.testStore.dispatch({ type: "setText", text }), textAfterRelink);
+    await waitFile(textAfterRelink);
+    fs.writeFileSync(file, changed);
+    await waitText(changed);
+    console.log("ok changed TXT files keep two-way sync, show missing write access, and write only to the active file");
+  }
+
   await frame.evaluate(() => { window.showOpenFilePicker = async () => { throw new DOMException("Cancelled", "AbortError"); }; });
   await manage("Choose another TXT…");
   assert.equal(await text(), changed);
@@ -290,6 +409,66 @@ const manage = async label => {
   assert.equal(await frame.locator('[data-tour="sync-txt"]').textContent(), "Sync TXT");
   assert.equal(await readFile(), original);
   console.log("ok disconnect survives restart and source file remains unchanged");
+  if (!opfs) {
+    const psd = Buffer.from(await page.evaluate(async () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 32;
+      const blob = await new Promise(resolve => canvas.toBlob(resolve));
+      const { ops } = window.TypeRPhotoshop;
+      const doc = await ops.openBlob(new File([blob], "fixture.png"), "fixture.png");
+      const bytes = Array.from(new Uint8Array(await window.TypeRPSD.write(doc, "01.psd")));
+      ops.closeDoc(doc);
+      Object.defineProperty(window, "TypeRDesktopOpening", { configurable: true, get: () => false, set() {} });
+      return bytes;
+    }));
+    const series = ["Series A", "Series B"].map((marker, index) => {
+      const folder = path.join(work, marker);
+      fs.mkdirSync(folder);
+      for (const name of index ? ["01.psd", "02.psd", "03.psd"] : ["01.psd", "02.psd"]) {
+        const page = path.join(folder, name);
+        fs.writeFileSync(page, psd);
+        fs.utimesSync(page, 1700000000, 1700000000);
+      }
+      const script = path.join(folder, "en.txt");
+      fs.writeFileSync(script, `Page 1\n"": ${marker}\n\nPage 2\n"": Second page\n`);
+      return [folder, script, marker];
+    });
+    const first = await frame.evaluate(() => window.testStore.getState().currentTabId);
+    await linkWorkFolder(...series[0], true);
+    await waitForWorkPage("Series A", "01.psd", 2);
+    await page.evaluate(() => window.TypeRPhotoshop.ops.newLayer("Unsaved in A"));
+    await frame.evaluate(() => window.testStore.dispatch({ type: "addTab", name: "Series B" }));
+    await frame.waitForFunction(id => window.testStore.getState().currentTabId !== id, first);
+    const second = await frame.evaluate(() => window.testStore.getState().currentTabId);
+    await linkWorkFolder(...series[1], false);
+    await waitForWorkPage("Series B", "01.psd", 3);
+    assert.equal(await page.evaluate(() => window.TypeRPhotoshop.isDirty(window.TypeRPhotoshop.app.doc)), false);
+    await frame.evaluate(() => window.testStore.dispatch({ type: "setCurrentLineIndex", index: 4 }));
+    await waitForWorkPage("Series B", "02.psd", 3);
+    const select = id => frame.evaluate(id => window.testStore.dispatch({ type: "switchTab", id }), id);
+    await select(first);
+    await waitForWorkPage("Series A", "01.psd", 2);
+    assert.equal(await page.evaluate(() => window.TypeRPhotoshop.isDirty(window.TypeRPhotoshop.app.doc)), true);
+    await select(second);
+    await waitForWorkPage("Series B", "02.psd", 3);
+    console.log("ok Sync PSD sets each tab's work folder before or after TXT linking, with same-name documents kept separate");
+
+    await exit();
+    await launch();
+    await waitForWorkPage("Series B", "02.psd", 3);
+    await select(first);
+    await waitForWorkPage("Series A", "01.psd", 2);
+    assert.equal(await page.evaluate(() => window.TypeRPhotoshop.isDirty(window.TypeRPhotoshop.app.doc)), true);
+    assert.equal(await page.evaluate(() => window.TypeRApp.save()), true);
+    assert.notDeepEqual(fs.readFileSync(path.join(series[0][0], "01.psd")), psd);
+    assert.deepEqual(fs.readFileSync(path.join(series[1][0], "01.psd")), psd);
+    await frame.click('[data-tour="import-pages"].is-active');
+    await page.waitForFunction(() => !window.TypeRApp.workFolderOpen() && !window.TypeRApp.chapter());
+    await select(second);
+    await waitForWorkPage("Series B", "02.psd", 3);
+    console.log("ok both folder links survive restart and unlink affects only one tab");
+  }
+
   await exit();
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
   if (app) await app.close().catch(() => {});
