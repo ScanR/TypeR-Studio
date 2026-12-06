@@ -624,13 +624,17 @@
       });
     }
     // The computer's fonts are there from the start (main.js grants them). One installed while
-    // the app is open shows up when the app is back in front.
+    // the app is open shows up as soon as its file is in a font folder (main.js says so), or
+    // when the app is back in front.
     let fontsAsked = 0;
-    window.addEventListener("focus", () => {
-      if (Date.now() - fontsAsked < 5000) return;
+    const lookForFonts = () => {
       fontsAsked = Date.now();
-      window.TypeRFonts.useInstalled().catch(() => {});
+      window.TypeRFonts.refreshInstalled().catch(() => {});
+    };
+    window.addEventListener("focus", () => {
+      if (Date.now() - fontsAsked >= 5000) lookForFonts();
     });
+    if (Desktop.onFontsChanged) Desktop.onFontsChanged(lookForFonts);
     Desktop.onUpdateReady(() => {
       progressPutAway = false;
       showUpdateNote();

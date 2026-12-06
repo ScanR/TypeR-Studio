@@ -1192,6 +1192,8 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .ff-chip--done { color: #6fcf7f; }
 .ff-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px; background: var(--ui-dark); border: 1px solid var(--line); border-radius: 3px; font-size: 12px; }
 .ff-banner[hidden] { display: none; }
+.ff-reload { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+.ff-reload .ff-btn { flex: none; }
 .ff-search { display: grid; gap: 6px; margin: 6px 0 4px; }
 .modal__body .ff-search input { width: 100%; height: 26px; padding: 0 8px; background: var(--ui-dark); border: 1px solid var(--line); border-radius: 3px; color: var(--text); }
 .ff-search input:focus { outline: 1px solid var(--blue); outline-offset: -1px; }

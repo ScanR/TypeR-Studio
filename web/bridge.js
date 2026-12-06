@@ -155,6 +155,8 @@
       const loaded = window.parent.TypeRFonts.get(font.postScriptName);
       return loaded && loaded.url ? new Uint8Array(await (await fetch(loaded.url)).arrayBuffer()) : null;
     }
+    // Installed while the desktop app was open: read from its file (fonts.js)
+    if (font.url) return new Uint8Array(await (await fetch(font.url)).arrayBuffer());
     if (font.source !== "local" || !window.parent.queryLocalFonts) return null;
     const [local] = await window.parent.queryLocalFonts({ postscriptNames: [font.postScriptName] });
     return local ? new Uint8Array(await (await local.blob()).arrayBuffer()) : null;

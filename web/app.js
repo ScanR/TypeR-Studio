@@ -13353,6 +13353,14 @@
         use.addEventListener("click", useInstalledFonts);
         host.appendChild(use);
       }
+      // Installed since: no need to start TypeR again
+      const reload = document.createElement("button");
+      reload.type = "button";
+      reload.className = "btn btn--small wide";
+      reload.textContent = T("Reload Fonts");
+      reload.title = T("Looks again for the fonts installed on this computer.");
+      reload.addEventListener("click", reloadFonts);
+      host.appendChild(reload);
     }
     host.append(scrubbed(T("Size"), c.size, withSteps(c.size, 1, c.sizeBox)));
     const leading = leadingField(layer, style);
@@ -17573,6 +17581,19 @@
     }
   };
 
+  // A font installed while TypeR is open, without starting it again. The desktop app also looks
+  // by itself as soon as the font is in a font folder: this is for when it wasn't seen.
+  const reloadFonts = async () => {
+    const { added, found } = await Fonts.refreshInstalled(true);
+    if (found.length === 1) toast(fill(T("{font} was found."), { font: found[0] }));
+    else if (found.length) toast(fill(T("{count} missing fonts were found."), { count: found.length }));
+    else if (added) toast(fill(T("New fonts loaded: {count}"), { count: added }));
+    else if (window.TypeRDesktop && window.TypeRDesktop.newFonts) toast(T("No new font found."), true);
+    else if (DESKTOP) toast(T("No new font found. A font installed while TypeR is open is there once TypeR starts again, or load its file."), true);
+    else toast(T("No new font found. A font installed while the browser is open is there once the browser starts again, or load its file."), true);
+    return found;
+  };
+
   // Most people come with their own fonts, so the workspace asks for them until they're
   // in, refused or waved away. A browser that can't list them gets their files instead.
   const FONTBAR_CLOSED = "typer.web.fontbarClosed";
@@ -20817,6 +20838,7 @@
       ...(DESKTOP ? [] : [{ label: "Use Installed Fonts…", action: useInstalledFonts }]),
       { label: "Load Font Files…", action: chooseFonts },
       { label: "Loaded Fonts…", action: () => manageFonts() },
+      { label: "Reload Fonts", action: reloadFonts },
       { label: "Replace Missing Fonts…", enabled: () => missingFonts().length > 0, action: replaceMissingFonts },
     ]],
     ["Edit", [
@@ -23293,6 +23315,13 @@
     const list = document.createElement("ul");
     wrap.append(banner, list);
     const rows = [];
+    // Said once, when every font is there
+    let allSaid = false;
+    const allDone = () => {
+      if (allSaid || !allInstalled || rows.length !== missing.length || !rows.every((other) => other.installed)) return;
+      allSaid = true;
+      allInstalled();
+    };
     missing.slice(0, 30).forEach((name) => {
       const item = document.createElement("li");
       item.className = "ff-row";
@@ -23319,7 +23348,20 @@
         const search = item.querySelector(".ff-search");
         if (search) search.remove();
         updateBanner();
-        if (allInstalled && rows.length === missing.length && rows.every((other) => other.installed)) allInstalled();
+        allDone();
+      };
+      // Installed on the computer since (Reload Fonts, or the desktop app seeing it come)
+      row.ready = () => {
+        row.match = null;
+        row.installed = true;
+        const ok = document.createElement("span");
+        ok.className = "ff-chip ff-chip--done";
+        ok.textContent = `✓ ${T("Found")}`;
+        row.set(ok);
+        const search = item.querySelector(".ff-search");
+        if (search) search.remove();
+        updateBanner();
+        allDone();
       };
       row.notFound = (reason) => {
         const searchButton = ffButton(T("Search on Font FindeR"), "", () => {
@@ -23393,8 +23435,10 @@
       const next = async () => {
         while (queue.length) {
           const row = queue.shift();
+          if (row.installed) continue;
           try {
             const match = await FontFinder.find({ postScriptName: row.name });
+            if (row.installed) continue;
             if (match) row.found(match);
             else row.notFound();
           } catch (error) {
@@ -23406,6 +23450,15 @@
       next();
       next();
     });
+    // A font installed while the dialog is open shows here, Reload Fonts or not
+    const foundNow = () => rows.forEach((row) => { if (!row.installed && !Fonts.isMissing(row.name)) row.ready(); });
+    const reload = document.createElement("p");
+    reload.className = "ff-reload";
+    const reloadText = document.createElement("span");
+    reloadText.textContent = T("Installed a font since TypeR opened?");
+    reload.append(reloadText, ffButton(T("Reload Fonts"), "", () => reloadFonts().then(foundNow)));
+    wrap.appendChild(reload);
+    wrap.stop = Fonts.onChange(foundNow);
     return wrap;
   };
 
@@ -23426,7 +23479,8 @@
       intro.textContent = Shell.touch ? T("These fonts aren't in TypeR yet. Their text keeps Photoshop's pixels until you edit it. Add them to edit it with the right font.") : T("These fonts aren't on this computer. Their text keeps Photoshop's pixels until you edit it. Load the files to edit it with the right font.");
       // Nothing left to load once Font FindeR has installed them all: the ✓ shows, then the dialog goes
       let close = null;
-      body.append(intro, missingFontList(missing, () => setTimeout(() => close && close(null), 900)));
+      const list = missingFontList(missing, () => setTimeout(() => close && close(null), 900));
+      body.append(intro, list);
       parts.forEach((part) => {
         const p = document.createElement("p");
         p.textContent = part;
@@ -23434,6 +23488,7 @@
       });
       const ready = (inputs, middle, done) => { close = done; };
       dialog({ title: T("Missing fonts"), body, ok: Shell.touch ? T("Add Font Files…") : T("Load Font Files…"), also: T("Replace Missing Fonts…"), cancel: T("Later"), ready }).then((answer) => {
+        list.stop();
         if (answer && answer.also) replaceMissingFonts();
         else if (answer) chooseFonts();
       });

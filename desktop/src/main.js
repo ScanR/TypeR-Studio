@@ -797,6 +797,75 @@ ipcMain.handle("install-fonts", async (event, fonts) => {
   }
 });
 
+// Fonts installed while the app is open. Chromium reads the computer's list of fonts once, and
+// the page doesn't find a font added afterwards, by its name either, until the app starts again.
+// So the app looks at the font folders itself: the files added or changed there since it started
+// are given to the page, which loads them from their bytes. Read only, and only those files.
+const FONT_FILE = /\.(ttf|otf|ttc|otc)$/i;
+const fontFolders = () => {
+  if (isTest && process.env.TYPER_TEST_FONTS) return [process.env.TYPER_TEST_FONTS];
+  const home = app.getPath("home");
+  if (isMac) return [path.join(home, "Library", "Fonts"), "/Library/Fonts"];
+  if (process.platform === "win32") return [fontFolder(), path.join(process.env.WINDIR || "C:\\Windows", "Fonts")];
+  return [fontFolder(), path.join(home, ".fonts"), "/usr/local/share/fonts", "/usr/share/fonts"];
+};
+// Each font file in them, with its size and date: path -> "size:date"
+const scanFontFolders = async () => {
+  const found = new Map();
+  const walk = async (folder, depth) => {
+    const entries = await fs.promises.readdir(folder, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (found.size >= 20000) return;
+      const file = path.join(folder, entry.name);
+      if (entry.isDirectory()) {
+        if (depth < 3) await walk(file, depth + 1);
+      } else if (FONT_FILE.test(entry.name)) {
+        const stat = await fs.promises.stat(file).catch(() => null);
+        if (stat && stat.isFile()) found.set(file, `${stat.size}:${Math.round(stat.mtimeMs)}`);
+      }
+    }
+  };
+  for (const folder of fontFolders()) await walk(folder, 0);
+  return found;
+};
+let fontsAtStart = null;
+const newFontFiles = new Map(); // what the page may read: path -> "size:date"
+ipcMain.handle("new-fonts", async (event) => {
+  if (!fromPage(event) || !fontsAtStart) return [];
+  const before = await fontsAtStart;
+  const now = await scanFontFolders();
+  const added = [];
+  now.forEach((key, file) => {
+    if (before.get(file) === key || added.length >= 500) return;
+    newFontFiles.set(file, key);
+    added.push({ file, key });
+  });
+  return added;
+});
+ipcMain.handle("read-font", async (event, file) => {
+  if (!fromPage(event) || !newFontFiles.has(file)) return null;
+  const stat = await fs.promises.stat(file).catch(() => null);
+  if (!stat || !stat.isFile() || stat.size > FONT_FILE_LIMIT * 4) return null;
+  return fs.promises.readFile(file).catch(() => null);
+});
+// The page is told when a font folder changes, so a new font is there without a click
+const watchFontFolders = () => {
+  fontsAtStart = scanFontFolders();
+  let soon = null;
+  const tell = (kind, name) => {
+    if (name && !FONT_FILE.test(String(name))) return;
+    clearTimeout(soon);
+    soon = setTimeout(() => { if (win && !win.isDestroyed()) win.webContents.send("fonts-changed"); }, 1500);
+  };
+  fontFolders().forEach((folder) => {
+    try {
+      fs.watch(folder, { persistent: false, recursive: isMac || process.platform === "win32" }, tell).on("error", () => {});
+    } catch (error) {
+      // A folder that isn't there: a font added to it is still found by Reload Fonts… once it is
+    }
+  });
+};
+
 /* --------------------------------- Open in Photoshop -------------------------------- */
 
 // Where a file the page holds is: a handle doesn't say, but asking about its permission makes
@@ -1347,6 +1416,7 @@ app.whenReady().then(() => {
   content.choose();
   protocol.handle(SCHEME, serve);
   setPermissions();
+  watchFontFolders();
   if (isMac) app.setAboutPanelOptions({ applicationName: app.getName(), applicationVersion: app.getVersion(), version: content.current().info.id, copyright: "ScanR" });
   // Until the page brings its menus: Electron's default one would offer Reload
   Menu.setApplicationMenu(isMac ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }]) : null);

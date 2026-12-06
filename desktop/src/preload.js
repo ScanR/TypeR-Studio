@@ -1,7 +1,8 @@
 // All the page can ask of the app. There's no file access here on purpose: the page goes through
 // the same pickers and handles as in a browser, so a download from the site can do no more here.
 // The exceptions: reading, never writing, the Photoshop plugin's settings files, at fixed places,
-// installing a font file in the user's own font folder, as the plugin's Font FindeR does, and
+// installing a font file in the user's own font folder, as the plugin's Font FindeR does, reading
+// the font files added to the computer's font folders while the app is open, and
 // opening in Photoshop the PSD files the page already holds, in the Photoshop found or the one the
 // user picked in the system's own dialog.
 
@@ -45,6 +46,12 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
   // Installs the Font FindeR's fonts for this user, as the Photoshop plugin does: font files
   // only, written in the user's own font folder
   installFonts: (fonts) => ipcRenderer.invoke("install-fonts", fonts),
+  // Fonts installed while the app is open, which the page can't see until the app starts again:
+  // the font files added to the computer's font folders since it started ({ file, key }), the
+  // bytes of one of them, read only, and a word when a font folder changes
+  newFonts: () => ipcRenderer.invoke("new-fonts"),
+  readFont: (file) => ipcRenderer.invoke("read-font", file),
+  onFontsChanged: (listener) => ipcRenderer.on("fonts-changed", () => listener()),
   // A question as the window closes (web/feedback.js): said when there is one, then answered
   setFarewell: (on) => ipcRenderer.send("set-farewell", on),
   onFarewell: (listener) => ipcRenderer.on("farewell", () => listener()),
