@@ -5020,6 +5020,10 @@
     // Discord activity: in the desktop app only, a browser can't reach Discord
     const Discord = window.TypeRDesktop && window.TypeRDesktop.discord;
     const discord = Boolean(Discord) && (await Discord.available().catch(() => false));
+    // Automatic updates: in the desktop app only, from the version that can turn them off
+    const Updates = window.TypeRDesktop && window.TypeRDesktop.autoUpdates;
+    const autoUpdates = Updates ? await Updates.get().catch(() => null) : null;
+    const updatesShown = typeof autoUpdates === "boolean";
     const Stats = window.TypeRStats;
     // The default folder picked here, kept with OK: undefined while unchanged, null for none
     let folderChoice;
@@ -5170,6 +5174,18 @@
         general.className = "settings__pane";
         general.append(heading(T("General")), card("lang", ...(Shell.touch ? [] : ["wheel", "wheelSpeed", "zoomSpeed"]), ...(discord ? ["discord"] : [])), ...(Flow && !Shell.touch ? [card("workspace", "flowDirection", "flowPairs", "flowGap", "flowPerRow")] : []), card("language", "ligature", "hyphenate", "textOnTop", "typeUnit", ...(Shell.touch ? [] : ["sizeStep"])));
         if (canChooseFolder) general.appendChild(folderCard());
+        // With them off, a word in yellow under the switch about what that means
+        if (updatesShown) {
+          const box = card("autoUpdates");
+          const warning = document.createElement("p");
+          warning.className = "modal__hint set__warning";
+          warning.textContent = T("Remember to check for updates now and then: a bug you run into may already be fixed, and a feature you miss may already be there.");
+          const show = () => { warning.hidden = inputs.autoUpdates.checked; };
+          show();
+          inputs.autoUpdates.addEventListener("change", show);
+          box.appendChild(warning);
+          general.appendChild(box);
+        }
         // The statistics last, on their own: a choice made once, not a setting of the work
         if (Stats) general.appendChild(card("stats"));
         middle.textContent = "";
@@ -5253,6 +5269,7 @@
         ] : []),
         { id: "zoomSpeed", label: T("Zoom speed"), value: settings.zoomSpeed, options: [["normal", T("Normal")], ["fast", T("Fast")], ["veryFast", T("Very fast")]], hint: () => T("When dragging sideways with Ctrl + Space or the Zoom tool.").replace(/\bCtrl\b/g, IS_MAC ? "Cmd" : "Ctrl") },
         ...(Stats ? [{ id: "stats", label: T("Anonymous usage statistics"), type: "checkbox", checked: Stats.enabled(), hint: () => (IN_APP ? T("Once a day, TypeR Studio tells its team it was opened, so they know how many people use it and what to improve: a random number, the app and its system, the language, how often each tool and command was used and the errors the app ran into. Nothing about you or your files.") : T("Once a day, TypeR Studio tells its team it was opened, so they know how many people use it and what to improve: a random number, web or desktop app, the system, the language, how often each tool and command was used and the errors the app ran into. Nothing about you or your files.")) }] : []),
+        ...(updatesShown ? [{ id: "autoUpdates", label: T("Automatic updates"), type: "checkbox", checked: autoUpdates, hint: () => fill(T("TypeR Studio downloads its new versions by itself, then offers to restart. When off, it only updates from {menu}."), { menu: `${T("Help")} → ${T("Check for Updates…")}` }).replace(/…[.。]$/, "…") }] : []),
         ...(discord ? [{ id: "discord", label: T("Discord activity"), value: settings.discord, options: [["page", T("With the page's name")], ["app", T("Without the page's name")], ["off", T("Off")]], hint: () => T("What your Discord friends see while you work. Discord must be open on this computer.") }] : []),
         { id: "language", label: T("Language of new text"), value: d.language, options: PS.TEXT_LANGUAGES.map(([name, , own]) => [name, own]) },
         { id: "ligature", label: T("Standard ligatures in new text"), type: "checkbox", checked: d.ligature },
@@ -5273,6 +5290,7 @@
       setWorkspace(answer.workspace, true);
     }
     if (discord) settings.discord = answer.discord;
+    if (updatesShown && answer.autoUpdates !== autoUpdates) Updates.set(answer.autoUpdates).catch((error) => console.warn("TypeR Studio: automatic updates", error));
     if (folderChoice !== undefined) setDefaultFolder(folderChoice);
     if (Stats && answer.stats !== Stats.enabled()) Stats.setEnabled(answer.stats);
     // Text with no language of its own is drawn again in the new one

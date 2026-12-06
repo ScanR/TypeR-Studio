@@ -1282,6 +1282,12 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .set__switch:checked::before { transform: translateX(14px); }
 .set__switch:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .set__row:has(.set__switch) { cursor: pointer; }
+/* Under a switch, what turning it off means */
+/* Yellow, and a sign before it so it doesn't hang on the colour alone; the text mixes with the
+   theme's own so it stays readable on a light one */
+.modal--settings .modal__body .set__warning { display: flex; gap: 8px; margin: -2px 0 12px; padding: 8px 10px; border-left: 3px solid #f5c542; border-radius: 4px; background: rgb(245 197 66 / 0.12); color: color-mix(in srgb, #f5c542 50%, var(--text)); }
+.set__warning::before { content: "⚠"; flex: none; color: #f5c542; }
+.set__warning[hidden] { display: none; }
 .modal--settings .modal__body .set__card--fields { gap: 10px; padding: 14px 16px; }
 .modal--settings .modal__body .set__card--fields label { grid-template-columns: 130px minmax(0, 1fr); gap: 12px; }
 .gensettings__heading { margin: 10px 0 0 !important; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }

@@ -41,6 +41,11 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
       ipcRenderer.removeListener("update-downloading", tell);
     }
   },
+  // Settings > Automatic updates: whether the app looks for new versions on its own
+  autoUpdates: {
+    get: () => ipcRenderer.invoke("auto-updates"),
+    set: (on) => ipcRenderer.invoke("set-auto-updates", on === true),
+  },
   // The Photoshop plugin's storage files on this computer, read only, or null
   findPhotoshopSettings: () => ipcRenderer.invoke("photoshop-settings"),
   // Installs the Font FindeR's fonts for this user, as the Photoshop plugin does: font files

@@ -494,6 +494,8 @@
         setTimeout(look, BEHIND_WAIT);
         return;
       }
+      // Settings > Automatic updates off: no news of a new version either, unless asked for
+      if (Desktop.autoUpdates && (await Desktop.autoUpdates.get().catch(() => true)) === false) return;
       const latest = await latestRelease();
       if (!latest || updateSeen || document.getElementById("update-note")) return;
       const later = readStore(LATER_STORE);

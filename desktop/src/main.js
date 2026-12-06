@@ -506,6 +506,33 @@ const checkContent = async () => {
   if (await content.check()) updateReady();
 };
 
+// Settings > Automatic updates. Off, the app looks for no new version on its own, so nothing
+// downloads or changes by itself; Help > Check for Updates… still does it when asked. Kept by the
+// app rather than the page, so that it holds from the launch on.
+const autoUpdatesFile = () => path.join(app.getPath("userData"), "updates.json");
+let autoUpdates = true;
+try {
+  autoUpdates = JSON.parse(fs.readFileSync(autoUpdatesFile(), "utf8")).auto !== false;
+} catch (error) { /* never changed: on */ }
+ipcMain.handle("auto-updates", (event) => (fromPage(event) ? autoUpdates : null));
+ipcMain.handle("set-auto-updates", async (event, on) => {
+  if (!fromPage(event)) return null;
+  const was = autoUpdates;
+  autoUpdates = on === true;
+  try {
+    await fs.promises.mkdir(path.dirname(autoUpdatesFile()), { recursive: true });
+    await fs.promises.writeFile(autoUpdatesFile(), JSON.stringify({ auto: autoUpdates }), "utf8");
+  } catch (error) {
+    console.warn("Automatic updates:", error.message);
+  }
+  // Back on: what was missed is looked for at once
+  if (autoUpdates && !was && process.env.TYPER_NO_UPDATE !== "1") {
+    checkContent();
+    checkShell();
+  }
+  return autoUpdates;
+});
+
 // "ready" once a new version of the app is downloaded, "none" without one (or where the app
 // doesn't update itself: not installed, in a test), "failed" when it couldn't be asked. A check
 // while one runs, or while its download goes on, waits for that one. `found` is told when a new
@@ -656,6 +683,7 @@ ipcMain.on("page-ready", () => {
   // A page loaded again after the note came up: it comes back
   if (updatePending) updateReady();
   setTimeout(() => {
+    if (!autoUpdates) return;
     checkContent();
     checkShell();
   }, isTest ? 500 : 5000);
@@ -1430,5 +1458,5 @@ app.whenReady().then(() => {
     app.setAsDefaultProtocolClient(LINK_SCHEME);
     noteWhereStudioIs();
   }
-  if (process.env.TYPER_NO_UPDATE !== "1") setInterval(checkContent, CHECK_EVERY);
+  if (process.env.TYPER_NO_UPDATE !== "1") setInterval(() => { if (autoUpdates) checkContent(); }, CHECK_EVERY);
 });
