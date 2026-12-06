@@ -106,6 +106,8 @@
     stamp: SVG('<path d="M14 13V8.5C14 7 15 7 15 5a3 3 0 0 0-6 0c0 2 1 2 1 3.5V13"/> <path d="M20 15.5a2.5 2.5 0 0 0-2.5-2.5h-11A2.5 2.5 0 0 0 4 15.5V17a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1z"/> <path d="M5 22h14"/>'),
     // Lucide's bandage, turned as Photoshop's
     heal: SVG('<g transform="rotate(-45 12 12) translate(1.2 1.2) scale(0.9)"><path d="M10 10.01h.01"/><path d="M10 14.01h.01"/><path d="M14 10.01h.01"/><path d="M14 14.01h.01"/><path d="M18 6v12"/><path d="M6 6v12"/><rect x="2" y="6" width="20" height="12" rx="2"/></g>'),
+    // A patch sewn on: a piece taken from the dashed outline, stitched where it lands
+    patch: SVG('<path d="M3 9V5a2 2 0 0 1 2-2h4" stroke-dasharray="2 2.5"/><path d="M13 3h2" stroke-dasharray="2 2.5"/><path d="M3 13v2" stroke-dasharray="2 2.5"/><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M11 11h7v7h-7z" stroke-dasharray="1.5 1.5" stroke-width="1.5"/>'),
     // Photoshop's three: Lucide's droplet, a narrow cone on its grid, and its pointer, turned
     blur: SVG('<path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 10.1 5 12 5 15a7 7 0 0 0 7 7z"/>'),
     sharpen: SVG('<path d="M11.1 3.6a1 1 0 0 1 1.8 0l5.6 16a1 1 0 0 1-.9 1.4H6.4a1 1 0 0 1-.9-1.4z"/>'),
@@ -1665,6 +1667,7 @@
     drawRoom();
     drawStampMark();
     if (window.TypeRRetouch) window.TypeRRetouch.drawOverlay(ui.handles, gesture);
+    if (window.TypeRPatchTool) window.TypeRPatchTool.drawOverlay();
     if (turning) return;
     const surface = warpedLayer();
     if (surface) {
@@ -3055,6 +3058,9 @@
     ["clean", "Bubble Cleaner", "J"],
     // Shift+J, as in Photoshop
     ["heal", "Spot Healing Brush", "Shift+J"],
+    // Photoshop's Shift+J goes round its healing tools: here Shift+J pressed once more on the
+    // Spot Healing Brush is the Patch Tool (keyedTool), unless it is given a key of its own
+    ["patch", "Patch Tool", ""],
     // The Bubble Reshaper (reshape.js, reshape-tool.js): still experimental, and said so in its
     // name and its hint. U, Photoshop's shapes, since Shift+J is the Spot Healing Brush's.
     ["reshape", "Bubble Reshaper (experimental)", "U"],
@@ -3101,6 +3107,7 @@
     magicEraser: "Click: the area of that colour on the active pixel layer goes transparent, as the Magic Wand would select it. A Background becomes a normal layer.",
     stamp: "Alt + click: where to clone from. Then paint. [ and ] change the size. Alt + right-drag: size / hardness.",
     heal: "Paint over a spot, a letter or a line: it is filled with what surrounds it. Shift + click: a straight line from the last stroke. [ ]: size. With no pixel layer active, it heals on TypeR Clean.",
+    patch: "Draw around an area, then drag it. Source: it is replaced with where you drop it, in the tones around it. Destination: it is laid where you drop it. Shift: 45° steps. Esc: cancel. Shift before: add, Alt before: subtract. With no pixel layer active, it patches on TypeR Clean.",
     blur: "Paint to soften what is under the brush: each pass blurs a little more. Alt: Sharpen. Shift + click: a straight line. [ ]: size. With no pixel layer active, it works on TypeR Clean.",
     sharpen: "Paint to sharpen what is under the brush, without halos: each pass a little more. Alt: Blur. Shift + click: a straight line. [ ]: size. With no pixel layer active, it works on TypeR Clean.",
     smudge: "Drag to pull the colour under the brush along: the higher the Strength, the further it goes. Alt: Finger Painting. Shift + click: a straight line. [ ]: size. With no pixel layer active, it works on TypeR Clean.",
@@ -3221,7 +3228,7 @@
   // Each place shows one tool of its group, the last one used. A drag moves a place, or one
   // tool out of its group's list; dropped on another place, it joins that group.
   const STORE_TOOLBAR = "typer.web.toolbar";
-  const TOOL_GROUPS = [["rectangle", "ellipse"], ["lasso", "polygon"], ["wand", "quickSelect"], ["clean", "heal", "reshape"], ["eraser", "magicEraser"], ["blur", "sharpen", "smudge"]];
+  const TOOL_GROUPS = [["rectangle", "ellipse"], ["lasso", "polygon"], ["wand", "quickSelect"], ["clean", "heal", "patch", "reshape"], ["eraser", "magicEraser"], ["blur", "sharpen", "smudge"]];
   const toolEntry = (id) => TOOLS.find((entry) => entry && entry[0] === id);
   // Tools that share a key, as in Photoshop: the first has the key, the second Shift + it. While
   // they keep these keys, Shift + the key goes from one to the other at each press; the plain key
@@ -3233,7 +3240,8 @@
     { tools: ["rectangle", "ellipse"], key: "M", last: true },
     { tools: ["lasso", "polygon"], key: "L", last: true },
     { tools: ["eraser", "magicEraser"], key: "E" },
-    { tools: ["clean", "heal"], key: "J" },
+    // Shift+J goes round three: the Bubble Cleaner, the Spot Healing Brush, the Patch Tool
+    { tools: ["clean", "heal"], key: "J", then: "patch" },
   ];
   // The one used last is the one their group shows in the toolbar, which remembers it. Set
   // apart in the toolbar (an imported one, the tablet's), the one picked last since the start.
@@ -3257,7 +3265,10 @@
     const [first, second] = pair.tools;
     const last = pairLast(pair);
     if (id === first) return last;
-    const from = pair.tools.includes(app.tool) ? app.tool : last;
+    // A third tool with no key of its own comes after the second
+    const then = pair.then && !toolEntry(pair.then)[2] ? pair.then : null;
+    const from = pair.tools.includes(app.tool) || (then && app.tool === then) ? app.tool : last;
+    if (then && from === second) return then;
     return from === first ? second : first;
   };
   // The key a toolbar's tool shows: the pair's own on both, as Photoshop does, when that key
@@ -3266,7 +3277,8 @@
     const pair = pairOf(id);
     if (pair && pair.last) return pair.key;
     // The Quick Selection Tool's is the Magic Wand's, pressed again
-    return toolEntry(id)[2] || (id === "quickSelect" ? toolEntry("wand")[2] : "");
+    // The Patch Tool's, the Spot Healing Brush's, pressed again
+    return toolEntry(id)[2] || (id === "quickSelect" ? toolEntry("wand")[2] : id === "patch" ? toolEntry("heal")[2] : "");
   };
   const defaultSlots = () => {
     const slots = [];
@@ -7068,7 +7080,7 @@
   // With nothing selected, the bar offers Detect Text only with a tool for cleaning the page:
   // whoever only letters doesn't see it. The marquees have it in their options bar instead, as
   // the Bubble Cleaner also does; and it's always in Select > Text.
-  const TEXT_BAR_TOOLS = new Set(["clean", "heal", "stamp", "brush", "eraser", "magicEraser", "lasso", "polygon", "wand", "quickSelect"]);
+  const TEXT_BAR_TOOLS = new Set(["clean", "heal", "patch", "stamp", "brush", "eraser", "magicEraser", "lasso", "polygon", "wand", "quickSelect"]);
   const placeTextBar = (doc) => {
     const several = app.docs.length > 1;
     const picked = several ? pickedDocs() : [];
@@ -8360,7 +8372,7 @@
     if (tool === "reshape" && window.TypeRReshapeTool) window.TypeRReshapeTool.options(bar);
     if (tool === "perspective" && window.TypeRPerspectiveTool) window.TypeRPerspectiveTool.options(bar);
     if (tool === "pen" && window.TypeRPen) window.TypeRPen.options(bar);
-    if (SELECTION_TOOLS.has(tool)) {
+    if (SELECTION_TOOLS.has(tool) || tool === "patch") {
       const modes = document.createElement("span");
       modes.className = "obar__group";
       [["new", "modeNew", "New selection"], ["add", "modeAdd", "Add to selection"], ["subtract", "modeSub", "Subtract from selection"], ["intersect", "modeInt", "Intersect with selection"]].forEach(([value, icon, title]) => {
@@ -8492,6 +8504,7 @@
       }
     }
     if ((tool === "heal" || tool === "gradient" || RETOUCH_BRUSHES.has(tool)) && window.TypeRRetouch) window.TypeRRetouch.options(bar);
+    if (tool === "patch" && window.TypeRPatchTool) window.TypeRPatchTool.options(bar);
     if (tool === "brush" && window.TypeRLibrary) window.TypeRLibrary.options(bar);
     if (tool === "text") {
       const c = textControls(bar, true);
@@ -8566,7 +8579,7 @@
   // and fingers pan.
   let multi = null;
   let penSeen = false;
-  const DRAWN_TOOLS = new Set(["brush", "eraser", "rectangle", "ellipse", "lasso", "polygon", "quickSelect", "heal", "gradient", "blur", "sharpen", "smudge", "pen"]);
+  const DRAWN_TOOLS = new Set(["brush", "eraser", "rectangle", "ellipse", "lasso", "polygon", "quickSelect", "heal", "patch", "gradient", "blur", "sharpen", "smudge", "pen"]);
   const isFinger = (event) => Shell.touch && event.pointerType !== "mouse";
 
   const selectionMode = (event) => {
@@ -8606,7 +8619,7 @@
   // Cmd on a Mac, Ctrl elsewhere, lends the Move tool while it is held, as in Photoshop: a drag
   // moves the layer, a click on another one picks it. Not to the tools Ctrl already means
   // something to (the Magic Wand, the Bubble Cleaner, the SFX), nor while a polygon is drawn.
-  const LENDS_MOVE = new Set(["rectangle", "ellipse", "lasso", "polygon", "quickSelect", "brush", "eraser", "magicEraser", "stamp", "heal", "blur", "sharpen", "smudge", "gradient", "eyedropper", "text"]);
+  const LENDS_MOVE = new Set(["rectangle", "ellipse", "lasso", "polygon", "quickSelect", "brush", "eraser", "magicEraser", "stamp", "heal", "patch", "blur", "sharpen", "smudge", "gradient", "eyedropper", "text"]);
   const moveLent = (event) => LENDS_MOVE.has(app.tool) && (IS_MAC ? event.metaKey : event.ctrlKey) && !spacing && !polygon && Boolean(app.doc) && !transformOf();
   let hoverAt = null;
   const showWandSetAside = (event) => {
@@ -8623,7 +8636,7 @@
   const showSelectionMode = (event) => {
     // The options bar has no keys to tell: those last seen still hold
     if (event) selectionKeys = { shiftKey: event.shiftKey, altKey: event.altKey };
-    const mode = SELECTION_TOOLS.has(app.tool) && app.doc ? selectionMode(selectionKeys) : "new";
+    const mode = (SELECTION_TOOLS.has(app.tool) || app.tool === "patch") && app.doc ? selectionMode(selectionKeys) : "new";
     if (mode === "new") delete ui.stage.dataset.sel;
     else {
       ui.stage.dataset.sel = mode;
@@ -9277,6 +9290,7 @@
       if (gesture && gesture.kind === "stroke") ops.endStroke();
       if (gesture && gesture.kind === "move") ops.endLiveMove(false);
       if (gesture && gesture.kind === "retouch") window.TypeRRetouch.cancel(gesture);
+      if (gesture && gesture.kind === "patch") window.TypeRPatchTool.cancel(gesture);
       if (gesture && gesture.kind === "quickSelect") window.TypeRQuickSelect.cancel(gesture);
       gesture = null;
       setDrag("");
@@ -9505,6 +9519,24 @@
       event.preventDefault();
       return;
     }
+    // The Patch Tool: inside the selection, with no key held, a drag is the patch (patch-tool.js);
+    // anywhere else it draws the outline, as the Lasso, Shift adding and Alt taking away
+    if (tool === "patch" && window.TypeRPatchTool) {
+      const mode = selectionMode(event);
+      if (mode === "new" && !event.shiftKey && !event.altKey && doc.state.selection && ops.selectionContains(point[0], point[1])) {
+        const made = window.TypeRPatchTool.down(event, point, base);
+        if (made) {
+          gesture = made;
+          ui.stage.setPointerCapture(event.pointerId);
+        }
+        event.preventDefault();
+        return;
+      }
+      gesture = Object.assign(base, { kind: "lasso", mode, points: [point], leaves: null });
+      ui.stage.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      return;
+    }
     if (tool === "quickSelect" && window.TypeRQuickSelect) {
       const made = window.TypeRQuickSelect.down(event, point, base);
       if (made) {
@@ -9698,7 +9730,12 @@
     if (tool === "pen" && !gesture && !pinch && app.doc && ui.editor.hidden && window.TypeRPen) window.TypeRPen.hover(event, toDoc(event));
     if (!gesture || event.pointerId !== gesture.id) {
       const adding = app.selectionMode === "add" || app.selectionMode === "subtract";
-      if (SELECTION_TOOLS.has(tool) && app.doc && !event.shiftKey && !event.altKey && (app.selectionMode === "new" || (adding && LEAVE_TOOLS.has(tool)))) {
+      if (tool === "patch" && app.doc) {
+        // The Patch Tool's drag starts inside the selection
+        const [x, y] = toDoc(event);
+        ui.stage.classList.toggle("is-over-selection", app.selectionMode === "new" && !event.shiftKey && !event.altKey && ops.selectionContains(x, y));
+        hoverTextArea(null);
+      } else if (SELECTION_TOOLS.has(tool) && app.doc && !event.shiftKey && !event.altKey && (app.selectionMode === "new" || (adding && LEAVE_TOOLS.has(tool)))) {
         const [x, y] = toDoc(event);
         // An outline being drawn takes every click: none moves the selection; nor does adding
         ui.stage.classList.toggle("is-over-selection", !adding && !polygon && ops.selectionContains(x, y));
@@ -9729,6 +9766,10 @@
     }
     if (current.kind === "retouch") {
       window.TypeRRetouch.move(current, event, toDoc(event));
+      return;
+    }
+    if (current.kind === "patch") {
+      window.TypeRPatchTool.move(current, event, toDoc(event));
       return;
     }
     if (current.kind === "quickSelect") {
@@ -10073,6 +10114,10 @@
       window.TypeRRetouch.up(current, event, point, cancelled);
       return;
     }
+    if (kind === "patch") {
+      window.TypeRPatchTool.up(current, event, point, cancelled);
+      return;
+    }
     if (kind === "quickSelect") {
       window.TypeRQuickSelect.up(current, cancelled);
       return;
@@ -10176,8 +10221,10 @@
   // it up, as in Photoshop: the selection there was stays, and letting go does nothing more
   const DROPPED_BY_ESCAPE = new Set(["rectangle", "ellipse", "lasso", "clean", "textBox"]);
   const dropDrawnShape = (event) => {
-    if (event.key !== "Escape" || !gesture || !DROPPED_BY_ESCAPE.has(gesture.kind)) return false;
+    if (event.key !== "Escape" || !gesture || !(DROPPED_BY_ESCAPE.has(gesture.kind) || gesture.kind === "patch")) return false;
     event.preventDefault();
+    // A patch being dragged: nothing is patched, the selection stays where it was
+    if (gesture.kind === "patch") window.TypeRPatchTool.cancel(gesture);
     gesture = null;
     setDrag("");
     hud(null);
@@ -20890,6 +20937,7 @@
   // its own.
   const quickSelectItem = TOOL_ITEMS.find((item) => item.entry[0] === "quickSelect");
   quickSelectItem.shownKeys = () => keyLabel(shownToolKey("quickSelect"));
+  TOOL_ITEMS.find((item) => item.entry[0] === "patch").shownKeys = () => keyLabel(shownToolKey("patch"));
   const toolForKey = (item) => (item.entry && item.entry[0] === "wand" && app.tool === "wand" && !quickSelectItem.keys ? quickSelectItem : item);
   const MORE_ITEMS = [
     // On a layer mask, white paints and black is behind it, as in Photoshop
@@ -22150,7 +22198,7 @@
       schedule(false);
       return;
     }
-    if (doc.state.selection && (SELECTION_TOOLS.has(app.tool) || app.tool === "quickSelect") && !layers) ops.nudgeSelection(dx, dy, "nudge-selection");
+    if (doc.state.selection && (SELECTION_TOOLS.has(app.tool) || app.tool === "quickSelect" || app.tool === "patch") && !layers) ops.nudgeSelection(dx, dy, "nudge-selection");
     else ops.moveLayers(doc.state.activeIds, dx, dy, "nudge");
   };
 
@@ -23532,7 +23580,7 @@
   // unless the user would rather not, what is being done on it, where it is in the chapter.
   // Null: nothing shown. Moving around or zooming doesn't change what was being done.
   const TYPESETTING = new Set(["text", "sfx", "wand", "perspective"]);
-  const CLEANING = new Set(["brush", "eraser", "magicEraser", "stamp", "clean", "heal", "reshape", "blur", "sharpen", "smudge", "pen", "quickSelect"]);
+  const CLEANING = new Set(["brush", "eraser", "magicEraser", "stamp", "clean", "heal", "patch", "reshape", "blur", "sharpen", "smudge", "pen", "quickSelect"]);
   let presenceWork = "";
   const presence = () => {
     if (settings.discord === "off") return null;

@@ -2938,6 +2938,19 @@
         if (op.clip.canvas) c.drawImage(op.clip.canvas, op.clip.x, op.clip.y);
         else c.fillRect(op.clip.x, op.clip.y, op.clip.width, op.clip.height);
       }
+      // `replace` (the Patch Tool's): in place of what was there, through the selection's edge,
+      // so a patch more transparent than the layer leaves it so: what was there is taken away as
+      // much as the selection covers, and the patch added in
+      if (op.replace && !op.atop && op.clip) {
+        // Only where the patch has pixels: a layer's pixels beyond the page stay
+        ctx.beginPath();
+        ctx.rect(op.source.x, op.source.y, op.source.canvas.width, op.source.canvas.height);
+        ctx.clip();
+        ctx.globalCompositeOperation = "destination-out";
+        if (op.clip.canvas) ctx.drawImage(op.clip.canvas, op.clip.x, op.clip.y);
+        else ctx.fillRect(op.clip.x, op.clip.y, op.clip.width, op.clip.height);
+        ctx.globalCompositeOperation = "lighter";
+      }
       ctx.drawImage(shape, op.source.x, op.source.y);
     } else if (op.t === "fill" && !op.clip.canvas) {
       ctx.globalCompositeOperation = op.erase ? "destination-out" : over;
@@ -11834,6 +11847,97 @@
     });
   };
 
+  // The Patch Tool's layer: the pixel layer `layerId`, or TypeR Clean (null if there is none)
+  const patchLayer = (doc, layerId) => (layerId ? doc.state.layers.find((item) => item.id === layerId && item.kind === "raster") : doc.state.layers.find((item) => item.clean)) || null;
+  // How far the patch's source may be from the selection: kept on the page, except on a side
+  // the selection already leaves
+  const patchShift = (doc, selection, dx, dy) => {
+    const b = selection.bounds;
+    const keep = (value, low, high) => Math.max(Math.min(0, low), Math.min(Math.max(0, high), Math.round(value)));
+    return [keep(dx, -b.left, doc.width - b.right), keep(dy, -b.top, doc.height - b.bottom)];
+  };
+  // What the Patch Tool reads, `rect` of the page, drawn on `ctx` from its corner: the page as
+  // it shows without its texts; or, alone, the layer's own pixels, as they are, whatever its
+  // opacity, blending or clipping (they are what the patch goes back into)
+  // `at`: how far right on `ctx` it goes (paintDoc sets its own transform)
+  const patchArea = (doc, layer, sampleAll, rect, ctx, at = 0) => {
+    if (sampleAll || !layer) {
+      paintDoc(doc, ctx, { x: at - rect.left, y: -rect.top, keep: true, skip: (item) => item.kind === "text", rect: { left: rect.left, top: rect.top, right: rect.left + rect.width, bottom: rect.top + rect.height } });
+      return;
+    }
+    const visual = rasterVisual(layer, doc);
+    if (!visual || !visual.canvas) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(at, 0, rect.width, rect.height);
+    ctx.clip();
+    ctx.drawImage(visual.canvas, at + visual.x - rect.left, visual.y - rect.top);
+    ctx.restore();
+  };
+
+  // The Patch Tool's blend (patch-blend.js), in its own worker, started the first time; in the
+  // page itself if the browser refuses workers
+  let blendWorker = null;
+  let blendJobs = 0;
+  const blendWaiting = new Map();
+  const startBlendWorker = () => {
+    if (blendWorker !== null) return blendWorker;
+    blendWorker = new Promise((resolve) => {
+      let candidate = null;
+      let ready = false;
+      // Refused or never ready: the blend is done in the page from then on. Stopped once it
+      // worked (it ran out of memory on a huge selection): the next patch starts a new one.
+      const lost = () => {
+        if (candidate) candidate.terminate();
+        blendWorker = ready ? null : Promise.resolve(false);
+        resolve(false);
+        blendWaiting.forEach((job) => job.reject(new Error("The blend worker stopped.")));
+        blendWaiting.clear();
+      };
+      try {
+        candidate = new Worker("patch-blend.js");
+      } catch (error) {
+        lost();
+        return;
+      }
+      const late = setTimeout(lost, 15000);
+      candidate.onerror = () => {
+        clearTimeout(late);
+        lost();
+      };
+      candidate.onmessage = ({ data }) => {
+        if (data.ready) {
+          clearTimeout(late);
+          ready = true;
+          resolve(candidate);
+          return;
+        }
+        const job = blendWaiting.get(data.id);
+        if (!job) return;
+        if (data.progress !== undefined) {
+          if (job.progress) job.progress(data.progress);
+          return;
+        }
+        blendWaiting.delete(data.id);
+        if (data.error) job.reject(new Error(data.error));
+        else job.resolve(data.result);
+      };
+    });
+    return blendWorker;
+  };
+  const patchBlend = async (payload, progress) => {
+    const worker = await startBlendWorker();
+    if (!worker) {
+      if (!window.TypeRPatchBlend) throw new Error("patch-blend.js isn't loaded.");
+      return window.TypeRPatchBlend.blend(payload, progress);
+    }
+    return new Promise((resolve, reject) => {
+      const id = ++blendJobs;
+      blendWaiting.set(id, { resolve, reject, progress });
+      worker.postMessage({ id, payload }, [payload.target.buffer, payload.source.buffer, payload.mask.buffer]);
+    });
+  };
+
   // Whether what is right around the stroke is a screentone: a pattern that repeats itself,
   // close by, in two directions. A line repeats along itself only; letters, not that closely.
   // If so, the pixels it was read on (those close to the stroke), else null.
@@ -14299,6 +14403,168 @@
       };
       const layers = layer ? replaceLayer(doc, layer, { paint: (layer.paint || NONE).concat([opFor(layer)]) }) : paintOnCleanLayer(doc.state.layers, opFor);
       commitState(doc, "Spot Healing Brush", { layers });
+      const painted = layers.find((item) => (layer ? item.id === layer.id : item.clean));
+      return painted && !chainOf(painted, new Map(layers.map((item) => [item.id, item]))).visible ? "hidden" : "done";
+    },
+    /* ---- the Patch Tool ---- */
+    // Where the patch's source would be, `dx`, `dy` from the selection: the drag stops where the
+    // selection would leave the page, as nothing can be read beyond. A selection already partly
+    // off the page isn't pushed back onto it.
+    patchOffset(selection, dx, dy) {
+      const doc = app.doc;
+      return doc && selection ? patchShift(doc, selection, dx, dy) : [0, 0];
+    },
+    // A selection as an alpha picture { canvas, x, y } or a rectangle { x, y, width, height }
+    selectionClip: (selection) => (selection ? clipOf(selection, 0, 0) : null),
+    // The page as the Patch Tool reads it, `rect` of it, on `ctx` from its corner (its preview)
+    patchArea: (doc, layerId, sampleAll, rect, ctx) => patchArea(doc, patchLayer(doc, layerId), sampleAll, rect, ctx),
+    // The Patch Tool: what is under `selection` is replaced with what is `dx`, `dy` from it, its
+    // tones made to meet the page around ("source"), or that is laid there ("destination"), and
+    // the selection goes with it. `mode`: "normal", healed (patch-blend.js: `transparent`,
+    // `diffusion` 1 to 7), or "content", made again from that area by Content-Aware Fill. Onto
+    // the pixel layer `layerId`, or TypeR Clean (made under the texts if there is none).
+    // `sampleAll`: read the page as it shows, without its texts; else only the layer's own
+    // pixels. Long on a large selection: progress goes 0 to 1.
+    async patch({ doc, layerId, selection, dx, dy, mode, direction, transparent, diffusion, sampleAll }, progress) {
+      if (!doc || !app.docs.includes(doc) || !selection) return "none";
+      const layerNow = () => patchLayer(doc, layerId);
+      let layer = layerNow();
+      if (layerId && !layer) return "gone";
+      if (layer && lockOf(layer, "pixels")) {
+        emit("layer-locked");
+        return "locked";
+      }
+      const b = selection.bounds;
+      const [ox, oy] = patchShift(doc, selection, dx, dy);
+      if (!ox && !oy) return "none";
+      const toDestination = direction === "destination";
+      // Where the patch goes and where it is read, as offsets of the selection
+      const goes = toDestination ? [ox, oy] : [0, 0];
+      const reads = toDestination ? [0, 0] : [ox, oy];
+      const shift = [reads[0] - goes[0], reads[1] - goes[1]];
+      // The page within a rectangle, as the patch reads it. What is off the page is its nearest
+      // pixel on the page: the edge the patch meets stays whole when the source is by the edge.
+      const pixelsOf = (left, top, width, height) => {
+        const l = Math.max(0, left);
+        const t = Math.max(0, top);
+        const r = Math.min(doc.width, left + width);
+        const btm = Math.min(doc.height, top + height);
+        const out = new Uint8ClampedArray(width * height * 4);
+        if (r <= l || btm <= t) return out;
+        const canvas = newCanvas(r - l, btm - t);
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        patchArea(doc, layer, sampleAll, { left: l, top: t, width: r - l, height: btm - t }, ctx);
+        const data = ctx.getImageData(0, 0, r - l, btm - t).data;
+        if (l === left && t === top && r - l === width && btm - t === height) return data;
+        const w = r - l;
+        for (let y = 0; y < height; y++) {
+          const sy = Math.max(t, Math.min(btm - 1, top + y)) - t;
+          for (let x = 0; x < width; x++) {
+            const sx = Math.max(l, Math.min(r - 1, left + x)) - l;
+            out.set(data.subarray((sy * w + sx) * 4, (sy * w + sx) * 4 + 4), (y * width + x) * 4);
+          }
+        }
+        return out;
+      };
+      // The selection's alpha within a rectangle, the selection moved by `at`
+      const maskOf = (left, top, width, height, at) => {
+        const canvas = newCanvas(width, height);
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        const clip = clipOf(selection, -at[0], -at[1]);
+        if (clip.canvas) ctx.drawImage(clip.canvas, clip.x - left, clip.y - top);
+        else ctx.fillRect(clip.x - left, clip.y - top, clip.width, clip.height);
+        const data = ctx.getImageData(0, 0, width, height).data;
+        const mask = new Uint8Array(width * height);
+        for (let i = 0; i < mask.length; i++) mask[i] = data[i * 4 + 3];
+        return mask;
+      };
+      // Where the patch goes, on the page, a pixel wider all around for the edge it has to meet
+      const left = Math.max(0, b.left + goes[0] - 1);
+      const top = Math.max(0, b.top + goes[1] - 1);
+      const right = Math.min(doc.width, b.right + goes[0] + 1);
+      const bottom = Math.min(doc.height, b.bottom + goes[1] + 1);
+      const width = right - left;
+      const height = bottom - top;
+      if (width <= 0 || height <= 0) return "none";
+      const mask = maskOf(left, top, width, height, goes);
+      if (!mask.some((value) => value)) return "none";
+      let result = null;
+      if (mode === "content") {
+        // The hole with what is around it, and beside it the area it is made from: Content-Aware
+        // Fill reads only there, however far it is on the page
+        const margin = Math.max(12, Math.min(160, Math.round(Math.max(b.width, b.height) * 0.2)));
+        const hole = { left: Math.max(0, left - margin), top: Math.max(0, top - margin), right: Math.min(doc.width, right + margin), bottom: Math.min(doc.height, bottom + margin) };
+        const from = { left: Math.max(0, left + shift[0] - margin), top: Math.max(0, top + shift[1] - margin), right: Math.min(doc.width, right + shift[0] + margin), bottom: Math.min(doc.height, bottom + shift[1] + margin) };
+        if (from.right <= from.left || from.bottom <= from.top) return "none";
+        const gapBetween = 16;
+        const hw = hole.right - hole.left;
+        const hh = hole.bottom - hole.top;
+        const fw = from.right - from.left;
+        const fh = from.bottom - from.top;
+        const W = hw + gapBetween + fw;
+        const H = Math.max(hh, fh);
+        const whole = newCanvas(W, H);
+        const c = whole.getContext("2d", { willReadFrequently: true });
+        const placed = (rect, x) => patchArea(doc, layer, sampleAll, { left: rect.left, top: rect.top, width: rect.right - rect.left, height: rect.bottom - rect.top }, c, x);
+        placed(hole, 0);
+        placed(from, hw + gapBetween);
+        const data = c.getImageData(0, 0, W, H).data;
+        const holeMask = new Uint8Array(W * H);
+        const source = new Uint8Array(W * H);
+        for (let y = 0; y < height; y++) {
+          for (let x = 0; x < width; x++) if (mask[y * width + x]) holeMask[(y + top - hole.top) * W + x + left - hole.left] = 1;
+        }
+        // Not what is being replaced, where the area overlaps it: it would come back
+        const away = maskOf(from.left, from.top, fw, fh, goes);
+        let known = 0;
+        for (let y = 0; y < fh; y++) {
+          for (let x = 0; x < fw; x++) {
+            const i = y * W + hw + gapBetween + x;
+            if (away[y * fw + x]) continue;
+            source[i] = 1;
+            if (data[i * 4 + 3] >= 128) known++;
+          }
+        }
+        // An empty layer, read alone, has nothing to make it from
+        if (!known) return "none";
+        const filled = await inpaint({ data, width: W, height: H, mask: holeMask, source }, { adapt: true }, progress);
+        result = new Uint8ClampedArray(width * height * 4);
+        for (let y = 0; y < height; y++) {
+          const from4 = ((y + top - hole.top) * W + left - hole.left) * 4;
+          result.set(filled.subarray(from4, from4 + width * 4), y * width * 4);
+        }
+      } else {
+        const target = pixelsOf(left, top, width, height);
+        const source = pixelsOf(left + shift[0], top + shift[1], width, height);
+        result = await patchBlend({ width, height, target, source, mask, mode: transparent ? "transparent" : "normal", diffusion }, progress);
+      }
+      // Meanwhile the page may have closed, or the layer gone
+      if (!app.docs.includes(doc)) return "gone";
+      layer = layerNow();
+      if (layerId && !layer) return "gone";
+      if (layer && lockOf(layer, "pixels")) return "locked";
+      const pixels = newCanvas(width, height);
+      pixels.getContext("2d").putImageData(new ImageData(result, width, height), 0, 0);
+      const clip = clipOf(selection, -goes[0], -goes[1]);
+      const opFor = (onto) => {
+        const lx = onto.dx || 0;
+        const ly = onto.dy || 0;
+        const edge = clip.canvas ? { canvas: clip.canvas, x: clip.x - lx, y: clip.y - ly } : { x: clip.x - lx, y: clip.y - ly, width: clip.width, height: clip.height };
+        // In place of what was there: a patch can be more transparent than it
+        const op = { t: "patch", source: { canvas: pixels, x: left - lx, y: top - ly }, clip: edge, replace: true };
+        if (lockOf(onto, "transparency")) op.atop = true;
+        return op;
+      };
+      const layers = layer ? replaceLayer(doc, layer, { paint: (layer.paint || NONE).concat([opFor(layer)]) }) : paintOnCleanLayer(doc.state.layers, opFor);
+      const change = { layers };
+      // Laid at the destination, the selection goes there with it, as in Photoshop
+      if (toDestination && doc.state.selection === selection) {
+        const moved = translateSelection(selection, ox, oy);
+        Object.assign(change, { selection: moved, lastSelection: moved });
+      }
+      commitState(doc, "Patch Tool", change);
+      // Another page may be shown by now: its outline stays its own
+      if (change.selection && doc === app.doc) emit("selection", change.selection);
       const painted = layers.find((item) => (layer ? item.id === layer.id : item.clean));
       return painted && !chainOf(painted, new Map(layers.map((item) => [item.id, item]))).visible ? "hidden" : "done";
     },

@@ -285,7 +285,7 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .status.is-under { position: relative; z-index: 1; }
 /* Two fingers zooming on a touch screen: the page alone, to see the text as it will be */
 .stage.is-pinching #over-screen { visibility: hidden; }
-.stage[data-tool="wand"], .stage[data-tool="magicEraser"], .stage[data-tool="clean"], .stage[data-tool="rectangle"], .stage[data-tool="ellipse"], .stage[data-tool="lasso"], .stage[data-tool="polygon"], .stage[data-tool="crop"] { cursor: crosshair; }
+.stage[data-tool="wand"], .stage[data-tool="magicEraser"], .stage[data-tool="clean"], .stage[data-tool="rectangle"], .stage[data-tool="ellipse"], .stage[data-tool="lasso"], .stage[data-tool="polygon"], .stage[data-tool="patch"], .stage[data-tool="crop"] { cursor: crosshair; }
 /* A selection tool that adds, takes away or intersects says so beside its cross, as Photoshop does */
 .stage[data-sel="add"] { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32' fill='none'%3E%3Cpath stroke='%23fff' stroke-width='3' stroke-linecap='square' d='M12.5 3v6.500m0 6v6.500M3 12.500h6.500m6 0h6.500M18 23.500h7M21.500 20v7'/%3E%3Cpath stroke='%23000' stroke-width='1' d='M12.5 3v6.500m0 6v6.500M3 12.500h6.500m6 0h6.500M18 23.500h7M21.500 20v7'/%3E%3C/svg%3E") 12 12, crosshair; }
 .stage[data-sel="subtract"] { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32' fill='none'%3E%3Cpath stroke='%23fff' stroke-width='3' stroke-linecap='square' d='M12.5 3v6.500m0 6v6.500M3 12.500h6.500m6 0h6.500M18 23.500h7'/%3E%3Cpath stroke='%23000' stroke-width='1' d='M12.5 3v6.500m0 6v6.500M3 12.500h6.500m6 0h6.500M18 23.500h7'/%3E%3C/svg%3E") 12 12, crosshair; }
@@ -366,6 +366,17 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .brush-ring { fill: none; stroke: #fff; stroke-width: 1px; }
 .brush-ring--shade { stroke: rgb(0 0 0 / 0.75); }
 .stamp-preview { position: absolute; z-index: 5; border-radius: 50%; transform: translate(-50%, -50%); opacity: 0.85; pointer-events: none; }
+/* The Patch Tool's patch, shown where it goes while it is dragged and until it is done */
+.patch-preview { position: absolute; pointer-events: none; }
+.patch-direction { gap: 0; }
+.patch-direction .btn { border-radius: 0; }
+.patch-direction .btn:first-child { border-radius: 3px 0 0 3px; }
+.patch-direction .btn:last-child { border-radius: 0 3px 3px 0; }
+.patch-direction .btn.is-on { background: var(--blue-dark); color: var(--strong); }
+.patch-preview.is-pixelated { image-rendering: pixelated; }
+.patch-preview.is-working { animation: patch-working 0.8s ease-in-out infinite alternate; }
+@keyframes patch-working { from { opacity: 1; } to { opacity: 0.7; } }
+@media (prefers-reduced-motion: reduce) { .patch-preview.is-working { animation: none; } }
 .stamp-mark { fill: none; stroke: #fff; stroke-width: 1px; shape-rendering: crispEdges; }
 .stamp-mark--shade { stroke: rgb(0 0 0 / 0.75); stroke-width: 3px; stroke-linecap: square; }
 /* The Spot Healing Brush's strokes, dark until healed; the one healing glows */
