@@ -1815,7 +1815,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Balanced": "均衡",
     "Airy": "宽松",
     "Very Airy": "很宽松",
-    "Harmonize Text Sizes options": "协调文字大小选项",
     "Reading the chapter's pages: {at} of {count}…": "正在读取章节页面：{at}/{count}…",
     "Still close to the bubble's edge: {count}.": "仍然靠近气泡边缘：{count}",
     "Texts that couldn't be read: {count}.": "无法读取的文字：{count}",

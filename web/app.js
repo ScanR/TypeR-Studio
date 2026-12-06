@@ -7530,45 +7530,11 @@
       requestAnimationFrame(() => (promptless ? go : input).focus());
     }
   };
-  // With nothing selected and a tool for lettering, the bar offers Harmonize Text Sizes, under
-  // the page: for a page that has its texts, and for the pages picked with it
-  const LETTER_BAR_TOOLS = new Set(["move", "text"]);
-  const placeLetterBar = (doc) => {
-    const picked = (docsPicked() || []).length;
-    const key = JSON.stringify(["letter", picked]);
-    if (key !== taskBarKey) {
-      taskBarKey = key;
-      taskBar.textContent = "";
-      taskBar.setAttribute("aria-label", T("Contextual Task Bar"));
-      const go = document.createElement("button");
-      go.type = "button";
-      go.className = "ctxbar__gen";
-      go.innerHTML = ICON.harmonize;
-      go.append(T(harmonizeTitle()));
-      go.title = harmonizeHint();
-      go.addEventListener("click", () => runMenuItem(harmonizeItem(), "toolbar"));
-      // Its ▾: the whole chapter, and how much room the texts keep in their bubbles
-      const more = moreButton(T("Harmonize Text Sizes options"), () => [harmonizeChapterItem, null, { heading: T("Room Around the Text") }, ...harmonizeRoomItems]);
-      const line = document.createElement("span");
-      line.className = "ctxbar__sep";
-      const hide = iconButton("close", T("Hide the contextual task bar"), false, () => setTaskBar(false));
-      hide.classList.add("ctxbar__hide");
-      taskBar.append(taskBarGrip(), go, more, line, hide);
-    }
-    taskBar.hidden = false;
-    const [x0, y0] = toScreen(0, 0);
-    const [x1, y1] = toScreen(doc.width, doc.height);
-    putTaskBar({ x0, y0, x1, y1 }, { flip: false });
-  };
   const placeSelectionBar = () => {
     const doc = app.doc;
     const selection = doc && doc.state.selection;
     if (!selection && TextMask && TextMask.available() && TEXT_BAR_TOOLS.has(app.tool) && doc && !doc.state.quickMask && !gesture && !polygon && !transformOf() && !cropOf() && !warpedLayer() && !pixelsOnly()) {
       placeTextBar(doc);
-      return;
-    }
-    if (!selection && window.TypeRHarmonize && LETTER_BAR_TOOLS.has(app.tool) && doc && !doc.state.quickMask && !gesture && !polygon && !transformOf() && !cropOf() && !warpedLayer() && doc.state.layers.filter((layer) => layer.kind === "text").length > 1) {
-      placeLetterBar(doc);
       return;
     }
     // A selection being generated has nothing left to ask: the bar leaves the tray in view, and
@@ -16583,7 +16549,6 @@
   const setHarmonizeRoom = (level) => {
     settings.harmonizeRoom = level;
     keepSettings();
-    taskBarKey = "";
     renderMenusState();
     if (app.doc && Harmonize && app.docs.some((doc) => doc.state.layers.some((layer) => layer.kind === "text"))) harmonizeTexts(null, { refit: true });
   };

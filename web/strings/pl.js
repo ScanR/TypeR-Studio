@@ -1815,7 +1815,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Balanced": "Wyważone",
     "Airy": "Przestronnie",
     "Very Airy": "Bardzo przestronnie",
-    "Harmonize Text Sizes options": "Opcje polecenia Ujednolić rozmiary tekstu",
     "Reading the chapter's pages: {at} of {count}…": "Odczytywanie stron rozdziału: {at} z {count}…",
     "Still close to the bubble's edge: {count}.": "Nadal blisko krawędzi dymka: {count}.",
     "Texts that couldn't be read: {count}.": "Teksty, których nie udało się odczytać: {count}.",

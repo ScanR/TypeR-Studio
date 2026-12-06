@@ -1815,7 +1815,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Balanced": "Dengeli",
     "Airy": "Ferah",
     "Very Airy": "Çok Ferah",
-    "Harmonize Text Sizes options": "Metin Boyutlarını Uyumla seçenekleri",
     "Reading the chapter's pages: {at} of {count}…": "Bölümün sayfaları okunuyor: {at}/{count}…",
     "Still close to the bubble's edge: {count}.": "Hâlâ balonun kenarına yakın: {count}.",
     "Texts that couldn't be read: {count}.": "Okunamayan metinler: {count}.",

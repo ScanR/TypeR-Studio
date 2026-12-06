@@ -1815,7 +1815,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Balanced": "Збалансовано",
     "Airy": "Вільно",
     "Very Airy": "Дуже вільно",
-    "Harmonize Text Sizes options": "Параметри команди «Узгодити розміри тексту»",
     "Reading the chapter's pages: {at} of {count}…": "Читання сторінок розділу: {at} із {count}…",
     "Still close to the bubble's edge: {count}.": "Досі близько до краю хмаринки: {count}.",
     "Texts that couldn't be read: {count}.": "Тексти, які не вдалося прочитати: {count}.",

@@ -1815,7 +1815,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Balanced": "標準",
     "Airy": "ゆったり",
     "Very Airy": "かなりゆったり",
-    "Harmonize Text Sizes options": "テキストサイズを揃えるのオプション",
     "Reading the chapter's pages: {at} of {count}…": "章のページを読み込み中：{at} / {count}…",
     "Still close to the bubble's edge: {count}.": "吹き出しの縁にまだ近いテキスト：{count}",
     "Texts that couldn't be read: {count}.": "読み取れなかったテキスト：{count}",
