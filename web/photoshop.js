@@ -10144,9 +10144,9 @@
 
   // The lines of a text as the Line Breaks window sees them: its characters in a row,
   // with no line break and no added hyphen, and the places it breaks
-  const lineModel = (layer, doc) => {
+  // `rows`: its lines when they aren't TypeR's own (Photoshop's, read from its pixels)
+  const lineModel = (layer, doc, rows = relativeLayout(layer.params.layerText, doc.resolution).wrapped) => {
     const lt = layer.params.layerText;
-    const rows = relativeLayout(lt, doc.resolution).wrapped;
     const base = (lt.textStyleRange && lt.textStyleRange[0] && lt.textStyleRange[0].textStyle) || {};
     const chars = [];
     const breaks = [];
@@ -10466,6 +10466,17 @@
     if (layer.warp) return layer;
     const box = boxOf(layer, doc);
     return shifted(layer, x - box.xMid, y - box.yMid, doc);
+  };
+
+  // A text as Harmonize Text Sizes sets it (harmonize.js): `ratio` times its size, its lines broken at
+  // `breaks` when given (places in its line model, which a size doesn't change), the middle of
+  // its ink at (x, y) when given and where it was otherwise
+  const harmonized = (layer, doc, change) => {
+    const before = boxOf(layer, doc);
+    let next = layer;
+    if (change.ratio && Math.abs(change.ratio - 1) > 1e-6) next = Object.assign({}, next, { params: scaledTextParams(next.params, change.ratio), raster: null });
+    if (change.breaks) next = layerWithBreaks(next, doc, lineModel(next, doc), change.breaks);
+    return centredOn(next, doc, change.x === undefined ? before.xMid : change.x, change.y === undefined ? before.yMid : change.y);
   };
 
   // A layer and everything inside it, if it is a folder
@@ -15615,6 +15626,14 @@
       doc.preview = next;
       emit("render");
     },
+    // Texts changed together, on the page in front or another one open: one step of history.
+    // `coalesce`: what several calls made in a row share, to be one step together.
+    setTexts(doc, changed, name, coalesce) {
+      if (!doc || !changed.length) return;
+      const byId = new Map(changed.map((layer) => [layer.id, layer]));
+      commitState(doc, name, { layers: doc.state.layers.map((layer) => byId.get(layer.id) || layer) }, coalesce);
+      if (doc === app.doc) firePanelEvent(EVENT_HISTORY);
+    },
     setLineBreaks(id, model, breaks) {
       const doc = app.doc;
       const layer = doc && doc.state.layers.find((item) => item.id === id);
@@ -17816,6 +17835,12 @@
     lockOf,
     groupVisual: (group, doc) => groupVisual(group, doc),
     centredOn,
+    bubbleBodyAt,
+    // The page's pixels without its texts, as bubbleBodyAt reads them: the same object until they change
+    pagePixels: (doc) => sampleData(doc, true),
+    harmonized,
+    // How many pixels of the page one unit of a text's size is, and that unit ("pixelsUnit" or "pointsUnit")
+    typeUnitOf: (doc) => ({ unit: typeUnitAt(doc.resolution), pixels: (pointsPerTypeUnit(typeUnitAt(doc.resolution), doc.resolution) * doc.resolution) / 72 }),
     get fonts() { return Fonts.list(); },
     extensionId: EXTENSION_ID,
     activeTextLayer,

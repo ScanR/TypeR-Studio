@@ -134,6 +134,8 @@
     copy: SVG('<rect x="8" y="8" width="12" height="12"/><path d="M4 16V4h12"/>'),
     lock: SVG('<rect x="5" y="11" width="14" height="9"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
     textSize: SVG('<path d="M3 7V5h10v2M8 5v14M6 19h4M14 12v-1.500h7V12M17.500 10.500V19M16 19h3"/>'),
+    // Harmonize Text Sizes: lines of text sitting in their bubble
+    harmonize: SVG('<path d="M12 3c5 0 9 3.300 9 7.400s-4 7.400-9 7.400c-.900 0-1.700-.100-2.500-.300L5 21l1.100-4.400C4.200 15.200 3 12.900 3 10.400 3 6.300 7 3 12 3z"/><path d="M8.500 8.700h7M7.500 12h9"/>'),
     alignLeft: SVG('<path d="M4 6h16M4 10h10M4 14h16M4 18h10"/>'),
     alignCenter: SVG('<path d="M4 6h16M7 10h10M4 14h16M7 18h10"/>'),
     alignRight: SVG('<path d="M4 6h16M10 10h10M4 14h16M10 18h10"/>'),
@@ -1713,6 +1715,7 @@
     if (turning && !(gesture && gesture.kind === "transform" && gesture.mode === "move" && gesture.moved)) drawTransform(turning);
     drawSmartLines();
     drawRoom();
+    drawHarmonized();
     drawStampMark();
     if (window.TypeRRetouch) window.TypeRRetouch.drawOverlay(ui.handles, gesture);
     if (window.TypeRPatchTool) window.TypeRPatchTool.drawOverlay();
@@ -4657,7 +4660,7 @@
   // How far a notch of a mouse's wheel scrolls or zooms, against the usual: some mice turn in
   // many small notches, and the page then runs away
   const WHEEL_SPEEDS = { verySlow: 0.25, slow: 0.5, normal: 1, fast: 2 };
-  const settings = { wheel: "pan", zoomSpeed: "normal", wheelSpeed: "normal", smartGuides: true, snapText: false, transformControls: true, bubbleRoom: true, spellcheck: true, taskBar: true, taskBarPlace: null, hiddenChars: false, discord: "page", sizeStep: 2, workspace: "solo", flowDirection: "rtl", flowGap: 80, flowGapDown: 0, flowPerRow: 0, flowPairs: false, flowPairsShift: 0, newTextStyle: "layer" };
+  const settings = { wheel: "pan", zoomSpeed: "normal", wheelSpeed: "normal", smartGuides: true, snapText: false, transformControls: true, bubbleRoom: true, spellcheck: true, taskBar: true, taskBarPlace: null, hiddenChars: false, discord: "page", sizeStep: 2, workspace: "solo", flowDirection: "rtl", flowGap: 80, flowGapDown: 0, flowPerRow: 0, flowPairs: false, flowPairsShift: 0, harmonizeRoom: 0, newTextStyle: "layer" };
   // What a text made with the Type tool looks like (see newTextLook): the selected text's style,
   // the style selected in TypeR, or the Type tool's own settings
   const NEW_TEXT_STYLES = ["layer", "typer", "tool"];
@@ -4712,6 +4715,8 @@
     if (Number.isInteger(saved.flowPerRow) && saved.flowPerRow > 0 && saved.flowPerRow <= 500) settings.flowPerRow = saved.flowPerRow;
     if (saved.flowPairs === true) settings.flowPairs = true;
     if (saved.flowPairsShift === 1) settings.flowPairsShift = 1;
+    // How much room Harmonize Text Sizes leaves around the texts: -2 (the fullest bubbles) to 2
+    if ([-2, -1, 1, 2].includes(saved.harmonizeRoom)) settings.harmonizeRoom = saved.harmonizeRoom;
     if (NEW_TEXT_STYLES.includes(saved.newTextStyle)) settings.newTextStyle = saved.newTextStyle;
   } catch (error) {
     console.warn("TypeR web: could not read the settings", error);
@@ -4720,7 +4725,7 @@
     const d = app.textDefaults;
     try {
       // A language nobody chose keeps following the interface
-      window.localStorage.setItem(STORE_SETTINGS, JSON.stringify({ spellcheck: settings.spellcheck ? undefined : false, wheel: settings.wheel, zoomSpeed: settings.zoomSpeed === "normal" ? undefined : settings.zoomSpeed, wheelSpeed: settings.wheelSpeed === "normal" ? undefined : settings.wheelSpeed, smartGuides: settings.smartGuides, snapText: settings.snapText || undefined, transformControls: settings.transformControls ? undefined : false, bubbleRoom: settings.bubbleRoom ? undefined : false, taskBar: settings.taskBar ? undefined : false, taskBarPlace: settings.taskBarPlace || undefined, hiddenChars: settings.hiddenChars || undefined, discord: settings.discord === "page" ? undefined : settings.discord, sizeStep: settings.sizeStep === 2 ? undefined : settings.sizeStep, workspace: settings.workspace === "flow" ? "flow" : undefined, flowDirection: settings.flowDirection === "rtl" ? undefined : settings.flowDirection, flowGap: settings.flowGap === 80 ? undefined : settings.flowGap, flowGapDown: settings.flowGapDown || undefined, flowPerRow: settings.flowPerRow || undefined, flowPairs: settings.flowPairs || undefined, flowPairsShift: settings.flowPairsShift || undefined, newTextStyle: settings.newTextStyle === "layer" ? undefined : settings.newTextStyle, ligature: d.ligature, hyphenate: d.hyphenate || undefined, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : undefined, textOnTop: d.textOnTop || undefined, boxFollowsSize: d.boxFollowsSize || undefined, leadingFollowsSize: d.leadingFollowsSize || undefined, typeUnit: d.typeUnit === "pixels" ? "pixels" : undefined, language: d.language === PS.DEFAULT_TEXT_LANGUAGE ? undefined : d.language }));
+      window.localStorage.setItem(STORE_SETTINGS, JSON.stringify({ spellcheck: settings.spellcheck ? undefined : false, wheel: settings.wheel, zoomSpeed: settings.zoomSpeed === "normal" ? undefined : settings.zoomSpeed, wheelSpeed: settings.wheelSpeed === "normal" ? undefined : settings.wheelSpeed, smartGuides: settings.smartGuides, snapText: settings.snapText || undefined, transformControls: settings.transformControls ? undefined : false, bubbleRoom: settings.bubbleRoom ? undefined : false, taskBar: settings.taskBar ? undefined : false, taskBarPlace: settings.taskBarPlace || undefined, hiddenChars: settings.hiddenChars || undefined, discord: settings.discord === "page" ? undefined : settings.discord, sizeStep: settings.sizeStep === 2 ? undefined : settings.sizeStep, workspace: settings.workspace === "flow" ? "flow" : undefined, flowDirection: settings.flowDirection === "rtl" ? undefined : settings.flowDirection, flowGap: settings.flowGap === 80 ? undefined : settings.flowGap, flowGapDown: settings.flowGapDown || undefined, flowPerRow: settings.flowPerRow || undefined, flowPairs: settings.flowPairs || undefined, flowPairsShift: settings.flowPairsShift || undefined, harmonizeRoom: settings.harmonizeRoom || undefined, newTextStyle: settings.newTextStyle === "layer" ? undefined : settings.newTextStyle, ligature: d.ligature, hyphenate: d.hyphenate || undefined, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : undefined, textOnTop: d.textOnTop || undefined, boxFollowsSize: d.boxFollowsSize || undefined, leadingFollowsSize: d.leadingFollowsSize || undefined, typeUnit: d.typeUnit === "pixels" ? "pixels" : undefined, language: d.language === PS.DEFAULT_TEXT_LANGUAGE ? undefined : d.language }));
     } catch (error) {
       console.warn("TypeR web: could not keep the settings", error);
     }
@@ -6172,7 +6177,11 @@
     // The last gradients used, right after the colour: nothing while there are none
     const gradients = recentGradientSwatches();
     if (gradients) taskBar.append(gradients);
-    taskBar.append(separator(), aligns, separator(), hide);
+    taskBar.append(separator(), aligns);
+    // Harmonize Text Sizes, a click away from any text: the page's texts, or these ones when
+    // several are selected
+    if (window.TypeRHarmonize) taskBar.append(separator(), iconButton("harmonize", harmonizeHint(), false, () => runMenuItem(harmonizeItem(), "toolbar")));
+    taskBar.append(separator(), hide);
   };
   const placeTaskBar = () => {
     const box = taskBarBox;
@@ -7521,11 +7530,45 @@
       requestAnimationFrame(() => (promptless ? go : input).focus());
     }
   };
+  // With nothing selected and a tool for lettering, the bar offers Harmonize Text Sizes, under
+  // the page: for a page that has its texts, and for the pages picked with it
+  const LETTER_BAR_TOOLS = new Set(["move", "text"]);
+  const placeLetterBar = (doc) => {
+    const picked = (docsPicked() || []).length;
+    const key = JSON.stringify(["letter", picked]);
+    if (key !== taskBarKey) {
+      taskBarKey = key;
+      taskBar.textContent = "";
+      taskBar.setAttribute("aria-label", T("Contextual Task Bar"));
+      const go = document.createElement("button");
+      go.type = "button";
+      go.className = "ctxbar__gen";
+      go.innerHTML = ICON.harmonize;
+      go.append(T(harmonizeTitle()));
+      go.title = harmonizeHint();
+      go.addEventListener("click", () => runMenuItem(harmonizeItem(), "toolbar"));
+      // Its ▾: the whole chapter, and how much room the texts keep in their bubbles
+      const more = moreButton(T("Harmonize Text Sizes options"), () => [harmonizeChapterItem, null, { heading: T("Room Around the Text") }, ...harmonizeRoomItems]);
+      const line = document.createElement("span");
+      line.className = "ctxbar__sep";
+      const hide = iconButton("close", T("Hide the contextual task bar"), false, () => setTaskBar(false));
+      hide.classList.add("ctxbar__hide");
+      taskBar.append(taskBarGrip(), go, more, line, hide);
+    }
+    taskBar.hidden = false;
+    const [x0, y0] = toScreen(0, 0);
+    const [x1, y1] = toScreen(doc.width, doc.height);
+    putTaskBar({ x0, y0, x1, y1 }, { flip: false });
+  };
   const placeSelectionBar = () => {
     const doc = app.doc;
     const selection = doc && doc.state.selection;
     if (!selection && TextMask && TextMask.available() && TEXT_BAR_TOOLS.has(app.tool) && doc && !doc.state.quickMask && !gesture && !polygon && !transformOf() && !cropOf() && !warpedLayer() && !pixelsOnly()) {
       placeTextBar(doc);
+      return;
+    }
+    if (!selection && window.TypeRHarmonize && LETTER_BAR_TOOLS.has(app.tool) && doc && !doc.state.quickMask && !gesture && !polygon && !transformOf() && !cropOf() && !warpedLayer() && doc.state.layers.filter((layer) => layer.kind === "text").length > 1) {
+      placeLetterBar(doc);
       return;
     }
     // A selection being generated has nothing left to ask: the bar leaves the tray in view, and
@@ -10407,6 +10450,7 @@
           { label: "Save", title: pickedTitle("Save", "Save {count} Pages"), enabled: () => (docsPicked() || []).length > 0, action: () => savePicked() },
           { label: "Close", title: pickedTitle("Close", "Close {count} Pages"), enabled: () => (docsPicked() || []).length > 0, action: () => closePicked() },
           null,
+          { label: "Harmonize Text Sizes", title: harmonizeTitle, enabled: () => Boolean(Harmonize) && (docsPicked() || []).length > 0, action: () => harmonizeTexts(docsPicked()) },
           { label: "Select All Pages", action: () => Flow.pickAll() },
           { label: "Separate Pages", enabled: () => !many && maybeSpread(named), action: () => separatePages(named) },
         ]);
@@ -13838,6 +13882,8 @@
     const count = docs.length;
     openContextMenu(event.clientX, event.clientY, [
       ...(TextMask ? [{ label: "Remove Text on Several Pages…", title: () => (count > 1 ? fill(T("Remove Text on {count} Pages…"), { count }) : "Remove Text on Several Pages…"), enabled: () => !pixelsOnly(), action: () => startTextBatch(count > 1 ? docs : app.docs.slice()) }, null] : []),
+      { label: "Harmonize Text Sizes", title: () => (count > 1 ? fill(T("Harmonize Text Sizes on {count} Pages"), { count }) : "Harmonize Text Sizes"), enabled: () => Boolean(Harmonize), action: () => harmonizeTexts(docs) },
+      null,
       { label: "Save", title: () => (count > 1 ? fill(T("Save {count} Pages"), { count }) : "Save"), action: () => (count > 1 ? saveMany(docs) : save(doc)) },
       { label: "Close", title: () => (count > 1 ? fill(T("Close {count} Pages"), { count }) : "Close"), action: () => closeDocs(docs) },
       { label: "Close Other Pages", enabled: () => app.docs.length > count, action: () => closeDocs(app.docs.filter((one) => !docs.includes(one))) },
@@ -16383,6 +16429,190 @@
     const docs = docsPicked();
     return docs && docs.length > 1 ? fill(T(several), { count: docs.length }) : one;
   };
+  // Harmonize Text Sizes (harmonize.js): each text at the size its bubble and the other bubbles of the
+  // chapter call for. On the pages picked, or the page in front; on the texts selected when
+  // several are, or on every text; or on the whole chapter. Every page of the same chapter (as
+  // wide, the same resolution) says what size the bubbles call for, changed or not, in a tab or not.
+  const Harmonize = window.TypeRHarmonize;
+  let harmonizing = false;
+  // How much room the texts keep in their bubbles (Layer > Room Around the Text). The middle
+  // one is what typesetters do by hand; each of the others, a size more or a size less.
+  const HARMONIZE_ROOMS = [[-2, "Very Full"], [-1, "Full"], [0, "Balanced"], [1, "Airy"], [2, "Very Airy"]];
+  const harmonizeTitle = () => {
+    const docs = docsPicked();
+    return docs && docs.length > 1 ? fill(T("Harmonize Text Sizes on {count} Pages"), { count: docs.length }) : "Harmonize Text Sizes";
+  };
+  // Its buttons (the contextual task bar's) run the menu's own command, and say its keys
+  const harmonizeItem = () => SHORTCUTS.find((one) => one.id === "Layer:Harmonize Text Sizes").item;
+  const harmonizeHint = () => {
+    const keys = keyLabel(setupKeysOf("Harmonize Text Sizes"));
+    return `${T(harmonizeTitle())}${keys ? ` (${keys})` : ""}\n${T("One size per font, set from the bubbles of the whole chapter; smaller only where a bubble is too small. With several texts selected, only those.")}`;
+  };
+  // What the pages of the chapter that no tab shows say of its bubbles (Harmonize.digest):
+  // each read once without a tab, and again only once its file has changed. A picture has no
+  // text to read. Answers [{ page, digest }], the pages with a text in a bubble.
+  const pageDigests = new Map();
+  const closedDigests = async () => {
+    const keys = new Set(chapter.pages.map(pageKey));
+    Array.from(pageDigests.keys()).forEach((key) => {
+      if (!keys.has(key)) pageDigests.delete(key);
+    });
+    const closed = chapter.pages.filter((page) => /\.ps[db]$/i.test(page.file.name) && !app.docs.some((doc) => doc.path === pageKey(page)));
+    const found = [];
+    for (const [at, page] of closed.entries()) {
+      try {
+        const file = await chapterFile(page);
+        const stamp = ops.fileStamp(file);
+        let kept = pageDigests.get(pageKey(page));
+        if (!kept || kept.stamp !== stamp) {
+          working(fill(T("Reading the chapter's pages: {at} of {count}…"), { at: at + 1, count: closed.length }));
+          await nextPaint();
+          const read = await ops.readDetached(file, page.file.name);
+          try {
+            kept = { stamp, digest: await Harmonize.digest(read) };
+          } finally {
+            ops.dropDetached(read);
+          }
+          pageDigests.set(pageKey(page), kept);
+        }
+        if (kept.digest.items.length || kept.digest.unread) found.push({ page, digest: kept.digest });
+      } catch (error) {
+        console.warn("TypeR web: a page of the chapter couldn't be read", error);
+      }
+    }
+    return found;
+  };
+  // What tells a chapter from another one with the same fonts on pages as wide: the sizes
+  // found for one are not the other's
+  const chapterKeys = new WeakMap();
+  let chaptersKnown = 0;
+  // `only`: these pages, whatever is picked (a tab's menu). `how.whole`: every page of the
+  // chapter, those no tab shows opened behind the page in front when a text of theirs changes,
+  // and left there with their changes to save. `how.refit`: the room around the text has just
+  // been chosen, and the sizes are found again for it.
+  const harmonizeTexts = async (only, how = {}) => {
+    if (!app.doc || !Harmonize || harmonizing || (how.whole && !chapter)) return;
+    if (editing) endEdit();
+    harmonizing = true;
+    let told = null;
+    let chosen = [];
+    let others = 0;
+    let unread = 0;
+    const opened = [];
+    try {
+      const openPage = async (page) => {
+        working(fill(T("Opening {name}…"), { name: page.file.name }));
+        await nextPaint();
+        const doc = await ops.openBehind(await chapterFile(page), page.file.name, page.handle);
+        opened.push(doc);
+        return doc;
+      };
+      const picked = only || docsPicked();
+      let pages = picked && picked.length > 1 ? picked : only && only.length ? only : [app.doc];
+      if (how.whole) {
+        pages = app.docs.filter((doc) => pageOf(doc) >= 0);
+        // None of its pages in a tab: the one last worked on says what its pages are like
+        if (!pages.length) pages = [await openPage(chapter.pages[Math.max(0, Math.min(chapter.at, chapter.pages.length - 1))])];
+      }
+      chosen = !how.whole && pages.length === 1 && pages[0] === app.doc ? activeTexts() : [];
+      const front = pages.includes(app.doc) ? app.doc : pages[0];
+      const alike = (one) => one.resolution === front.resolution && Math.abs(one.width - front.width) <= front.width * 0.15;
+      const inChapter = Boolean(chapter) && pages.some((doc) => pageOf(doc) >= 0);
+      let closed = inChapter ? (await closedDigests()).filter((one) => alike(one.digest)) : [];
+      if (inChapter && !chapterKeys.has(chapter)) chapterKeys.set(chapter, `chapter ${++chaptersKnown}`);
+      const asked = { rules: { room: settings.harmonizeRoom || 0 }, refit: Boolean(how.refit), chapter: inChapter ? chapterKeys.get(chapter) : "" };
+      const read = () => app.docs.filter((doc) => pages.includes(doc) || alike(doc));
+      if (how.whole && closed.length) {
+        const places = await Harmonize.wanted(read(), Object.assign({ pages, context: closed.map((one) => one.digest) }, asked));
+        for (const place of places) {
+          try {
+            pages.push(await openPage(closed[place].page));
+          } catch (error) {
+            console.warn("TypeR web: a page of the chapter couldn't be opened", error);
+          }
+        }
+        closed = closed.filter((one, place) => !places.includes(place));
+        // The texts of the pages left closed: looked at, and found as they should be; and
+        // those of them that couldn't be read
+        others = closed.reduce((sum, one) => sum + one.digest.items.length, 0);
+        unread = closed.reduce((sum, one) => sum + one.digest.unread, 0);
+      }
+      const docs = read();
+      // Many pages take a second or two: said first, and shown before the work starts
+      if (docs.length > 4) {
+        working(T("Harmonizing the text sizes…"));
+        await nextPaint();
+      }
+      told = await Harmonize.run(docs, Object.assign({ pages, only: chosen.length > 1 ? { doc: front, ids: chosen.map((layer) => layer.id) } : null, context: closed.map((one) => one.digest) }, asked));
+      // A page opened for nothing goes back where it was
+      opened.forEach((doc) => {
+        if (!told.docs.includes(doc) && app.docs.includes(doc) && app.doc !== doc && !PS.isDirty(doc)) ops.closeDoc(doc);
+      });
+    } finally {
+      harmonizing = false;
+      working("");
+    }
+    schedule(false);
+    renderTabs();
+    // After what was done: what is left to look at, each shown on its page too (drawHarmonized)
+    const more = [];
+    if (told.cramped) more.push(fill(T("Still close to the bubble's edge: {count}."), { count: told.cramped }));
+    if (told.unread + unread) more.push(fill(T("Texts that couldn't be read: {count}."), { count: told.unread + unread }));
+    const left = opened.filter((doc) => app.docs.includes(doc)).length;
+    if (left) more.push(fill(T("Pages opened, with changes to save: {count}."), { count: left }));
+    const say = (text) => toast([text, ...more].join(" "), more.length > 0 || told.texts > 0);
+    if (!told.read && !others) {
+      say(T(chosen.length > 1 ? "Harmonize Text Sizes: none of these texts is in a bubble." : "Harmonize Text Sizes: no text in a bubble here."));
+      return;
+    }
+    if (!told.texts) {
+      say(T(told.cramped ? "Harmonize Text Sizes: nothing to change." : "Harmonize Text Sizes: nothing to change, the texts fit their bubbles."));
+      return;
+    }
+    // The size of the font with the most texts, and where it came from when it changed
+    const font = told.fonts[0];
+    // In the unit the Character panel shows (on a 72 ppi page a point is a pixel: one number)
+    const unit = typeUnitName();
+    const shown = (size) => String(Math.round(size * 100) / 100);
+    const size = !font ? "" : font.was !== font.size ? `${shown(font.was)} → ${shown(font.size)} ${unit}` : `${shown(font.size)} ${unit}`;
+    const values = { count: told.texts, total: told.read + others, size, smaller: told.smaller };
+    say(fill(T(!font ? "Harmonize Text Sizes: {count} of {total} texts changed." : told.smaller ? "Harmonize Text Sizes: {count} of {total} texts changed ({size}), {smaller} smaller for a small bubble." : "Harmonize Text Sizes: {count} of {total} texts changed ({size})."), values));
+  };
+  // A room chosen is asked for at once, where Harmonize Text Sizes would run: the sizes are found
+  // again for it, where the command alone keeps a size that is near enough
+  const setHarmonizeRoom = (level) => {
+    settings.harmonizeRoom = level;
+    keepSettings();
+    taskBarKey = "";
+    renderMenusState();
+    if (app.doc && Harmonize && app.docs.some((doc) => doc.state.layers.some((layer) => layer.kind === "text"))) harmonizeTexts(null, { refit: true });
+  };
+  const harmonizeRoomItems = HARMONIZE_ROOMS.map(([level, label]) => ({ label, id: `Room Around the Text: ${label}`, check: () => settings.harmonizeRoom === level, enabled: () => Boolean(Harmonize), action: () => setHarmonizeRoom(level) }));
+  // The whole chapter: not where a chapter's pages can't stay open together (a phone, a tablet)
+  const harmonizeChapterItem = { label: "Harmonize Text Sizes on the Whole Chapter", keys: "Alt+Shift+A", enabled: () => Boolean(Harmonize) && Boolean(chapter) && hasDoc() && !Shell.touch, action: () => harmonizeTexts(null, { whole: true }) };
+  // On the page in front, what the last run did to its texts: a frame around each text changed,
+  // with its size before and now (blue, or red and a broken line where it is still close to its
+  // bubble's edge, with a "!"), and a grey dotted one with a "?" around a text it couldn't read.
+  // A text changed since has nothing to show; Escape puts them all away.
+  const drawHarmonized = () => {
+    const doc = app.doc;
+    if (!Harmonize || !doc || doc.live || transformOf() || cropOf() || warpedLayer() || (!ui.editor.hidden && editing)) return;
+    const marks = Harmonize.marksOf(doc);
+    if (!marks.length) return;
+    const shown = (size) => String(Math.round(size * 100) / 100);
+    marks.forEach(({ layer, mark }) => {
+      const box = PS.frameOf(PS.onPage(layer, doc), doc);
+      if (!box || (!box.width && !box.height)) return;
+      const [x0, y0] = toScreen(box.left, box.top).map((value) => Math.round(value) - 3.5);
+      const [x1, y1] = toScreen(box.right, box.bottom).map((value) => Math.round(value) + 3.5);
+      const kind = mark.unread ? "is-unread" : mark.tight ? "is-tight" : "";
+      const group = svgEl("g", { class: `harmonized ${kind}`.trim() }, ui.handles);
+      svgEl("rect", { class: "harmonized__frame", x: x0, y: y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0), rx: 3 }, group);
+      const said = mark.unread ? "?" : `${mark.changed && mark.was !== mark.now ? `${shown(mark.was)} → ${shown(mark.now)}` : mark.changed ? "↵" : ""}${mark.tight ? " !" : ""}`.trim();
+      if (said) svgEl("text", { class: "harmonized__size", x: x0, y: y0 - 4 }, group).textContent = said;
+    });
+  };
+
   // Save and Close: the page in front, or the pages picked
   const savePicked = () => {
     const docs = docsPicked();
@@ -21024,6 +21254,11 @@
       { label: "Convert to Point Text", enabled: () => activeTexts().some(isParagraph), action: () => activeTexts().forEach((layer) => { if (isParagraph(layer)) ops.convertText(layer.id); }) },
       { label: "Hyphenate", keys: "Alt+Shift+Cmd+H", anywhere: true, check: hyphenateShown, enabled: hasDoc, action: () => setHyphenate(!hyphenateShown()) },
       { label: "Link Leading to Size", anywhere: true, check: () => Boolean(app.textDefaults.leadingFollowsSize), action: toggleLeadingLink },
+      // Each text at the size its bubble and the chapter's other bubbles call for (harmonize.js)
+      { label: "Harmonize Text Sizes", keys: "Shift+A", title: harmonizeTitle, enabled: () => hasDoc() && Boolean(Harmonize) && app.docs.some((doc) => doc.state.layers.some((layer) => layer.kind === "text")), action: () => harmonizeTexts() },
+      harmonizeChapterItem,
+      // How full of their text it leaves the bubbles: chosen, it is asked for at once
+      { label: "Room Around the Text", submenu: harmonizeRoomItems },
       warpTextItem,
       { label: "Perspective", keys: "Shift+P", enabled: () => activeTexts().length === 1 && !activeTexts()[0].rotated && !activeTexts()[0].envelope, action: () => enterSurface(activeTexts()[0]) },
       // A text over the line where two pages meet goes on, on the page above or under: both
@@ -21282,6 +21517,7 @@
     "View:Zoom In", "View:Zoom Out", "View:Fit on Screen", "View:Show Transform Controls",
     "Window:Next Page", "Window:Previous Page",
     "Colours and brush:Default colours", "Colours and brush:Swap colours", "Colours and brush:Decrease brush size", "Colours and brush:Increase brush size",
+    "Layer:Harmonize Text Sizes",
     "Layers and text:Increase text size", "Layers and text:Decrease text size", "Layers and text:One line less", "Layers and text:One line more",
     "Mouse:Left click", "Mouse:Right click",
   ]);
@@ -22669,6 +22905,11 @@
       }
     }
     if (event.key === "Escape") {
+      // What Harmonize Text Sizes shows of its last run, put away
+      if (Harmonize && app.doc && Harmonize.marksOf(app.doc).length) {
+        Harmonize.clearMarks(app.doc);
+        schedule(false);
+      }
       closeMenus();
       return;
     }
