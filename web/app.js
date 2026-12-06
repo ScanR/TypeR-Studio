@@ -4657,7 +4657,15 @@
   // How far a notch of a mouse's wheel scrolls or zooms, against the usual: some mice turn in
   // many small notches, and the page then runs away
   const WHEEL_SPEEDS = { verySlow: 0.25, slow: 0.5, normal: 1, fast: 2 };
-  const settings = { wheel: "pan", zoomSpeed: "normal", wheelSpeed: "normal", smartGuides: true, snapText: false, transformControls: true, bubbleRoom: true, spellcheck: true, taskBar: true, taskBarPlace: null, hiddenChars: false, discord: "page", sizeStep: 2, workspace: "solo", flowDirection: "rtl", flowGap: 80, flowGapDown: 0, flowPerRow: 0, flowPairs: false, flowPairsShift: 0 };
+  const settings = { wheel: "pan", zoomSpeed: "normal", wheelSpeed: "normal", smartGuides: true, snapText: false, transformControls: true, bubbleRoom: true, spellcheck: true, taskBar: true, taskBarPlace: null, hiddenChars: false, discord: "page", sizeStep: 2, workspace: "solo", flowDirection: "rtl", flowGap: 80, flowGapDown: 0, flowPerRow: 0, flowPairs: false, flowPairsShift: 0, newTextStyle: "layer" };
+  // What a text made with the Type tool looks like (see newTextLook): the selected text's style,
+  // the style selected in TypeR, or the Type tool's own settings
+  const NEW_TEXT_STYLES = ["layer", "typer", "tool"];
+  const NEW_TEXT_STYLE_HINTS = {
+    layer: "A text made with the Type tool takes the font, size, colour and alignment of the selected text, as in Photoshop. {key} + click takes the style selected in TypeR instead.",
+    typer: "A text made with the Type tool takes the style selected in TypeR, its stroke too. {key} + click takes the selected text's style instead.",
+    tool: "A text made with the Type tool takes the font, size and colour set in its options bar. {key} + click takes the style selected in TypeR instead.",
+  };
   // Flow's ways of laying the pages out, and the space between two pages, in the pages' pixels:
   // one for the pages side by side, one for the pages one under the other, which a manhwa's
   // strips are read without (flowGapDown)
@@ -4704,6 +4712,7 @@
     if (Number.isInteger(saved.flowPerRow) && saved.flowPerRow > 0 && saved.flowPerRow <= 500) settings.flowPerRow = saved.flowPerRow;
     if (saved.flowPairs === true) settings.flowPairs = true;
     if (saved.flowPairsShift === 1) settings.flowPairsShift = 1;
+    if (NEW_TEXT_STYLES.includes(saved.newTextStyle)) settings.newTextStyle = saved.newTextStyle;
   } catch (error) {
     console.warn("TypeR web: could not read the settings", error);
   }
@@ -4711,7 +4720,7 @@
     const d = app.textDefaults;
     try {
       // A language nobody chose keeps following the interface
-      window.localStorage.setItem(STORE_SETTINGS, JSON.stringify({ spellcheck: settings.spellcheck ? undefined : false, wheel: settings.wheel, zoomSpeed: settings.zoomSpeed === "normal" ? undefined : settings.zoomSpeed, wheelSpeed: settings.wheelSpeed === "normal" ? undefined : settings.wheelSpeed, smartGuides: settings.smartGuides, snapText: settings.snapText || undefined, transformControls: settings.transformControls ? undefined : false, bubbleRoom: settings.bubbleRoom ? undefined : false, taskBar: settings.taskBar ? undefined : false, taskBarPlace: settings.taskBarPlace || undefined, hiddenChars: settings.hiddenChars || undefined, discord: settings.discord === "page" ? undefined : settings.discord, sizeStep: settings.sizeStep === 2 ? undefined : settings.sizeStep, workspace: settings.workspace === "flow" ? "flow" : undefined, flowDirection: settings.flowDirection === "rtl" ? undefined : settings.flowDirection, flowGap: settings.flowGap === 80 ? undefined : settings.flowGap, flowGapDown: settings.flowGapDown || undefined, flowPerRow: settings.flowPerRow || undefined, flowPairs: settings.flowPairs || undefined, flowPairsShift: settings.flowPairsShift || undefined, ligature: d.ligature, hyphenate: d.hyphenate || undefined, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : undefined, textOnTop: d.textOnTop || undefined, boxFollowsSize: d.boxFollowsSize || undefined, leadingFollowsSize: d.leadingFollowsSize || undefined, typeUnit: d.typeUnit === "pixels" ? "pixels" : undefined, language: d.language === PS.DEFAULT_TEXT_LANGUAGE ? undefined : d.language }));
+      window.localStorage.setItem(STORE_SETTINGS, JSON.stringify({ spellcheck: settings.spellcheck ? undefined : false, wheel: settings.wheel, zoomSpeed: settings.zoomSpeed === "normal" ? undefined : settings.zoomSpeed, wheelSpeed: settings.wheelSpeed === "normal" ? undefined : settings.wheelSpeed, smartGuides: settings.smartGuides, snapText: settings.snapText || undefined, transformControls: settings.transformControls ? undefined : false, bubbleRoom: settings.bubbleRoom ? undefined : false, taskBar: settings.taskBar ? undefined : false, taskBarPlace: settings.taskBarPlace || undefined, hiddenChars: settings.hiddenChars || undefined, discord: settings.discord === "page" ? undefined : settings.discord, sizeStep: settings.sizeStep === 2 ? undefined : settings.sizeStep, workspace: settings.workspace === "flow" ? "flow" : undefined, flowDirection: settings.flowDirection === "rtl" ? undefined : settings.flowDirection, flowGap: settings.flowGap === 80 ? undefined : settings.flowGap, flowGapDown: settings.flowGapDown || undefined, flowPerRow: settings.flowPerRow || undefined, flowPairs: settings.flowPairs || undefined, flowPairsShift: settings.flowPairsShift || undefined, newTextStyle: settings.newTextStyle === "layer" ? undefined : settings.newTextStyle, ligature: d.ligature, hyphenate: d.hyphenate || undefined, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : undefined, textOnTop: d.textOnTop || undefined, boxFollowsSize: d.boxFollowsSize || undefined, leadingFollowsSize: d.leadingFollowsSize || undefined, typeUnit: d.typeUnit === "pixels" ? "pixels" : undefined, language: d.language === PS.DEFAULT_TEXT_LANGUAGE ? undefined : d.language }));
     } catch (error) {
       console.warn("TypeR web: could not keep the settings", error);
     }
@@ -5186,7 +5195,7 @@
         };
         const general = document.createElement("div");
         general.className = "settings__pane";
-        general.append(heading(T("General")), card("lang", ...(Shell.touch ? [] : ["wheel", "wheelSpeed", "zoomSpeed"]), ...(discord ? ["discord"] : [])), ...(Flow && !Shell.touch ? [card("workspace", "flowDirection", "flowPairs", "flowGap", "flowPerRow")] : []), card("language", "ligature", "hyphenate", "textOnTop", "typeUnit", ...(Shell.touch ? [] : ["sizeStep"])));
+        general.append(heading(T("General")), card("lang", ...(Shell.touch ? [] : ["wheel", "wheelSpeed", "zoomSpeed"]), ...(discord ? ["discord"] : [])), ...(Flow && !Shell.touch ? [card("workspace", "flowDirection", "flowPairs", "flowGap", "flowPerRow")] : []), card("newTextStyle", "language", "ligature", "hyphenate", "textOnTop", "typeUnit", ...(Shell.touch ? [] : ["sizeStep"])));
         if (canChooseFolder) general.appendChild(folderCard());
         // With them off, a word in yellow under the switch about what that means
         if (updatesShown) {
@@ -5285,6 +5294,7 @@
         ...(Stats ? [{ id: "stats", label: T("Anonymous usage statistics"), type: "checkbox", checked: Stats.enabled(), hint: () => (IN_APP ? T("Once a day, TypeR Studio tells its team it was opened, so they know how many people use it and what to improve: a random number, the app and its system, the language, how often each tool and command was used and the errors the app ran into. Nothing about you or your files.") : T("Once a day, TypeR Studio tells its team it was opened, so they know how many people use it and what to improve: a random number, web or desktop app, the system, the language, how often each tool and command was used and the errors the app ran into. Nothing about you or your files.")) }] : []),
         ...(updatesShown ? [{ id: "autoUpdates", label: T("Automatic updates"), type: "checkbox", checked: autoUpdates, hint: () => fill(T("TypeR Studio downloads its new versions by itself, then offers to restart. When off, it only updates from {menu}."), { menu: `${T("Help")} → ${T("Check for Updates…")}` }).replace(/…[.。]$/, "…") }] : []),
         ...(discord ? [{ id: "discord", label: T("Discord activity"), value: settings.discord, options: [["page", T("With the page's name")], ["app", T("Without the page's name")], ["off", T("Off")]], hint: () => T("What your Discord friends see while you work. Discord must be open on this computer.") }] : []),
+        { id: "newTextStyle", label: T("Style of new text"), value: settings.newTextStyle, options: [["layer", T("The selected text's")], ["typer", T("The style selected in TypeR")], ["tool", T("The Type tool's settings")]], hint: (value) => fill(T(NEW_TEXT_STYLE_HINTS[value] || NEW_TEXT_STYLE_HINTS.layer), { key: SWAP_LOOK_KEY }) },
         { id: "language", label: T("Language of new text"), value: d.language, options: PS.TEXT_LANGUAGES.map(([name, , own]) => [name, own]) },
         { id: "ligature", label: T("Standard ligatures in new text"), type: "checkbox", checked: d.ligature },
         { id: "hyphenate", label: T("Hyphenate new paragraph text"), type: "checkbox", checked: Boolean(d.hyphenate), hint: () => T("Long words are cut at a syllable, with a hyphen, at the end of a line: in paragraph text, and in the text TypeR fits in a bubble.") },
@@ -5297,6 +5307,7 @@
     if (!answer) return;
     settings.wheel = answer.wheel;
     settings.zoomSpeed = answer.zoomSpeed;
+    if (NEW_TEXT_STYLES.includes(answer.newTextStyle)) settings.newTextStyle = answer.newTextStyle;
     if (answer.wheelSpeed) settings.wheelSpeed = answer.wheelSpeed;
     if (answer.workspace) {
       const whole = (value, fallback) => (Number.isFinite(parseFloat(value)) ? parseFloat(value) : fallback);
@@ -8733,6 +8744,10 @@
   // moves the layer, a click on another one picks it. Not to the tools Ctrl already means
   // something to (the Magic Wand, the Bubble Cleaner, the SFX), nor while a polygon is drawn.
   const LENDS_MOVE = new Set(["rectangle", "ellipse", "lasso", "polygon", "quickSelect", "brush", "eraser", "magicEraser", "stamp", "heal", "patch", "blur", "sharpen", "smudge", "gradient", "eyedropper", "text"]);
+  // Ctrl + click with the Type tool (Alt elsewhere than on a Mac, where Ctrl lends the Move
+  // tool) makes a text in the other style than Settings > Style of new text says (see newTextLook)
+  const swapLookHeld = (event) => (IS_MAC ? event.ctrlKey && !event.metaKey : event.altKey && !event.ctrlKey);
+  const SWAP_LOOK_KEY = IS_MAC ? "Ctrl" : "Alt";
   const moveLent = (event) => LENDS_MOVE.has(app.tool) && (IS_MAC ? event.metaKey : event.ctrlKey) && !spacing && !polygon && Boolean(app.doc) && !transformOf();
   let hoverAt = null;
   const showWandSetAside = (event) => {
@@ -9664,7 +9679,7 @@
       if (hit) beginEdit(hit, false, event, true);
       else {
         // A click: point text. A drag: a text box, as in Photoshop.
-        gesture = Object.assign(base, { kind: "textBox" });
+        gesture = Object.assign(base, { kind: "textBox", swapLook: swapLookHeld(event) });
         ui.stage.setPointerCapture(event.pointerId);
       }
       event.preventDefault();
@@ -10285,18 +10300,28 @@
       if (!current.moved) magicEraseAt(point);
     } else if (kind === "textBox") {
       const doc = app.doc;
-      if (current.moved) {
-        const [x0, y0, x1, y1] = marqueeBox(Object.assign({}, current, { last: point }), event);
-        if (x1 - x0 > 8 && y1 - y0 > 8) {
-          // A vertical text starts in the top right of its box
-          if (app.textDefaults.orientation === "vertical") beginEdit(ops.newText(x1, y0, "", { width: x1 - x0, height: y1 - y0, autoHeight: false }, "vertical"), true);
-          else beginEdit(ops.newText(x0, y0, "", { width: x1 - x0, height: y1 - y0, autoHeight: false }), true);
-          return;
+      const drawn = current.moved ? marqueeBox(Object.assign({}, current, { last: point }), event) : null;
+      const look = newTextLook(current.swapLook);
+      const place = () => {
+        if (app.doc !== doc) return;
+        const vertical = app.textDefaults.orientation === "vertical";
+        if (drawn) {
+          const [x0, y0, x1, y1] = drawn;
+          if (x1 - x0 > 8 && y1 - y0 > 8) {
+            // A vertical text starts in the top right of its box
+            beginEdit(ops.newText(vertical ? x1 : x0, y0, "", { width: x1 - x0, height: y1 - y0, autoHeight: false }, vertical ? "vertical" : undefined, look), true);
+            return;
+          }
         }
-      }
-      // The click is in the middle of the first letter: of its line, or of its square
-      if (app.textDefaults.orientation === "vertical") beginEdit(ops.newText(point[0], point[1] - app.textDefaults.size * 0.5 * (doc.resolution / 72), "", null, "vertical"), true);
-      else beginEdit(ops.newText(point[0], point[1] + app.textDefaults.size * 0.35 * (doc.resolution / 72)), true);
+        // The click is in the middle of the first letter: of its line, or of its square
+        const size = (look ? look.style.size : app.textDefaults.size) * (doc.resolution / 72);
+        if (vertical) beginEdit(ops.newText(point[0], point[1] - size * 0.5, "", null, "vertical", look), true);
+        else beginEdit(ops.newText(point[0], point[1] + size * 0.35, "", null, undefined, look), true);
+      };
+      // A style of TypeR's may be in a font not loaded yet: its letters would first show in
+      // another one
+      if (look && look.fromTyper) Fonts.ensure(look.style.fontPostScriptName, look.style.fontName).catch(() => null).then(place);
+      else place();
     } else if (kind === "moveSelection") {
       ui.antsA.removeAttribute("transform");
       ui.antsB.removeAttribute("transform");
@@ -10365,7 +10390,7 @@
     // On a Mac, Ctrl + click also asks for the menu: with the wand, and on an end of an SFX's
     // path, Ctrl means something else
     const sfxEnd = gesture && gesture.kind === "sfx" && (gesture.mode === "end0" || gesture.mode === "end1");
-    const macWandClick = IS_MAC && event.ctrlKey && (app.tool === "wand" || app.tool === "clean" || sfxEnd);
+    const macWandClick = IS_MAC && event.ctrlKey && (app.tool === "wand" || app.tool === "clean" || sfxEnd || (gesture && gesture.kind === "textBox"));
     // The editor keeps the browser's menu: that's where spelling suggestions are
     if (event.target === ui.editor && !macWandClick) return;
     event.preventDefault();
@@ -14960,6 +14985,35 @@
     } catch (error) {
       return null;
     }
+  };
+  // The style a text made with the Type tool takes (Settings > Style of new text), or null for
+  // the Type tool's own settings: the selected text's, or the style selected in TypeR, at
+  // TypeR's text scale. `swapped` (Ctrl + click): the other of these two. With neither there
+  // (no text selected, no style selected in TypeR), the Type tool's settings.
+  const newTextLook = (swapped) => {
+    const chosen = settings.newTextStyle;
+    const from = swapped ? (chosen === "typer" ? "layer" : "typer") : chosen;
+    if (from === "layer") {
+      const texts = activeTexts();
+      const last = app.doc && app.doc.state.activeIds[app.doc.state.activeIds.length - 1];
+      const layer = texts.find((one) => one.id === last) || texts[0];
+      return layer ? ops.newTextLook({ layer }) : null;
+    }
+    if (from !== "typer") return null;
+    const storage = readPanelStorage();
+    const styles = storage && Array.isArray(storage.styles) ? storage.styles : [];
+    const picked = storage && styles.find((one) => one && one.id === storage.currentStyleId);
+    if (!picked || !picked.textProps) return null;
+    const style = JSON.parse(JSON.stringify(picked));
+    // TypeR's text scale (its % field), as its paste applies it
+    const ratio = Number(storage.textScale) > 0 ? Number(storage.textScale) / 100 : 1;
+    const first = style.textProps.layerText && style.textProps.layerText.textStyleRange && style.textProps.layerText.textStyleRange[0];
+    if (first && first.textStyle && ratio !== 1) {
+      if (typeof first.textStyle.size === "number") first.textStyle.size *= ratio;
+      if (typeof first.textStyle.leading === "number" && first.textStyle.leading) first.textStyle.leading *= ratio;
+    }
+    const look = ops.newTextLook({ style, direction: storage.direction });
+    return look && Object.assign(look, { fromTyper: true });
   };
   // The panel writes what it holds as it closes; only then can its file change. It comes back
   // with what was written.

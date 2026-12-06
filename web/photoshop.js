@@ -15151,18 +15151,48 @@
     // `orientation`: "vertical" for Photoshop's Vertical Type, its lines from top to bottom
     // (x, y is then the top of its first line, or the top right of its box). Its lines start
     // at the top, as a Chinese or Japanese page sets them, where a horizontal text is centred.
-    newText(x, y, value, box, orientation) {
+    // `look` (from newTextLook): the style it takes instead of the Type tool's settings
+    newText(x, y, value, box, orientation, look) {
       const doc = app.doc;
       if (!doc) return null;
       const d = app.textDefaults;
       const text = value || "";
       const way = orientation === "vertical" ? "vertical" : "horizontal";
-      const style = { fontPostScriptName: d.font, fontName: d.family, fontStyleName: d.style, size: d.size, impliedFontSize: d.size, autoLeading: true, tracking: 0, horizontalScale: 100, verticalScale: 100, ligature: d.ligature, textLanguage: d.language, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : "metricsKern", color: { red: app.fg.r, green: app.fg.g, blue: app.fg.b } };
-      const params = { layerText: { textKey: text, antiAlias: d.antiAlias || "antiAliasSmooth", textClickPoint: { horizontal: (x / doc.width) * 100, vertical: (y / doc.height) * 100 }, textStyleRange: [{ from: 0, to: text.length, textStyle: style }], paragraphStyleRange: [{ from: 0, to: text.length, paragraphStyle: Object.assign({ alignment: way === "vertical" ? "left" : "center", autoLeadingPercentage: 1.2 }, d.hyphenate ? { hyphenate: true } : {}) }], textShape: [box ? { textType: "box", orientation: way, box: Object.assign({ verticalAlign: d.verticalAlign }, box) } : { textType: "point", orientation: way }] } };
-      const layer = newTextLayer(doc, params, null, text || "Text");
+      const style = look ? clone(look.style) : { fontPostScriptName: d.font, fontName: d.family, fontStyleName: d.style, size: d.size, impliedFontSize: d.size, autoLeading: true, tracking: 0, horizontalScale: 100, verticalScale: 100, ligature: d.ligature, textLanguage: d.language, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : "metricsKern", color: { red: app.fg.r, green: app.fg.g, blue: app.fg.b } };
+      // A paragraph set the other way round keeps its leading, not its alignment
+      const paragraph = Object.assign({ alignment: way === "vertical" ? "left" : "center", autoLeadingPercentage: 1.2 }, look ? clone(look.paragraph) : d.hyphenate ? { hyphenate: true } : {});
+      if (look && look.vertical !== (way === "vertical")) paragraph.alignment = way === "vertical" ? "left" : "center";
+      const params = { layerText: { textKey: text, antiAlias: (look && look.antiAlias) || d.antiAlias || "antiAliasSmooth", textClickPoint: { horizontal: (x / doc.width) * 100, vertical: (y / doc.height) * 100 }, textStyleRange: [{ from: 0, to: text.length, textStyle: style }], paragraphStyleRange: [{ from: 0, to: text.length, paragraphStyle: paragraph }], textShape: [box ? { textType: "box", orientation: way, box: Object.assign({ verticalAlign: d.verticalAlign }, box) } : { textType: "point", orientation: way }] } };
+      const layer = newTextLayer(doc, params, look && look.stroke, text || "Text");
       commitState(doc, "Type Tool", { layers: addNewTexts(doc.state.layers, [layer], textSpotOf(doc)), activeIds: [layer.id] });
       firePanelEvent(EVENT_SELECT);
       return layer;
+    },
+    // What a new text looks like when it doesn't follow the Type tool's settings (Settings >
+    // Style of new text). `from.layer`, a text layer: the style of its first letters and of its
+    // paragraph, at the size it shows, without its effects, as in Photoshop. `from.style`, a
+    // style of TypeR's panel: all of it, its stroke too, as the panel would paste it, in the
+    // panel's text direction (`from.direction`).
+    newTextLook(from) {
+      const doc = app.doc;
+      if (!doc || !from) return null;
+      if (from.layer && from.layer.kind === "text") {
+        const lt = from.layer.params.layerText;
+        const style = clone(lt.textStyleRange[0].textStyle);
+        style.size = shownSize(style);
+        style.impliedFontSize = style.size;
+        if (style.impliedLeading) style.leading = style.impliedLeading;
+        if (style.leading) style.impliedLeading = style.leading;
+        // What only some letters had: a kerning, a shift off the baseline
+        ["kerning", "baselineShift", "impliedBaselineShift"].forEach((field) => delete style[field]);
+        return { style, paragraph: clone(lt.paragraphStyleRange[0].paragraphStyle || {}), antiAlias: lt.antiAlias, stroke: null, vertical: verticalOf(lt) };
+      }
+      if (from.style && from.style.textProps) {
+        const params = withDirection(followTextDefaults(paramsFromStyle(from.style, "", null, null, doc.resolution)), from.direction);
+        const lt = params.layerText;
+        return { style: lt.textStyleRange[0].textStyle, paragraph: lt.paragraphStyleRange[0].paragraphStyle, antiAlias: lt.antiAlias, stroke: from.style.stroke, vertical: verticalOf(lt) };
+      }
+      return null;
     },
     setText(id, value, coalesce) {
       const doc = app.doc;
