@@ -162,6 +162,8 @@
     alignMiddle: SVG('<rect x="4" y="4" width="16" height="16"/><path d="M8 10h8M8 14h8"/>'),
     warp: SVG('<path d="M7.500 5h9L21 19H3Z"/><path d="M12 5v14M5.200 12h13.600"/>'),
     warpText: SVG('<path d="M7 4h10M12 4v9"/><path d="M3 20c3.500-5 14.500-5 18 0"/>'),
+    // Two letters a dashed line apart: a text cut in two
+    splitText: SVG('<path d="M2 2.500h10M7 2.500v6"/><path d="M2 12h20" stroke-dasharray="3 3"/><path d="M12 15.500h10M17 15.500v6"/>'),
     pilcrow: SVG('<path d="M13 4v16"/> <path d="M17 4v16"/> <path d="M19 4H9.500a4.500 4.500 0 0 0 0 9H13"/>'),
     pencil: SVG('<path d="m4 20 1-4L16 5a2.100 2.100 0 0 1 3 3L8 19ZM14.500 6.500l3 3"/>'),
     lines: SVG('<path d="M4 6h16M4 12h11a3 3 0 0 1 0 6H9M12 15l-3 3 3 3"/>'),
@@ -5609,6 +5611,14 @@
     const warped = iconButton("warpText", warpTextItem.keys ? `${T("Warp Text")} (${keyLabel(warpTextItem.keys)})` : T("Warp Text"), Boolean(layer && layer.envelope), () => showWarpText());
     warped.disabled = !warpTargets().length;
     aligns.appendChild(warped);
+    // Split Text: the letters selected in the text being typed, on a layer of their own
+    const splitKeys = keyLabel(splitTextItem.keys || "");
+    const splitTitle = T("Split Text: the selected letters, or all after the cursor, on a new layer where they are");
+    const split = iconButton("splitText", splitKeys ? `${splitTitle} (${splitKeys})` : splitTitle, false, () => splitText());
+    split.disabled = Boolean(splitRefusal());
+    splitShown = split.disabled;
+    split.dataset.splitText = "";
+    aligns.appendChild(split);
     const antiAlias = document.createElement("select");
     antiAlias.title = T("Anti-aliasing method");
     antiAlias.setAttribute("aria-label", T("Anti-aliasing method"));
@@ -10911,6 +10921,7 @@
     else if (!isNew) ui.editor.select();
     schedule(false);
     renderStatus();
+    showSplit();
     PS.announce("editing");
   };
 
@@ -10933,6 +10944,7 @@
     ui.stage.focus({ preventScroll: true });
     schedule(false);
     renderStatus();
+    showSplit();
     PS.announce("editing");
   };
 
@@ -10948,6 +10960,7 @@
     ui.stage.focus({ preventScroll: true });
     schedule(false);
     renderStatus();
+    showSplit();
     PS.announce("editing");
   };
 
@@ -17906,6 +17919,75 @@
     if (copied === "empty") toast(T("The selected area is empty."));
     else if (!copied) ops.duplicateLayers();
   };
+  // Layer > Split Text, Photoshop's Layer via Cut for letters: those selected in the text being
+  // typed, or all that follows the cursor, go on a layer of their own just above it, where they
+  // were, to be moved or given effects of their own. What is left stays on its layer, in its place.
+  const SPLIT_REFUSALS = {
+    none: "Select letters, or put the cursor where the text is to be cut, in the text being typed.",
+    locked: "This layer is locked.",
+    sfx: "An SFX's letters can't be split.",
+    warped: "A text with Warp Text, in perspective or reshaped can't be split.",
+    across: "A text across two pages can't be split.",
+    empty: "Only spaces are selected.",
+    whole: "Select part of the text only: the rest stays on this layer.",
+    overflow: "This text overflows its box: make the box bigger first.",
+    bidi: "In right-to-left text, select whole lines to split.",
+    moves: "These letters can't be split without moving the others: select whole lines or whole words.",
+  };
+  // The letters to split: those selected, or from the cursor to the end
+  const splitRange = () => {
+    if (ui.editor.hidden || !editing) return null;
+    const { selectionStart, selectionEnd, value } = ui.editor;
+    return selectionStart < selectionEnd ? [selectionStart, selectionEnd] : [selectionStart, value.length];
+  };
+  // Why they can't be split, or null. What only the layout tells (splitText's other answers)
+  // is said once asked.
+  const splitRefusal = () => {
+    const range = splitRange();
+    const layer = range && app.doc && app.doc.state.layers.find((item) => item.id === editing.id);
+    if (!layer) return "none";
+    const refused = ops.splitTextRefusal(layer);
+    if (refused) return refused;
+    const { value, selectionStart, selectionEnd } = ui.editor;
+    // Only the cursor, at the start or at the end: nothing to cut there
+    const caret = selectionStart === selectionEnd;
+    const solid = /\S/;
+    if (!solid.test(value.slice(range[0], range[1]))) return caret ? "none" : "empty";
+    if (!solid.test(value.slice(0, range[0])) && !solid.test(value.slice(range[1]))) return caret ? "none" : "whole";
+    return null;
+  };
+  const splitText = () => {
+    const refused = splitRefusal();
+    if (refused) {
+      toast(T(SPLIT_REFUSALS[refused]));
+      return;
+    }
+    const [from, to] = splitRange();
+    const layer = app.doc.state.layers.find((item) => item.id === editing.id);
+    const result = ops.splitText(layer.id, from, to);
+    // Refused, the text is still being typed in, its letters still selected
+    if (!Array.isArray(result)) {
+      toast(T(SPLIT_REFUSALS[result] || SPLIT_REFUSALS.none));
+      return;
+    }
+    endEdit();
+    if (layer.raster && Fonts.isMissing(layer.params.layerText.textStyleRange[0].textStyle.fontPostScriptName)) toast(T("This text's font is missing: it will be drawn with another font."), true);
+  };
+  // While a text is typed in. Its keys are set with the menus (see MENUS).
+  const splitTextItem = { label: "Split Text", keys: "Shift+Cmd+J", anywhere: true, enabled: () => Boolean(editing && !ui.editor.hidden), action: splitText };
+  // Its buttons follow the letters selected as they are: touched only when that changes
+  let splitShown = null;
+  const showSplit = () => {
+    const off = Boolean(splitRefusal());
+    if (off === splitShown) return;
+    splitShown = off;
+    document.querySelectorAll("button[data-split-text]").forEach((button) => { button.disabled = off; });
+  };
+  ["select", "keyup", "pointerup", "input"].forEach((type) => ui.editor.addEventListener(type, showSplit));
+  // The cursor put by a click on the page, or by the arrows
+  document.addEventListener("selectionchange", () => {
+    if (editing && document.activeElement === ui.editor) showSplit();
+  });
   const hasLayer = () => Boolean(activeLayer());
   // One SFX chosen: its copy is an SFX of its own, with letters of its own
   const oneSfx = () => Boolean(window.TypeRSFX && app.doc && app.doc.state.activeIds.length === 1 && window.TypeRSFX.activeSfx() && window.TypeRSFX.activeSfx().id === app.doc.state.activeIds[0]);
@@ -20721,6 +20803,9 @@
       { label: "New Layer", keys: DESKTOP ? "Shift+Cmd+N" : "Alt+Shift+Cmd+N", alias: DESKTOP ? undefined : "Shift+Cmd+N", enabled: hasDoc, action: () => ops.newLayer(nextLayerName()) },
       { label: "New Group", enabled: hasDoc, action: () => ops.newGroup(T("Group")) },
       { label: "Duplicate Layer", keys: "Cmd+J", enabled: hasLayer, action: duplicateLayer },
+      // Photoshop's Layer via Cut keys, Shift+Cmd+J, open the browser's downloads or its console
+      // from a tab: they only surely arrive in the installed app
+      Object.assign(splitTextItem, DESKTOP ? {} : { keys: "Alt+Shift+Cmd+J", alias: "Shift+Cmd+J" }),
       // Edit > Clear's key deletes the layer when nothing is selected, as in Photoshop: said here
       { label: "Delete Layer", shownKeys: () => (clearKeys() ? keyLabel(clearKeys()) : ""), shownAccelerator: () => clearKeys().replace(/\bCmd\b/g, "CmdOrCtrl") || undefined, enabled: hasLayer, action: () => ops.deleteLayers() },
       { label: "Group Layers", keys: "Cmd+G", enabled: () => activeLayers().some((layer) => !layer.isBackground), action: () => ops.groupLayers(T("Group")) },

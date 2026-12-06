@@ -1540,7 +1540,7 @@
             xs.push(boxes[0].rtl ? boxes[0].right : boxes[0].left);
             for (let k = 1; k <= boxes.length; k++) xs.push(starts && !starts.has(k) ? xs[k - 1] : boxes[k - 1].rtl ? boxes[k - 1].left : boxes[k - 1].right);
           }
-          rel.push(Object.assign({ start, end, xs, baseline: line.baseline, top: line.baseline - ascent, bottom: line.baseline + descent, size }, boxes && boxes.length === xs.length - 1 ? { boxes, rtl } : {}));
+          rel.push(Object.assign({ start, end, xs, baseline: line.baseline, top: line.baseline - ascent, bottom: line.baseline + descent, size, hyphen: Boolean(runs.hyphenated) }, boxes && boxes.length === xs.length - 1 ? { boxes, rtl } : {}));
         } while (at < lineEnd);
         lineStart = lineEnd;
       });
@@ -15112,6 +15112,248 @@
       clearTimeout(typingTold);
       if (coalesce === "typing") typingTold = setTimeout(() => firePanelEvent(EVENT_HISTORY), TYPING_PAUSE);
       else firePanelEvent(EVENT_HISTORY);
+    },
+    // Why a text can't be split (see splitText), or null: locked or in a locked folder, an SFX's
+    // letter or a letter given an outline, warped, in perspective or reshaped, or across two pages
+    splitTextRefusal(layer, doc = app.doc) {
+      if (!doc || !layer || layer.kind !== "text") return "layer";
+      const byId = new Map(doc.state.layers.map((item) => [item.id, item]));
+      for (let at = layer; at; at = at.group ? byId.get(at.group) : null) if (at.locked) return "locked";
+      const parent = layer.group && byId.get(layer.group);
+      if (layer.sfx || (parent && parent.sfx)) return "sfx";
+      if (layer.warp || outlineOk(layer.outline) || meshOk(layer.mesh) || (window.TypeRTextWarp && window.TypeRTextWarp.on(layer.envelope))) return "warped";
+      if (layer.across) return "across";
+      return null;
+    },
+    // Photoshop's Layer via Cut, for letters: the letters `from`–`to` of a text on a layer of
+    // their own, just above it, with its look, and nothing moves on the page. Each part (those
+    // letters, and what is left) is moved so that its letters land where they are drawn. Lines
+    // taken from the middle leave empty lines, so what is left stays one text; a part whose lines
+    // can't all go back by the same move (a word cut from a centred line, above whole lines) is
+    // cut again between them. The first part left keeps the layer.
+    // The new layers that hold the letters, or why it can't be done: those of splitTextRefusal,
+    // "empty" (only spaces), "whole" (nothing would be left), "overflow" (letters hidden by a
+    // box too small), "bidi" (part of a line read from right to left), "moves" (no way of
+    // keeping every letter in place: a tab, justified lines).
+    splitText(id, from, to) {
+      const doc = app.doc;
+      const layer = doc && doc.state.layers.find((item) => item.id === id && item.kind === "text");
+      const refused = ops.splitTextRefusal(layer, doc);
+      if (refused) return refused;
+      const lt = layer.params.layerText;
+      const text = String(lt.textKey || "");
+      const blank = (ch) => /\s/.test(ch);
+      // A letter of the text itself, not a break or a hyphen put in
+      const own = (c) => text[c.at] === c.ch && !blank(c.ch);
+      const styles = lt.textStyleRange;
+      const styleAt = (at) => (styles.find((range) => at >= range.from && at < range.to) || styles[styles.length - 1]).textStyle;
+      const paragraphs = lt.paragraphStyleRange;
+      const paragraphAt = (at) => paragraphs.find((range) => at >= range.from && at < range.to) || paragraphs[paragraphs.length - 1];
+      // Typed in, a text from a PSD keeps breaking its lines as Photoshop did (see fitOf)
+      const fit = layer.raster && boxShape(lt) ? fitOf(layer, doc) : 0;
+      // A paragraph that doesn't say which way it reads reads as its first letter does: a part
+      // starting with other letters keeps the way the whole text read
+      const direction = directionOf(lt);
+      const said = paragraphs[0] && paragraphs[0].paragraphStyle && paragraphs[0].paragraphStyle.directionType;
+      // A part as a text of its own, in the same box at the same place
+      const textOf = (chars) => {
+        const params = clone(layer.params);
+        const set = params.layerText;
+        set.textKey = chars.map((c) => c.ch).join("");
+        set.textStyleRange = rangesFromStyles(chars.map((c) => styleAt(c.at)), styles[0].textStyle);
+        const ranges = [];
+        chars.forEach((c, k) => {
+          const range = paragraphAt(c.at);
+          const last = ranges[ranges.length - 1];
+          if (last && last.range === range) last.to = k + 1;
+          else ranges.push({ range, from: k, to: k + 1 });
+        });
+        set.paragraphStyleRange = ranges.map((item) => Object.assign(clone(item.range), { from: item.from, to: item.to }));
+        if (!said && (firstStrongOf(set.textKey) || "ltr") !== direction) set.paragraphStyleRange.forEach((range) => { range.paragraphStyle = Object.assign({}, range.paragraphStyle, { directionType: direction === "rtl" ? "dirRightToLeft" : "dirLeftToRight" }); });
+        if (fit) boxShape(set).box.fit = fit;
+        return Object.assign({}, layer, { params, raster: null, source: null, name: set.textKey.replace(/[\r\n]+/g, " ").substring(0, 60) || layer.name });
+      };
+      // Where each letter is drawn, as TypeR sets the text: Photoshop's own pixels, which a text
+      // opened from a PSD shows, go once it is typed in or split
+      const all = [];
+      for (let at = 0; at < text.length; at++) all.push({ ch: text[at], at });
+      const drawn = caretLines(textOf(all), doc);
+      const lineAt = (at) => drawn.find((line) => at >= line.start && at < line.end);
+      // A letter a box too small hides would show once split
+      if (all.some((c) => !blank(c.ch) && !lineAt(c.at))) return "overflow";
+      // Without the spaces and line breaks at either end; with its hyphen when it ends where
+      // Hyphenate cut a word
+      const trim = (chars) => {
+        let a = 0;
+        let b = chars.length;
+        while (a < b && blank(chars[a].ch)) a++;
+        while (b > a && blank(chars[b - 1].ch)) b--;
+        const out = chars.slice(a, b);
+        const last = out[out.length - 1];
+        const line = last && own(last) && lineAt(last.at);
+        if (line && line.hyphen && last.at === line.end - 1) out.push({ ch: "-", at: last.at });
+        return out;
+      };
+      const lettersOf = (a, b) => trim(all.slice(a, b));
+      from = Math.max(0, Math.min(text.length, from));
+      to = Math.max(from, Math.min(text.length, to));
+      const picked = lettersOf(from, to);
+      if (!picked.length) return "empty";
+      const before = lettersOf(0, from);
+      const after = lettersOf(to, text.length);
+      if (!before.length && !after.length) return "whole";
+      // Characters set side by side in a vertical text (Tate-Chu-Yoko) stay together
+      const together = (at) => pairsOfText(lt).some(([a, b]) => at > a && at < b) || styles.some((range) => range.textStyle.baselineDirection === "cross" && at > range.from && at < range.to);
+      if (verticalOf(lt) && (together(from) || together(to))) return "moves";
+      // A line read from right to left is cut whole only: its letters are measured as the
+      // browser shapes them alone, not in their words
+      const ownOf = (chars) => chars.filter(own);
+      const ends = (chars) => [ownOf(chars)[0], ownOf(chars).slice(-1)[0]];
+      const [first, last] = ends(picked);
+      const lineEnds = (line) => ends(all.slice(line.start, line.end));
+      if ([first, last].some((c, k) => { const line = lineAt(c.at); return line.boxes && lineEnds(line)[k].at !== c.at; })) return "bidi";
+      // The letter's far edge (where the next one starts), which a kerning before it doesn't
+      // change: kerned to the letter before, its near edge is
+      const edgeOf = (line, k) => {
+        const xs = line.xs;
+        for (let j = k + 1; j < xs.length; j++) if (xs[j] !== xs[k]) return xs[j];
+        return xs[k];
+      };
+      // A line read from right to left: where its letters reach on the left
+      const leftOf = (line, ks) => Math.min(...ks.map((k) => line.boxes[k].left));
+      // The lines of a part as it is set: how far along its lines (dx) and across them (dy)
+      // each goes back to where it was. `same`: they break where the text's own did. `lost`: a
+      // letter isn't drawn. `uneven`: a line whose letters can't all go back by one move.
+      const linesOf = (piece, chars) => {
+        let same = true;
+        let uneven = false;
+        let count = 0;
+        const seen = new Set();
+        const rows = caretLines(piece, doc).map((line) => {
+          const ks = [];
+          for (let k = line.start; k < line.end; k++) if (own(chars[k])) ks.push(k);
+          count += ks.length;
+          if (!ks.length) return { start: line.start, shift: null };
+          const was = lineAt(chars[ks[0]].at);
+          if (ks.some((k) => lineAt(chars[k].at) !== was)) {
+            same = false;
+            uneven = true;
+          }
+          if (seen.has(was)) same = false;
+          seen.add(was);
+          const dy = was.baseline - line.baseline;
+          if (line.boxes || was.boxes) {
+            if (!line.boxes || !was.boxes) {
+              uneven = true;
+              return { start: line.start, shift: null };
+            }
+            return { start: line.start, shift: [leftOf(was, ks.map((k) => chars[k].at - was.start)) - leftOf(line, ks.map((k) => k - line.start)), dy] };
+          }
+          const along = (k) => edgeOf(was, chars[k].at - was.start) - edgeOf(line, k - line.start);
+          const dx = along(ks[0]);
+          if (Math.abs(along(ks[ks.length - 1]) - dx) > 0.5) uneven = true;
+          return { start: line.start, shift: [dx, dy] };
+        });
+        return { rows, same, uneven, lost: count < ownOf(chars).length };
+      };
+      // The same letters, a line break wherever the text broke a line by itself (with its
+      // hyphen when Hyphenate cut a word there): so a part's lines are the text's
+      const brokenAsDrawn = (chars) => {
+        const out = [];
+        let prev = null;
+        let since = [];
+        chars.forEach((c) => {
+          if (blank(c.ch)) {
+            since.push(c);
+            return;
+          }
+          const on = own(c) ? lineAt(c.at) : prev && prev.line;
+          if (prev && on !== prev.line && !since.some((s) => s.ch === "\r" || s.ch === "\n")) {
+            if (prev.line.hyphen && out[out.length - 1].ch !== "-") out.push({ ch: "-", at: prev.c.at });
+            out.push({ ch: "\r", at: prev.c.at });
+          } else out.push(...since);
+          since = [];
+          out.push(c);
+          prev = { c, line: on };
+        });
+        return out;
+      };
+      const near = (a, b) => Math.abs(a[0] - b[0]) < 0.5 && Math.abs(a[1] - b[1]) < 0.5;
+      const MOVES = {};
+      // A part, moved where its letters were: one layer, or one for each run of lines that go
+      // back by the same move
+      const place = (chars) => {
+        let piece = textOf(chars);
+        let set = linesOf(piece, chars);
+        if (!set.same || set.lost) {
+          const broken = brokenAsDrawn(chars);
+          const again = textOf(broken);
+          const tried = linesOf(again, broken);
+          if (!tried.lost && (tried.same || set.lost)) {
+            chars = broken;
+            piece = again;
+            set = tried;
+          }
+        }
+        if (set.lost || set.uneven) throw MOVES;
+        const rows = set.rows.filter((row) => row.shift);
+        if (!rows.length) return [piece];
+        const cuts = [];
+        let lead = rows[0];
+        rows.forEach((row) => {
+          if (near(row.shift, lead.shift)) return;
+          cuts.push(row.start);
+          lead = row;
+        });
+        if (cuts.length) return [0].concat(cuts).map((at, k) => trim(chars.slice(at, k < cuts.length ? cuts[k] : chars.length))).filter((part) => part.length).flatMap(place);
+        // Along and across its lines, on the page: a turned or vertical text goes the way it is set
+        const [dx, dy] = rows[0].shift;
+        const turn = layTurnOf(piece);
+        const x = turn ? turn[0] * dx + turn[2] * dy : dx;
+        const y = turn ? turn[1] * dx + turn[3] * dy : dy;
+        const point = piece.params.layerText.textClickPoint;
+        point.horizontal += (x / doc.width) * 100;
+        point.vertical += (y / doc.height) * 100;
+        return [piece];
+      };
+      let left;
+      let cut;
+      try {
+        cut = place(picked);
+        // Lines taken from the middle leave empty lines in their place, as one would type them,
+        // each as high as the line it stands for. A word taken from inside a line leaves two
+        // parts, and so does a gap that can't be kept.
+        const above = before.length ? drawn.indexOf(lineAt(ownOf(before).slice(-1)[0].at)) : -1;
+        const below = after.length ? drawn.indexOf(lineAt(ownOf(after)[0].at)) : -1;
+        left = null;
+        if (above >= 0 && below > above) {
+          const gap = Array.from({ length: below - above }, (_, k) => ({ ch: "\r", at: k ? drawn[above + k].start : before[before.length - 1].at }));
+          try {
+            left = place(before.concat(gap, after));
+          } catch (error) {
+            if (error !== MOVES) throw error;
+          }
+        }
+        if (!left) left = [before, after].filter((part) => part.length).flatMap(place);
+      } catch (error) {
+        if (error === MOVES) return "moves";
+        throw error;
+      }
+      // The first part left keeps the layer, its id and its place; the others are new
+      const kept = Object.assign(left[0], { id: layer.id });
+      const fresh = (piece) => Object.assign(piece, { id: newId(), isBackground: false, clean: false, link: undefined, raw: piece.raw ? Object.assign({}, piece.raw) : undefined });
+      const added = left.slice(1).map(fresh).concat(cut.map(fresh));
+      const layers = doc.state.layers.slice();
+      const at = layers.indexOf(layer);
+      layers[at] = kept;
+      // Above the layers clipped to it, which keep clipping to what is left
+      let slot = at + 1;
+      if (!layer.clipping) while (slot < layers.length && layers[slot].clipping && (layers[slot].group || null) === (layer.group || null)) slot++;
+      layers.splice(slot, 0, ...added);
+      const ids = cut.map((piece) => piece.id);
+      commitState(doc, "Split Text", { layers, activeIds: ids });
+      firePanelEvent(EVENT_SELECT);
+      return ids;
     },
     // Font, size, leading, colour, alignment: on all the selected text layers, or on the
     // letters of `range` when text is selected in the editor. A patch can be a function of
