@@ -12999,17 +12999,14 @@
       firePanelEvent(EVENT_SELECT);
       return copies.length;
     },
-    // A layer's look (a text's without its words), from one layer to others
+    // A layer's style, as in Photoshop: its stroke, its effects and its blending, from one layer
+    // to others. A text's font, size, colour and paragraph stay its own.
     copyLayerStyle() {
       const doc = app.doc;
       const id = doc && doc.state.activeIds[doc.state.activeIds.length - 1];
       const layer = doc && doc.state.layers.find((item) => item.id === id);
       if (!layer) return false;
-      const lt = layer.kind === "text" ? layer.params.layerText : null;
       app.styleClipboard = {
-        text: lt ? clone(lt.textStyleRange[0].textStyle) : null,
-        paragraph: lt ? clone(lt.paragraphStyleRange[0].paragraphStyle) : null,
-        antiAlias: lt ? lt.antiAlias : null,
         stroke: layer.stroke ? clone(layer.stroke) : null,
         effects: styleable(layer) && layer.effects ? clone(layer.effects) : null,
         blend: layer.blend,
@@ -13047,11 +13044,7 @@
           }
           return styled;
         }
-        const next = Object.assign({}, layer);
-        if (layer.kind !== "text" || held.text) {
-          next.blend = held.blend;
-          next.opacity = held.opacity;
-        }
+        const next = Object.assign({}, layer, { blend: held.blend, opacity: held.opacity });
         // A pixel layer takes the stroke and the effects too, as in Photoshop (not the
         // Background, which has none)
         if (styleable(layer) && layer.kind === "raster" && !layer.isBackground) {
@@ -13060,25 +13053,10 @@
           if (held.fill !== undefined) Object.assign(next, { knockout: false, fill: held.fill < 1 ? held.fill : undefined });
         }
         if (layer.kind !== "text") return next;
-        // From a pixel layer or a folder, a text takes what they have in common: the stroke, the
-        // effects and the blending, its letters as they are (not an SFX's, drawn from its recipe)
-        if (!held.text) {
-          if (inSfx(layer)) return layer;
-          return Object.assign(next, { blend: held.blend, opacity: held.opacity, stroke: held.stroke ? clone(held.stroke) : null, effects: held.effects ? clone(held.effects) : undefined, knockout: held.fill <= 0, fill: held.fill > 0 && held.fill < 1 ? held.fill : undefined, raster: null });
-        }
-        const box = boxOf(layer, doc);
-        next.params = clone(layer.params);
-        const lt = next.params.layerText;
-        lt.textStyleRange.forEach((range) => { range.textStyle = clone(held.text); });
-        lt.paragraphStyleRange.forEach((range) => { range.paragraphStyle = Object.assign(range.paragraphStyle, clone(held.paragraph)); });
-        if (held.antiAlias) lt.antiAlias = held.antiAlias;
-        next.stroke = held.stroke ? clone(held.stroke) : null;
-        if (!inSfx(layer)) {
-          next.effects = held.effects ? clone(held.effects) : undefined;
-          if (held.fill !== undefined) Object.assign(next, { knockout: held.fill <= 0, fill: held.fill > 0 && held.fill < 1 ? held.fill : undefined });
-        }
-        next.raster = null;
-        return boxShape(lt) ? next : centredOn(next, doc, box.xMid, box.yMid);
+        // A text takes the stroke, the effects and the blending, its letters as they are (not an
+        // SFX's, drawn from its recipe, which keeps its stroke and its Fill)
+        if (inSfx(layer)) return layer;
+        return Object.assign(next, { stroke: held.stroke ? clone(held.stroke) : null, effects: held.effects ? clone(held.effects) : undefined, knockout: held.fill <= 0, fill: held.fill > 0 && held.fill < 1 ? held.fill : undefined, raster: null });
       });
       if (layers.every((layer, at) => layer === doc.state.layers[at])) return;
       commitState(doc, "Paste Layer Style", { layers });
