@@ -487,6 +487,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Hue": "Колірний тон",
     "Hyphenation language": "Мова переносів",
     "Hyphenate": "Перенесення",
+    "Link Leading to Size": "Пов'язати інтерліньяж із розміром",
+    "a leading set by hand grows or shrinks with the size, in the same proportion, as Auto does.": "інтерліньяж, заданий вручну, збільшується або зменшується разом із розміром у тій самій пропорції, як в Авто.",
     "Hyphenate new paragraph text": "Перенесення в новому абзацному тексті",
     "Always place new text on top": "Завжди розміщувати новий текст угорі",
     "When off, new text goes right above the selected layer, as in Photoshop.": "Якщо вимкнено, новий текст з'являється одразу над вибраним шаром, як у Photoshop.",

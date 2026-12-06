@@ -487,6 +487,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Hue": "Tint",
     "Hyphenation language": "Taal voor woordafbreking",
     "Hyphenate": "Woordafbreking",
+    "Link Leading to Size": "Regelafstand koppelen aan grootte",
+    "a leading set by hand grows or shrinks with the size, in the same proportion, as Auto does.": "een met de hand ingestelde regelafstand groeit of krimpt mee met de grootte, in dezelfde verhouding, zoals Auto doet.",
     "Hyphenate new paragraph text": "Woordafbreking in nieuwe alineatekst",
     "Always place new text on top": "Nieuwe tekst altijd bovenaan plaatsen",
     "When off, new text goes right above the selected layer, as in Photoshop.": "Uit: nieuwe tekst komt direct boven de geselecteerde laag, zoals in Photoshop.",

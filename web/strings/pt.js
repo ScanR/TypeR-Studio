@@ -487,6 +487,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Hue": "Matiz",
     "Hyphenation language": "Idioma de hifenização",
     "Hyphenate": "Hifenizar",
+    "Link Leading to Size": "Vincular entrelinha ao tamanho",
+    "a leading set by hand grows or shrinks with the size, in the same proportion, as Auto does.": "uma entrelinha definida à mão aumenta ou diminui com o tamanho, na mesma proporção, como faz o Auto.",
     "Hyphenate new paragraph text": "Hifenizar o novo texto de parágrafo",
     "Always place new text on top": "Colocar sempre o novo texto no topo",
     "When off, new text goes right above the selected layer, as in Photoshop.": "Desativado, o novo texto fica logo acima da camada selecionada, como no Photoshop.",

@@ -487,6 +487,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Hue": "Ton",
     "Hyphenation language": "Heceleme dili",
     "Hyphenate": "Heceleme",
+    "Link Leading to Size": "Satır Aralığını Boyuta Bağla",
+    "a leading set by hand grows or shrinks with the size, in the same proportion, as Auto does.": "elle ayarlanan satır aralığı, Otomatik'te olduğu gibi, boyutla aynı oranda büyür veya küçülür.",
     "Hyphenate new paragraph text": "Yeni paragraf metninde heceleme",
     "Always place new text on top": "Yeni metni her zaman en üste yerleştir",
     "When off, new text goes right above the selected layer, as in Photoshop.": "Kapalıyken yeni metin, Photoshop'taki gibi seçili katmanın hemen üstüne gelir.",

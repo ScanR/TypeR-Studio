@@ -487,6 +487,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Hue": "Odcień",
     "Hyphenation language": "Język dzielenia wyrazów",
     "Hyphenate": "Dzielenie wyrazów",
+    "Link Leading to Size": "Połącz interlinię z rozmiarem",
+    "a leading set by hand grows or shrinks with the size, in the same proportion, as Auto does.": "interlinia ustawiona ręcznie rośnie lub maleje razem z rozmiarem, w tej samej proporcji, tak jak Auto.",
     "Hyphenate new paragraph text": "Dzielenie wyrazów w nowym tekście akapitowym",
     "Always place new text on top": "Zawsze umieszczaj nowy tekst na górze",
     "When off, new text goes right above the selected layer, as in Photoshop.": "Po wyłączeniu nowy tekst trafia tuż nad zaznaczoną warstwę, jak w Photoshopie.",

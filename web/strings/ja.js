@@ -487,6 +487,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Hue": "色相",
     "Hyphenation language": "ハイフネーションの言語",
     "Hyphenate": "ハイフネーション",
+    "Link Leading to Size": "行送りをサイズに連動",
+    "a leading set by hand grows or shrinks with the size, in the same proportion, as Auto does.": "手動で設定した行送りが、自動と同じように、サイズに合わせて同じ比率で増減します。",
     "Hyphenate new paragraph text": "新規段落テキストのハイフネーション",
     "Always place new text on top": "新規テキストを常に最上部に配置",
     "When off, new text goes right above the selected layer, as in Photoshop.": "オフのときは、Photoshop と同じく、選択中のレイヤーのすぐ上に新規テキストが作成されます。",

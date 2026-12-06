@@ -487,6 +487,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Hue": "Hue",
     "Hyphenation language": "Bahasa pemenggalan kata",
     "Hyphenate": "Pemenggalan kata",
+    "Link Leading to Size": "Tautkan Leading ke Ukuran",
+    "a leading set by hand grows or shrinks with the size, in the same proportion, as Auto does.": "leading yang diatur manual ikut membesar atau mengecil bersama ukuran, dengan proporsi yang sama, seperti Otomatis.",
     "Hyphenate new paragraph text": "Pemenggalan kata pada Paragraph Text baru",
     "Always place new text on top": "Selalu letakkan teks baru di paling atas",
     "When off, new text goes right above the selected layer, as in Photoshop.": "Jika mati, teks baru diletakkan tepat di atas layer yang dipilih, seperti di Photoshop.",

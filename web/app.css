@@ -1112,6 +1112,12 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .combo > .combo__open:focus-visible, .combo > .combo__open[aria-expanded="true"] { outline: 1px solid var(--blue); outline-offset: -1px; }
 .combo::after { content: ""; position: absolute; right: 5px; top: 50%; margin-top: -2px; border: 4px solid transparent; border-top-color: var(--muted); border-bottom-width: 0; pointer-events: none; }
 .character__row { display: flex; align-items: center; gap: 6px; }
+/* Size and Leading, with the chain that links them between the two */
+.character__sizes { gap: 2px; }
+.character__sizes > label { flex: 1; min-width: 0; }
+.character__sizes > .character__link { flex: none; width: 18px; margin: 0 3px; color: var(--muted); }
+.character__sizes > .character__link.is-on { color: var(--blue-text); }
+.character__sizes > .character__link svg { width: 13px; height: 13px; }
 .character__end { margin-left: auto; }
 .character__sub { padding-left: 22px; }
 .character__label { color: var(--muted); }

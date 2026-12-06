@@ -4321,7 +4321,20 @@
     const run = range && ranges.find((item) => range[0] >= item.from && range[0] < item.to);
     return (run || ranges[0]).textStyle;
   };
+  // Leading linked to the size (the chain between Size and Leading): a leading set by hand
+  // grows or shrinks with the letters, in the same proportion, as Auto does
+  const withLinkedLeading = (patch) => {
+    if (!patch || !app.textDefaults.leadingFollowsSize) return patch;
+    return (style) => {
+      const change = typeof patch === "function" ? patch(style) : patch;
+      const was = style.impliedFontSize || style.size;
+      if (!change || !(change.size > 0) || !(was > 0) || change.leading !== undefined || change.autoLeading !== undefined) return change;
+      if (!(style.autoLeading === false && style.leading > 0)) return change;
+      return Object.assign({}, change, { leading: Math.max(0.1, Math.min(5000, style.leading * (change.size / was))) });
+    };
+  };
   const applyTextPatch = (patch, paragraph, coalesce) => {
+    patch = withLinkedLeading(patch);
     const range = patch ? editRange() : null;
     if (range) {
       ops.setTextStyle([editing.id], patch, paragraph, coalesce, range);
@@ -4665,6 +4678,7 @@
     if (saved.autoKern === "manual" || saved.autoKern === "opticalKern") app.textDefaults.autoKern = saved.autoKern;
     if (saved.textOnTop === true) app.textDefaults.textOnTop = true;
     if (saved.boxFollowsSize === true) app.textDefaults.boxFollowsSize = true;
+    if (saved.leadingFollowsSize === true) app.textDefaults.leadingFollowsSize = true;
     if (saved.typeUnit === "pixels") app.textDefaults.typeUnit = "pixels";
     if (saved.smartGuides === false) settings.smartGuides = false;
     if (saved.snapText === true) settings.snapText = true;
@@ -4697,7 +4711,7 @@
     const d = app.textDefaults;
     try {
       // A language nobody chose keeps following the interface
-      window.localStorage.setItem(STORE_SETTINGS, JSON.stringify({ spellcheck: settings.spellcheck ? undefined : false, wheel: settings.wheel, zoomSpeed: settings.zoomSpeed === "normal" ? undefined : settings.zoomSpeed, wheelSpeed: settings.wheelSpeed === "normal" ? undefined : settings.wheelSpeed, smartGuides: settings.smartGuides, snapText: settings.snapText || undefined, transformControls: settings.transformControls ? undefined : false, bubbleRoom: settings.bubbleRoom ? undefined : false, taskBar: settings.taskBar ? undefined : false, taskBarPlace: settings.taskBarPlace || undefined, hiddenChars: settings.hiddenChars || undefined, discord: settings.discord === "page" ? undefined : settings.discord, sizeStep: settings.sizeStep === 2 ? undefined : settings.sizeStep, workspace: settings.workspace === "flow" ? "flow" : undefined, flowDirection: settings.flowDirection === "rtl" ? undefined : settings.flowDirection, flowGap: settings.flowGap === 80 ? undefined : settings.flowGap, flowGapDown: settings.flowGapDown || undefined, flowPerRow: settings.flowPerRow || undefined, flowPairs: settings.flowPairs || undefined, flowPairsShift: settings.flowPairsShift || undefined, ligature: d.ligature, hyphenate: d.hyphenate || undefined, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : undefined, textOnTop: d.textOnTop || undefined, boxFollowsSize: d.boxFollowsSize || undefined, typeUnit: d.typeUnit === "pixels" ? "pixels" : undefined, language: d.language === PS.DEFAULT_TEXT_LANGUAGE ? undefined : d.language }));
+      window.localStorage.setItem(STORE_SETTINGS, JSON.stringify({ spellcheck: settings.spellcheck ? undefined : false, wheel: settings.wheel, zoomSpeed: settings.zoomSpeed === "normal" ? undefined : settings.zoomSpeed, wheelSpeed: settings.wheelSpeed === "normal" ? undefined : settings.wheelSpeed, smartGuides: settings.smartGuides, snapText: settings.snapText || undefined, transformControls: settings.transformControls ? undefined : false, bubbleRoom: settings.bubbleRoom ? undefined : false, taskBar: settings.taskBar ? undefined : false, taskBarPlace: settings.taskBarPlace || undefined, hiddenChars: settings.hiddenChars || undefined, discord: settings.discord === "page" ? undefined : settings.discord, sizeStep: settings.sizeStep === 2 ? undefined : settings.sizeStep, workspace: settings.workspace === "flow" ? "flow" : undefined, flowDirection: settings.flowDirection === "rtl" ? undefined : settings.flowDirection, flowGap: settings.flowGap === 80 ? undefined : settings.flowGap, flowGapDown: settings.flowGapDown || undefined, flowPerRow: settings.flowPerRow || undefined, flowPairs: settings.flowPairs || undefined, flowPairsShift: settings.flowPairsShift || undefined, ligature: d.ligature, hyphenate: d.hyphenate || undefined, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : undefined, textOnTop: d.textOnTop || undefined, boxFollowsSize: d.boxFollowsSize || undefined, leadingFollowsSize: d.leadingFollowsSize || undefined, typeUnit: d.typeUnit === "pixels" ? "pixels" : undefined, language: d.language === PS.DEFAULT_TEXT_LANGUAGE ? undefined : d.language }));
     } catch (error) {
       console.warn("TypeR web: could not keep the settings", error);
     }
@@ -13266,6 +13280,14 @@
   };
 
   let characterKey = "";
+  // The chain between Size and Leading, also in Layer > Link Leading to Size: kept with the
+  // settings, for every text
+  const toggleLeadingLink = () => {
+    app.textDefaults.leadingFollowsSize = !app.textDefaults.leadingFollowsSize;
+    keepSettings();
+    characterKey = "";
+    renderCharacter();
+  };
   // The Character panel's folded sections that are open: Fine Typography, Effects
   const STORE_CHARACTER_OPEN = "typer.web.characterOpen";
   const characterOpen = (() => {
@@ -13380,10 +13402,20 @@
       reload.addEventListener("click", reloadFonts);
       host.appendChild(reload);
     }
-    host.append(scrubbed(T("Size"), c.size, withSteps(c.size, 1, c.sizeBox)));
     const leading = leadingField(layer, style);
+    // Size and Leading side by side, and between them the chain that links them
+    const sizes = document.createElement("div");
+    sizes.className = "character__row wide character__sizes";
+    const linked = Boolean(app.textDefaults.leadingFollowsSize);
+    const linkKeys = keyLabel(setupKeysOf("Link Leading to Size"));
+    const link = iconButton("link", T("Link Leading to Size"), linked, toggleLeadingLink);
+    link.classList.add("character__link");
+    link.title = `${T("Link Leading to Size")}${linkKeys ? ` (${linkKeys})` : ""}: ${T("a leading set by hand grows or shrinks with the size, in the same proportion, as Auto does.")}`;
+    // Pressed, it leaves the focus where it is: in the text being typed, too
+    link.addEventListener("pointerdown", (event) => event.preventDefault());
     // Dragged on its name, as Size, from what Auto gives when it is on
-    host.append(scrubbed(T("Leading"), leading.input, leading.box, { from: leading.from, step: leading.step }));
+    sizes.append(scrubbed(T("Size"), c.size, withSteps(c.size, 1, c.sizeBox)), link, scrubbed(T("Leading"), leading.input, leading.box, { from: leading.from, step: leading.step }));
+    host.append(sizes);
     const formatRow = document.createElement("div");
     formatRow.className = "character__row wide";
     const letters = document.createElement("span");
@@ -20937,6 +20969,7 @@
       { label: "Convert to Paragraph Text", enabled: () => activeTexts().some((layer) => !isParagraph(layer)), action: () => activeTexts().forEach((layer) => { if (!isParagraph(layer)) ops.convertText(layer.id); }) },
       { label: "Convert to Point Text", enabled: () => activeTexts().some(isParagraph), action: () => activeTexts().forEach((layer) => { if (isParagraph(layer)) ops.convertText(layer.id); }) },
       { label: "Hyphenate", keys: "Alt+Shift+Cmd+H", anywhere: true, check: hyphenateShown, enabled: hasDoc, action: () => setHyphenate(!hyphenateShown()) },
+      { label: "Link Leading to Size", anywhere: true, check: () => Boolean(app.textDefaults.leadingFollowsSize), action: toggleLeadingLink },
       warpTextItem,
       { label: "Perspective", keys: "Shift+P", enabled: () => activeTexts().length === 1 && !activeTexts()[0].rotated && !activeTexts()[0].envelope, action: () => enterSurface(activeTexts()[0]) },
       // A text over the line where two pages meet goes on, on the page above or under: both

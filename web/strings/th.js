@@ -487,6 +487,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Hue": "Hue",
     "Hyphenation language": "ภาษาสำหรับการตัดคำ",
     "Hyphenate": "ตัดคำด้วยยัติภังค์",
+    "Link Leading to Size": "ลิงก์ Leading กับขนาด",
+    "a leading set by hand grows or shrinks with the size, in the same proportion, as Auto does.": "Leading ที่ตั้งเองจะขยายหรือหดตามขนาดในสัดส่วนเดียวกัน เหมือนกับโหมดอัตโนมัติ",
     "Hyphenate new paragraph text": "ตัดคำด้วยยัติภังค์ใน Paragraph Text ใหม่",
     "Always place new text on top": "วางข้อความใหม่ไว้บนสุดเสมอ",
     "When off, new text goes right above the selected layer, as in Photoshop.": "เมื่อปิด ข้อความใหม่จะอยู่เหนือเลเยอร์ที่เลือกทันที เหมือนใน Photoshop",

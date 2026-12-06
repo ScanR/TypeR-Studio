@@ -487,6 +487,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Hue": "색조",
     "Hyphenation language": "하이픈 연결 언어",
     "Hyphenate": "하이픈 넣기",
+    "Link Leading to Size": "행간을 크기에 연결",
+    "a leading set by hand grows or shrinks with the size, in the same proportion, as Auto does.": "직접 설정한 행간이 자동처럼 크기에 맞춰 같은 비율로 늘어나거나 줄어듭니다.",
     "Hyphenate new paragraph text": "새 단락 텍스트에 하이픈 넣기",
     "Always place new text on top": "새 텍스트를 항상 맨 위에 배치",
     "When off, new text goes right above the selected layer, as in Photoshop.": "끄면 Photoshop처럼 새 텍스트가 선택한 레이어 바로 위에 만들어집니다.",

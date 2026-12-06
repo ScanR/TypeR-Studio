@@ -487,6 +487,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Hue": "Farbton",
     "Hyphenation language": "Sprache für Silbentrennung",
     "Hyphenate": "Silbentrennung",
+    "Link Leading to Size": "Zeilenabstand an Größe koppeln",
+    "a leading set by hand grows or shrinks with the size, in the same proportion, as Auto does.": "ein von Hand eingestellter Zeilenabstand wächst oder schrumpft im gleichen Verhältnis mit der Größe, wie bei Auto.",
     "Hyphenate new paragraph text": "Silbentrennung in neuem Absatztext",
     "Always place new text on top": "Neuen Text immer ganz oben platzieren",
     "When off, new text goes right above the selected layer, as in Photoshop.": "Wenn aus, kommt neuer Text direkt über die ausgewählte Ebene, wie in Photoshop.",

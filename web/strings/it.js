@@ -487,6 +487,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Hue": "Tonalità",
     "Hyphenation language": "Lingua di sillabazione",
     "Hyphenate": "Sillabazione",
+    "Link Leading to Size": "Collega interlinea alla dimensione",
+    "a leading set by hand grows or shrinks with the size, in the same proportion, as Auto does.": "un'interlinea impostata a mano cresce o diminuisce con la dimensione, nella stessa proporzione, come fa Auto.",
     "Hyphenate new paragraph text": "Sillabazione nel nuovo testo di paragrafo",
     "Always place new text on top": "Metti sempre il nuovo testo in cima",
     "When off, new text goes right above the selected layer, as in Photoshop.": "Se disattivato, il nuovo testo va subito sopra il livello selezionato, come in Photoshop.",

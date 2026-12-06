@@ -487,6 +487,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Hue": "تدرج اللون",
     "Hyphenation language": "لغة الواصلات",
     "Hyphenate": "الواصلة",
+    "Link Leading to Size": "ربط تباعد الأسطر بالحجم",
+    "a leading set by hand grows or shrinks with the size, in the same proportion, as Auto does.": "يكبر تباعد الأسطر المضبوط يدويًا أو يصغر مع الحجم بالنسبة نفسها، كما يفعل الوضع التلقائي.",
     "Hyphenate new paragraph text": "الواصلة في نص الفقرة الجديد",
     "Always place new text on top": "ضع النص الجديد دائمًا في الأعلى",
     "When off, new text goes right above the selected layer, as in Photoshop.": "عند إيقافه، يوضع النص الجديد مباشرة فوق الطبقة المحددة، كما في Photoshop.",

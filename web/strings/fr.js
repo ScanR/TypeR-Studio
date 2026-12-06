@@ -500,6 +500,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Hue": "Teinte",
     "Hyphenation language": "Langue des césures",
     "Hyphenate": "Césure",
+    "Link Leading to Size": "Lier l'interligne à la taille",
+    "a leading set by hand grows or shrinks with the size, in the same proportion, as Auto does.": "un interligne réglé à la main grandit ou rétrécit avec la taille, dans la même proportion, comme le fait Auto.",
     "Hyphenate new paragraph text": "Césure dans les nouveaux textes de paragraphe",
     "Always place new text on top": "Toujours placer les nouveaux textes en haut",
     "When off, new text goes right above the selected layer, as in Photoshop.": "Désactivé, un nouveau texte se place juste au-dessus du calque sélectionné, comme dans Photoshop.",

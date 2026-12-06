@@ -487,6 +487,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Hue": "色相",
     "Hyphenation language": "连字语言",
     "Hyphenate": "连字",
+    "Link Leading to Size": "将行距链接到大小",
+    "a leading set by hand grows or shrinks with the size, in the same proportion, as Auto does.": "手动设置的行距会像自动行距一样，随大小按相同比例增大或缩小。",
     "Hyphenate new paragraph text": "新段落文本使用连字",
     "Always place new text on top": "始终将新文本放在最上层",
     "When off, new text goes right above the selected layer, as in Photoshop.": "关闭时，新文本会像在 Photoshop 中一样，放在所选图层的正上方。",

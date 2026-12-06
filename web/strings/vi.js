@@ -487,6 +487,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Hue": "Hue",
     "Hyphenation language": "Ngôn ngữ ngắt từ",
     "Hyphenate": "Ngắt từ",
+    "Link Leading to Size": "Liên kết Leading với kích thước",
+    "a leading set by hand grows or shrinks with the size, in the same proportion, as Auto does.": "leading đặt thủ công sẽ tăng hoặc giảm theo kích thước, cùng tỉ lệ, như chế độ Tự động.",
     "Hyphenate new paragraph text": "Ngắt từ trong Paragraph Text mới",
     "Always place new text on top": "Luôn đặt văn bản mới lên trên cùng",
     "When off, new text goes right above the selected layer, as in Photoshop.": "Khi tắt, văn bản mới nằm ngay trên layer đang chọn, như trong Photoshop.",
