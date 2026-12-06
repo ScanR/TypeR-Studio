@@ -910,6 +910,44 @@
     c.drawImage(docCanvas, left, top, width, height, 0, 0, width, height);
     return { canvas: onScreen, left, top, width, height };
   };
+  // The page shown below 75% (in the screen's pixels) comes from a copy of it made smaller in
+  // halves (see PS.halve: the screentones do not beat into a moiré): each copy half the one
+  // before, kept while the page stays as it is, and drawn again only where it changed. `dirty`
+  // is what changed since, in the page's pixels: true for all of it.
+  const pageHalves = [];
+  const pageChanged = (rect) => pageHalves.forEach((half) => {
+    if (half.dirty === true || !rect) half.dirty = true;
+    else if (!half.dirty) half.dirty = { ...rect };
+    else half.dirty = { left: Math.min(half.dirty.left, rect.left), top: Math.min(half.dirty.top, rect.top), right: Math.max(half.dirty.right, rect.right), bottom: Math.max(half.dirty.bottom, rect.bottom) };
+  });
+  // What to draw the page from at `scale` screen pixels to one of the page's: the copy that
+  // leaves between ¾ and 4/3 to the last drawing. Drawn smaller than ¾ by the browser, which
+  // reads four pixels for each, a screentone still beats; drawn from the copy below, a little
+  // larger than it is, it reads as a grey, the letters a touch softer.
+  const SMALL = 3 / 4;
+  const pageAt = (scale) => {
+    let from = docCanvas;
+    for (let k = 1; scale * 2 ** k <= 1 / SMALL && from.width > 1 && from.height > 1; k++) {
+      const w = Math.ceil(from.width / 2);
+      const h = Math.ceil(from.height / 2);
+      if (!pageHalves[k - 1]) pageHalves[k - 1] = { canvas: document.createElement("canvas"), dirty: true };
+      const half = pageHalves[k - 1];
+      if (half.canvas.width !== w || half.canvas.height !== h) {
+        half.canvas.width = w;
+        half.canvas.height = h;
+        half.dirty = true;
+      }
+      const d = half.dirty;
+      if (d === true) PS.halve(from, half.canvas);
+      else if (d) {
+        const f = 2 ** k;
+        PS.halve(from, half.canvas, Math.max(0, Math.floor(d.left / f)), Math.max(0, Math.floor(d.top / f)), Math.min(w, Math.ceil(d.right / f)), Math.min(h, Math.ceil(d.bottom / f)));
+      }
+      half.dirty = null;
+      from = half.canvas;
+    }
+    return from;
+  };
   // Where the columns leave room below their panels, the page shows through: the canvas and the
   // marks over it reach there, past the stage's edges. Fitting and centring keep to the stage.
   let under = { l: 0, t: 0, r: 0, b: 0 };
@@ -1017,9 +1055,11 @@
     ctx.imageSmoothingEnabled = v.zoom < 2;
     // While something moves, speed: the sharp picture comes when it stops
     ctx.imageSmoothingQuality = quality;
-    const part = PS.offCard(docCanvas) ? partOnScreen(doc, x, y, v.zoom) : null;
+    const small = v.zoom * ratio * 2 <= 1 / SMALL ? pageAt(v.zoom * ratio) : null;
+    const part = !small && PS.offCard(docCanvas) ? partOnScreen(doc, x, y, v.zoom) : null;
     if (!part) onScreen = null;
-    if (!part) ctx.drawImage(docCanvas, x, y, dw, dh);
+    if (small) ctx.drawImage(small, x, y, dw, dh);
+    else if (!part) ctx.drawImage(docCanvas, x, y, dw, dh);
     else if (part.width && part.height) ctx.drawImage(part.canvas, 0, 0, part.width, part.height, x + part.left * v.zoom, y + part.top * v.zoom, part.width * v.zoom, part.height * v.zoom);
     // In Flow, open on the side of the page it faces, two by two
     if (flowing) Flow.frameFront(ctx, x, y, dw, dh);
@@ -1057,8 +1097,13 @@
         docCanvas.height = doc.height;
         composeAll = true;
       }
-      if (composeAll || composedDoc !== doc || !composeRect) PS.paintDoc(doc, docCanvas.getContext("2d"), { screen: true });
-      else if (composeRect.right > composeRect.left && composeRect.bottom > composeRect.top) PS.paintDoc(doc, docCanvas.getContext("2d"), { rect: composeRect, screen: true });
+      if (composeAll || composedDoc !== doc || !composeRect) {
+        PS.paintDoc(doc, docCanvas.getContext("2d"), { screen: true });
+        pageChanged(null);
+      } else if (composeRect.right > composeRect.left && composeRect.bottom > composeRect.top) {
+        PS.paintDoc(doc, docCanvas.getContext("2d"), { rect: composeRect, screen: true });
+        pageChanged(composeRect);
+      }
       composedDoc = doc;
       pageStamp++;
     }
@@ -1070,6 +1115,7 @@
       composedDoc = null;
       docCanvas.width = 1;
       docCanvas.height = 1;
+      pageHalves.splice(0).forEach((half) => (half.canvas.width = half.canvas.height = 0));
     }
     blit();
     placeScrollbars();
@@ -4917,7 +4963,10 @@
     if (!Flow) return false;
     if (flowOn() && composedDoc && composedDoc !== doc) {
       const drawn = docCanvas.width === composedDoc.width && docCanvas.height === composedDoc.height;
-      if (drawn && needCompose && app.docs.includes(composedDoc)) PS.paintDoc(composedDoc, docCanvas.getContext("2d"), {});
+      if (drawn && needCompose && app.docs.includes(composedDoc)) {
+        PS.paintDoc(composedDoc, docCanvas.getContext("2d"), {});
+        pageChanged(null);
+      }
       Flow.left(composedDoc, drawn ? docCanvas : null);
     }
     return Flow.entered(doc);

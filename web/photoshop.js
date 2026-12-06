@@ -2578,6 +2578,92 @@
     }
     return Math.max(canvas.width, canvas.height) > gpuSide;
   };
+  // Chrome makes a picture smaller by reading the four pixels nearest each point, whatever
+  // smoothing is asked for: a screentone shown at 30% loses most of its dots and the rest beat
+  // into a moiré. Halved, each pixel can be the weighted mean of the sixteen around the four it
+  // stands for (1 3 3 1 each way, from four reads between pixels); halved again and again, the
+  // small picture's pixels stand for all those they cover, and a screentone reads as a grey.
+  // `halve` draws `from` at half its size on `to` (a canvas half its size, rounded up), all of
+  // it or the part `left`…`bottom` of `to`. On the page's outer ring of pixels, where those
+  // reads would fall off the page, each pixel is the mean of the four it stands for.
+  const halve = (from, to, left = 0, top = 0, right = to.width, bottom = to.height) => {
+    if (right <= left || bottom <= top) return;
+    const W = to.width;
+    const H = to.height;
+    const ctx = to.getContext("2d");
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = "source-over";
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "low";
+    ctx.clearRect(left, top, right - left, bottom - top);
+    const l = Math.max(left, 1);
+    const t = Math.max(top, 1);
+    const r = Math.min(right, W - 1);
+    const b = Math.min(bottom, H - 1);
+    if (r > l && b > t) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(l, t, r - l, b - t);
+      ctx.clip();
+      // From two pixels further on each side than the reads reach, so that none is cut short
+      const sx = Math.max(0, l * 2 - 2);
+      const sy = Math.max(0, t * 2 - 2);
+      const sw = Math.min(from.width, r * 2 + 2) - sx;
+      const sh = Math.min(from.height, b * 2 + 2) - sy;
+      let n = 0;
+      for (const dy of [-0.75, 0.75]) {
+        for (const dx of [-0.75, 0.75]) {
+          ctx.globalAlpha = 1 / ++n;
+          ctx.drawImage(from, sx, sy, sw, sh, (sx - dx) / 2, (sy - dy) / 2, sw / 2, sh / 2);
+        }
+      }
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+    // Two by two, and the last pixel of an odd side alone, so that a part comes out as the whole
+    const pairsX = Math.floor(from.width / 2);
+    const pairsY = Math.floor(from.height / 2);
+    const part = (x0, x1, y0, y1) => {
+      if (x1 <= x0 || y1 <= y0) return;
+      const sx = x0 * 2;
+      const sy = y0 * 2;
+      ctx.drawImage(from, sx, sy, Math.min(from.width, x1 * 2) - sx, Math.min(from.height, y1 * 2) - sy, x0, y0, x1 - x0, y1 - y0);
+    };
+    const box = (x0, x1, y0, y1) => {
+      const midX = Math.max(x0, Math.min(x1, pairsX));
+      const midY = Math.max(y0, Math.min(y1, pairsY));
+      part(x0, midX, y0, midY);
+      part(midX, x1, y0, midY);
+      part(x0, midX, midY, y1);
+      part(midX, x1, midY, y1);
+    };
+    if (left === 0) box(0, 1, top, bottom);
+    if (right === W && W > 1) box(W - 1, W, top, bottom);
+    if (top === 0) box(Math.max(left, 1), Math.min(right, W - 1), 0, 1);
+    if (bottom === H && H > 1) box(Math.max(left, 1), Math.min(right, W - 1), H - 1, H);
+    ctx.restore();
+  };
+  // `source` made `width` × `height` (smaller): halved while the half stays at least ¾ as
+  // large, then drawn (as the page on screen is, see pageAt in app.js)
+  const smaller = (source, width, height) => {
+    width = Math.max(1, Math.round(width));
+    height = Math.max(1, Math.round(height));
+    let from = source;
+    while (from.width / 2 >= width * 0.75 && from.height / 2 >= height * 0.75) {
+      const to = newCanvas(from.width / 2, from.height / 2);
+      halve(from, to);
+      if (from !== source) from.width = from.height = 0;
+      from = to;
+    }
+    if (from.width === width && from.height === height && from !== source) return from;
+    const canvas = newCanvas(width, height);
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(from, 0, 0, width, height);
+    if (from !== source) from.width = from.height = 0;
+    return canvas;
+  };
   const offCardCopy = (picture) => {
     const canvas = newCanvas(picture.width, picture.height);
     canvas.getContext("2d", { willReadFrequently: true }).putImageData(picture.getContext("2d").getImageData(0, 0, picture.width, picture.height), 0, 0);
@@ -17637,6 +17723,8 @@
     drawTextLayer,
     paintDoc,
     offCard,
+    halve,
+    smaller,
     canvasFits,
     visualOf,
     boxOf,
