@@ -1986,17 +1986,39 @@
     svgEl("path", { class: "smart-line", d }, ui.handles);
   };
 
-  // While a text is dragged, the room it has in its bubble: from the middle of each of its sides,
-  // a thin line to the bubble's wall, and how long it is. Two facing sides as far as each other
-  // (a pixel apart at most): the text is centred between them, and they say so in green. Towards
-  // the other half of a double bubble, nothing: that wall isn't this text's. Faint, so the page
-  // stays what is looked at; View > Show Bubble Distances turns them off.
+  // While a text is dragged, or moved with the arrows, the room it has in its bubble: from the
+  // middle of each of its sides, a thin line to the bubble's wall, and how long it is. Two facing
+  // sides as far as each other (a pixel apart at most): the text is centred between them, and
+  // they say so in green. Towards the other half of a double bubble, nothing: that wall isn't
+  // this text's. Faint, so the page stays what is looked at; View > Show Bubble Distances turns
+  // them off.
   const FACING = [["top", "bottom"], ["left", "right"]];
-  const drawRoom = () => {
+  // The text the arrows last moved, while they keep it moving and a moment after
+  const ROOM_AFTER_NUDGE = 1200;
+  let nudged = null;
+  const roomAfterNudge = (doc) => {
+    if (nudged) window.clearTimeout(nudged.timer);
+    nudged = null;
+    const ids = doc.state.activeIds;
+    if (!settings.bubbleRoom || !ids || ids.length !== 1) return;
+    const timer = window.setTimeout(() => {
+      nudged = null;
+      schedule(false);
+    }, ROOM_AFTER_NUDGE);
+    nudged = { doc, id: ids[0], timer };
+  };
+  const roomFor = () => {
     const doc = app.doc;
     const live = doc && doc.live;
-    if (!settings.bubbleRoom || !live || live.ids.size !== 1 || !gesture || gesture.kind !== "move" || !gesture.moved) return;
-    const rooms = ops.roomAround(Array.from(live.ids)[0], Math.round(live.dx), Math.round(live.dy));
+    if (live) return live.ids.size === 1 && gesture && gesture.kind === "move" && gesture.moved ? { id: Array.from(live.ids)[0], dx: live.dx, dy: live.dy } : null;
+    if (gesture || !nudged || nudged.doc !== doc) return null;
+    const ids = doc.state.activeIds;
+    return ids && ids.length === 1 && ids[0] === nudged.id ? { id: nudged.id, dx: 0, dy: 0 } : null;
+  };
+  const drawRoom = () => {
+    const moving = settings.bubbleRoom && roomFor();
+    if (!moving) return;
+    const rooms = ops.roomAround(moving.id, Math.round(moving.dx), Math.round(moving.dy));
     if (!rooms.length) return;
     const gaps = new Map(rooms.map((room) => [room.side, room.gap]));
     const even = new Set();
@@ -22333,7 +22355,11 @@
       return;
     }
     if (doc.state.selection && (SELECTION_TOOLS.has(app.tool) || app.tool === "quickSelect" || app.tool === "patch") && !layers) ops.nudgeSelection(dx, dy, "nudge-selection");
-    else ops.moveLayers(doc.state.activeIds, dx, dy, "nudge");
+    else {
+      ops.moveLayers(doc.state.activeIds, dx, dy, "nudge");
+      roomAfterNudge(doc);
+      schedule(false);
+    }
   };
 
   // By its physical key: on a Mac, Alt+Space types a non-breaking space
