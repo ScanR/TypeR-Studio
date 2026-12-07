@@ -17188,7 +17188,8 @@
     const settings = batchSettings();
     const toFolder = canPickFolder();
     const state = { sourceFolder: null, sourceName: "", items: null, scanning: false, targetFolder: null, docsFolder: null };
-    if (!app.docs.length) settings.source = "folder";
+    const open = openForBatch();
+    if (!open.length) settings.source = "folder";
     const make = (tag, className, parent, text) => {
       const node = document.createElement(tag);
       if (className) node.className = className;
@@ -17242,9 +17243,9 @@
 
     // 1. The images
     const one = step("1", T("Images"));
-    const syncSource = segmented(one, [["open", fill(T("Open documents ({count})"), { count: app.docs.length })], ["folder", T("A folder")]], () => settings.source, (value) => { settings.source = value; });
+    const syncSource = segmented(one, [["open", fill(T("Open documents ({count})"), { count: open.length })], ["folder", T("A folder")]], () => settings.source, (value) => { settings.source = value; });
     const openButton = one.querySelector(".bsave__seg button");
-    openButton.disabled = !app.docs.length;
+    openButton.disabled = !open.length;
     const scan = async () => {
       if (!state.sourceFolder) return;
       state.scanning = true;
@@ -17301,9 +17302,8 @@
     // folder of the images, one click from choosing it
     const imagesPlace = () => {
       if (settings.source === "folder") return state.sourceFolder;
-      const docs = [app.doc, ...app.docs];
-      const doc = docs.find((one) => one && one.handle && one.handle.kind === "file");
-      return doc ? doc.handle : null;
+      const handles = [app.doc && app.doc.handle, ...open.map(handleForBatch)];
+      return handles.find((handle) => handle && handle.kind === "file") || null;
     };
     const target = toFolder ? folderRow(two, async () => {
       try {
@@ -17407,7 +17407,7 @@
     const sameFolder = () => toFolder && settings.target === "same" && canSame();
     const sameRoot = () => (settings.source === "folder" ? state.sourceFolder : state.docsFolder && state.docsFolder.folder);
     const ready = () => {
-      const images = settings.source === "open" ? app.docs.length > 0 : Boolean(state.items && state.items.length) && !state.scanning;
+      const images = settings.source === "open" ? open.length > 0 : Boolean(state.items && state.items.length) && !state.scanning;
       const place = !toFolder || (sameFolder() ? Boolean(sameRoot()) : Boolean(state.targetFolder));
       return images && place && BATCH_FORMATS.some((format) => settings.formats[format.id]);
     };
@@ -17463,10 +17463,10 @@
       }
       const fromFolder = settings.source === "folder";
       const same = sameFolder();
-      const inFolder = (doc) => (same && state.docsFolder && state.docsFolder.paths.get(doc)) || [];
+      const inFolder = (item) => (same && state.docsFolder && state.docsFolder.paths.get(item)) || [];
       resolve({
         settings,
-        items: fromFolder ? state.items : app.docs.map((doc) => ({ doc, name: doc.name, path: inFolder(doc) })),
+        items: fromFolder ? state.items : open.map((item) => Object.assign({}, item, { path: inFolder(item) })),
         root: !toFolder ? null : same ? sameRoot() : state.targetFolder,
         // Next to open documents in subfolders: each one's PNG/, PSD/… is in its subfolder's place
         keepTree: fromFolder ? settings.subfolders && settings.keepTree : same,
@@ -17476,25 +17476,48 @@
     ui.modal.classList.add("modal--batch");
     okButton = ui.modal.querySelector(".modal__foot .btn--main");
     render();
-    if (toFolder) folderOfDocs().then((found) => {
+    if (toFolder) folderOfDocs(open).then((found) => {
       state.docsFolder = found;
       if (showing) render();
     });
   });
 
-  // The folder opened or dropped here that holds every open document, and where each one is in
+  // What Batch Save takes as the open documents: each one, and the pages of the chapter that no
+  // tab shows. A page left without a change is closed as the next one opens (goToPage), and is
+  // as much a page of the chapter as the others: all of it is saved, in its order, then the
+  // documents that aren't its pages. { doc, page, name }: `doc` null for a page no tab shows.
+  const openForBatch = () => {
+    const list = [];
+    const taken = new Set();
+    const keys = new Set();
+    if (chapter) {
+      chapter.pages.forEach((page) => {
+        const key = pageKey(page);
+        if (keys.has(key)) return;
+        keys.add(key);
+        const doc = app.docs.find((one) => one.path === key) || null;
+        if (doc) taken.add(doc);
+        list.push({ doc, page, name: doc ? doc.name : page.file.name });
+      });
+    }
+    app.docs.forEach((doc) => {
+      if (!taken.has(doc)) list.push({ doc, page: null, name: doc.name });
+    });
+    return list;
+  };
+  const handleForBatch = (item) => (item.doc ? item.doc.handle : item.page.handle) || null;
+  // The folder opened or dropped here that holds every one of them, and where each one is in
   // it, or null. A browser never says which folder a file is in: only one it was given can.
-  const folderOfDocs = async () => {
-    const docs = app.docs.slice();
-    if (!docs.length || docs.some((doc) => !doc.handle || doc.handle.kind !== "file")) return null;
+  const folderOfDocs = async (items) => {
+    if (!items.length || items.some((item) => !handleForBatch(item) || handleForBatch(item).kind !== "file")) return null;
     for (const folder of openedFolders) {
       const paths = new Map();
-      for (const doc of docs) {
-        const path = await folder.resolve(doc.handle).catch(() => null);
+      for (const item of items) {
+        const path = await folder.resolve(handleForBatch(item)).catch(() => null);
         if (!path) break;
-        paths.set(doc, path.slice(0, -1));
+        paths.set(item, path.slice(0, -1));
       }
-      if (paths.size === docs.length) return { folder, paths };
+      if (paths.size === items.length) return { folder, paths };
     }
     return null;
   };
@@ -17603,33 +17626,37 @@
     const front = app.doc;
     const actionErrors = [];
     // Written aside: the pages stay free meanwhile. Each open page is saved as it is when its
-    // turn comes; one closed before then is left out.
+    // turn comes; one closed before then is left out, unless it is a page of the chapter, which
+    // is then read from its file as the pages no tab shows are.
     const task = background(T("Batch Save"));
     for (const [index, { item, outputs }] of plan.entries()) {
       task.say(fill(T("Saving {current}/{total}: {name}…"), { current: index + 1, total: plan.length, name: item.name }));
       await nextPaint();
-      if (item.doc && !app.docs.includes(item.doc)) continue;
-      let doc = item.doc;
+      const paged = item.page && chapter && chapter.pages.includes(item.page) ? item.page : null;
+      let doc = item.doc && app.docs.includes(item.doc) ? item.doc : (paged && app.docs.find((one) => one.path === pageKey(paged))) || null;
+      if (!doc && (item.doc || item.page) && !paged) continue;
+      // In a tab: saved as it is, and still open afterwards
+      const shown = Boolean(doc);
       let file = null;
       try {
         if (!doc) {
-          file = item.file || (await item.handle.getFile());
+          file = paged ? await chapterFile(paged) : item.file || (await item.handle.getFile());
           doc = await ops.readDetached(file, item.name);
         }
         if (action) {
           // An image of the folder becomes a page for as long as the action plays
-          if (!item.doc) PS.setActiveDoc(doc);
+          if (!shown) PS.setActiveDoc(doc);
           const outcome = await window.TypeRActions.playForBatch(action, doc);
           if (outcome.error) actionErrors.push(`${item.name}: ${outcome.error}`);
         }
         for (const output of outputs) {
           const { format } = output;
           if (format.id === "psd") {
-            const savedId = item.doc ? doc.history[doc.historyIndex].id : null;
+            const savedId = shown ? doc.history[doc.historyIndex].id : null;
             // A PSD from the folder goes as it is: nothing in it has changed
             const blob = file && !action && /\.ps[db]$/i.test(item.name) ? file : new Blob([await window.TypeRPSD.write(doc, output.name)], { type: "image/vnd.adobe.photoshop" });
             const handle = await keep(blob, output);
-            if (item.doc) written.push({ doc, name: output.name, handle, savedId, onDisk: handle ? await handle.getFile() : null });
+            if (shown) written.push({ doc, name: output.name, handle, savedId, onDisk: handle ? await handle.getFile() : null });
             continue;
           }
           const canvas = fittedCanvas(flattened(doc, format.id === "jpeg" ? "#fff" : null), settings.fit[format.id]);
@@ -17642,8 +17669,8 @@
         console.error(error);
         failed.push(item.name);
       } finally {
-        if (doc && !item.doc && app.docs.includes(doc)) ops.closeDoc(doc);
-        else if (doc && !item.doc) ops.dropDetached(doc);
+        if (doc && !shown && app.docs.includes(doc)) ops.closeDoc(doc);
+        else if (doc && !shown) ops.dropDetached(doc);
       }
     }
     task.done();
