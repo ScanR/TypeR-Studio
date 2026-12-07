@@ -8237,6 +8237,317 @@
     return true;
   };
 
+  // A Magic Wand selection that runs over the page: its click was in a bubble whose outline
+  // has a gap (the frame it stands against is broken, its strokes do not meet), and the white
+  // of the gutters and the margins came with it.
+  const leaksIntoPage = (doc, bounds) => {
+    const sw = bounds.right - bounds.left;
+    const sh = bounds.bottom - bounds.top;
+    return (sw >= doc.width * 0.94 && sh >= Math.min(doc.width * 0.7, doc.height * 0.6)) || (sh >= doc.height * 0.96 && sw >= doc.width * 0.6);
+  };
+  // How far each cell of a grid is from the cells at 0, in thirds of a cell (a 3-4 chamfer,
+  // close to a disc), in place. The grid's sides count as 0 too, unless they are `free`.
+  const chamferDistance = (dist, gw, gh, free) => {
+    for (let y = 0; y < gh; y++) {
+      for (let x = 0; x < gw; x++) {
+        const i = y * gw + x;
+        if (!dist[i]) continue;
+        if (!free && (!x || !y || x === gw - 1 || y === gh - 1)) {
+          dist[i] = 3;
+          continue;
+        }
+        let d = dist[i];
+        if (x && dist[i - 1] + 3 < d) d = dist[i - 1] + 3;
+        if (y) {
+          if (dist[i - gw] + 3 < d) d = dist[i - gw] + 3;
+          if (x && dist[i - gw - 1] + 4 < d) d = dist[i - gw - 1] + 4;
+          if (x + 1 < gw && dist[i - gw + 1] + 4 < d) d = dist[i - gw + 1] + 4;
+        }
+        dist[i] = d;
+      }
+    }
+    for (let y = gh - 1; y >= 0; y--) {
+      for (let x = gw - 1; x >= 0; x--) {
+        const i = y * gw + x;
+        if (!dist[i]) continue;
+        let d = dist[i];
+        if (x + 1 < gw && dist[i + 1] + 3 < d) d = dist[i + 1] + 3;
+        if (y + 1 < gh) {
+          if (dist[i + gw] + 3 < d) d = dist[i + gw] + 3;
+          if (x && dist[i + gw - 1] + 4 < d) d = dist[i + gw - 1] + 4;
+          if (x + 1 < gw && dist[i + gw + 1] + 4 < d) d = dist[i + gw + 1] + 4;
+        }
+        dist[i] = d;
+      }
+    }
+  };
+  // The bubble of a click whose selection leaks into the page, as if its outline had no gap,
+  // or null when no gap explains the leak (a text set on the bare page, a gap too wide). The
+  // selection is opened around the click: eroded, which closes the gap, then grown back by as
+  // much from what is left around the click, never out of the selection. The first radius that
+  // leaves a bubble wins. The radii are shares of the page's width: the widest closes a gap of
+  // about 6% of it. Read on a grid of 1200 cells at most, then cut out of the selection itself.
+  const LEAK_RADII = [0.004, 0.008, 0.012, 0.016, 0.02, 0.025, 0.03];
+  // A piece of ink this long (a share of the page's width) is no letter: the region that holds
+  // one is a panel's background, not a bubble
+  const LEAK_LONG_INK = 0.045;
+  const leakedBubbles = new WeakMap();
+  const leakedBubble = (doc, selection, x, y) => {
+    const kept = leakedBubbles.get(selection);
+    if (kept && kept.x === x && kept.y === y) return kept.bubble;
+    const bubble = findLeakedBubble(doc, selection, x, y);
+    leakedBubbles.set(selection, { x, y, bubble });
+    return bubble;
+  };
+  const findLeakedBubble = (doc, selection, x, y) => {
+    const m = selection.mask;
+    if (!m || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const W = doc.width;
+    const H = doc.height;
+    const stride = Math.max(1, Math.ceil(Math.max(W, H) / 1200));
+    const gw = Math.ceil(W / stride);
+    const gh = Math.ceil(H / stride);
+    const count = gw * gh;
+    // A cell is in the selection when all of it is: a line thinner than a cell still stands
+    const filled = new Uint8Array(count);
+    const x0 = Math.max(0, m.left);
+    const x1 = Math.min(W, m.left + m.width);
+    for (let py = Math.max(0, m.top); py < Math.min(H, m.top + m.height); py++) {
+      const row = (py - m.top) * m.width - m.left;
+      const cells = Math.floor(py / stride) * gw;
+      for (let px = x0; px < x1; px++) if (m.data[row + px]) filled[cells + Math.floor(px / stride)]++;
+    }
+    const inside = new Uint8Array(count);
+    for (let cy = 0; cy < gh; cy++) {
+      const ch = Math.min(stride, H - cy * stride);
+      for (let cx = 0; cx < gw; cx++) if (filled[cy * gw + cx] === ch * Math.min(stride, W - cx * stride)) inside[cy * gw + cx] = 1;
+    }
+    // The click's cell, or the closest selected one when it sits on a line
+    const cx = Math.max(0, Math.min(gw - 1, Math.floor(x / stride)));
+    const cy = Math.max(0, Math.min(gh - 1, Math.floor(y / stride)));
+    let origin = -1;
+    let nearest = Infinity;
+    for (let dy = -3; dy <= 3; dy++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        if (cx + dx < 0 || cy + dy < 0 || cx + dx >= gw || cy + dy >= gh || !inside[(cy + dy) * gw + cx + dx] || dx * dx + dy * dy >= nearest) continue;
+        nearest = dx * dx + dy * dy;
+        origin = (cy + dy) * gw + cx + dx;
+      }
+    }
+    if (origin < 0) return null;
+    const queue = new Int32Array(count);
+    const seen = new Uint8Array(count);
+    // Each patch of the cells `within` keeps, joined by their sides: visit(from, to) gets its
+    // cells, queue[from] to queue[to - 1]. `fromSides`: only the patches that reach the grid's
+    // sides, as one.
+    const patches = (within, visit, fromSides) => {
+      let tail = 0;
+      const push = (i) => {
+        if (seen[i] || !within(i)) return;
+        seen[i] = 1;
+        queue[tail++] = i;
+      };
+      const spread = (head) => {
+        for (; head < tail; head++) {
+          const i = queue[head];
+          const px = i % gw;
+          if (px > 0) push(i - 1);
+          if (px < gw - 1) push(i + 1);
+          if (i >= gw) push(i - gw);
+          if (i + gw < count) push(i + gw);
+        }
+      };
+      seen.fill(0);
+      if (fromSides) {
+        for (let px = 0; px < gw; px++) {
+          push(px);
+          push((gh - 1) * gw + px);
+        }
+        for (let py = 0; py < gh; py++) {
+          push(py * gw);
+          push(py * gw + gw - 1);
+        }
+        spread(0);
+        return;
+      }
+      for (let start = 0; start < count; start++) {
+        const from = tail;
+        push(start);
+        if (tail === from) continue;
+        spread(from);
+        visit(from, tail);
+      }
+    };
+    // The long pieces of ink, told from the letters before the opening joins a line's letters
+    const longInk = new Uint8Array(count);
+    const long = (W * LEAK_LONG_INK) / stride;
+    patches((i) => !inside[i], (from, to) => {
+      let left = gw;
+      let right = -1;
+      let top = gh;
+      let bottom = -1;
+      for (let q = from; q < to; q++) {
+        const px = queue[q] % gw;
+        const py = (queue[q] - px) / gw;
+        if (px < left) left = px;
+        if (px > right) right = px;
+        if (py < top) top = py;
+        if (py > bottom) bottom = py;
+      }
+      if (Math.max(right - left, bottom - top) + 1 < long) return;
+      for (let q = from; q < to; q++) longInk[queue[q]] = 1;
+    });
+    const dist = new Uint16Array(count);
+    for (let i = 0; i < count; i++) dist[i] = inside[i] ? 30000 : 0;
+    chamferDistance(dist, gw, gh, false);
+    const grown = new Uint8Array(count);
+    const back = new Uint16Array(count);
+    const tried = new Set();
+    for (const share of LEAK_RADII) {
+      const radius = Math.max(1, Math.round((W * share) / stride));
+      if (tried.has(radius)) continue;
+      tried.add(radius);
+      // The nearest cell around the click that the erosion leaves, reached through the
+      // selection (never across a line)
+      let seed = -1;
+      let head = 0;
+      let tail = 1;
+      seen.fill(0);
+      queue[0] = origin;
+      seen[origin] = 1;
+      const ox = origin % gw;
+      const oy = (origin - ox) / gw;
+      while (head < tail && seed < 0) {
+        const i = queue[head++];
+        if (dist[i] > radius * 3) {
+          seed = i;
+          break;
+        }
+        const px = i % gw;
+        const py = (i - px) / gw;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = px + dx;
+            const ny = py + dy;
+            if ((!dx && !dy) || nx < 0 || ny < 0 || nx >= gw || ny >= gh) continue;
+            const n = ny * gw + nx;
+            if (seen[n] || !inside[n] || Math.max(Math.abs(nx - ox), Math.abs(ny - oy)) > radius + 2) continue;
+            seen[n] = 1;
+            queue[tail++] = n;
+          }
+        }
+      }
+      // Too narrow here for this radius, and for the wider ones
+      if (seed < 0) break;
+      // What the erosion leaves around the seed
+      grown.fill(0);
+      head = 0;
+      tail = 1;
+      queue[0] = seed;
+      grown[seed] = 1;
+      let left = gw;
+      let right = -1;
+      let top = gh;
+      let bottom = -1;
+      while (head < tail) {
+        const i = queue[head++];
+        const px = i % gw;
+        const py = (i - px) / gw;
+        if (px < left) left = px;
+        if (px > right) right = px;
+        if (py < top) top = py;
+        if (py > bottom) bottom = py;
+        if (px > 0 && !grown[i - 1] && dist[i - 1] > radius * 3) { grown[i - 1] = 1; queue[tail++] = i - 1; }
+        if (px < gw - 1 && !grown[i + 1] && dist[i + 1] > radius * 3) { grown[i + 1] = 1; queue[tail++] = i + 1; }
+        if (i >= gw && !grown[i - gw] && dist[i - gw] > radius * 3) { grown[i - gw] = 1; queue[tail++] = i - gw; }
+        if (i + gw < count && !grown[i + gw] && dist[i + gw] > radius * 3) { grown[i + gw] = 1; queue[tail++] = i + gw; }
+      }
+      // Still over the page: the gap is wider than this radius closes
+      if (leaksIntoPage(doc, { left: left * stride, top: top * stride, right: (right + 1) * stride, bottom: (bottom + 1) * stride })) continue;
+      // Grown back by the same radius, inside the selection
+      for (let i = 0; i < count; i++) back[i] = grown[i] ? 0 : 30000;
+      chamferDistance(back, gw, gh, true);
+      for (let i = 0; i < count; i++) if (!grown[i] && inside[i] && back[i] <= radius * 3) grown[i] = 1;
+      // What it holds: letters and specks are part of it, as in a closed bubble; a long piece
+      // of ink (a drawing, another bubble) says it is a background
+      patches((i) => !grown[i], null, true);
+      let drawing = false;
+      for (let i = 0; i < count && !drawing; i++) if (!grown[i] && !seen[i] && longInk[i]) drawing = true;
+      if (drawing) continue;
+      left = gw;
+      right = -1;
+      top = gh;
+      bottom = -1;
+      for (let i = 0; i < count; i++) {
+        if (!grown[i] && seen[i]) continue;
+        grown[i] = 1;
+        const px = i % gw;
+        const py = (i - px) / gw;
+        if (px < left) left = px;
+        if (px > right) right = px;
+        if (py < top) top = py;
+        if (py > bottom) bottom = py;
+      }
+      // Cut out of the selection itself, a cell further (the cells its outline runs through),
+      // and only what is joined to the click there
+      const bx = Math.max(0, (left - 1) * stride);
+      const by = Math.max(0, (top - 1) * stride);
+      const bw = Math.min(W, (right + 2) * stride) - bx;
+      const bh = Math.min(H, (bottom + 2) * stride) - by;
+      const near = (px, py) => {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (px + dx >= 0 && py + dy >= 0 && px + dx < gw && py + dy < gh && grown[(py + dy) * gw + px + dx]) return true;
+          }
+        }
+        return false;
+      };
+      const cut = new Uint8Array(bw * bh);
+      for (let py = by; py < by + bh; py++) {
+        if (py < m.top || py >= m.top + m.height) continue;
+        const row = (py - m.top) * m.width - m.left;
+        const gy = Math.floor(py / stride);
+        let cell = -1;
+        let on = false;
+        for (let px = Math.max(bx, m.left); px < Math.min(bx + bw, m.left + m.width); px++) {
+          if (!m.data[row + px]) continue;
+          const gx = Math.floor(px / stride);
+          if (gx !== cell) {
+            cell = gx;
+            on = near(gx, gy);
+          }
+          if (on) cut[(py - by) * bw + px - bx] = 1;
+        }
+      }
+      let start = -1;
+      for (let reach = 0; reach <= 3 * stride && start < 0; reach++) {
+        for (let dy = -reach; dy <= reach && start < 0; dy++) {
+          for (let dx = -reach; dx <= reach && start < 0; dx++) {
+            const px = Math.round(x) + dx - bx;
+            const py = Math.round(y) + dy - by;
+            if (px >= 0 && py >= 0 && px < bw && py < bh && cut[py * bw + px]) start = py * bw + px;
+          }
+        }
+      }
+      if (start < 0) continue;
+      const joined = new Uint8Array(bw * bh);
+      const stack = [start];
+      joined[start] = 1;
+      while (stack.length) {
+        const i = stack.pop();
+        const px = i % bw;
+        if (px > 0 && cut[i - 1] && !joined[i - 1]) { joined[i - 1] = 1; stack.push(i - 1); }
+        if (px < bw - 1 && cut[i + 1] && !joined[i + 1]) { joined[i + 1] = 1; stack.push(i + 1); }
+        if (i >= bw && cut[i - bw] && !joined[i - bw]) { joined[i - bw] = 1; stack.push(i - bw); }
+        if (i + bw < bw * bh && cut[i + bw] && !joined[i + bw]) { joined[i + bw] = 1; stack.push(i + bw); }
+      }
+      const bubble = fromBoxMask(joined, bx, by, bw, bh, "wand");
+      if (!bubble || bubble.bounds.width < 24 || bubble.bounds.height < 24 || leaksIntoPage(doc, bubble.bounds) || !looksLikeBubble(doc, bubble)) continue;
+      return bubble;
+    }
+    return null;
+  };
+
   /* -------------------------------- Color Range ------------------------------- */
 
   // Select > Color Range, judged as Photoshop judges it (as photocraft measured it against its
@@ -17407,7 +17718,11 @@
         if (!layer) return "sizeSource";
         size = shownSize(layer.params.layerText.textStyleRange[0].textStyle);
       }
-      const params = classicParams(doc, Object.assign({}, data, { textSizeOverride: size }), selection.bounds, point !== false);
+      // A Magic Wand click that leaked into the page through a gap in its bubble's outline: the
+      // text goes in the bubble, not in the middle of the page
+      const click = selection.trigger && selection.trigger.source === "wand" ? selection.trigger : null;
+      const bubble = click && leaksIntoPage(doc, selection.bounds) ? leakedBubble(doc, selection, click.x, click.y) : null;
+      const params = classicParams(doc, Object.assign({}, data, { textSizeOverride: size }), (bubble || selection).bounds, point !== false);
       const layer = newTextLayer(doc, params, data.style && data.style.stroke, data.text);
       layer.source = String(data.text || "");
       commitState(doc, "TyperTools Paste", { layers: addNewTexts(doc.state.layers, [layer], textSpotOf(doc)), activeIds: [layer.id] });
@@ -17675,14 +17990,19 @@
       const clicked = !!trigger && ((trigger.source === "wand" && typeof trigger.x === "number") ||
         (trigger.source === "manual" && trigger.lastSource === "wand" && !!trigger.lastClick));
       const local = data && Array.isArray(data.local) && data.local.length >= 3 ? data.local : null;
-      const sw = b.right - b.left;
-      const sh = b.bottom - b.top;
-      const leak = (sw >= doc.width * 0.94 && sh >= Math.min(doc.width * 0.7, doc.height * 0.6)) || (sh >= doc.height * 0.96 && sw >= doc.width * 0.6);
-      if (!local && clicked && trigger.source !== "rectangle" && leak) {
-        result.leak = true;
-        return JSON.stringify(result);
-      }
       let read = selection;
+      if (!local && clicked && trigger.source !== "rectangle" && leaksIntoPage(doc, b)) {
+        // Through a gap in the bubble's outline: the bubble itself is read, as if it were
+        // closed, and the text is set in the middle of it like in any other
+        const at = trigger.source === "wand" ? trigger : trigger.lastClick;
+        const bubble = leakedBubble(doc, selection, at.x, at.y);
+        if (!bubble) {
+          result.leak = true;
+          return JSON.stringify(result);
+        }
+        read = bubble;
+        result.selectionBounds = { left: bubble.bounds.left, top: bubble.bounds.top, right: bubble.bounds.right, bottom: bubble.bounds.bottom };
+      }
       if (local) {
         const disc = polygonSelection(doc, local);
         read = disc ? combineSelections(doc, selection, disc, "intersect") : null;
