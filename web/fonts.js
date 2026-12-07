@@ -413,12 +413,37 @@
 
   const builtinsLoaded = () => Promise.all(BUILTIN.map((font) => document.fonts.load(`${font.italic ? "italic " : ""}${font.weight} 32px "${font.family}"`))).catch(() => []);
 
+  const compareNames = new Intl.Collator().compare;
   // Sorted once per change of the fonts: the menus ask for it often
   let listed = null;
   let listedVersion = -1;
   const list = () => {
     if (!listed || listedVersion !== version) {
-      listed = Array.from(fonts.values()).filter((font) => font.source !== "local" || font.listed !== false).sort((a, b) => a.family.localeCompare(b.family) || a.style.localeCompare(b.style));
+      // When a known font only finishes loading, its place in the list hasn't changed: refresh
+      // the references in place without sorting thousands of fonts again
+      let sameOrder = Boolean(listed);
+      if (sameOrder) {
+        let count = 0;
+        for (const font of fonts.values()) {
+          if (font.source === "local" && font.listed === false) continue;
+          count++;
+        }
+        if (count !== listed.length) sameOrder = false;
+        else {
+          for (let i = 0; i < listed.length; i++) {
+            const prev = listed[i];
+            const next = fonts.get(prev.postScriptName);
+            if (!next || (next.source === "local" && next.listed === false) || next.family !== prev.family || next.style !== prev.style) {
+              sameOrder = false;
+              break;
+            }
+            listed[i] = next;
+          }
+        }
+      }
+      if (!sameOrder) {
+        listed = Array.from(fonts.values()).filter((font) => font.source !== "local" || font.listed !== false).sort((a, b) => compareNames(a.family, b.family) || compareNames(a.style, b.style));
+      }
       listedVersion = version;
     }
     return listed;
