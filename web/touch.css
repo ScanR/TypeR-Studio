@@ -251,7 +251,8 @@ html.touch .layers__foot .icon-btn { flex: 1; }
 html[data-shell="phone"][data-sheet="bottom"] .layers__foot { padding-bottom: 4px; }
 
 /* history */
-html.touch .history li { height: 44px; padding: 0 14px; font-size: 15px; line-height: 44px; }
+html.touch .history li { height: 44px; padding: 0 14px 0 0; font-size: 15px; line-height: 44px; }
+html.touch .history__source { width: 40px; }
 
 /* styles: thumbnails a finger can hit */
 html.touch .styles { --tile: 52px; gap: 8px; padding: 10px; }

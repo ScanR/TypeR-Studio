@@ -814,7 +814,13 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 
 /* history */
 .history { flex: 1; min-height: 40px; margin: 0; padding: 0; overflow-y: auto; list-style: none; background: var(--ui-dark); }
-.history li { height: 22px; line-height: 22px; padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; contain: layout style paint; }
+.history li { display: flex; align-items: center; height: 22px; line-height: 22px; padding: 0 10px 0 0; white-space: nowrap; cursor: default; contain: layout style paint; }
+.history__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The History Brush's source, as Photoshop marks it: a box at the left of each step, its brush on the one chosen */
+.history__source { flex: none; display: flex; align-items: center; justify-content: center; width: 22px; height: 100%; margin-right: 4px; border-right: 1px solid var(--ui-2); }
+.history__source svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; visibility: hidden; }
+.history li.is-source .history__source svg { visibility: visible; }
+.history li:not(.is-source) .history__source:hover svg { visibility: visible; opacity: 0.4; }
 .history li:hover { background: var(--ui-2); }
 .history li.is-on { background: var(--blue-dark); color: var(--on-blue); }
 .history li.is-after { color: var(--disabled); }

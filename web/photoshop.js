@@ -2905,8 +2905,10 @@
     const top = Math.floor(Math.min(...ys) - size);
     return { left, top, width: Math.ceil(Math.max(...xs) + size - left + 2), height: Math.ceil(Math.max(...ys) + size - top + 2) };
   };
-  // A Clone Stamp stroke over `box`: where it passed, filled with the source, pixel for pixel
-  const clonedPixels = (op, box, drawCoverage) => {
+  // A Clone Stamp stroke over `box`: where it passed, filled with the source, pixel for pixel.
+  // `cover`, given, gets where it passed (`cover.canvas`), for a stroke that puts its source in
+  // place of what was there (see laySource).
+  const clonedPixels = (op, box, drawCoverage, cover) => {
     const shape = newCanvas(box.width, box.height);
     const c = shape.getContext("2d");
     c.translate(-box.left, -box.top);
@@ -2916,9 +2918,33 @@
       if (op.clip.canvas) c.drawImage(op.clip.canvas, op.clip.x, op.clip.y);
       else c.fillRect(op.clip.x, op.clip.y, op.clip.width, op.clip.height);
     }
+    if (cover) {
+      cover.canvas = newCanvas(box.width, box.height);
+      cover.canvas.getContext("2d").drawImage(shape, 0, 0);
+    }
     c.globalCompositeOperation = "source-in";
     c.drawImage(op.source.canvas, op.source.x, op.source.y);
     return shape;
+  };
+  // A stroke's pixels laid on a layer. The Clone Stamp's go over what is there; the History
+  // Brush's (`restore`) in its place, as much as the brush covers, so that what was transparent
+  // then is again: what is there goes as much as the brush covers, and the source comes in
+  // added. Only where the source has pixels: the layer's beyond the page stay. On a layer whose
+  // transparent pixels are locked, both only go where there are pixels.
+  const laySource = (ctx, op, box, drawCoverage) => {
+    const cover = op.restore && !op.atop ? {} : null;
+    const pixels = clonedPixels(op, box, drawCoverage, cover);
+    ctx.save();
+    if (cover) {
+      ctx.beginPath();
+      ctx.rect(op.source.x, op.source.y, op.source.canvas.width, op.source.canvas.height);
+      ctx.clip();
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.drawImage(cover.canvas, box.left, box.top);
+      ctx.globalCompositeOperation = "lighter";
+    } else ctx.globalCompositeOperation = op.atop ? "source-atop" : "source-over";
+    ctx.drawImage(pixels, box.left, box.top);
+    ctx.restore();
   };
   // A stroke lays its source on the layer once. Segment by segment, each one over the last, a
   // half-transparent source would turn opaque: every segment starts again from the layer as it
@@ -2935,12 +2961,9 @@
     }
     paintStroke(live.coverage.getContext("2d"), op, points);
     const box = strokeBox(points, op.size);
-    const pixels = clonedPixels(op, box, (c) => c.drawImage(live.coverage, entry.cx0, entry.cy0));
     entry.ctx.clearRect(box.left, box.top, box.width, box.height);
     entry.ctx.drawImage(live.base, box.left - entry.cx0, box.top - entry.cy0, box.width, box.height, box.left, box.top, box.width, box.height);
-    entry.ctx.globalCompositeOperation = op.atop ? "source-atop" : "source-over";
-    entry.ctx.drawImage(pixels, box.left, box.top);
-    entry.ctx.globalCompositeOperation = "source-over";
+    laySource(entry.ctx, op, box, (c) => c.drawImage(live.coverage, entry.cx0, entry.cy0));
   };
 
   // One painted thing on a layer, in the layer's own coordinates
@@ -2972,12 +2995,10 @@
     } else if (op.t === "gradient") {
       ctx.drawImage(gradientShape(op, op.canvas), op.x, op.y);
     } else if (op.t === "stroke" && op.source) {
-      const box = strokeBox(op.points, op.size);
-      const pixels = clonedPixels(op, box, (c) => {
+      laySource(ctx, op, strokeBox(op.points, op.size), (c) => {
         c.strokeStyle = "#000";
         op.points.forEach((point, index) => paintStroke(c, op, index ? [op.points[index - 1], point] : [point]));
       });
-      ctx.drawImage(pixels, box.left, box.top);
     } else if (op.t === "stroke" && !points) {
       // Redrawn the way it was painted, segment by segment: its edges come out the same
       op.points.forEach((point, index) => drawOp(ctx, op, index ? [op.points[index - 1], point] : [point]));
@@ -7924,6 +7945,10 @@
     if (top) doc.state.activeIds = [top.id];
     pushHistory(doc, "Open");
     doc.savedId = doc.history[0].id;
+    // What the History Brush paints back: the page as it was opened, kept as Photoshop keeps its
+    // snapshot when the oldest steps go, or the step chosen in the History panel (its id)
+    doc.openStep = doc.history[0];
+    doc.historySource = null;
     return doc;
   };
 
@@ -10755,6 +10780,56 @@
     const at = doc.state.layers.indexOf(layer);
     paintDoc(doc, canvas.getContext("2d"), { keep: true, skip: sample === "below" ? (item) => doc.state.layers.indexOf(item) > at : null });
     return { canvas, x: 0, y: 0 };
+  };
+  // The History Brush's source: the step chosen in the History panel, or the page as it was opened
+  const historySourceOf = (doc) => (doc.historySource != null && doc.history.find((entry) => entry.id === doc.historySource)) || doc.openStep || doc.history[0];
+  // A pixel layer as it was in an older step, drawn as it was then, on its own: its picture
+  // made again from its first one, without the one the page keeps of it now (see rasterEntry)
+  const pastRaster = (layer, doc) => {
+    const paint = layer.paint || NONE;
+    const dx = layer.dx || 0;
+    const dy = layer.dy || 0;
+    const left = layer.left || 0;
+    const top = layer.top || 0;
+    const w = layer.bitmap ? layer.bitmap.width : 0;
+    const h = layer.bitmap ? layer.bitmap.height : 0;
+    const cx0 = Math.min(0, -dx, layer.bitmap ? left : 0);
+    const cy0 = Math.min(0, -dy, layer.bitmap ? top : 0);
+    const canvas = newCanvas(Math.max(doc.width, doc.width - dx, left + w) - cx0, Math.max(doc.height, doc.height - dy, top + h) - cy0);
+    const ctx = canvas.getContext("2d");
+    ctx.translate(-cx0, -cy0);
+    if (layer.bitmap) ctx.drawImage(asCanvas(layer.bitmap), left, top);
+    paint.forEach((op) => drawOp(ctx, op));
+    return { canvas, x: cx0 + dx, y: cy0 + dy };
+  };
+  // What a History Brush stroke on `layer` paints from, in the page's places: the layer's own
+  // pixels at the source step, transparent where it had none, as in Photoshop. A layer made since
+  // (a copy of the scan, TypeR Clean) takes the page under it as it was then: what it covers comes
+  // back. Null when the page has had another size since. The same source serves the strokes that
+  // follow, until another is chosen.
+  const historyShot = (doc, layer) => {
+    const step = historySourceOf(doc);
+    if (!step) return null;
+    if (step.size && (step.size.width !== doc.width || step.size.height !== doc.height)) return null;
+    const layers = step.state.layers;
+    const then = layers.find((item) => item.id === layer.id);
+    const own = then && then.kind === "raster" && !then.adjustment;
+    const at = doc.state.layers.indexOf(layer);
+    const under = own ? null : new Set(doc.state.layers.filter((item, index) => index < at).map((item) => item.id));
+    const key = own ? `own:${layer.id}` : `under:${Array.from(under).join(",")}`;
+    const kept = doc.historyShot;
+    if (kept && kept.layers === layers && kept.key === key) return kept.shot;
+    let shot;
+    if (own) shot = pastRaster(then, doc);
+    else {
+      // The page drawn as it was then: nothing of what moves or is tried out now
+      const past = Object.assign({}, doc, { state: step.state, live: null, liveStroke: null, liveTransform: null, orderPreview: null, blendPreview: null, stylePreview: null, extra: null });
+      const canvas = newCanvas(doc.width, doc.height);
+      paintDoc(past, canvas.getContext("2d"), { keep: true, skip: (item) => item.kind !== "group" && !under.has(item.id) });
+      shot = { canvas, x: 0, y: 0 };
+    }
+    doc.historyShot = { layers, key, shot };
+    return shot;
   };
   // A stroke only needs what is under it: a whole page for each one would fill the memory
   const cropCloneSource = (op) => {
@@ -14043,7 +14118,14 @@
       const selection = doc.state.selection;
       const dx = layer.dx || 0;
       const dy = layer.dy || 0;
-      const { clone, ...rest } = fields;
+      const { clone, history, ...rest } = fields;
+      // The History Brush: the page as it was at the source step, which a page cropped or
+      // resized since can't give
+      const past = history ? historyShot(doc, layer) : null;
+      if (history && !past) {
+        emit("history-brush-size");
+        return false;
+      }
       const op = Object.assign({ t: "stroke", points: [] }, rest);
       // Transparent pixels locked: paint only on what is there, and the Eraser paints the
       // background colour, as in Photoshop
@@ -14057,6 +14139,10 @@
       if (clone) {
         const shot = cloneSource(doc, layer, clone.sample);
         op.source = { canvas: shot.canvas, x: shot.x - clone.ox - dx, y: shot.y - clone.oy - dy };
+      }
+      if (past) {
+        op.source = { canvas: past.canvas, x: past.x - dx, y: past.y - dy };
+        op.restore = true;
       }
       if (selection) op.clip = clipOf(selection, dx, dy);
       doc.liveStroke = { layerId, op, dx, dy };
@@ -14146,7 +14232,7 @@
         if (paint.length % MARK_EVERY === 0) markRaster(entry, paint);
       }
       if (effectsOn(layer)) settleEffects(doc, layer.id);
-      commitState(doc, live.op.source ? "Clone Stamp" : live.op.erase ? "Eraser" : "Brush", { layers: replaceLayer(doc, layer, { paint }) }, undefined, strokeEnd(doc, layer, live));
+      commitState(doc, live.op.restore ? "History Brush" : live.op.source ? "Clone Stamp" : live.op.erase ? "Eraser" : "Brush", { layers: replaceLayer(doc, layer, { paint }) }, undefined, strokeEnd(doc, layer, live));
     },
     // Alt+Backspace, Cmd+Backspace, Delete: fills or clears the selection on a pixel layer
     fillSelection(color) {
@@ -16228,6 +16314,19 @@
       doc.historyIndex = from + 1;
       emit("history");
       return true;
+    },
+    // The step the History Brush paints back, in the History panel: its place there, or -1 when
+    // the step isn't listed any more (the page as it was opened, its step gone with the oldest)
+    historySource() {
+      const doc = app.doc;
+      return doc ? doc.history.indexOf(historySourceOf(doc)) : -1;
+    },
+    setHistorySource(index) {
+      const doc = app.doc;
+      const entry = doc && doc.history[index];
+      if (!entry) return;
+      doc.historySource = entry === doc.openStep ? null : entry.id;
+      emit("history");
     },
     jump(index) {
       const doc = app.doc;

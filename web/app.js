@@ -102,6 +102,8 @@
     eraser: SVG('<path d="M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21"/> <path d="m5.082 11.09 8.828 8.828"/>'),
     // Lucide's eraser, with the sparkles of its wand-sparkles in the corner left free
     magicEraser: SVG('<path d="M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21"/> <path d="m5.082 11.09 8.828 8.828"/> <path d="M4 2v4"/> <path d="M6 4H2"/> <path d="M9 1v2"/> <path d="M10 2H8"/>'),
+    // Lucide's brush, with an arrow turning back in the corner left free
+    historyBrush: SVG('<path d="m11 10 3 3"/> <path d="M6.5 21A3.5 3.5 0 1 0 3 17.5a2.62 2.62 0 0 1-.708 1.792A1 1 0 0 0 3 21z"/> <path d="M9.969 17.031 21.378 5.624a1 1 0 0 0-3.002-3.002L6.967 14.031"/> <path d="M2 2v3.5h3.5"/> <path d="M2.4 5.5A5 5 0 1 1 5 10.4"/>'),
     crop: SVG('<path d="M6 2v14a2 2 0 0 0 2 2h14"/> <path d="M18 22V8a2 2 0 0 0-2-2H2"/>'),
     stamp: SVG('<path d="M14 13V8.5C14 7 15 7 15 5a3 3 0 0 0-6 0c0 2 1 2 1 3.5V13"/> <path d="M20 15.5a2.5 2.5 0 0 0-2.5-2.5h-11A2.5 2.5 0 0 0 4 15.5V17a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1z"/> <path d="M5 22h14"/>'),
     // Lucide's bandage, turned as Photoshop's
@@ -3138,6 +3140,8 @@
     // name and its hint. U, Photoshop's shapes, since Shift+J is the Spot Healing Brush's.
     ["reshape", "Bubble Reshaper (experimental)", "U"],
     ["stamp", "Clone Stamp", "S"],
+    // Y, as in Photoshop
+    ["historyBrush", "History Brush", "Y"],
     // Photoshop gives them no key either: one can be given in Keyboard Shortcuts
     ["blur", "Blur Tool", ""],
     ["sharpen", "Sharpen Tool", ""],
@@ -3179,6 +3183,7 @@
     eraser: "Erases on the active pixel layer. [ ]: size. Alt + right-drag: size / hardness.",
     magicEraser: "Click: the area of that colour on the active pixel layer goes transparent, as the Magic Wand would select it. A Background becomes a normal layer.",
     stamp: "Alt + click: where to clone from. Then paint. [ and ] change the size. Alt + right-drag: size / hardness.",
+    historyBrush: "Paint to bring back the page as it was when opened, or at the step whose left box you click in the History panel. [ ]: size. Alt + right-drag: size / hardness.",
     heal: "Paint over a spot, a letter or a line: it is filled with what surrounds it. Shift + click: a straight line from the last stroke. [ ]: size. With no pixel layer active, it heals on TypeR Clean.",
     patch: "Draw around an area, then drag it. Source: it is replaced with where you drop it, in the tones around it. Destination: it is laid where you drop it. Shift: 45° steps. Esc: cancel. Shift before: add, Alt before: subtract. With no pixel layer active, it patches on TypeR Clean.",
     blur: "Paint to soften what is under the brush: each pass blurs a little more. Alt: Sharpen. Shift + click: a straight line. [ ]: size. With no pixel layer active, it works on TypeR Clean.",
@@ -7539,7 +7544,7 @@
   // With nothing selected, the bar offers Detect Text only with a tool for cleaning the page:
   // whoever only letters doesn't see it. The marquees have it in their options bar instead, as
   // the Bubble Cleaner also does; and it's always in Select > Text.
-  const TEXT_BAR_TOOLS = new Set(["clean", "heal", "patch", "stamp", "brush", "eraser", "magicEraser", "lasso", "polygon", "wand", "quickSelect"]);
+  const TEXT_BAR_TOOLS = new Set(["clean", "heal", "patch", "stamp", "historyBrush", "brush", "eraser", "magicEraser", "lasso", "polygon", "wand", "quickSelect"]);
   const placeTextBar = (doc) => {
     const several = app.docs.length > 1;
     const picked = several ? pickedDocs() : [];
@@ -8901,7 +8906,7 @@
         bar.append(c.family, c.faces, scrubbed(T("Size"), c.size, c.sizeBox), labelled("aa", c.antiAlias), c.color, c.aligns, ...[recentGradientSwatches()].filter(Boolean), hiddenCharsButton());
       }
     }
-    if (tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "heal" || RETOUCH_BRUSHES.has(tool)) {
+    if (tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "historyBrush" || tool === "heal" || RETOUCH_BRUSHES.has(tool)) {
       const size = document.createElement("input");
       size.type = "range";
       size.min = 1;
@@ -9061,6 +9066,8 @@
       const preset = Object.assign({ color: window.TypeRLibrary.rgbOf(toRgb(app.fg)), sub: window.TypeRLibrary.rgbOf(toRgb(app.bg)) }, chosen);
       return painting ? { size, target: painting.target, gray: PS.grayOf(toRgb(app.fg)), preset } : { size, preset };
     }
+    // The History Brush paints back pixels, never on a mask (see pixelsOnly)
+    if (tool === "historyBrush") return { size, hardness, color: { red: 0, green: 0, blue: 0 }, history: true };
     if (painting && tool !== "stamp") return { size, hardness, target: painting.target, gray: PS.grayOf(toRgb(tool === "eraser" ? app.bg : app.fg)), erase: tool === "eraser" };
     if (tool === "stamp") return { size, hardness, color: { red: 0, green: 0, blue: 0 }, clone: { ox: stamp.offset[0], oy: stamp.offset[1], sample: stamp.sample } };
     return tool === "eraser" ? { size, hardness, erase: true } : { size, hardness, color: toRgb(app.fg) };
@@ -9078,7 +9085,7 @@
   // Cmd on a Mac, Ctrl elsewhere, lends the Move tool while it is held, as in Photoshop: a drag
   // moves the layer, a click on another one picks it. Not to the tools Ctrl already means
   // something to (the Magic Wand, the Bubble Cleaner, the SFX), nor while a polygon is drawn.
-  const LENDS_MOVE = new Set(["rectangle", "ellipse", "lasso", "polygon", "quickSelect", "brush", "eraser", "magicEraser", "stamp", "heal", "patch", "blur", "sharpen", "smudge", "gradient", "eyedropper", "text"]);
+  const LENDS_MOVE = new Set(["rectangle", "ellipse", "lasso", "polygon", "quickSelect", "brush", "eraser", "magicEraser", "stamp", "historyBrush", "heal", "patch", "blur", "sharpen", "smudge", "gradient", "eyedropper", "text"]);
   // Ctrl + click with the Type tool (Alt elsewhere than on a Mac, where Ctrl lends the Move
   // tool) makes a text in the other style than Settings > Style of new text says (see newTextLook)
   const swapLookHeld = (event) => (IS_MAC ? event.ctrlKey && !event.metaKey : event.altKey && !event.ctrlKey);
@@ -9176,7 +9183,7 @@
 
   // A right click with a brush, as in Photoshop: its size and hardness, beside the pointer, and
   // the brush drawn where the click was. Shift + right click keeps the usual menu.
-  const sizesBrush = (tool) => tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "heal" || RETOUCH_BRUSHES.has(tool);
+  const sizesBrush = (tool) => tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "historyBrush" || tool === "heal" || RETOUCH_BRUSHES.has(tool);
   let brushPicker = null;
   const closeBrushPicker = () => {
     if (!brushPicker) return;
@@ -9547,6 +9554,7 @@
 
   // A stroke starts once the finger moves: two fingers arriving to zoom leave no dot behind
   const startStroke = (current) => {
+    if (app.tool === "historyBrush" && pixelsOnly()) return false;
     const layer = RETOUCH_BRUSHES.has(app.tool) ? retouchTarget() : paintTarget();
     if (!layer) return false;
     const ok = ops.beginStroke(layer.id, strokeFields(app.tool, current.altAtStart));
@@ -9682,7 +9690,7 @@
     const doc = app.doc;
     const pan = (extra) => Object.assign(base, { kind: "pan", vx: doc.view.x, vy: doc.view.y }, extra);
     if (event.pointerType === "touch" && penSeen && DRAWN_TOOLS.has(tool)) return pan();
-    if (tool === "brush" || tool === "eraser" || RETOUCH_BRUSHES.has(tool)) return Object.assign(base, { kind: "pendingStroke" });
+    if (tool === "brush" || tool === "eraser" || tool === "historyBrush" || RETOUCH_BRUSHES.has(tool)) return Object.assign(base, { kind: "pendingStroke" });
     if (tool === "text") {
       const hit = textAt(point);
       return hit ? pan({ tapEdit: hit }) : null;
@@ -9789,7 +9797,7 @@
       beginZoom(base, event);
       return;
     }
-    if ((tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "heal" || RETOUCH_BRUSHES.has(tool)) && isBrushAdjust(event)) {
+    if (sizesBrush(tool) && isBrushAdjust(event)) {
       gesture = Object.assign(base, { kind: "brushAdjust", size: app.brush.size, hardness: app.brush.hardness, slop: 0 });
       ui.stage.setPointerCapture(event.pointerId);
       showSampling(event);
@@ -10052,7 +10060,7 @@
       ui.stage.setPointerCapture(event.pointerId);
       return;
     }
-    if (tool === "stamp" && pixelsOnly()) return;
+    if ((tool === "stamp" || tool === "historyBrush") && pixelsOnly()) return;
     if (tool === "stamp") {
       if (event.altKey && !event.ctrlKey && !event.metaKey) {
         setStampSource(point);
@@ -10066,7 +10074,7 @@
       stamp.pointer = point;
       hideStampPreview();
     }
-    if (tool === "brush" || tool === "eraser" || tool === "stamp" || RETOUCH_BRUSHES.has(tool)) {
+    if (tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "historyBrush" || RETOUCH_BRUSHES.has(tool)) {
       const layer = RETOUCH_BRUSHES.has(tool) ? retouchTarget() : paintTarget();
       if (!layer) return;
       const ok = ops.beginStroke(layer.id, strokeFields(tool, event.altKey));
@@ -10170,7 +10178,7 @@
     }
     // The Quick Selection Tool's brush has its own size (quick-select.js)
     const quickBrush = tool === "quickSelect" && window.TypeRQuickSelect;
-    if ((tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "heal" || RETOUCH_BRUSHES.has(tool) || quickBrush) && !(event.pointerType === "touch" && !gesture) && !(gesture && gesture.kind === "brushAdjust")) {
+    if ((sizesBrush(tool) || quickBrush) && !(event.pointerType === "touch" && !gesture) && !(gesture && gesture.kind === "brushAdjust")) {
       const rect = stageRectOf(event);
       showBrushRing(event.clientX - rect.left, event.clientY - rect.top, Math.max(1, ((quickBrush ? quickBrush.size() : app.brush.size) / 2) * view().zoom));
     }
@@ -13345,7 +13353,10 @@
     const row = event.target.closest("li");
     if (!row || row.parentNode !== ui.history) return;
     const index = Array.prototype.indexOf.call(ui.history.children, row);
-    if (index >= 0) ops.jump(index);
+    if (index < 0) return;
+    // The box at its left, as in Photoshop: the step the History Brush paints back
+    if (event.target.closest(".history__source")) ops.setHistorySource(index);
+    else ops.jump(index);
   });
   const renderHistory = () => {
     const doc = app.doc;
@@ -13359,7 +13370,8 @@
       return;
     }
     const list = doc.history;
-    const key = doc.id + ":" + doc.historyIndex + ":" + list.length + ":" + list[0].id + ":" + list[list.length - 1].id;
+    const source = ops.historySource();
+    const key = doc.id + ":" + doc.historyIndex + ":" + list.length + ":" + list[0].id + ":" + list[list.length - 1].id + ":" + source;
     if (key === historyKey) return;
     historyKey = key;
     const rows = ui.history.children;
@@ -13378,14 +13390,21 @@
       let row = rows[index];
       if (!row) {
         row = document.createElement("li");
+        const box = document.createElement("span");
+        box.className = "history__source";
+        box.title = T("Source for the History Brush (Y)");
+        box.innerHTML = ICON.historyBrush;
+        const name = document.createElement("span");
+        name.className = "history__name";
+        row.append(box, name);
         ui.history.appendChild(row);
       }
       if (historyIds[index] !== entry.id) {
-        row.textContent = T(entry.name);
+        row.lastChild.textContent = T(entry.name);
         historyIds[index] = entry.id;
       }
-      const cls = index === doc.historyIndex ? "is-on" : index > doc.historyIndex ? "is-after" : "";
-      if (row.className !== cls) row.className = cls;
+      const cls = (index === doc.historyIndex ? "is-on" : index > doc.historyIndex ? "is-after" : "") + (index === source ? " is-source" : "");
+      if (row.className !== cls.trim()) row.className = cls.trim();
     }
     const on = rows[doc.historyIndex];
     if (on) on.scrollIntoView({ block: "nearest" });
@@ -22946,7 +22965,7 @@
 
   // 1 gives 10 %, 5 gives 50 %, 0 gives 100 %; two keys within a moment give their number,
   // 4 then 5 for 45 %, 0 then 0 for 0 %. The painting tools keep the keys, as in Photoshop.
-  const PAINTING_TOOLS = new Set(["brush", "eraser", "magicEraser", "stamp", "clean", "heal", "gradient", "blur", "sharpen", "smudge"]);
+  const PAINTING_TOOLS = new Set(["brush", "eraser", "magicEraser", "stamp", "historyBrush", "clean", "heal", "gradient", "blur", "sharpen", "smudge"]);
   let opacityKey = null;
   let opacityKeys = 0;
   // With Shift, Fill
@@ -23766,6 +23785,7 @@
       renderStatus();
       renderMenusState();
     } else if (type === "layer-locked") toast(T("This layer is locked."));
+    else if (type === "history-brush-size") toast(T("The page has changed size since that step: click the left box of a later one in the History panel."));
     else if (type === "storage-low") toast(IN_APP ? T("The app's storage is nearly full: save your documents, or close the ones you're done with.") : T("This browser's storage is nearly full: save your documents, or close the ones you're done with."), true);
     else if (type === "storage-full") toast(IN_APP ? T("The app's storage is full: your last changes couldn't be kept. Save your documents.") : T("The browser's storage is full: your last TypeR settings couldn't be kept."), true);
     else if (type === "documents-not-kept") toast(IN_APP ? T("The app's storage is full: your last changes couldn't be kept. Save your documents.") : T("Your open documents couldn't be kept in this browser (its storage may be full). Save them before reloading the page."), true);
@@ -24432,7 +24452,7 @@
   // unless the user would rather not, what is being done on it, where it is in the chapter.
   // Null: nothing shown. Moving around or zooming doesn't change what was being done.
   const TYPESETTING = new Set(["text", "sfx", "wand", "perspective"]);
-  const CLEANING = new Set(["brush", "eraser", "magicEraser", "stamp", "clean", "heal", "patch", "reshape", "blur", "sharpen", "smudge", "pen", "quickSelect"]);
+  const CLEANING = new Set(["brush", "eraser", "magicEraser", "stamp", "historyBrush", "clean", "heal", "patch", "reshape", "blur", "sharpen", "smudge", "pen", "quickSelect"]);
   let presenceWork = "";
   const presence = () => {
     if (settings.discord === "off") return null;
