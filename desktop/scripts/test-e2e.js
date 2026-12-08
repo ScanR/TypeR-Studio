@@ -380,6 +380,18 @@ const main = async () => {
       const after = await page.evaluate(() => ({ modal: Boolean(document.querySelector("#modal[open]")), toast: document.getElementById("toast").textContent }));
       step(`a Photoshop that ${ending === "0" ? "leaves at once with 0" : "keeps running"} is taken for opened`, !after.modal && after.toast === opened && (await openedCount()) === sentBefore + 1, JSON.stringify(after));
     }
+    // One already open, which takes the pages from the one started here: opened, whatever code that one leaves with
+    {
+      await setEnding("3");
+      await run.app.evaluate(() => { process.env.TYPER_TEST_PHOTOSHOP_RUNNING = "1"; });
+      const sentBefore = await openedCount();
+      const opening = page.evaluate(() => window.TypeRApp.openInPhotoshop());
+      await chooseThisPage();
+      await opening;
+      const after = await page.evaluate(() => Boolean(document.querySelector("#modal[open]")));
+      step("a Photoshop already open that takes the pages is taken for opened, without an error", !after && (await openedCount()) === sentBefore + 1);
+      await run.app.evaluate(() => { delete process.env.TYPER_TEST_PHOTOSHOP_RUNNING; });
+    }
     await setEnding(null);
 
     // With Photoshops found too: the one located is listed with them, and can be forgotten
