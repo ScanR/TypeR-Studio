@@ -1443,6 +1443,19 @@
     Object.keys(next).forEach((key) => { recipe[key] = next[key]; });
   }, null, label || "SFX Preset");
 
+  // An SFX kept on a page of one resolution, as it is on a page of another: its lengths are
+  // in pixels and its sizes in points, so that it covers the same part of the page
+  const forResolution = (recipe, from, to) => {
+    const k = Number(from) > 0 && Number(to) > 0 ? to / from : 1;
+    if (Math.abs(k - 1) < 1e-6) return recipe;
+    recipe.size /= k;
+    recipe.letters.forEach((letter) => { if (letter.lock && typeof letter.lock.size === "number") letter.lock = Object.assign({}, letter.lock, { size: letter.lock.size / k }); });
+    recipe.scale *= k;
+    recipe.stroke.size *= k;
+    if (recipe.stroke.outer) recipe.stroke.outer.size *= k;
+    return recipe;
+  };
+
   const savePreset = async () => {
     const values = await App().dialog({ title: T("Save as a preset"), ok: T("Save"), fields: [{ id: "name", label: T("Name"), value: T("My SFX") }] });
     if (!values || !String(values.name || "").trim()) return;
@@ -1464,7 +1477,7 @@
     kept.origin = [0, 0];
     kept.angle = recipe.angle;
     if (kept.source) kept.source.at = toLocal(recipe, recipe.source.at[0], recipe.source.at[1]);
-    bank = bank.filter((item) => item.name !== values.name.trim()).concat([{ name: values.name.trim(), recipe: kept, sourceLocal: Boolean(kept.source) }]);
+    bank = bank.filter((item) => item.name !== values.name.trim()).concat([{ name: values.name.trim(), recipe: kept, sourceLocal: Boolean(kept.source), resolution: app.doc.resolution }]);
     writeStore(STORE_BANK, bank);
     App().toast(fill(T("{name} is in the SFX bank."), { name: values.name.trim() }));
     renderPanel(true);
@@ -1481,7 +1494,7 @@
   const placeFromBank = async (item) => {
     const doc = app.doc;
     if (!doc) return;
-    const recipe = normal(clone(item.recipe));
+    const recipe = forResolution(normal(clone(item.recipe)), item.resolution, doc.resolution);
     recipe.origin = viewMiddle(doc);
     if (recipe.source && item.sourceLocal) recipe.source.at = toPage(recipe, recipe.source.at[0], recipe.source.at[1]);
     await ensureFont(recipe);
@@ -3261,7 +3274,7 @@
     const middle = [doc.width / 2, doc.height / 2];
     let r;
     if (spec.recipe) {
-      r = normal(clone(spec.recipe));
+      r = forResolution(normal(clone(spec.recipe)), spec.resolution, doc.resolution);
       r.origin = middle;
       r.source = r.source && spec.sourceLocal ? Object.assign({}, r.source, { at: toPage(r, r.source.at[0], r.source.at[1]) }) : null;
       if (r.source) {
@@ -3441,7 +3454,7 @@
       addTile(grid, T("Save…"), T("Save as a preset"), savePreset);
       return;
     }
-    bank.forEach((item, i) => tile(grid, item.name, () => placeFromBank(item), { recipe: item.recipe, sourceLocal: item.sourceLocal }, () => {
+    bank.forEach((item, i) => tile(grid, item.name, () => placeFromBank(item), { recipe: item.recipe, sourceLocal: item.sourceLocal, resolution: item.resolution }, () => {
       bank.splice(i, 1);
       writeStore(STORE_BANK, bank);
       renderPanel(true);
