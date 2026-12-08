@@ -94,14 +94,25 @@
     const smeared = textStyle.syntheticBold && !around;
     return { around, page, right: smeared ? fauxBoldRight(sizePx) : 0, down: smeared ? fauxBoldDown(sizePx) : 0 };
   };
+  let measureFontKey = "";
   const setRunFont = (ctx, textStyle, sizePx, upright) => {
-    ctx.font = cssFont(textStyle, sizePx, upright);
+    const font = cssFont(textStyle, sizePx, upright);
     // An upright character of a vertical text takes its spacing below it, not inside it
     const spacing = upright ? 0 : spacingOf(textStyle);
-    if ("letterSpacing" in ctx) ctx.letterSpacing = spacing ? `${spacing * sizePx}px` : "0px";
-    if ("fontKerning" in ctx) ctx.fontKerning = textStyle.autoKern === "manual" ? "none" : "normal";
-    if ("fontVariantCaps" in ctx) ctx.fontVariantCaps = textStyle.fontCaps === "smallCaps" ? "small-caps" : "normal";
-    if ("lang" in ctx) ctx.lang = languageTagOf(textStyle);
+    const letterSpacing = spacing ? `${spacing * sizePx}px` : "0px";
+    const fontKerning = textStyle.autoKern === "manual" ? "none" : "normal";
+    const fontVariantCaps = textStyle.fontCaps === "smallCaps" ? "small-caps" : "normal";
+    const lang = languageTagOf(textStyle);
+    if (ctx === measureCtx) {
+      const key = `${font}|${letterSpacing}|${fontKerning}|${fontVariantCaps}|${lang}`;
+      if (key === measureFontKey) return;
+      measureFontKey = key;
+    }
+    ctx.font = font;
+    if ("letterSpacing" in ctx) ctx.letterSpacing = letterSpacing;
+    if ("fontKerning" in ctx) ctx.fontKerning = fontKerning;
+    if ("fontVariantCaps" in ctx) ctx.fontVariantCaps = fontVariantCaps;
+    if ("lang" in ctx) ctx.lang = lang;
   };
 
   const sizePxOf = (textStyle, resolution) => ((textStyle.impliedFontSize || textStyle.size || 14) * resolution) / 72;
@@ -355,6 +366,7 @@
       const own = ownGlyph(textStyle, FULL_IDEOGRAPHS[0]);
       let base;
       if (own || wide) {
+        measureFontKey = "";
         measureCtx.font = css;
         // The ideographs as the text's language has them drawn, not as the text measured last
         if ("lang" in measureCtx) measureCtx.lang = languageTagOf(textStyle);
@@ -379,7 +391,10 @@
       const { base } = uprightBaseOf(textStyle, wide);
       const measure = (isUpright) => {
         setRunFont(measureCtx, textStyle, INK_SIZE, isUpright);
-        if (!isUpright && "letterSpacing" in measureCtx) measureCtx.letterSpacing = "0px";
+        if (!isUpright && "letterSpacing" in measureCtx) {
+          measureFontKey = "";
+          measureCtx.letterSpacing = "0px";
+        }
         measureCtx.textAlign = "left";
         return measureCtx.measureText(shown);
       };
@@ -996,6 +1011,7 @@
     const key = Fonts.generation + "|" + css + "|" + ch;
     if (!glyphsSeen.has(key)) {
       const widthWith = (next) => {
+        measureFontKey = "";
         measureCtx.font = `100px "${css}", ${next}`;
         return measureCtx.measureText(ch).width;
       };
@@ -1111,7 +1127,8 @@
     return out;
   };
 
-  // A paragraph's lines where TypeR breaks them: the hard ones, each wrapped in its box
+  // Per-paragraph wrap cache: editing one paragraph of a long text reuses the others
+  const wrapCache = new Map();
   const wrappedLines = (lt, resolution) => {
     const shape = boxShape(lt);
     const paragraph = (lt.paragraphStyleRange && lt.paragraphStyleRange[0] && lt.paragraphStyleRange[0].paragraphStyle) || {};
@@ -1121,9 +1138,29 @@
     // `fit`: how much wider than its box Photoshop let this text's lines be (see fitOf).
     // A vertical text's lines are as long as its box is high.
     const width = (verticalOf(lt) ? shape.box.height : shape.box.width) * (shape.box.fit || 1);
+    const hyphenRules = hyphenRulesOf(paragraph);
+    const hanging = Boolean(paragraph.hangingRoman);
+    const prefix = `${Fonts.generation}|${resolution}|${width}|${hanging ? 1 : 0}|${hyphenRules ? JSON.stringify(hyphenRules) : ""}|`;
     lines.forEach((runs) => {
-      if (runs.length) wrapped.push(...wrapRuns(runs, width, resolution, hyphenRulesOf(paragraph), Boolean(paragraph.hangingRoman)));
-      else wrapped.push(runs);
+      if (!runs.length) {
+        wrapped.push(runs);
+        return;
+      }
+      const key = prefix + runs.map((run) => `${run.vertical ? 1 : 0}:${styleKeyOf(run.style)}:${run.text}`).join("\0");
+      let out = wrapCache.get(key);
+      if (!out) {
+        if (wrapCache.size > 1500) wrapCache.clear();
+        out = wrapRuns(runs, width, resolution, hyphenRules, hanging);
+        wrapCache.set(key, out);
+      }
+      // Fresh array identity per line so caretLines's Map(line.runs -> line) never collides on repeated paragraphs
+      for (let i = 0; i < out.length; i++) {
+        const line = out[i];
+        const copy = line.slice();
+        if (line.bare) copy.bare = true;
+        if (line.hyphenated) copy.hyphenated = true;
+        wrapped.push(copy);
+      }
     });
     return wrapped;
   };
@@ -1483,6 +1520,40 @@
   // text each line holds, and the x after each of its letters. The editor's own lines don't
   // break or measure the same, so its caret and selection are drawn from these.
   const caretCache = new WeakMap();
+  const computeLineXs = (runs, line, piece, len, resolution) => {
+    const xs = [line.x];
+    // What follows a line's last tab in a box may be moved along (see relativeLayout)
+    const moved = (k) => (line.tabShift && k >= line.tabShift.from ? line.tabShift.dx : 0);
+    // Inside a letter and its marks the caret has no place of its own: it stays before them
+    const starts = letterStartsOf(piece);
+    // A vertical line is measured whole: what stands side by side in it depends on what
+    // is around (the "20" of "2026" is no pair)
+    const stops = runs.length && runs[0].vertical ? [] : null;
+    if (stops) measureColumn(runs, resolution, stops);
+    else if (runs.length === 1 && !runs[0].text.includes("\t")) {
+      const style = runs[0].style;
+      const runSize = sizePxOf(style, resolution);
+      if (!kernBefore(style, runSize)) {
+        setRunFont(measureCtx, style, runSize);
+        measureCtx.textAlign = "left";
+        const scaleX = (style.horizontalScale || 100) / 100;
+        const src = runs[0].text;
+        const shownFull = shownText({ text: src, style });
+        const sameLen = shownFull.length === src.length;
+        for (let k = 1; k <= len; k++) {
+          if (starts && !starts.has(k)) {
+            xs.push(xs[k - 1]);
+            continue;
+          }
+          const sub = sameLen ? shownFull.slice(0, k) : shownText({ text: src.slice(0, k), style });
+          xs.push(line.x + measureCtx.measureText(sub).width * scaleX + moved(k));
+        }
+        return xs;
+      }
+    }
+    for (let k = 1; k <= len; k++) xs.push(starts && !starts.has(k) ? xs[k - 1] : line.x + (stops ? stops[Math.min(k, stops.length - 1)] : measureRuns(sliceRuns(runs, 0, k), resolution).advance) + moved(k));
+    return xs;
+  };
   const caretLines = (layer, doc) => {
     const lt = layer.params.layerText;
     // On Photoshop's pixels, the lines Photoshop set
@@ -1494,6 +1565,7 @@
       const base = (lt.textStyleRange && lt.textStyleRange[0] && lt.textStyleRange[0].textStyle) || {};
       const size = sizePxOf(base, doc.resolution);
       const rtl = !verticalOf(lt) && directionOf(lt) === "rtl";
+      const resolution = doc.resolution;
       const shown = new Map(relative.lines.map((line) => [line.runs, line]));
       rel = [];
       let w = 0;
@@ -1519,35 +1591,53 @@
           const line = shown.get(runs);
           // A line that doesn't fit in its box isn't drawn: the caret has nowhere to go there
           if (!line) continue;
-          const xs = [line.x];
-          // What follows a line's last tab in a box may be moved along (see relativeLayout)
-          const moved = (k) => (line.tabShift && k >= line.tabShift.from ? line.tabShift.dx : 0);
-          // Inside a letter and its marks the caret has no place of its own: it stays before them
-          const starts = letterStartsOf(piece);
-          // A vertical line is measured whole: what stands side by side in it depends on what
-          // is around (the "20" of "2026" is no pair)
-          const stops = runs.length && runs[0].vertical ? [] : null;
-          if (stops) measureColumn(runs, doc.resolution, stops);
-          for (let k = 1; k <= end - start; k++) xs.push(starts && !starts.has(k) ? xs[k - 1] : line.x + (stops ? stops[Math.min(k, stops.length - 1)] : measureRuns(sliceRuns(runs, 0, k), doc.resolution).advance) + moved(k));
           const ascent = line.m.fontAscent || size * 0.8;
           const descent = line.m.fontDescent || size * 0.2;
+          const len = end - start;
           // A line put in the order it shows (see showInOrder): each place is at the edge of the
           // letter it follows in reading, on the side that letter reads towards, where the next
           // one typed goes; the line's start at its first letter's other edge
-          const boxes = line.m.bidi ? bidiBoxesOf(line, rtl).slice(0, end - start) : null;
-          if (boxes && boxes.length === end - start && boxes.length) {
-            xs.length = 0;
-            xs.push(boxes[0].rtl ? boxes[0].right : boxes[0].left);
+          const boxes = line.m.bidi ? bidiBoxesOf(line, rtl).slice(0, len) : null;
+          if (boxes && boxes.length === len && boxes.length) {
+            const starts = letterStartsOf(piece);
+            const xs = [boxes[0].rtl ? boxes[0].right : boxes[0].left];
             for (let k = 1; k <= boxes.length; k++) xs.push(starts && !starts.has(k) ? xs[k - 1] : boxes[k - 1].rtl ? boxes[k - 1].left : boxes[k - 1].right);
+            rel.push({ start, end, xs, baseline: line.baseline, top: line.baseline - ascent, bottom: line.baseline + descent, size, hyphen: Boolean(runs.hyphenated), boxes, rtl });
+          } else {
+            // Defer measuring each character offset of a line until a caller actually reads `xs`
+            // (typing only inspects the single line holding the caret, not all lines of a huge block)
+            let cachedXs = null;
+            const getXs = () => {
+              if (!cachedXs) cachedXs = computeLineXs(runs, line, piece, len, resolution);
+              return cachedXs;
+            };
+            rel.push({ start, end, getXs, baseline: line.baseline, top: line.baseline - ascent, bottom: line.baseline + descent, size, hyphen: Boolean(runs.hyphenated) });
           }
-          rel.push(Object.assign({ start, end, xs, baseline: line.baseline, top: line.baseline - ascent, bottom: line.baseline + descent, size, hyphen: Boolean(runs.hyphenated) }, boxes && boxes.length === xs.length - 1 ? { boxes, rtl } : {}));
         } while (at < lineEnd);
         lineStart = lineEnd;
       });
       caretCache.set(relative, rel);
     }
     const [ax, ay] = anchorOf(lt, doc);
-    return rel.map((line) => Object.assign({}, line, { xs: line.xs.map((x) => x + ax), baseline: line.baseline + ay, top: line.top + ay, bottom: line.bottom + ay }, line.boxes ? { boxes: line.boxes.map((box) => Object.assign({}, box, { left: box.left + ax, right: box.right + ax })) } : {}));
+    return rel.map((line) => {
+      if (line.getXs) {
+        let shiftedXs = null;
+        return {
+          start: line.start,
+          end: line.end,
+          baseline: line.baseline + ay,
+          top: line.top + ay,
+          bottom: line.bottom + ay,
+          size: line.size,
+          hyphen: line.hyphen,
+          get xs() {
+            if (!shiftedXs) shiftedXs = line.getXs().map((x) => x + ax);
+            return shiftedXs;
+          },
+        };
+      }
+      return Object.assign({}, line, { xs: line.xs.map((x) => x + ax), baseline: line.baseline + ay, top: line.top + ay, bottom: line.bottom + ay }, line.boxes ? { boxes: line.boxes.map((box) => Object.assign({}, box, { left: box.left + ax, right: box.right + ax })) } : {});
+    });
   };
 
   /* ------------------------------ text on a surface ----------------------------- */
@@ -2235,8 +2325,11 @@
       });
     };
     // A canvas the size of this one, with its transform, to draw a part apart
+    const apartList = [];
     const apart = () => {
-      const g = newCanvas(ctx.canvas.width, ctx.canvas.height).getContext("2d");
+      const c = newCanvas(ctx.canvas.width, ctx.canvas.height);
+      apartList.push(c);
+      const g = c.getContext("2d");
       g.setTransform(ctx.getTransform());
       g.textBaseline = ctx.textBaseline;
       g.textAlign = ctx.textAlign;
@@ -2334,6 +2427,7 @@
       ctx.drawImage(ring.canvas, 0, 0);
     }
     ctx.restore();
+    apartList.forEach(releaseCanvas);
   };
 
   // Vector drawing, at any scale (the site's pictures use it)
@@ -3008,6 +3102,7 @@
         c.stroke();
       }
       ctx.drawImage(shape, left, top);
+      releaseCanvas(shape);
     } else if (op.t === "image") {
       ctx.drawImage(op.canvas, op.x, op.y);
     } else if (op.t === "gradient") {
@@ -3040,6 +3135,7 @@
         }
         ctx.globalCompositeOperation = op.erase ? "destination-out" : over;
         ctx.drawImage(shape, left, top);
+        releaseCanvas(shape);
       } else {
         ctx.globalCompositeOperation = op.erase ? "destination-out" : over;
         ctx.strokeStyle = op.erase ? "#000" : colorCss(op.color);
@@ -3077,6 +3173,7 @@
         ctx.globalCompositeOperation = "lighter";
       }
       ctx.drawImage(shape, op.source.x, op.source.y);
+      releaseCanvas(shape);
     } else if (op.t === "fill" && !op.clip.canvas) {
       ctx.globalCompositeOperation = op.erase ? "destination-out" : over;
       ctx.fillStyle = op.erase ? "#000" : colorCss(op.color);
@@ -3093,6 +3190,7 @@
         c.fillStyle = colorCss(op.color);
         c.fillRect(0, 0, shape.width, shape.height);
         ctx.drawImage(shape, op.clip.x, op.clip.y);
+        releaseCanvas(shape);
       }
     }
     ctx.restore();
@@ -3139,28 +3237,59 @@
     releaseCanvas(entry.canvas);
     entry.marks.forEach((mark) => releaseCanvas(mark.canvas));
     entry.marks.length = 0;
+    if (entry.undos) {
+      entry.undos.forEach((patch) => patch.tiles.forEach((tile) => releaseCanvas(tile.canvas)));
+      entry.undos.length = 0;
+    }
   };
-  const keepRasterInBudget = () => {
+  const keepRasterInBudget = (budget = RASTER_BUDGET) => {
     for (const [id, entry] of rasterCache) {
-      if (rasterBytes <= RASTER_BUDGET) return;
+      if (rasterBytes <= budget) return;
       if (!app.doc || entry.docId !== app.doc.id) forgetRaster(id, entry);
     }
-    if (rasterBytes <= RASTER_BUDGET || !app.doc) return;
+    if (rasterBytes <= budget || !app.doc || budget < RASTER_BUDGET) return;
     // The page on screen alone is over the budget: first the layers it no longer has (undone,
     // deleted: drawn again if they come back), then the pictures undo starts from
     const present = new Set(app.doc.state.layers.map((layer) => layer.id));
     for (const [id, entry] of rasterCache) {
-      if (rasterBytes <= RASTER_BUDGET) return;
+      if (rasterBytes <= budget) return;
       if (!present.has(id)) forgetRaster(id, entry);
     }
     for (const entry of rasterCache.values()) {
-      if (rasterBytes <= RASTER_BUDGET) return;
-      while (entry.marks.length) {
+      if (rasterBytes <= budget) return;
+      while (entry.undos && entry.undos.length && rasterBytes > budget) {
+        const gone = entry.undos.shift();
+        gone.tiles.forEach((tile) => releaseCanvas(tile.canvas));
+        entry.bytes -= gone.bytes;
+        rasterBytes -= gone.bytes;
+      }
+      while (entry.marks.length && rasterBytes > budget) {
         const gone = entry.marks.shift();
         const bytes = gone.canvas.width * gone.canvas.height * 4;
         releaseCanvas(gone.canvas);
         entry.bytes -= bytes;
         rasterBytes -= bytes;
+      }
+    }
+  };
+  const trimInactiveVisuals = () => {
+    const activeId = app.doc ? app.doc.id : null;
+    if (maskedVisuals.size > 40) {
+      for (const [id, entry] of maskedVisuals) {
+        if (maskedVisuals.size <= 30) break;
+        if (entry.docId !== activeId) {
+          maskedVisuals.delete(id);
+          releaseVisual(entry.visual);
+        }
+      }
+    }
+    if (groupVisuals.size > 40) {
+      for (const [id, entry] of groupVisuals) {
+        if (groupVisuals.size <= 30) break;
+        if (entry.docId !== activeId) {
+          groupVisuals.delete(id);
+          releaseVisual(entry.visual);
+        }
       }
     }
   };
@@ -3198,10 +3327,36 @@
       if (key.startsWith(textPrefix)) {
         forgetRough(item);
         drawnTexts.delete(key);
+        if (!textKept.some((kept) => kept.entry.canvas === item.canvas)) releaseCanvas(item.canvas);
       }
     }
     doc.sampleCache = null;
     doc.sampleKey = null;
+  };
+  // Releases layer & history canvases owned solely by a closed/detached document
+  const releaseDocOwnPixels = (doc) => {
+    if (!doc) return;
+    const owned = new Set();
+    const seen = new Set();
+    if (doc.state) pixelsOfState(doc.state, owned, seen);
+    if (doc.openStep && doc.openStep.state) pixelsOfState(doc.openStep.state, owned, seen);
+    if (doc.history) doc.history.forEach((entry) => { if (entry && entry.state) pixelsOfState(entry.state, owned, seen); });
+    if (!owned.size) return;
+    const live = new Set();
+    const liveSeen = new Set();
+    app.docs.forEach((other) => {
+      if (other === doc) return;
+      if (other.state) pixelsOfState(other.state, live, liveSeen);
+      if (other.openStep && other.openStep.state) pixelsOfState(other.openStep.state, live, liveSeen);
+      if (other.history) other.history.forEach((entry) => { if (entry && entry.state) pixelsOfState(entry.state, live, liveSeen); });
+    });
+    if (app.layerClipboard && app.layerClipboard.layers) {
+      app.layerClipboard.layers.forEach((layer) => pixelsOfLayer(layer, live));
+    }
+    owned.forEach((item) => {
+      if (!live.has(item) && item && typeof item.getContext === "function") releaseCanvas(item);
+    });
+    if (doc.path && !app.docs.some((other) => other !== doc && other.path === doc.path)) app.files.delete(doc.path);
   };
   // What a stroke changed on a canvas kept from one frame to the next, from one `version` to the
   // next (a rectangle of the canvas): what is made from it (its Fill, its mask's cut, its
@@ -3239,6 +3394,69 @@
 
   // A picture of the layer every so many strokes, the last two: undoing replays a few of them
   const MARK_EVERY = 16;
+  // Small before-stroke tile snapshots so recent brush undos restore in place without replay
+  const UNDO_TILE = 256;
+  const UNDO_MAX_STEPS = 24;
+  const UNDO_MAX_BYTES = 32 * 1024 * 1024;
+  const UNDO_STROKE_MAX = 12 * 1024 * 1024;
+  const dropSavedTiles = (live) => {
+    if (!live || !live.savedTiles) return;
+    live.savedTiles.forEach((tile) => releaseCanvas(tile.canvas));
+    live.savedTiles = null;
+    live.savedBytes = 0;
+  };
+  const captureBeforeStroke = (entry, live, rect) => {
+    if (!live || !live.savedTiles || emptyRect(rect)) return;
+    const tx0 = Math.floor(rect.left / UNDO_TILE);
+    const tx1 = Math.floor((rect.right - 1) / UNDO_TILE);
+    const ty0 = Math.floor(rect.top / UNDO_TILE);
+    const ty1 = Math.floor((rect.bottom - 1) / UNDO_TILE);
+    for (let ty = ty0; ty <= ty1; ty++) {
+      for (let tx = tx0; tx <= tx1; tx++) {
+        const key = ty * 65536 + tx;
+        if (live.savedTiles.has(key)) continue;
+        const x = tx * UNDO_TILE;
+        const y = ty * UNDO_TILE;
+        const w = Math.min(UNDO_TILE, entry.canvas.width - x);
+        const h = Math.min(UNDO_TILE, entry.canvas.height - y);
+        if (w <= 0 || h <= 0) continue;
+        // On a blank layer (no base bitmap), tiles never painted yet are known empty: no copy needed
+        if (entry.paintedTiles && !entry.paintedTiles.has(key)) {
+          entry.paintedTiles.add(key);
+          live.savedTiles.set(key, { x, y, w, h, key, canvas: null });
+          continue;
+        }
+        const bytes = w * h * 4;
+        if (live.savedBytes + bytes > UNDO_STROKE_MAX) {
+          dropSavedTiles(live);
+          entry.paintedTiles = null;
+          return;
+        }
+        const canvas = newCanvas(w, h);
+        const c = canvas.getContext("2d");
+        c.globalCompositeOperation = "copy";
+        c.drawImage(entry.canvas, x, y, w, h, 0, 0, w, h);
+        live.savedTiles.set(key, { x, y, w, h, key, canvas });
+        live.savedBytes += bytes;
+      }
+    }
+  };
+  const pushUndoPatch = (entry, paint, prevPaint, tiles, bytes) => {
+    if (!entry.undos) entry.undos = [];
+    entry.undos.push({ paint, prevPaint, tiles, bytes });
+    entry.bytes += bytes;
+    rasterBytes += bytes;
+    let total = 0;
+    entry.undos.forEach((p) => { total += p.bytes; });
+    while (entry.undos.length > UNDO_MAX_STEPS || (total > UNDO_MAX_BYTES && entry.undos.length > 1)) {
+      const gone = entry.undos.shift();
+      gone.tiles.forEach((tile) => releaseCanvas(tile.canvas));
+      total -= gone.bytes;
+      entry.bytes -= gone.bytes;
+      rasterBytes -= gone.bytes;
+    }
+    keepRasterInBudget();
+  };
   const markRaster = (entry, ops) => {
     if (entry.marks.some((item) => item.count === ops.length)) return;
     const canvas = newCanvas(entry.canvas.width, entry.canvas.height);
@@ -3262,6 +3480,42 @@
     const top = layer.top || 0;
     let entry = rasterCache.get(layer.id);
     const covers = entry && entry.cx0 <= Math.min(0, -dx) && entry.cy0 <= Math.min(0, -dy) && entry.cx1 >= Math.max(doc.width, doc.width - dx) && entry.cy1 >= Math.max(doc.height, doc.height - dy);
+    // In-place undo using saved before-stroke tiles: avoids re-allocating and replaying strokes
+    if (entry && covers && entry.bitmap === layer.bitmap && entry.paint.length > paint.length && entry.undos && entry.undos.length) {
+      let cur = entry.paint;
+      let steps = 0;
+      for (let i = entry.undos.length - 1; i >= 0 && cur.length > paint.length; i--) {
+        if (entry.undos[i].paint !== cur) break;
+        cur = entry.undos[i].prevPaint;
+        steps++;
+      }
+      if (steps > 0 && cur.length === paint.length && cur.every((op, i) => op === paint[i])) {
+        let dirty = null;
+        entry.ctx.save();
+        entry.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        entry.ctx.globalCompositeOperation = "source-over";
+        for (let s = 0; s < steps; s++) {
+          const patch = entry.undos.pop();
+          for (const tile of patch.tiles) {
+            entry.ctx.clearRect(tile.x, tile.y, tile.w, tile.h);
+            if (tile.canvas) {
+              entry.ctx.drawImage(tile.canvas, tile.x, tile.y);
+              releaseCanvas(tile.canvas);
+            } else if (entry.paintedTiles) {
+              entry.paintedTiles.delete(tile.key);
+            }
+            dirty = unionOf(dirty, { left: tile.x, top: tile.y, right: tile.x + tile.w, bottom: tile.y + tile.h });
+          }
+          entry.bytes -= patch.bytes;
+          rasterBytes -= patch.bytes;
+        }
+        entry.ctx.restore();
+        entry.paint = paint;
+        entry.version++;
+        if (dirty) touched(entry.canvas, entry.version - 1, entry.version, dirty);
+        return entry;
+      }
+    }
     const usable = entry && covers && entry.bitmap === layer.bitmap && entry.paint.length <= paint.length && entry.paint.every((op, i) => op === paint[i]);
     if (!usable) {
       const w = layer.bitmap ? layer.bitmap.width : 0;
@@ -3273,25 +3527,57 @@
       const canvas = newCanvas(cx1 - cx0, cy1 - cy0);
       const ctx = canvas.getContext("2d");
       // Undo starts from the nearest picture saved along the way, not from the first stroke
-      const mark = entry && entry.marks.filter((item) => item.bitmap === layer.bitmap && item.count <= paint.length && item.cx0 === cx0 && item.cy0 === cy0 && item.canvas.width === canvas.width && item.canvas.height === canvas.height && item.ops.every((op, i) => op === paint[i])).pop();
+      const reusableMarks = entry ? entry.marks.filter((item) => item.bitmap === layer.bitmap && item.count <= paint.length && item.ops.every((op, i) => op === paint[i])) : [];
+      const mark = reusableMarks.filter((item) => item.cx0 === cx0 && item.cy0 === cy0 && item.canvas.width === canvas.width && item.canvas.height === canvas.height).pop();
       if (mark) ctx.drawImage(mark.canvas, 0, 0);
       ctx.translate(-cx0, -cy0);
       if (layer.bitmap && !mark) ctx.drawImage(asCanvas(layer.bitmap), left, top);
       const previous = rasterCache.get(layer.id);
-      if (previous) forgetRaster(layer.id, previous);
-      const marks = entry ? entry.marks.filter((item) => item.bitmap === layer.bitmap && item.count <= paint.length && item.ops.every((op, i) => op === paint[i])) : [];
-      entry = { canvas, ctx, cx0, cy0, cx1, cy1, bitmap: layer.bitmap, paint: mark ? paint.slice(0, mark.count) : NONE, version: 0, docId: doc.id, marks, bytes: canvas.width * canvas.height * 4 * (1 + marks.length) };
+      if (previous) {
+        const keep = new Set(reusableMarks);
+        rasterBytes -= previous.bytes;
+        rasterCache.delete(layer.id);
+        releaseCanvas(previous.canvas);
+        previous.marks.forEach((item) => { if (!keep.has(item)) releaseCanvas(item.canvas); });
+        previous.marks.length = 0;
+        if (previous.undos) {
+          previous.undos.forEach((patch) => patch.tiles.forEach((tile) => releaseCanvas(tile.canvas)));
+          previous.undos.length = 0;
+        }
+      }
+      const markBytes = reusableMarks.reduce((sum, item) => sum + item.canvas.width * item.canvas.height * 4, 0);
+      entry = { canvas, ctx, cx0, cy0, cx1, cy1, bitmap: layer.bitmap, paint: mark ? paint.slice(0, mark.count) : NONE, version: 0, docId: doc.id, marks: reusableMarks, undos: [], paintedTiles: !layer.bitmap && !mark ? new Set() : null, bytes: canvas.width * canvas.height * 4 + markBytes };
       rasterCache.set(layer.id, entry);
       rasterBytes += entry.bytes;
       keepRasterInBudget();
     }
     if (entry.paint.length < paint.length) {
+      let dirty = null;
+      const trackUndo = paint.length - entry.paint.length <= 4;
       for (let i = entry.paint.length; i < paint.length; i++) {
-        drawOp(entry.ctx, paint[i]);
-        if ((i + 1) % MARK_EVERY === 0) markRaster(entry, paint.slice(0, i + 1));
+        const op = paint[i];
+        const opRect = paintOpRect(op);
+        let tempLive = null;
+        if (trackUndo && opRect) {
+          tempLive = { savedTiles: new Map(), savedBytes: 0 };
+          const onC = withinCanvas({ left: opRect.left - entry.cx0, top: opRect.top - entry.cy0, right: opRect.right - entry.cx0, bottom: opRect.bottom - entry.cy0 }, entry.canvas);
+          captureBeforeStroke(entry, tempLive, onC);
+          dirty = unionOf(dirty, onC);
+        } else {
+          // Non-tracked op may paint anywhere on the layer: stop assuming untouched tiles are blank
+          entry.paintedTiles = null;
+          dirty = null;
+        }
+        drawOp(entry.ctx, op);
+        const nextSlice = i === paint.length - 1 ? paint : paint.slice(0, i + 1);
+        if (tempLive && tempLive.savedTiles && tempLive.savedTiles.size) {
+          pushUndoPatch(entry, nextSlice, i === entry.paint.length ? entry.paint : paint.slice(0, i), Array.from(tempLive.savedTiles.values()), tempLive.savedBytes);
+        }
+        if ((i + 1) % MARK_EVERY === 0) markRaster(entry, nextSlice);
       }
       entry.paint = paint;
       entry.version++;
+      if (dirty) touched(entry.canvas, entry.version - 1, entry.version, dirty);
     }
     return entry;
   };
@@ -3778,6 +4064,7 @@
       Object.assign(rt, { layerId: layer.id, ox: layer.dx || 0, oy: layer.dy || 0, all: Boolean(sampleAll || !layerId), lock: lockOf(layer, "transparency") });
       Object.assign(live, { layerId: layer.id, dx: rt.ox, dy: rt.oy });
       rt.entry = rasterEntry(layer, doc);
+      rt.entry.paintedTiles = null;
       visualBoxes.delete(layer);
     }
     const selection = doc.state.selection;
@@ -3958,6 +4245,7 @@
       Object.assign(pt, { ox: layer.dx || 0, oy: layer.dy || 0, lock: lockOf(layer, "transparency") });
       Object.assign(live, { layerId: layer.id, dx: pt.ox, dy: pt.oy });
       pt.entry = rasterEntry(layer, doc);
+      pt.entry.paintedTiles = null;
       visualBoxes.delete(layer);
     }
     const selection = doc.state.selection;
@@ -4369,7 +4657,7 @@
       ctx.save();
       if (bands) inBands();
       ctx.setTransform(a, b, c, d, e, f);
-      draw(ctx);
+      draw(ctx, 0, 0, canvas.width, canvas.height);
       ctx.restore();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       return;
@@ -4382,17 +4670,38 @@
     if (bands) inBands();
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "medium";
-    for (let y0 = 0; y0 < canvas.height; y0 += tileH) {
-      if (bands && !bands.some(([from, to]) => from < y0 + tileH && to > y0)) continue;
-      for (let x0 = 0; x0 < canvas.width; x0 += tileW) {
-        g.setTransform(1, 0, 0, 1, 0, 0);
-        g.clearRect(0, 0, tile.width, tile.height);
-        g.setTransform(a * k, b * k, c * k, d * k, (e - x0) * k, (f - y0) * k);
-        draw(g);
-        ctx.drawImage(tile, x0, y0, tileW, tileH);
+    try {
+      for (let y0 = 0; y0 < canvas.height; y0 += tileH) {
+        const dh = Math.min(tileH, canvas.height - y0);
+        let subY0 = 0;
+        let subY1 = dh;
+        if (bands) {
+          subY0 = dh;
+          subY1 = 0;
+          for (let i = 0; i < bands.length; i++) {
+            const lo = Math.max(0, bands[i][0] - y0);
+            const hi = Math.min(dh, bands[i][1] - y0);
+            if (hi > lo) {
+              if (lo < subY0) subY0 = lo;
+              if (hi > subY1) subY1 = hi;
+            }
+          }
+          if (subY1 <= subY0) continue;
+        }
+        const subH = subY1 - subY0;
+        for (let x0 = 0; x0 < canvas.width; x0 += tileW) {
+          const dw = Math.min(tileW, canvas.width - x0);
+          g.setTransform(1, 0, 0, 1, 0, 0);
+          g.clearRect(0, subY0 * k, dw * k, subH * k);
+          g.setTransform(a * k, b * k, c * k, d * k, (e - x0) * k, (f - y0) * k);
+          if (draw(g, x0, y0 + subY0, dw, subH) === false) continue;
+          ctx.drawImage(tile, 0, subY0 * k, dw * k, subH * k, x0, y0 + subY0, dw, subH);
+        }
       }
+    } finally {
+      ctx.restore();
+      releaseCanvas(tile);
     }
-    ctx.restore();
   };
 
   // Letters drawn on their stroke, all in one colour: where they part cover a pixel of it the
@@ -4429,8 +4738,36 @@
   // A text's lines on a canvas, through `transform`, then the anti-aliasing and the blend of
   // the letters' edges: into the page, or into the stroke they stand on.
   // `bands`: the only rows to draw (see keptRows)
-  const drawText = (canvas, ctx, transform, k, lines, stroke, layer, antiAlias, opacity, bands) => {
-    drawFromOutlines(canvas, ctx, transform, k, (g) => drawLines(g, lines, stroke, layer), bands);
+  const drawText = (canvas, ctx, transform, k, lines, stroke, layer, antiAlias, opacity, bands, skipFinish) => {
+    const [a, b, c, d, e, f] = transform;
+    const straight = a === 1 && b === 0 && c === 0 && d === 1 && !verticalOf(layer.params.layerText);
+    const gradientStroke = Boolean(stroke && (strokeIsGradient(stroke) || (stroke.outer && stroke.outer.color && stroke.outer.color.gradient)));
+    let lineBounds = null;
+    if (straight && !gradientStroke && lines.length > 4) {
+      let largest = 0;
+      for (let i = 0; i < lines.length; i++) {
+        const placed = lines[i].m.placed;
+        for (let j = 0; j < placed.length; j++) if (placed[j].size > largest) largest = placed[j].size;
+      }
+      const margin = Math.ceil(strokeReach(stroke) + largest * 0.5 + 8);
+      lineBounds = lines.map((line) => [line.baseline - line.m.ascent - margin, line.baseline + line.m.descent + margin]);
+    }
+    drawFromOutlines(canvas, ctx, transform, k, (g, x0, y0, tileW, tileH) => {
+      if (lineBounds) {
+        const minY = y0 - f;
+        const maxY = y0 + tileH - f;
+        const subset = [];
+        for (let i = 0; i < lines.length; i++) {
+          if (lineBounds[i][1] >= minY && lineBounds[i][0] <= maxY) subset.push(lines[i]);
+        }
+        if (!subset.length) return false;
+        drawLines(g, subset, stroke, layer);
+        return true;
+      }
+      drawLines(g, lines, stroke, layer);
+      return true;
+    }, bands);
+    if (skipFinish) return;
     // One colour of letters on one stroke: two strokes, or letters of several colours, can't be
     // told apart from their pixels
     const letters = antiAlias !== "antiAliasNone" && strokeUnder(layer, stroke) && !(stroke.outer && stroke.outer.size > 0) ? oneColourOf(layer) : null;
@@ -4640,7 +4977,7 @@
   const drawTextFrom = (entry, ctx, pad, relative, stroke, layer, doc, antiAlias, opacity, entryKey, forLayout) => {
     const { canvas, x, y } = entry;
     const k = outlineScale(relative.lines, 1);
-    const draw = (bands, scale) => drawText(canvas, ctx, [1, 0, 0, 1, -x, -y], scale || k, relative.lines, stroke, layer, antiAlias, opacity, bands);
+    const draw = (bands, scale, skipFinish) => drawText(canvas, ctx, [1, 0, 0, 1, -x, -y], scale || k, relative.lines, stroke, layer, antiAlias, opacity, bands, skipFinish);
     // Drawn whole each time: letters large enough to be drawn at their own size, which is
     // quick, and whose edges a band would cut otherwise; a gradient, which spans all the
     // letters; and a stroke inside the letters or below 100%, drawn apart on canvases that
@@ -4667,7 +5004,7 @@
     for (let y0 = 0; y0 < canvas.height; y0 += tiles[1]) {
       if (bands.some(([from, to]) => from < y0 + tiles[1] && to > y0)) cost += across;
     }
-    const roughly = quick && cost > QUICK_TILES;
+    const roughly = quick && cost > 0;
     if (rows) {
       ctx.save();
       ctx.imageSmoothingEnabled = false;
@@ -4675,7 +5012,7 @@
       rows.copies.forEach(([from, to]) => ctx.drawImage(earlier.canvas, 0, from, width, to - from, 0, from, width, to - from));
       ctx.restore();
     }
-    if (bands.length) draw(rows || roughly ? bands : undefined, roughly ? Math.max(1, k >> 3) : k);
+    if (bands.length) draw(rows || roughly ? bands : undefined, roughly ? 1 : k, roughly);
     // The rows that aren't as they should be: those drawn quickly now, and those kept that were
     const mask = new Uint8Array(canvas.height);
     if (roughly) bands.forEach(([from, to]) => mask.fill(1, from, to));
@@ -5011,6 +5348,18 @@
   const TEXT_BUDGET = 128 * 1024 * 1024;
   const textKept = [];
   let textBytes = 0;
+  const isDrawnCanvas = (canvas) => {
+    for (const item of drawnTexts.values()) if (item.canvas === canvas) return true;
+    return false;
+  };
+  const releaseAllTexts = () => {
+    while (textKept.length) {
+      const oldest = textKept.shift();
+      if (oldest.forLayout.get(oldest.key) === oldest.entry) oldest.forLayout.delete(oldest.key);
+      if (!isDrawnCanvas(oldest.entry.canvas)) releaseCanvas(oldest.entry.canvas);
+    }
+    textBytes = 0;
+  };
   const keepText = (forLayout, key, entry) => {
     forLayout.set(key, entry);
     const bytes = entry.canvas.width * entry.canvas.height * 4;
@@ -5020,6 +5369,7 @@
       const oldest = textKept.shift();
       textBytes -= oldest.bytes;
       if (oldest.forLayout.get(oldest.key) === oldest.entry) oldest.forLayout.delete(oldest.key);
+      if (!isDrawnCanvas(oldest.entry.canvas)) releaseCanvas(oldest.entry.canvas);
     }
   };
 
@@ -7505,6 +7855,7 @@
   // anything else gets it as it should be
   const paintDoc = (doc, ctx, options = {}) => {
     if (!options.screen) {
+      doc.quickTextId = null;
       settleTexts();
       paintPage(doc, ctx, options);
       return;
@@ -7514,6 +7865,7 @@
       paintPage(doc, ctx, options);
     } finally {
       roughShown--;
+      doc.quickTextId = null;
     }
   };
   const paintPage = (doc, ctx, options) => {
@@ -7536,7 +7888,14 @@
         const known = visualBoxes.get(layer);
         if (known && (known.x >= rect.right || known.y >= rect.bottom || known.x + known.width <= rect.left || known.y + known.height <= rect.top)) return;
       }
-      const visual = pageVisualOf(shown, doc);
+      const isQuick = Boolean(options.screen && doc.quickTextId && shown.id === doc.quickTextId);
+      if (isQuick) quickTexts++;
+      let visual;
+      try {
+        visual = pageVisualOf(shown, doc);
+      } finally {
+        if (isQuick) quickTexts--;
+      }
       if (!visual || !visual.canvas || !visual.canvas.width) return;
       // A text's shadow and glow reach past its letters
       const area = visual.under ? visualRect(visual) : null;
@@ -8022,10 +8381,32 @@
     held.forEach((item) => { if (!now.has(item)) bytes += bytesOf(item); });
     return bytes;
   };
+  const GLOBAL_HISTORY_BUDGET = 512 * 1024 * 1024;
   const trimHistory = (doc) => {
     while (doc.history.length > MIN_STEPS && historyOnlyBytes(doc) > HISTORY_BUDGET) {
       doc.history.shift();
       doc.historyIndex--;
+    }
+    if (app.docs.length > 2) {
+      let total = 0;
+      const byDoc = app.docs.map((item) => {
+        const bytes = item.history.length > MIN_STEPS ? historyOnlyBytes(item) : 0;
+        total += bytes;
+        return { item, bytes };
+      });
+      if (total > GLOBAL_HISTORY_BUDGET) {
+        for (const entry of byDoc) {
+          if (total <= GLOBAL_HISTORY_BUDGET) break;
+          if (entry.item === doc || entry.bytes <= 0) continue;
+          while (entry.item.history.length > MIN_STEPS && total > GLOBAL_HISTORY_BUDGET) {
+            entry.item.history.shift();
+            entry.item.historyIndex--;
+            const next = historyOnlyBytes(entry.item);
+            total -= entry.bytes - next;
+            entry.bytes = next;
+          }
+        }
+      }
     }
   };
 
@@ -10198,6 +10579,8 @@
       app.doc.sampleKey = null;
     }
     app.doc = doc;
+    if (rasterBytes > 96 * 1024 * 1024) keepRasterInBudget(96 * 1024 * 1024);
+    trimInactiveVisuals();
     emit("document", doc);
     emit("render");
     emit("history");
@@ -10217,6 +10600,20 @@
   // and glow included; what is clipped to it shows only there too. Undefined when more can have
   // changed: the whole page then. So on a page of fifty million pixels an arrow key, an undo or
   // a new font redraws a bubble, not the page.
+  const paintOpRect = (op) => {
+    if (!op) return null;
+    if (op.t === "stroke" && op.points && op.points.length) {
+      const b = strokeBox(op.points, op.size || 1);
+      return { left: b.left, top: b.top, right: b.left + b.width, bottom: b.top + b.height };
+    }
+    if (op.t === "image" && op.canvas) return { left: op.x, top: op.y, right: op.x + op.canvas.width, bottom: op.y + op.canvas.height };
+    if (op.t === "pixels" && op.pieces && op.pieces.length) {
+      let out = null;
+      for (const piece of op.pieces) out = unionOf(out, { left: piece.x, top: piece.y, right: piece.x + piece.canvas.width, bottom: piece.y + piece.canvas.height });
+      return out;
+    }
+    return null;
+  };
   const changedRect = (doc, before, after) => {
     if (doc.looseShown || looseOn(doc) || doc.live || doc.liveStroke || before.quickMask || after.quickMask) return undefined;
     const was = before.layers;
@@ -10235,6 +10632,30 @@
         if (nearestStyledOf(b, byId, now)) return undefined;
         // In a hidden folder, nothing of it shows
         if (!chainOf(Object.assign({}, b, { visible: true }), byId).visible) continue;
+      }
+      if (a.kind === "raster" && a.visible !== false && b.visible !== false && a.opacity === b.opacity && a.blend === b.blend && a.bitmap === b.bitmap && (a.left || 0) === (b.left || 0) && (a.top || 0) === (b.top || 0) && (a.dx || 0) === (b.dx || 0) && (a.dy || 0) === (b.dy || 0) && a.mask === b.mask && a.vectorMask === b.vectorMask && a.stroke === b.stroke && a.effects === b.effects && fillOf(a) === fillOf(b) && !rasterStrokeOf(a) && !effectsOn(a)) {
+        const ap = a.paint || NONE;
+        const bp = b.paint || NONE;
+        let k = 0;
+        while (k < ap.length && k < bp.length && ap[k] === bp[k]) k++;
+        let opBox = null;
+        let known = true;
+        for (let j = k; j < ap.length && known; j++) {
+          const r = paintOpRect(ap[j]);
+          if (r) opBox = unionOf(opBox, r);
+          else known = false;
+        }
+        for (let j = k; j < bp.length && known; j++) {
+          const r = paintOpRect(bp[j]);
+          if (r) opBox = unionOf(opBox, r);
+          else known = false;
+        }
+        if (known && opBox) {
+          const dx = a.dx || 0;
+          const dy = a.dy || 0;
+          box = unionOf(box, { left: opBox.left + dx, top: opBox.top + dy, right: opBox.right + dx, bottom: opBox.bottom + dy });
+          continue;
+        }
       }
       for (const layer of [a, b]) {
         if (layer.visible === false) continue;
@@ -10279,8 +10700,81 @@
     if (!entry) return;
     entry.state = entry.state === before ? doc.state : Object.assign({}, entry.state, { activeIds: ids });
   };
+  // Fast geometric bounds for a plain straight text layer without rasterizing its bitmap
+  const fastTextBounds = (layer, doc) => {
+    if (!layer || layer.kind !== "text" || layer.raster || layer.warp || meshOn(layer) || envelopeOn(layer) || spinOf(layer) || layer.effects || filtersOn(layer) || maskOn(layer) || vectorOn(layer)) return null;
+    const stroke = layer.stroke && layer.stroke.enabled && layer.stroke.size > 0 ? layer.stroke : null;
+    if (strokeFaded(stroke)) return null;
+    const layout = layoutLayer(layer, doc);
+    const relative = layout.relative;
+    let largest = 0;
+    for (let i = 0; i < relative.lines.length; i++) {
+      const placed = relative.lines[i].m.placed;
+      for (let j = 0; j < placed.length; j++) if (placed[j].size > largest) largest = placed[j].size;
+    }
+    const pad = Math.ceil(6 + largest * 0.2 + strokeReach(stroke) * 1.5);
+    const b = relative.box;
+    const x = Math.floor(b.left - pad);
+    const y = Math.floor(b.top - pad);
+    const w = Math.ceil(b.right + pad) - x;
+    const h = Math.ceil(b.bottom + pad) - y;
+    if (w <= 0 || h <= 0) return null;
+    const ax = Math.round(layout.anchor[0]);
+    const ay = Math.round(layout.anchor[1]);
+    return { left: ax + x, top: ay + y, right: ax + x + w, bottom: ay + y + h };
+  };
+  // Tighter dirty rect when typing in a straight text layer: only the lines that changed
+  const textEditRect = (beforeLayer, afterLayer, doc, beforeBox, afterBox) => {
+    if (!beforeBox || !afterBox) return unionRect(doc, beforeBox, afterBox);
+    if (verticalOf(beforeLayer.params.layerText) || verticalOf(afterLayer.params.layerText)) return unionRect(doc, beforeBox, afterBox);
+    if (beforeLayer.raster || beforeLayer.warp || meshOn(beforeLayer) || envelopeOn(beforeLayer) || spinOf(beforeLayer) || beforeLayer.effects || filtersOn(beforeLayer) || maskOn(beforeLayer) || vectorOn(beforeLayer)) return unionRect(doc, beforeBox, afterBox);
+    const bl = layoutLayer(beforeLayer, doc);
+    const al = layoutLayer(afterLayer, doc);
+    if (Math.round(bl.anchor[0]) !== Math.round(al.anchor[0]) || Math.round(bl.anchor[1]) !== Math.round(al.anchor[1])) return unionRect(doc, beforeBox, afterBox);
+    const stroke = afterLayer.stroke && afterLayer.stroke.enabled && afterLayer.stroke.size > 0 ? afterLayer.stroke : null;
+    const oldLines = bl.relative.lines;
+    const newLines = al.relative.lines;
+    let largest = 0;
+    for (let i = 0; i < newLines.length; i++) {
+      const p = newLines[i].m.placed;
+      for (let j = 0; j < p.length; j++) if (p[j].size > largest) largest = p[j].size;
+    }
+    const pad = Math.ceil(6 + largest * 0.25 + strokeReach(stroke) * 1.5);
+    const sameLine = (a, b) => {
+      if (!a || !b || a.baseline !== b.baseline || a.x !== b.x || a.m.placed.length !== b.m.placed.length) return false;
+      for (let j = 0; j < a.m.placed.length; j++) {
+        const pa = a.m.placed[j];
+        const pb = b.m.placed[j];
+        if (pa.shown !== pb.shown || pa.x !== pb.x || pa.size !== pb.size || pa.scaleX !== pb.scaleX || pa.scaleY !== pb.scaleY || pa.shift !== pb.shift || styleKeyOf(pa.run.style) !== styleKeyOf(pb.run.style)) return false;
+      }
+      return true;
+    };
+    const ay = Math.round(al.anchor[1]);
+    let minY = Infinity;
+    let maxY = -Infinity;
+    const count = Math.max(oldLines.length, newLines.length);
+    for (let i = 0; i < count; i++) {
+      const a = oldLines[i];
+      const b = newLines[i];
+      if (sameLine(a, b)) continue;
+      if (a) {
+        minY = Math.min(minY, ay + a.baseline - a.m.ascent - pad);
+        maxY = Math.max(maxY, ay + a.baseline + a.m.descent + pad);
+      }
+      if (b) {
+        minY = Math.min(minY, ay + b.baseline - b.m.ascent - pad);
+        maxY = Math.max(maxY, ay + b.baseline + b.m.descent + pad);
+      }
+    }
+    if (!isFinite(minY)) return NO_RECT;
+    const left = Math.min(beforeBox.left, afterBox.left);
+    const right = Math.max(beforeBox.right, afterBox.right);
+    return pageRect(doc, left, Math.max(Math.min(beforeBox.top, afterBox.top), Math.floor(minY)), right, Math.min(Math.max(beforeBox.bottom, afterBox.bottom), Math.ceil(maxY)));
+  };
   // The part of the page a layer's picture covers
   const visualBounds = (layer, doc) => {
+    const fast = fastTextBounds(layer, doc);
+    if (fast) return fast;
     const visual = layer.kind === "group" ? null : visualOf(layer, doc);
     return visual && visual.canvas && visual.canvas.width ? visualRect(visual) : null;
   };
@@ -15452,7 +15946,7 @@
         op.restore = true;
       }
       if (selection) op.clip = clipOf(selection, dx, dy);
-      doc.liveStroke = { layerId, op, dx, dy };
+      doc.liveStroke = { layerId, op, dx, dy, savedTiles: new Map(), savedBytes: 0 };
       rasterEntry(layer, doc);
       // Painted, a layer shows its canvas over all the page, not only where its picture was:
       // the parts of the page drawn again during the stroke find it there
@@ -15492,10 +15986,12 @@
       } else {
         const layer = doc.state.layers.find((item) => item.id === live.layerId);
         const entry = rasterEntry(layer, doc);
+        const onC = onCanvas(entry, entry.cx0, entry.cy0);
+        captureBeforeStroke(entry, live, onC);
         if (live.op.source) cloneSegment(entry, live, segment);
         else drawOp(entry.ctx, live.op, segment);
         entry.version++;
-        touched(entry.canvas, entry.version - 1, entry.version, onCanvas(entry, entry.cx0, entry.cy0));
+        touched(entry.canvas, entry.version - 1, entry.version, onC);
       }
       const rect = pageRect(doc, area.left + live.dx, area.top + live.dy, area.right + live.dx, area.bottom + live.dy);
       live.box = unionOf(live.box, rect);
@@ -15530,14 +16026,22 @@
         return;
       }
       const layer = doc.state.layers.find((item) => item.id === live.layerId);
-      if (!live.op.points.length) return;
+      if (!live.op.points.length) {
+        dropSavedTiles(live);
+        return;
+      }
       if (live.op.source) cropCloneSource(live.op);
-      const paint = (layer.paint || NONE).concat([live.op]);
+      const prevPaint = layer.paint || NONE;
+      const paint = prevPaint.concat([live.op]);
       const entry = rasterCache.get(layer.id);
       if (entry) {
         entry.paint = paint;
+        if (live.savedTiles && live.savedTiles.size) {
+          pushUndoPatch(entry, paint, prevPaint, Array.from(live.savedTiles.values()), live.savedBytes);
+          live.savedTiles = null;
+        } else dropSavedTiles(live);
         if (paint.length % MARK_EVERY === 0) markRaster(entry, paint);
-      }
+      } else dropSavedTiles(live);
       if (effectsOn(layer)) settleEffects(doc, layer.id);
       commitState(doc, live.op.restore ? "History Brush" : live.op.source ? "Clone Stamp" : live.op.erase ? "Eraser" : "Brush", { layers: replaceLayer(doc, layer, { paint }) }, undefined, strokeEnd(doc, layer, live));
     },
@@ -16643,10 +17147,13 @@
       // A letter typed may be drawn quickly, and drawn again once the typing pauses (see
       // drawTextFrom): that pause starts again with each letter
       const typing = coalesce === "typing";
-      if (typing) quickTexts++;
+      if (typing) {
+        doc.quickTextId = next.id;
+        quickTexts++;
+      }
       try {
         const before = styled ? null : visualBounds(layer, doc);
-        commitState(doc, "Edit Type", { layers: doc.state.layers.map((item) => (item.id === layer.id ? next : item)) }, coalesce, () => unionRect(doc, before, before && visualBounds(next, doc)));
+        commitState(doc, "Edit Type", { layers: doc.state.layers.map((item) => (item.id === layer.id ? next : item)) }, coalesce, () => (before ? textEditRect(layer, next, doc, before, visualBounds(next, doc)) : undefined));
       } finally {
         if (typing) quickTexts--;
       }
@@ -17816,6 +18323,7 @@
     },
     dropDetached(doc) {
       forgetDocPixels(doc);
+      releaseDocOwnPixels(doc);
     },
     // A page opened in a tab behind the one in front (Remove Text on several pages, on the
     // chapter's closed pages): the page being worked on stays in front
@@ -17870,7 +18378,11 @@
       if (at < 0) return;
       app.docs.splice(at, 1);
       forgetDocPixels(doc);
-      if (!app.docs.length) releaseScratch();
+      releaseDocOwnPixels(doc);
+      if (!app.docs.length) {
+        releaseScratch();
+        releaseAllTexts();
+      }
       if (app.doc === doc) setDoc(app.docs[Math.min(at, app.docs.length - 1)] || null);
       else emit("document", app.doc);
     },
@@ -17882,10 +18394,15 @@
       emit("history");
     },
     closeAll() {
-      app.docs.forEach(forgetDocPixels);
-      releaseScratch();
+      const closed = app.docs.slice();
       app.docs = [];
       app.doc = null;
+      closed.forEach((doc) => {
+        forgetDocPixels(doc);
+        releaseDocOwnPixels(doc);
+      });
+      releaseScratch();
+      releaseAllTexts();
     },
   };
 
@@ -19214,6 +19731,7 @@
     drawTextLayer,
     paintDoc,
     offCard,
+    touchedSince,
     halve,
     smaller,
     canvasFits,

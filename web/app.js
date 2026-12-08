@@ -894,7 +894,8 @@
   // of a picture start, for a page shown small), with a margin for the smoothing to read past
   // the screen's edges. Null when that part is large too: a page shown small, drawn whole.
   let onScreen = null;
-  const partOnScreen = (doc, x, y, zoom) => {
+  let onScreenMeta = null;
+  const partOnScreen = (doc, x, y, zoom, dirty) => {
     const pad = Math.ceil(4 / Math.min(1, zoom));
     const edge = (value, size, up) => Math.max(0, Math.min(size, (up ? Math.ceil(value / 64) : Math.floor(value / 64)) * 64));
     const left = edge((-under.l - x) / zoom - pad, doc.width, false);
@@ -903,15 +904,30 @@
     const height = edge((stageH + under.b - y) / zoom + pad, doc.height, true) - top;
     if (width <= 0 || height <= 0) return { width: 0, height: 0 };
     if (width * height > 8e6) return null;
+    let fresh = false;
     if (!onScreen || onScreen.width < width || onScreen.height < height) {
       onScreen = document.createElement("canvas");
       onScreen.width = width;
       onScreen.height = height;
       onScreen.getContext("2d", { willReadFrequently: true });
+      fresh = true;
     }
     const c = onScreen.getContext("2d");
-    c.globalCompositeOperation = "copy";
-    c.drawImage(docCanvas, left, top, width, height, 0, 0, width, height);
+    if (!fresh && dirty && onScreenMeta && onScreenMeta.doc === doc && onScreenMeta.left === left && onScreenMeta.top === top && onScreenMeta.width === width && onScreenMeta.height === height) {
+      const dl = Math.max(left, Math.floor(dirty.left));
+      const dt = Math.max(top, Math.floor(dirty.top));
+      const dr = Math.min(left + width, Math.ceil(dirty.right));
+      const db = Math.min(top + height, Math.ceil(dirty.bottom));
+      if (dr > dl && db > dt) {
+        c.globalCompositeOperation = "source-over";
+        c.clearRect(dl - left, dt - top, dr - dl, db - dt);
+        c.drawImage(docCanvas, dl, dt, dr - dl, db - dt, dl - left, dt - top, dr - dl, db - dt);
+      }
+    } else {
+      c.globalCompositeOperation = "copy";
+      c.drawImage(docCanvas, left, top, width, height, 0, 0, width, height);
+      onScreenMeta = { doc, left, top, width, height };
+    }
     return { canvas: onScreen, left, top, width, height };
   };
   // The page shown below 75% (in the screen's pixels) comes from a copy of it made smaller in
@@ -1013,25 +1029,31 @@
   // in as they are read.
   let pageStamp = 0;
   let shownAs = "";
+  let shownView = "";
   // The picture on screen is drawn at the size it shows: small pages stay sharp
-  const blit = () => {
+  const blit = (dirty) => {
     const ratio = dpr();
     const w = Math.round((stageW + under.l + under.r) * ratio);
     const h = Math.round((stageH + under.t + under.b) * ratio);
     const quality = pinch || gesture || performance.now() < quickUntil ? "low" : "high";
-    const as = app.doc && settings.workspace !== "flow" ? [app.doc.id, pageStamp, app.doc.width, app.doc.height, w, h, under.l, under.t, Math.round(app.doc.view.x), Math.round(app.doc.view.y), app.doc.view.zoom, quality].join(" ") : "";
-    if (as && as === shownAs && ui.canvas.width === w && ui.canvas.height === h) return;
+    const viewKey = app.doc && settings.workspace !== "flow" ? [app.doc.id, app.doc.width, app.doc.height, w, h, under.l, under.t, Math.round(app.doc.view.x), Math.round(app.doc.view.y), app.doc.view.zoom, quality].join(" ") : "";
+    const as = viewKey ? `${viewKey} ${pageStamp}` : "";
+    const sameSize = ui.canvas.width === w && ui.canvas.height === h;
+    if (as && as === shownAs && sameSize) return;
+    const partial = Boolean(dirty && viewKey && viewKey === shownView && sameSize);
     shownAs = as;
-    if (ui.canvas.width !== w || ui.canvas.height !== h) {
+    shownView = viewKey;
+    if (!sameSize) {
       ui.canvas.width = w;
       ui.canvas.height = h;
     }
     const ctx = ui.canvas.getContext("2d");
     ctx.setTransform(ratio, 0, 0, ratio, under.l * ratio, under.t * ratio);
-    ctx.clearRect(-under.l, -under.t, stageW + under.l + under.r, stageH + under.t + under.b);
     const doc = app.doc;
     if (!doc) {
+      ctx.clearRect(-under.l, -under.t, stageW + under.l + under.r, stageH + under.t + under.b);
       onScreen = null;
+      onScreenMeta = null;
       return;
     }
     const v = doc.view;
@@ -1039,10 +1061,33 @@
     const y = Math.round(v.y);
     const dw = doc.width * v.zoom;
     const dh = doc.height * v.zoom;
+    let visL = -under.l;
+    let visT = -under.t;
+    let visR = stageW + under.r;
+    let visB = stageH + under.b;
+    if (partial) {
+      const margin = Math.ceil(4 * Math.max(1, v.zoom)) + 4;
+      const cl = Math.max(visL, Math.floor((x + dirty.left * v.zoom - margin) * ratio) / ratio);
+      const ct = Math.max(visT, Math.floor((y + dirty.top * v.zoom - margin) * ratio) / ratio);
+      const cr = Math.min(visR, Math.ceil((x + dirty.right * v.zoom + margin) * ratio) / ratio);
+      const cb = Math.min(visB, Math.ceil((y + dirty.bottom * v.zoom + margin) * ratio) / ratio);
+      if (cr <= cl || cb <= ct) return;
+      visL = cl;
+      visT = ct;
+      visR = cr;
+      visB = cb;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(visL, visT, visR - visL, visB - visT);
+      ctx.clip();
+      ctx.clearRect(visL, visT, visR - visL, visB - visT);
+    } else {
+      ctx.clearRect(visL, visT, visR - visL, visB - visT);
+    }
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = pinch || gesture || performance.now() < quickUntil ? "low" : "high";
+    ctx.imageSmoothingQuality = quality;
     // In Flow, the other pages on screen first
-    const flowing = Flow ? Flow.drawUnder(ctx) : false;
+    const flowing = !partial && Flow ? Flow.drawUnder(ctx) : false;
     if (!checker) {
       const tile = document.createElement("canvas");
       tile.width = tile.height = 16;
@@ -1055,32 +1100,55 @@
       checker = ctx.createPattern(tile, "repeat");
     }
     ctx.fillStyle = checker;
-    ctx.fillRect(x, y, dw, dh);
+    const fx0 = Math.max(x, visL);
+    const fy0 = Math.max(y, visT);
+    const fx1 = Math.min(x + dw, visR);
+    const fy1 = Math.min(y + dh, visB);
+    if (fx1 > fx0 && fy1 > fy0) ctx.fillRect(fx0, fy0, fx1 - fx0, fy1 - fy0);
     ctx.imageSmoothingEnabled = v.zoom < 2;
     // While something moves, speed: the sharp picture comes when it stops
     ctx.imageSmoothingQuality = quality;
     const small = v.zoom * ratio * 2 <= 1 / SMALL ? pageAt(v.zoom * ratio) : null;
-    const part = !small && PS.offCard(docCanvas) ? partOnScreen(doc, x, y, v.zoom) : null;
-    if (!part) onScreen = null;
+    const part = !small && PS.offCard(docCanvas) ? partOnScreen(doc, x, y, v.zoom, partial ? dirty : null) : null;
+    if (!part) {
+      onScreen = null;
+      onScreenMeta = null;
+    }
     if (small) ctx.drawImage(small, x, y, dw, dh);
-    else if (!part) ctx.drawImage(docCanvas, x, y, dw, dh);
-    else if (part.width && part.height) ctx.drawImage(part.canvas, 0, 0, part.width, part.height, x + part.left * v.zoom, y + part.top * v.zoom, part.width * v.zoom, part.height * v.zoom);
+    else if (!part) {
+      const pad = Math.ceil(4 / Math.min(1, v.zoom));
+      const sx = Math.max(0, Math.floor((visL - x) / v.zoom) - pad);
+      const sy = Math.max(0, Math.floor((visT - y) / v.zoom) - pad);
+      const sr = Math.min(doc.width, Math.ceil((visR - x) / v.zoom) + pad);
+      const sb = Math.min(doc.height, Math.ceil((visB - y) / v.zoom) + pad);
+      if (sr > sx && sb > sy) ctx.drawImage(docCanvas, sx, sy, sr - sx, sb - sy, x + sx * v.zoom, y + sy * v.zoom, (sr - sx) * v.zoom, (sb - sy) * v.zoom);
+    } else if (part.width && part.height) {
+      const pad = Math.ceil(4 / Math.min(1, v.zoom));
+      const sx = Math.max(0, Math.floor((visL - x) / v.zoom) - part.left - pad);
+      const sy = Math.max(0, Math.floor((visT - y) / v.zoom) - part.top - pad);
+      const sr = Math.min(part.width, Math.ceil((visR - x) / v.zoom) - part.left + pad);
+      const sb = Math.min(part.height, Math.ceil((visB - y) / v.zoom) - part.top + pad);
+      if (sr > sx && sb > sy) ctx.drawImage(part.canvas, sx, sy, sr - sx, sb - sy, x + (part.left + sx) * v.zoom, y + (part.top + sy) * v.zoom, (sr - sx) * v.zoom, (sb - sy) * v.zoom);
+    }
     // In Flow, open on the side of the page it faces, two by two
     if (flowing) Flow.frameFront(ctx, x, y, dw, dh);
-    else {
+    else if (!partial || visL <= x + 1 || visT <= y + 1 || visR >= x + dw - 1 || visB >= y + dh - 1) {
       ctx.strokeStyle = "#111";
       ctx.lineWidth = 1;
       ctx.strokeRect(x - 0.5, y - 0.5, dw + 1, dh + 1);
     }
+    if (partial) ctx.restore();
     if (flowing) Flow.drawOver(ctx);
   };
   // A canvas the browser emptied (its graphics card lost, the window back from sleep) is drawn again
   ["contextlost", "contextrestored"].forEach((type) => ui.canvas.addEventListener(type, () => {
     shownAs = "";
+    shownView = "";
     schedule(false);
   }));
   document.addEventListener("visibilitychange", () => {
     shownAs = "";
+    shownView = "";
     if (!document.hidden) schedule(false);
   });
 
@@ -1095,6 +1163,7 @@
   const paintNow = () => {
     paintRequest = 0;
     const doc = app.doc;
+    let dirty = null;
     if (doc && needCompose) {
       if (docCanvas.width !== doc.width || docCanvas.height !== doc.height) {
         docCanvas.width = doc.width;
@@ -1104,9 +1173,11 @@
       if (composeAll || composedDoc !== doc || !composeRect) {
         PS.paintDoc(doc, docCanvas.getContext("2d"), { screen: true });
         pageChanged(null);
+        onScreenMeta = null;
       } else if (composeRect.right > composeRect.left && composeRect.bottom > composeRect.top) {
         PS.paintDoc(doc, docCanvas.getContext("2d"), { rect: composeRect, screen: true });
         pageChanged(composeRect);
+        dirty = composeRect;
       }
       composedDoc = doc;
       pageStamp++;
@@ -1117,11 +1188,13 @@
     // Nothing on screen: no reason to hold a page's worth of pixels, or the closed page
     if (!doc) {
       composedDoc = null;
+      onScreen = null;
+      onScreenMeta = null;
       docCanvas.width = 1;
       docCanvas.height = 1;
       pageHalves.splice(0).forEach((half) => (half.canvas.width = half.canvas.height = 0));
     }
-    blit();
+    blit(dirty);
     placeScrollbars();
     drawOverlay();
     placeTaskBar();
@@ -12280,6 +12353,17 @@
   };
   // One per layer: a layer's past versions, kept by the history, don't keep a thumbnail each
   const thumbs = new Map();
+  const pruneThumbs = () => {
+    if (!thumbs.size) return;
+    const alive = new Set(app.docs.flatMap((item) => item.state.layers.map((each) => each.id)));
+    thumbs.forEach((item, id) => {
+      if (!alive.has(id)) {
+        item.canvas.width = 0;
+        item.canvas.height = 0;
+        thumbs.delete(id);
+      }
+    });
+  };
   const thumbOf = (layer, doc) => {
     const pixels = thumbPixels();
     const kept = thumbs.get(layer.id);
@@ -12289,20 +12373,43 @@
     const vVersion = visual ? (visual.version || 0) : 0;
     const vx = visual ? visual.x : 0;
     const vy = visual ? visual.y : 0;
-    if (kept && kept.pixels === pixels && kept.vCanvas === vCanvas && kept.vVersion === vVersion && kept.vx === vx && kept.vy === vy && kept.dw === doc.width && kept.dh === doc.height) {
-      kept.layer = layer;
-      return kept.canvas;
-    }
-    if (thumbs.size > 400) {
-      const alive = new Set(app.docs.flatMap((item) => item.state.layers.map((each) => each.id)));
-      thumbs.forEach((item, id) => {
-        if (!alive.has(id)) {
-          item.canvas.width = 0;
-          item.canvas.height = 0;
-          thumbs.delete(id);
+    if (kept && kept.pixels === pixels && kept.vCanvas === vCanvas && kept.vx === vx && kept.vy === vy && kept.dw === doc.width && kept.dh === doc.height) {
+      if (kept.vVersion === vVersion) {
+        kept.layer = layer;
+        return kept.canvas;
+      }
+      const dirty = vCanvas && PS.touchedSince ? PS.touchedSince(vCanvas, kept.vVersion, vVersion) : null;
+      if (dirty) {
+        if (dirty.right > dirty.left && dirty.bottom > dirty.top) {
+          const scale = pixels / Math.max(doc.width, doc.height);
+          const tx0 = Math.max(0, Math.floor((vx + dirty.left) * scale) - 1);
+          const ty0 = Math.max(0, Math.floor((vy + dirty.top) * scale) - 1);
+          const tx1 = Math.min(kept.canvas.width, Math.ceil((vx + dirty.right) * scale) + 1);
+          const ty1 = Math.min(kept.canvas.height, Math.ceil((vy + dirty.bottom) * scale) + 1);
+          if (tx1 > tx0 && ty1 > ty0) {
+            const sx0 = Math.max(0, Math.floor(tx0 / scale - vx));
+            const sy0 = Math.max(0, Math.floor(ty0 / scale - vy));
+            const sx1 = Math.min(vCanvas.width, Math.ceil(tx1 / scale - vx));
+            const sy1 = Math.min(vCanvas.height, Math.ceil(ty1 / scale - vy));
+            const ctx = kept.canvas.getContext("2d");
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(tx0, ty0, tx1 - tx0, ty1 - ty0);
+            ctx.clip();
+            ctx.clearRect(tx0, ty0, tx1 - tx0, ty1 - ty0);
+            if (sx1 > sx0 && sy1 > sy0) {
+              ctx.imageSmoothingQuality = (sx1 - sx0) * (sy1 - sy0) > 4e6 ? "medium" : "high";
+              ctx.drawImage(vCanvas, sx0, sy0, sx1 - sx0, sy1 - sy0, (vx + sx0) * scale, (vy + sy0) * scale, (sx1 - sx0) * scale, (sy1 - sy0) * scale);
+            }
+            ctx.restore();
+          }
         }
-      });
+        kept.layer = layer;
+        kept.vVersion = vVersion;
+        return kept.canvas;
+      }
     }
+    if (thumbs.size > 400) pruneThumbs();
     const canvas = document.createElement("canvas");
     const scale = pixels / Math.max(doc.width, doc.height);
     canvas.width = Math.max(1, Math.round(doc.width * scale));
@@ -12311,8 +12418,18 @@
       // A layer past the graphics card's largest texture (a webtoon strip's) is made small by
       // the processor, where it is: sent whole to the card, it holds up the end of each stroke
       const ctx = canvas.getContext("2d", PS.offCard(visual.canvas) ? { willReadFrequently: true } : undefined);
-      ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(visual.canvas, visual.x * scale, visual.y * scale, visual.canvas.width * scale, visual.canvas.height * scale);
+      const only = !layer.bitmap && vVersion > 0 && PS.touchedSince ? PS.touchedSince(visual.canvas, 0, vVersion) : null;
+      if (only && only.right > only.left && only.bottom > only.top) {
+        const sx = only.left;
+        const sy = only.top;
+        const sw = only.right - sx;
+        const sh = only.bottom - sy;
+        ctx.imageSmoothingQuality = sw * sh > 4e6 ? "medium" : "high";
+        ctx.drawImage(visual.canvas, sx, sy, sw, sh, (visual.x + sx) * scale, (visual.y + sy) * scale, sw * scale, sh * scale);
+      } else {
+        ctx.imageSmoothingQuality = visual.canvas.width * visual.canvas.height > 4e6 ? "medium" : "high";
+        ctx.drawImage(visual.canvas, visual.x * scale, visual.y * scale, visual.canvas.width * scale, visual.canvas.height * scale);
+      }
     }
     if (kept && kept.canvas) {
       kept.canvas.width = 0;
@@ -12549,6 +12666,8 @@
     clearDrops();
     ui.layers.querySelectorAll(".is-dragged").forEach((row) => row.classList.remove("is-dragged"));
   };
+  let layersScroll = 0;
+  ui.layers.addEventListener("scroll", () => { layersScroll = ui.layers.scrollTop; }, { passive: true });
   let shownActive = "";
 
   const renderLayers = () => {
@@ -12610,8 +12729,8 @@
     const bases = new Set(Array.from(clipping.baseOf.values()).map((base) => base.id));
     const single = doc.state.activeIds.length === 1 ? doc.state.activeIds[0] : null;
     const filtered = finding();
-    const scroll = ui.layers.scrollTop;
-    ui.layers.textContent = "";
+    const scroll = layersScroll;
+    const frag = document.createDocumentFragment();
     doc.state.layers.slice().reverse().forEach((layer) => {
       if (filtered ? !foundLayer(layer) : hiddenByFolder(layer, byId)) return;
       const depth = filtered ? 0 : depthOf(layer, byId);
@@ -13040,26 +13159,38 @@
         maskDrag = null;
         fxDrag = null;
       });
-      ui.layers.appendChild(row);
-      if (hasFx(layer) && fxOpen.has(layer.id) && !filtered) fxRows(layer, doc, depth).forEach((sub) => ui.layers.appendChild(sub));
+      frag.appendChild(row);
+      if (hasFx(layer) && fxOpen.has(layer.id) && !filtered) fxRows(layer, doc, depth).forEach((sub) => frag.appendChild(sub));
     });
-    if (filtered && !ui.layers.firstChild) {
+    if (filtered && !frag.firstChild) {
       const none = document.createElement("li");
       none.className = "layers__none";
       none.setAttribute("role", "presentation");
       none.textContent = T("No layer matches.");
-      ui.layers.appendChild(none);
+      frag.appendChild(none);
     }
-    ui.layers.scrollTop = scroll;
+    ui.layers.textContent = "";
+    ui.layers.appendChild(frag);
+    if (scroll) ui.layers.scrollTop = scroll;
     // The active layer, chosen from anywhere, comes into view: just enough, as in Photoshop
-    const lead = activeChanged && $(`layer-row-${doc.state.activeIds[doc.state.activeIds.length - 1]}`);
-    if (lead) {
-      const box = ui.layers.getBoundingClientRect();
-      const rect = lead.getBoundingClientRect();
-      if (rect.top < box.top) ui.layers.scrollTop -= box.top - rect.top;
-      else if (rect.bottom > box.bottom) ui.layers.scrollTop += rect.bottom - box.bottom;
+    if (activeChanged) {
+      const leadId = doc.state.activeIds[doc.state.activeIds.length - 1];
+      if (!layersScrollFrame) {
+        layersScrollFrame = requestAnimationFrame(() => {
+          layersScrollFrame = 0;
+          const lead = layersScrollId != null && $(`layer-row-${layersScrollId}`);
+          if (!lead || ui.layers.closest("[hidden]")) return;
+          const box = ui.layers.getBoundingClientRect();
+          const rect = lead.getBoundingClientRect();
+          if (rect.top < box.top) ui.layers.scrollTop -= box.top - rect.top;
+          else if (rect.bottom > box.bottom) ui.layers.scrollTop += rect.bottom - box.bottom;
+        });
+      }
+      layersScrollId = leadId;
     }
   };
+  let layersScrollFrame = 0;
+  let layersScrollId = null;
 
   // A layer's effects, each on its own line under it: its eye turns it off and on, a double-click
   // opens Layer Style on it, a drag takes it to another layer (Alt: a copy), and onto the bin it
@@ -13415,9 +13546,17 @@
       const cls = (index === doc.historyIndex ? "is-on" : index > doc.historyIndex ? "is-after" : "") + (index === source ? " is-source" : "");
       if (row.className !== cls.trim()) row.className = cls.trim();
     }
-    const on = rows[doc.historyIndex];
-    if (on) on.scrollIntoView({ block: "nearest" });
+    if (!historyScrollFrame && !ui.history.closest("[hidden]")) {
+      historyScrollFrame = requestAnimationFrame(() => {
+        historyScrollFrame = 0;
+        const d = app.doc;
+        if (!d || ui.history.closest("[hidden]")) return;
+        const on = ui.history.children[d.historyIndex];
+        if (on) on.scrollIntoView({ block: "nearest" });
+      });
+    }
   };
+  let historyScrollFrame = 0;
 
   /* ------------------------------- character ------------------------------ */
 
@@ -14340,6 +14479,23 @@
     tab.addEventListener("pointerup", done);
     tab.addEventListener("pointercancel", done);
   };
+  let renderedTabIds = "";
+  let tabsLayoutFrame = 0;
+  let tabsSavedScroll = null;
+  const scheduleTabsLayout = (scroll) => {
+    if (scroll !== undefined && tabsSavedScroll === null) tabsSavedScroll = scroll;
+    if (!tabsLayoutFrame) {
+      tabsLayoutFrame = requestAnimationFrame(() => {
+        tabsLayoutFrame = 0;
+        const kept = tabsSavedScroll;
+        tabsSavedScroll = null;
+        fitTabs();
+        if (kept !== null) ui.tabs.scrollLeft = kept;
+        syncTabBar();
+        revealTab();
+      });
+    }
+  };
   const renderTabs = () => {
     // A touch screen has its pages elsewhere (touch.js)
     if (Shell.touch || tabDrag) return;
@@ -14347,14 +14503,40 @@
     const key = JSON.stringify([app.docs.map((doc) => [doc.id, doc.name, PS.isDirty(doc)]), app.doc ? app.doc.id : 0, picked.map((doc) => doc.id)]);
     if (ui.tabs.dataset.key === key) return;
     ui.tabs.dataset.key = key;
+    const ids = app.docs.map((doc) => doc.id).join(",");
+    const pickedSet = picked.length ? new Set(picked) : null;
+    if (ids === renderedTabIds && ui.tabs.children.length === app.docs.length) {
+      let labelChanged = false;
+      for (let i = 0; i < app.docs.length; i++) {
+        const doc = app.docs[i];
+        const tab = ui.tabs.children[i];
+        const isOn = doc === app.doc;
+        const isPicked = Boolean(pickedSet && pickedSet.has(doc));
+        const cls = "tab" + (isOn ? " is-on" : "") + (isPicked ? " is-picked" : "");
+        if (tab.className !== cls) tab.className = cls;
+        const sel = String(isOn || isPicked);
+        if (tab.getAttribute("aria-selected") !== sel) tab.setAttribute("aria-selected", sel);
+        if (tab.title !== doc.name) tab.title = doc.name;
+        const label = tab.firstChild;
+        const nextText = tabLabel(doc);
+        if (label && label.textContent !== nextText) {
+          label.textContent = nextText;
+          labelChanged = true;
+        }
+      }
+      scheduleTabsLayout(labelChanged ? ui.tabs.scrollLeft : undefined);
+      return;
+    }
+    renderedTabIds = ids;
     const scroll = ui.tabs.scrollLeft;
-    ui.tabs.textContent = "";
+    const frag = document.createDocumentFragment();
     app.docs.forEach((doc) => {
       const tab = document.createElement("div");
-      tab.className = "tab" + (doc === app.doc ? " is-on" : "") + (picked.includes(doc) ? " is-picked" : "");
+      const isPicked = Boolean(pickedSet && pickedSet.has(doc));
+      tab.className = "tab" + (doc === app.doc ? " is-on" : "") + (isPicked ? " is-picked" : "");
       tab.dataset.id = String(doc.id);
       tab.setAttribute("role", "tab");
-      tab.setAttribute("aria-selected", String(doc === app.doc || picked.includes(doc)));
+      tab.setAttribute("aria-selected", String(doc === app.doc || isPicked));
       tab.title = doc.name;
       const label = document.createElement("span");
       label.textContent = tabLabel(doc);
@@ -14374,7 +14556,7 @@
           pickTab(doc, event.shiftKey);
           return;
         }
-        if (picked.length) setTabPicks([]);
+        if (pickedDocs().length) setTabPicks([]);
         if (doc !== app.doc) switchDoc(doc);
       });
       tab.addEventListener("contextmenu", (event) => tabMenu(event, doc));
@@ -14388,12 +14570,11 @@
         event.preventDefault();
         closeDoc(doc);
       });
-      ui.tabs.appendChild(tab);
+      frag.appendChild(tab);
     });
-    fitTabs();
-    ui.tabs.scrollLeft = scroll;
-    syncTabBar();
-    revealTab();
+    ui.tabs.textContent = "";
+    ui.tabs.appendChild(frag);
+    scheduleTabsLayout(scroll);
   };
   ui.tabs.addEventListener("wheel", (event) => {
     if (ui.tabs.scrollWidth <= ui.tabs.clientWidth) return;
@@ -23796,6 +23977,7 @@
     else if (type === "confirm") {
       dialog({ title: "TypeR", body: detail.text }).then((answer) => detail.answer(Boolean(answer)));
     } else if (type === "document") {
+      pruneThumbs();
       layersKey = "";
       historyKey = "";
       characterKey = "";
