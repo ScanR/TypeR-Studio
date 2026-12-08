@@ -94,14 +94,25 @@
     const smeared = textStyle.syntheticBold && !around;
     return { around, page, right: smeared ? fauxBoldRight(sizePx) : 0, down: smeared ? fauxBoldDown(sizePx) : 0 };
   };
+  let measureFontKey = "";
   const setRunFont = (ctx, textStyle, sizePx, upright) => {
-    ctx.font = cssFont(textStyle, sizePx, upright);
+    const font = cssFont(textStyle, sizePx, upright);
     // An upright character of a vertical text takes its spacing below it, not inside it
     const spacing = upright ? 0 : spacingOf(textStyle);
-    if ("letterSpacing" in ctx) ctx.letterSpacing = spacing ? `${spacing * sizePx}px` : "0px";
-    if ("fontKerning" in ctx) ctx.fontKerning = textStyle.autoKern === "manual" ? "none" : "normal";
-    if ("fontVariantCaps" in ctx) ctx.fontVariantCaps = textStyle.fontCaps === "smallCaps" ? "small-caps" : "normal";
-    if ("lang" in ctx) ctx.lang = languageTagOf(textStyle);
+    const letterSpacing = spacing ? `${spacing * sizePx}px` : "0px";
+    const fontKerning = textStyle.autoKern === "manual" ? "none" : "normal";
+    const fontVariantCaps = textStyle.fontCaps === "smallCaps" ? "small-caps" : "normal";
+    const lang = languageTagOf(textStyle);
+    if (ctx === measureCtx) {
+      const key = `${font}|${letterSpacing}|${fontKerning}|${fontVariantCaps}|${lang}`;
+      if (key === measureFontKey) return;
+      measureFontKey = key;
+    }
+    ctx.font = font;
+    if ("letterSpacing" in ctx) ctx.letterSpacing = letterSpacing;
+    if ("fontKerning" in ctx) ctx.fontKerning = fontKerning;
+    if ("fontVariantCaps" in ctx) ctx.fontVariantCaps = fontVariantCaps;
+    if ("lang" in ctx) ctx.lang = lang;
   };
 
   const sizePxOf = (textStyle, resolution) => ((textStyle.impliedFontSize || textStyle.size || 14) * resolution) / 72;
@@ -355,6 +366,7 @@
       const own = ownGlyph(textStyle, FULL_IDEOGRAPHS[0]);
       let base;
       if (own || wide) {
+        measureFontKey = "";
         measureCtx.font = css;
         // The ideographs as the text's language has them drawn, not as the text measured last
         if ("lang" in measureCtx) measureCtx.lang = languageTagOf(textStyle);
@@ -379,7 +391,10 @@
       const { base } = uprightBaseOf(textStyle, wide);
       const measure = (isUpright) => {
         setRunFont(measureCtx, textStyle, INK_SIZE, isUpright);
-        if (!isUpright && "letterSpacing" in measureCtx) measureCtx.letterSpacing = "0px";
+        if (!isUpright && "letterSpacing" in measureCtx) {
+          measureFontKey = "";
+          measureCtx.letterSpacing = "0px";
+        }
         measureCtx.textAlign = "left";
         return measureCtx.measureText(shown);
       };
@@ -996,6 +1011,7 @@
     const key = Fonts.generation + "|" + css + "|" + ch;
     if (!glyphsSeen.has(key)) {
       const widthWith = (next) => {
+        measureFontKey = "";
         measureCtx.font = `100px "${css}", ${next}`;
         return measureCtx.measureText(ch).width;
       };
@@ -1111,7 +1127,8 @@
     return out;
   };
 
-  // A paragraph's lines where TypeR breaks them: the hard ones, each wrapped in its box
+  // Per-paragraph wrap cache: editing one paragraph of a long text reuses the others
+  const wrapCache = new Map();
   const wrappedLines = (lt, resolution) => {
     const shape = boxShape(lt);
     const paragraph = (lt.paragraphStyleRange && lt.paragraphStyleRange[0] && lt.paragraphStyleRange[0].paragraphStyle) || {};
@@ -1121,9 +1138,29 @@
     // `fit`: how much wider than its box Photoshop let this text's lines be (see fitOf).
     // A vertical text's lines are as long as its box is high.
     const width = (verticalOf(lt) ? shape.box.height : shape.box.width) * (shape.box.fit || 1);
+    const hyphenRules = hyphenRulesOf(paragraph);
+    const hanging = Boolean(paragraph.hangingRoman);
+    const prefix = `${Fonts.generation}|${resolution}|${width}|${hanging ? 1 : 0}|${hyphenRules ? JSON.stringify(hyphenRules) : ""}|`;
     lines.forEach((runs) => {
-      if (runs.length) wrapped.push(...wrapRuns(runs, width, resolution, hyphenRulesOf(paragraph), Boolean(paragraph.hangingRoman)));
-      else wrapped.push(runs);
+      if (!runs.length) {
+        wrapped.push(runs);
+        return;
+      }
+      const key = prefix + runs.map((run) => `${run.vertical ? 1 : 0}:${styleKeyOf(run.style)}:${run.text}`).join("\0");
+      let out = wrapCache.get(key);
+      if (!out) {
+        if (wrapCache.size > 1500) wrapCache.clear();
+        out = wrapRuns(runs, width, resolution, hyphenRules, hanging);
+        wrapCache.set(key, out);
+      }
+      // Fresh array identity per line so caretLines's Map(line.runs -> line) never collides on repeated paragraphs
+      for (let i = 0; i < out.length; i++) {
+        const line = out[i];
+        const copy = line.slice();
+        if (line.bare) copy.bare = true;
+        if (line.hyphenated) copy.hyphenated = true;
+        wrapped.push(copy);
+      }
     });
     return wrapped;
   };
@@ -1483,6 +1520,40 @@
   // text each line holds, and the x after each of its letters. The editor's own lines don't
   // break or measure the same, so its caret and selection are drawn from these.
   const caretCache = new WeakMap();
+  const computeLineXs = (runs, line, piece, len, resolution) => {
+    const xs = [line.x];
+    // What follows a line's last tab in a box may be moved along (see relativeLayout)
+    const moved = (k) => (line.tabShift && k >= line.tabShift.from ? line.tabShift.dx : 0);
+    // Inside a letter and its marks the caret has no place of its own: it stays before them
+    const starts = letterStartsOf(piece);
+    // A vertical line is measured whole: what stands side by side in it depends on what
+    // is around (the "20" of "2026" is no pair)
+    const stops = runs.length && runs[0].vertical ? [] : null;
+    if (stops) measureColumn(runs, resolution, stops);
+    else if (runs.length === 1 && !runs[0].text.includes("\t")) {
+      const style = runs[0].style;
+      const runSize = sizePxOf(style, resolution);
+      if (!kernBefore(style, runSize)) {
+        setRunFont(measureCtx, style, runSize);
+        measureCtx.textAlign = "left";
+        const scaleX = (style.horizontalScale || 100) / 100;
+        const src = runs[0].text;
+        const shownFull = shownText({ text: src, style });
+        const sameLen = shownFull.length === src.length;
+        for (let k = 1; k <= len; k++) {
+          if (starts && !starts.has(k)) {
+            xs.push(xs[k - 1]);
+            continue;
+          }
+          const sub = sameLen ? shownFull.slice(0, k) : shownText({ text: src.slice(0, k), style });
+          xs.push(line.x + measureCtx.measureText(sub).width * scaleX + moved(k));
+        }
+        return xs;
+      }
+    }
+    for (let k = 1; k <= len; k++) xs.push(starts && !starts.has(k) ? xs[k - 1] : line.x + (stops ? stops[Math.min(k, stops.length - 1)] : measureRuns(sliceRuns(runs, 0, k), resolution).advance) + moved(k));
+    return xs;
+  };
   const caretLines = (layer, doc) => {
     const lt = layer.params.layerText;
     // On Photoshop's pixels, the lines Photoshop set
@@ -1494,6 +1565,7 @@
       const base = (lt.textStyleRange && lt.textStyleRange[0] && lt.textStyleRange[0].textStyle) || {};
       const size = sizePxOf(base, doc.resolution);
       const rtl = !verticalOf(lt) && directionOf(lt) === "rtl";
+      const resolution = doc.resolution;
       const shown = new Map(relative.lines.map((line) => [line.runs, line]));
       rel = [];
       let w = 0;
@@ -1519,35 +1591,53 @@
           const line = shown.get(runs);
           // A line that doesn't fit in its box isn't drawn: the caret has nowhere to go there
           if (!line) continue;
-          const xs = [line.x];
-          // What follows a line's last tab in a box may be moved along (see relativeLayout)
-          const moved = (k) => (line.tabShift && k >= line.tabShift.from ? line.tabShift.dx : 0);
-          // Inside a letter and its marks the caret has no place of its own: it stays before them
-          const starts = letterStartsOf(piece);
-          // A vertical line is measured whole: what stands side by side in it depends on what
-          // is around (the "20" of "2026" is no pair)
-          const stops = runs.length && runs[0].vertical ? [] : null;
-          if (stops) measureColumn(runs, doc.resolution, stops);
-          for (let k = 1; k <= end - start; k++) xs.push(starts && !starts.has(k) ? xs[k - 1] : line.x + (stops ? stops[Math.min(k, stops.length - 1)] : measureRuns(sliceRuns(runs, 0, k), doc.resolution).advance) + moved(k));
           const ascent = line.m.fontAscent || size * 0.8;
           const descent = line.m.fontDescent || size * 0.2;
+          const len = end - start;
           // A line put in the order it shows (see showInOrder): each place is at the edge of the
           // letter it follows in reading, on the side that letter reads towards, where the next
           // one typed goes; the line's start at its first letter's other edge
-          const boxes = line.m.bidi ? bidiBoxesOf(line, rtl).slice(0, end - start) : null;
-          if (boxes && boxes.length === end - start && boxes.length) {
-            xs.length = 0;
-            xs.push(boxes[0].rtl ? boxes[0].right : boxes[0].left);
+          const boxes = line.m.bidi ? bidiBoxesOf(line, rtl).slice(0, len) : null;
+          if (boxes && boxes.length === len && boxes.length) {
+            const starts = letterStartsOf(piece);
+            const xs = [boxes[0].rtl ? boxes[0].right : boxes[0].left];
             for (let k = 1; k <= boxes.length; k++) xs.push(starts && !starts.has(k) ? xs[k - 1] : boxes[k - 1].rtl ? boxes[k - 1].left : boxes[k - 1].right);
+            rel.push({ start, end, xs, baseline: line.baseline, top: line.baseline - ascent, bottom: line.baseline + descent, size, hyphen: Boolean(runs.hyphenated), boxes, rtl });
+          } else {
+            // Defer measuring each character offset of a line until a caller actually reads `xs`
+            // (typing only inspects the single line holding the caret, not all lines of a huge block)
+            let cachedXs = null;
+            const getXs = () => {
+              if (!cachedXs) cachedXs = computeLineXs(runs, line, piece, len, resolution);
+              return cachedXs;
+            };
+            rel.push({ start, end, getXs, baseline: line.baseline, top: line.baseline - ascent, bottom: line.baseline + descent, size, hyphen: Boolean(runs.hyphenated) });
           }
-          rel.push(Object.assign({ start, end, xs, baseline: line.baseline, top: line.baseline - ascent, bottom: line.baseline + descent, size, hyphen: Boolean(runs.hyphenated) }, boxes && boxes.length === xs.length - 1 ? { boxes, rtl } : {}));
         } while (at < lineEnd);
         lineStart = lineEnd;
       });
       caretCache.set(relative, rel);
     }
     const [ax, ay] = anchorOf(lt, doc);
-    return rel.map((line) => Object.assign({}, line, { xs: line.xs.map((x) => x + ax), baseline: line.baseline + ay, top: line.top + ay, bottom: line.bottom + ay }, line.boxes ? { boxes: line.boxes.map((box) => Object.assign({}, box, { left: box.left + ax, right: box.right + ax })) } : {}));
+    return rel.map((line) => {
+      if (line.getXs) {
+        let shiftedXs = null;
+        return {
+          start: line.start,
+          end: line.end,
+          baseline: line.baseline + ay,
+          top: line.top + ay,
+          bottom: line.bottom + ay,
+          size: line.size,
+          hyphen: line.hyphen,
+          get xs() {
+            if (!shiftedXs) shiftedXs = line.getXs().map((x) => x + ax);
+            return shiftedXs;
+          },
+        };
+      }
+      return Object.assign({}, line, { xs: line.xs.map((x) => x + ax), baseline: line.baseline + ay, top: line.top + ay, bottom: line.bottom + ay }, line.boxes ? { boxes: line.boxes.map((box) => Object.assign({}, box, { left: box.left + ax, right: box.right + ax })) } : {});
+    });
   };
 
   /* ------------------------------ text on a surface ----------------------------- */
