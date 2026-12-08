@@ -223,6 +223,7 @@
   const steadier = (amount) => {
     // How much of the way is still to go after STEADY_MS
     const stay = 1 - 1 / (1 + clamp(amount || 0, 0, 100) * 0.12);
+    const logStay = stay > 0 ? Math.log(stay) / STEADY_MS : 0;
     let pen = null;
     let pointer = null;
     return {
@@ -235,7 +236,7 @@
         }
         // Points that don't say when they were (or all at once) are a step apart
         const ms = point.time > pointer.time ? point.time - pointer.time : STEADY_MS;
-        const reach = 1 - Math.pow(stay, ms / STEADY_MS);
+        const reach = 1 - Math.exp(logStay * ms);
         pen = { x: pen.x + (pointer.x - pen.x) * reach, y: pen.y + (pointer.y - pen.y) * reach, pressure: pen.pressure + (pointer.pressure - pen.pressure) * reach, tilt: pointer.tilt, time: point.time };
         pointer = point;
         out(pen);
