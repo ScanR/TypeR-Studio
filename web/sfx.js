@@ -925,6 +925,8 @@
   // so the same state, group and fonts mean the same reading. Its recipe and layout are read,
   // never changed: what edits them reads its own with `settled`.
   let reading = null;
+  // The SFX in a font only tried out, as the overlay shows it (see tryFontsOn)
+  let tried = null;
   const settledNow = (doc, group) => {
     const gen = Fonts.generation;
     if (reading && reading.doc === doc && reading.state === doc.state && reading.group === group && reading.gen === gen && reading.resolution === doc.resolution && reading.width === doc.width && reading.height === doc.height) return reading;
@@ -2147,7 +2149,7 @@
     }
     const group = activeSfx();
     if (!group) return;
-    const read = settledNow(doc, group);
+    const read = tried && tried.doc === doc && tried.state === doc.state && tried.id === group.id ? tried.read : settledNow(doc, group);
     if (read.failed) return;
     const { recipe, layout } = read;
     // The letters' boxes on the page, kept with the reading: a zoom or a pan only projects them
@@ -2822,6 +2824,48 @@
   };
 
   const setFont = (face) => Fonts.ensure(face.postScriptName).then(() => edit((r) => { r.font = { ps: face.postScriptName, family: face.family, style: face.style }; }, null, "SFX"));
+  // A font tried out in the font list, as in Photoshop: the SFX shows in it at once, only
+  // shown (no step of history, nothing kept), laid out once a frame at most, for the last
+  // font asked. Its letters' boxes follow (see drawOverlay). null: as it is.
+  const tryFontsOn = (doc, id) => {
+    let face = null;
+    let frame = 0;
+    const takeBack = () => {
+      if (!tried) return;
+      tried = null;
+      ops.previewLayers(null, doc);
+    };
+    const show = () => {
+      frame = 0;
+      const group = app.doc === doc && face ? layerById(doc, id) : null;
+      const read = group && settledNow(doc, group);
+      if (!read || read.failed) return;
+      const own = Fonts.get(face.postScriptName) || face;
+      const recipe = normal(Object.assign({}, read.recipe, { font: { ps: own.postScriptName, family: own.family, style: own.style } }));
+      const laid = laidLayers(doc, group, recipe);
+      const now = doc.state.layers;
+      // In the letters' place, one for one. An SFX whose letters lost their marks (see
+      // laidLayers) and are laid out anew shows its new font once it is picked.
+      if (laid.length !== now.length || laid.some((layer, i) => layer.id !== now[i].id)) {
+        takeBack();
+        return;
+      }
+      const layers = new Map();
+      laid.forEach((layer, i) => { if (layer !== now[i] && layer.kind !== "group") layers.set(layer.id, layer); });
+      tried ={ doc, state: doc.state, id, read: { recipe, layout: layoutOf(recipe, doc), boxes: null } };
+      ops.previewLayers(layers, doc);
+    };
+    return (next) => {
+      face = next;
+      if (next) {
+        if (!frame) frame = requestAnimationFrame(show);
+        return;
+      }
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      takeBack();
+    };
+  };
   const fontControls = (recipe) => {
     const family = el("button", "font-field obar__wide sfx__family");
     family.type = "button";
@@ -2830,10 +2874,11 @@
     el("span", "", family, recipe.font.family || recipe.font.ps);
     family.addEventListener("pointerdown", (event) => event.preventDefault());
     family.addEventListener("click", () => {
+      const group = activeSfx();
       App().openFontMenu(family, recipe.font.family, (familyName) => {
         const face = App().mainFace(App().facesOf(familyName));
         if (face) setFont(face);
-      });
+      }, group ? tryFontsOn(app.doc, group.id) : undefined);
     });
     const faces = el("select", "");
     faces.title = T("Font style");

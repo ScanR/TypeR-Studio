@@ -4529,8 +4529,9 @@
   };
   // Font families the browser has already resolved in this session, so applying them on scroll is cheap
   const seenPreviewFonts = new Set();
-  // `chosen`: what to do with the family picked, when it isn't for the selected texts
-  const openFontMenu = (anchor, current, chosen) => {
+  // `chosen`: what to do with the family picked, when it isn't for the selected texts;
+  // `tryOn`, with it: how to show a font only tried out (its face; null takes it back)
+  const openFontMenu = (anchor, current, chosen, tryOn) => {
     const back = document.activeElement;
     const rowHeight = Shell.touch ? 50 : 30;
     const OVERSCAN = 2;
@@ -4574,16 +4575,20 @@
 
     // The font under the pointer, or reached with the arrows, shows on the selected texts at
     // once, as in Photoshop: only shown, until it is picked. Not for a list with a use of its
-    // own (`chosen`), which has no text to show it on. Debounced lightly so gliding across
-    // dozens of fonts doesn't load every intermediate face.
-    const shownOn = chosen ? null : { doc: app.doc, range: editRange(), ids: (editRange() ? [editing] : activeTexts()).map((layer) => layer.id), family: current, asked: 0 };
+    // own (`chosen`), which has no text to show it on, unless it says how (`tryOn`), and then
+    // off the list it is shown no more. Debounced lightly so gliding across dozens of fonts
+    // doesn't load every intermediate face.
+    const shownOn = chosen ? (tryOn ? { family: current, asked: 0 } : null) : { doc: app.doc, range: editRange(), ids: (editRange() ? [editing] : activeTexts()).map((layer) => layer.id), family: current, asked: 0 };
+    const canTry = () => Boolean(shownOn) && (Boolean(tryOn) || shownOn.ids.length > 0);
     let tryTimer = 0;
     const applyTryFont = (family, face) => {
-      if (!shownOn || !shownOn.ids.length || shownOn.family === family) return;
+      if (!canTry() || shownOn.family === family) return;
       shownOn.family = family;
       const asked = ++shownOn.asked;
       const show = (patch) => {
-        if (asked === shownOn.asked && app.doc === shownOn.doc) ops.previewTextStyle(shownOn.ids, patch, shownOn.range);
+        if (asked !== shownOn.asked) return;
+        if (tryOn) tryOn(patch ? picked : null);
+        else if (app.doc === shownOn.doc) ops.previewTextStyle(shownOn.ids, patch, shownOn.range);
       };
       // Back on the texts' own font: as they were, each with its own face
       const picked = family === current ? null : (face || mainFace(facesOf(family)));
@@ -4591,7 +4596,7 @@
       else Fonts.ensure(picked.postScriptName).then((ready) => show(ready === false ? null : { fontPostScriptName: picked.postScriptName, fontName: picked.family, fontStyleName: picked.style }));
     };
     const tryFont = (family, face) => {
-      if (!shownOn || !shownOn.ids.length) return;
+      if (!canTry()) return;
       if (tryTimer) {
         clearTimeout(tryTimer);
         tryTimer = 0;
@@ -4611,7 +4616,8 @@
       shownOn.asked++;
       shownOn.family = current;
       // On the page it was shown on, should another have come in front meanwhile
-      ops.previewTextStyle(shownOn.ids, null, null, shownOn.doc);
+      if (tryOn) tryOn(null);
+      else ops.previewTextStyle(shownOn.ids, null, null, shownOn.doc);
     };
 
     let found = [];
@@ -4988,7 +4994,10 @@
       const row = event.target.closest(".font-menu__item");
       // A finger on the list scrolls it: nothing to show until a font is tapped
       if (row && row._index !== active) setActive(row._index, false, event.pointerType !== "touch");
+      // Back on the list, on the row still lit: shown again
+      else if (row && tryOn && !tryTimer && event.pointerType !== "touch" && found[active] && shownOn.family !== found[active].family) tryFont(found[active].family, found[active].face);
     });
+    if (tryOn) list.addEventListener("pointerleave", (event) => { if (event.pointerType !== "touch") untryFont(); });
     // The search keeps the focus, and the star doesn't pick the font
     list.addEventListener("mousedown", (event) => {
       if (event.target.closest(".font-menu__star")) event.preventDefault();

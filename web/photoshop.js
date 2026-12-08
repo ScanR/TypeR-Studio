@@ -10614,8 +10614,10 @@
     }
     return null;
   };
-  const changedRect = (doc, before, after) => {
-    if (doc.looseShown || looseOn(doc) || doc.live || doc.liveStroke || before.quickMask || after.quickMask) return undefined;
+  // `tried`: the two are what the screen showed and is to show, a font tried out in them (see
+  // ops.previewLayers, which looks itself for anything else shown)
+  const changedRect = (doc, before, after, tried) => {
+    if ((!tried && (doc.looseShown || looseOn(doc))) || doc.live || doc.liveStroke || before.quickMask || after.quickMask) return undefined;
     const was = before.layers;
     const now = after.layers;
     if (was === now) return NO_RECT;
@@ -17433,6 +17435,20 @@
       }
       if (!had && !doc.stylePreview) return;
       if (doc === app.doc) emit("render");
+    },
+    // Layers made elsewhere, only shown in place of the page's own of the same id: an SFX in
+    // a font tried out in its font list. As above, no step of history and nothing kept; null
+    // takes them back. Only the part of the page they change is drawn again, when they tell.
+    previewLayers(layers, doc = app.doc) {
+      if (!doc) return;
+      const was = doc.stylePreview && doc.stylePreview.state === doc.state ? doc.stylePreview.layers : null;
+      endStylePreview(doc);
+      // Something else on screen that the page's state doesn't say: all the page then
+      const whole = looseOn(doc) || (doc.looseShown && !was);
+      if (layers && layers.size) doc.stylePreview = { state: doc.state, layers };
+      if ((!was && !doc.stylePreview) || doc !== app.doc) return;
+      const shown = (map) => Object.assign({}, doc.state, { layers: map ? doc.state.layers.map((layer) => map.get(layer.id) || layer) : doc.state.layers });
+      emit("render", whole ? undefined : changedRect(doc, shown(was), shown(doc.stylePreview && doc.stylePreview.layers), true));
     },
     // The side handles: the box changes and the text flows again. A base layer in, so
     // a whole gesture starts from the same text.
