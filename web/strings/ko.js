@@ -3,6 +3,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ko: {
     "Diameter": "직경",
     "Hardness": "경도",
+    "Smoothing": "보정",
     "Number keys: 1 = 10%, 0 = 100%, 4 then 5 = 45%": "숫자 키: 1 = 10%, 0 = 100%, 4 다음 5 = 45%",
     "Like Photoshop": "Photoshop과 동일",
     "Mouse zooms, trackpad scrolls": "마우스는 확대/축소, 트랙패드는 스크롤",

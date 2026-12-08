@@ -5821,14 +5821,15 @@
       console.warn("TypeR web: could not keep the Magic Wand's settings", error);
     }
   };
-  // The painting tools' Opacity (1 to 100 %), each tool its own, as in Photoshop. It comes
-  // back after a reload too.
+  // The painting tools' Opacity (1 to 100 %) and Smoothing (0 to 100 %), each tool its own, as
+  // in Photoshop. They come back after a reload too.
   const STORE_PAINT = "typer.web.paint";
   const OPACITY_TOOLS = new Set(["brush", "eraser", "stamp", "historyBrush"]);
-  const paintPrefs = { opacity: {} };
+  const SMOOTHING_TOOLS = new Set(["brush", "eraser"]);
+  const paintPrefs = { opacity: {}, smoothing: {} };
   try {
     const saved = JSON.parse(window.localStorage.getItem(STORE_PAINT)) || {};
-    [["opacity", OPACITY_TOOLS, 1]].forEach(([field, tools, min]) => {
+    [["opacity", OPACITY_TOOLS, 1], ["smoothing", SMOOTHING_TOOLS, 0]].forEach(([field, tools, min]) => {
       tools.forEach((tool) => {
         const value = saved[field] && saved[field][tool];
         if (typeof value === "number" && value >= min && value <= 100) paintPrefs[field][tool] = Math.round(value);
@@ -5845,9 +5846,10 @@
     }
   };
   const paintOpacityOf = (tool) => (OPACITY_TOOLS.has(tool) && paintPrefs.opacity[tool] !== undefined ? paintPrefs.opacity[tool] : 100);
+  const smoothingOf = (tool) => (SMOOTHING_TOOLS.has(tool) && paintPrefs.smoothing[tool]) || 0;
   // One of them in the options bar
   const paintPercent = (text, field, tool, min) => {
-    const input = numberInput(paintOpacityOf(tool), min, 100, (value) => {
+    const input = numberInput(field === "opacity" ? paintOpacityOf(tool) : smoothingOf(tool), min, 100, (value) => {
       paintPrefs[field][tool] = Math.max(min, Math.min(100, Math.round(value) || min));
       input.value = paintPrefs[field][tool];
       keepPaint();
@@ -9097,6 +9099,7 @@
     if ((tool === "heal" || tool === "gradient" || RETOUCH_BRUSHES.has(tool)) && window.TypeRRetouch) window.TypeRRetouch.options(bar);
     if (tool === "patch" && window.TypeRPatchTool) window.TypeRPatchTool.options(bar);
     if (tool === "brush" && window.TypeRLibrary) window.TypeRLibrary.options(bar);
+    if (SMOOTHING_TOOLS.has(tool)) bar.appendChild(paintPercent(T("Smoothing"), "smoothing", tool, 0));
     if (tool === "text") {
       const c = textControls(bar, true);
       bar.append(c.family, c.faces, scrubbed(T("Size"), c.size, c.sizeBox), labelled("aa", c.antiAlias), c.color, c.aligns, ...[recentGradientSwatches()].filter(Boolean), hiddenCharsButton());
@@ -9200,6 +9203,12 @@
     if (painting && tool !== "stamp") return Object.assign({ size, hardness, target: painting.target, gray: PS.grayOf(toRgb(tool === "eraser" ? app.bg : app.fg)), erase: tool === "eraser" }, opacity);
     if (tool === "stamp") return Object.assign({ size, hardness, color: { red: 0, green: 0, blue: 0 }, clone: { ox: stamp.offset[0], oy: stamp.offset[1], sample: stamp.sample } }, opacity);
     return Object.assign(tool === "eraser" ? { size, hardness, erase: true } : { size, hardness, color: toRgb(app.fg) }, opacity);
+  };
+  // A stroke drawn by hand: with its tool's Smoothing too (a path stroked keeps its shape)
+  const handStroke = (tool, alt) => {
+    const fields = strokeFields(tool, alt);
+    if (smoothingOf(tool) > 0) fields.smoothing = smoothingOf(tool);
+    return fields;
   };
 
   // Alt and the right button, or Ctrl, Option and a click on a Mac, as in Photoshop: the brush
@@ -9686,7 +9695,7 @@
     if (app.tool === "historyBrush" && pixelsOnly()) return false;
     const layer = RETOUCH_BRUSHES.has(app.tool) ? retouchTarget() : paintTarget();
     if (!layer) return false;
-    const ok = ops.beginStroke(layer.id, strokeFields(app.tool, current.altAtStart));
+    const ok = ops.beginStroke(layer.id, handStroke(app.tool, current.altAtStart));
     if (!ok) return false;
     // Its first dab redraws the part of the page it touched, not the whole page
     strokeTo(current, current.start);
@@ -9698,9 +9707,10 @@
   // in the same document. Shift held while painting: straight across or straight down from
   // where Shift was pressed, whichever way the pointer goes first.
   let lastStrokeEnd = null;
-  // `event`: the pointer's, for what a pen says of itself (a mouse presses fully)
+  // `event`: the pointer's, for what a pen says of itself (a mouse presses fully), and when
   const penOf = (event) => {
-    if (!event || event.pointerType !== "pen") return undefined;
+    if (!event) return undefined;
+    if (event.pointerType !== "pen") return { time: event.timeStamp };
     const tilt = Math.min(1, Math.hypot(event.tiltX || 0, event.tiltY || 0) / 90);
     return { pressure: event.pressure > 0 ? event.pressure : 0.01, tilt, time: event.timeStamp };
   };
@@ -10207,7 +10217,7 @@
     if (tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "historyBrush" || RETOUCH_BRUSHES.has(tool)) {
       const layer = RETOUCH_BRUSHES.has(tool) ? retouchTarget() : paintTarget();
       if (!layer) return;
-      const ok = ops.beginStroke(layer.id, strokeFields(tool, event.altKey));
+      const ok = ops.beginStroke(layer.id, handStroke(tool, event.altKey));
       if (!ok) return;
       gesture = Object.assign(base, { kind: "stroke" });
       // Its first dab redraws the part of the page it touched, not the whole page

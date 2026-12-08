@@ -3,6 +3,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   id: {
     "Diameter": "Diameter",
     "Hardness": "Kekerasan",
+    "Smoothing": "Penghalusan",
     "Number keys: 1 = 10%, 0 = 100%, 4 then 5 = 45%": "Tombol angka: 1 = 10%, 0 = 100%, 4 lalu 5 = 45%",
     "Like Photoshop": "Seperti Photoshop",
     "Mouse zooms, trackpad scrolls": "Mouse memperbesar, trackpad menggulir",

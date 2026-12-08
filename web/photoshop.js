@@ -4375,7 +4375,7 @@
       pt.sel = selection.mask ? { mask: selection.mask, left: Math.round(b.left), top: Math.round(b.top) } : { left: b.left, top: b.top, right: b.right, bottom: b.bottom };
     }
     pt.opacity = opacity === undefined ? brush.settings.opacity : opacity;
-    pt.stroke = Engine.begin(brush, { size, opacity: pt.opacity, color, sub });
+    pt.stroke = Engine.begin(brush, { size, opacity: pt.opacity, color, sub, smoothing: fields.smoothing });
     doc.liveStroke = live;
     return true;
   };
@@ -4532,6 +4532,10 @@
     live.box = unionOf(live.box, area);
     emit("render", pageRect(doc, area.left, area.top, area.right, area.bottom));
   };
+  // Smoothing with TypeR's own brushes: the pointer steadied as for the library's (see
+  // brush-engine.js). A point given back by it is marked STEADIED.
+  const STEADIED = {};
+  const steadyOf = (fields) => (fields.smoothing > 0 && window.TypeRBrushEngine ? window.TypeRBrushEngine.steadier(fields.smoothing) : null);
   const extendPreset = (live, x, y, pen) => {
     const pt = live.preset;
     ptShow(pt, live, pt.stroke.add(x, y, pen && pen.pressure > 0 ? pen.pressure : 1, pen && pen.time ? pen.time : performance.now(), pen && pen.tilt ? pen.tilt : null));
@@ -16017,6 +16021,7 @@
     // `fields.retouch`: the Smudge, Blur or Sharpen tool (see beginRetouch)
     // `fields.preset`: a brush of the library (see beginPreset)
     // `fields.opacity`: below 1, the most the stroke covers (see fadeSegment)
+    // `fields.smoothing`: 0 to 100, how steadied the pointer is (see brush-engine.js's steadier)
     beginStroke(layerId, fields) {
       const doc = app.doc;
       if (doc && fields.retouch) return beginRetouch(doc, layerId, fields);
@@ -16033,7 +16038,7 @@
         if (fields.erase) op.erase = true;
         if (fields.opacity < 1) op.opacity = fields.opacity;
         if (doc.state.selection) op.clip = clipOf(doc.state.selection, ox, oy);
-        doc.liveStroke = { layerId, holderId: holder.id, target: fields.target, op, dx: ox, dy: oy };
+        doc.liveStroke = { layerId, holderId: holder.id, target: fields.target, op, dx: ox, dy: oy, steady: steadyOf(fields) };
         maskEntry(holder, doc);
         return true;
       }
@@ -16046,7 +16051,7 @@
       const selection = doc.state.selection;
       const dx = layer.dx || 0;
       const dy = layer.dy || 0;
-      const { clone, history, ...rest } = fields;
+      const { clone, history, smoothing, ...rest } = fields;
       if (!(rest.opacity < 1)) delete rest.opacity;
       // The History Brush: the page as it was at the source step, which a page cropped or
       // resized since can't give
@@ -16074,7 +16079,7 @@
         op.restore = true;
       }
       if (selection) op.clip = clipOf(selection, dx, dy);
-      doc.liveStroke = { layerId, op, dx, dy, savedTiles: new Map(), savedBytes: 0 };
+      doc.liveStroke = { layerId, op, dx, dy, savedTiles: new Map(), savedBytes: 0, steady: steadyOf(fields) };
       rasterEntry(layer, doc);
       // Painted, a layer shows its canvas over all the page, not only where its picture was:
       // the parts of the page drawn again during the stroke find it there
@@ -16093,6 +16098,11 @@
       }
       if (live.preset) {
         extendPreset(live, x, y, pen);
+        return;
+      }
+      // Smoothing: the stroke goes where the steadied pen does
+      if (live.steady && pen !== STEADIED) {
+        live.steady.feed({ x, y, pressure: 1, tilt: null, time: pen && pen.time ? pen.time : performance.now() }, (to) => ops.extendStroke(to.x, to.y, STEADIED));
         return;
       }
       const point = [x - live.dx, y - live.dy];
@@ -16131,6 +16141,8 @@
       const doc = app.doc;
       const live = doc && doc.liveStroke;
       if (!live) return;
+      // Smoothing: the stroke ends where the pointer was let go
+      if (live.steady) live.steady.end((to) => ops.extendStroke(to.x, to.y, STEADIED));
       doc.liveStroke = null;
       dropFade(live);
       if (live.retouch) {

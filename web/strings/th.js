@@ -3,6 +3,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   th: {
     "Diameter": "เส้นผ่านศูนย์กลาง",
     "Hardness": "ความแข็ง",
+    "Smoothing": "การทำให้เรียบ",
     "Number keys: 1 = 10%, 0 = 100%, 4 then 5 = 45%": "ปุ่มตัวเลข: 1 = 10%, 0 = 100%, 4 แล้ว 5 = 45%",
     "Like Photoshop": "เหมือน Photoshop",
     "Mouse zooms, trackpad scrolls": "เมาส์ซูม แทร็กแพดเลื่อน",
