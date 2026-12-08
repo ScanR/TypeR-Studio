@@ -19387,6 +19387,262 @@
     ops.levelsEnd(Object.values(channels).every(isPlainLevels) ? null : levelsTables(channels));
   };
 
+  /* ---- Image > Brightness/Contrast: Photoshop's, as one table of the 256 values ---- */
+  // Photoshop's ranges; with Use Legacy, those of its first Brightness/Contrast
+  const BC_RANGES = { brightness: [-150, 150], contrast: [-50, 100] };
+  const BC_LEGACY_RANGES = { brightness: [-100, 100], contrast: [-100, 100] };
+  const bcRanges = (legacy) => (legacy ? BC_LEGACY_RANGES : BC_RANGES);
+  // Whole values within the ranges of their mode
+  const bcValues = ({ brightness, contrast, legacy }) => {
+    const ranges = bcRanges(Boolean(legacy));
+    const within = (value, [low, high]) => Math.min(high, Math.max(low, Math.round(Number(value) || 0)));
+    return { brightness: within(brightness, ranges.brightness), contrast: within(contrast, ranges.contrast), legacy: Boolean(legacy) };
+  };
+  // From (x0, y0) at slope m0 to (x1, y1) at slope m1: a cubic, read at x
+  const bcHermite = (x0, y0, m0, x1, y1, m1, x) => {
+    const h = x1 - x0;
+    const t = (x - x0) / h;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    return (2 * t3 - 3 * t2 + 1) * y0 + (t3 - 2 * t2 + t) * h * m0 + (3 * t2 - 2 * t3) * y1 + (t3 - t2) * h * m1;
+  };
+  // Photoshop's Brightness at +150, from 0 to 1: a line of slope 2.585 up to 52, a curve up to
+  // 168, then into white, still rising there (250 at 168, 254 at 220)
+  const bcBrightness150 = (x) => {
+    const tail = (u) => 1 - (0.4 / 255) * (Math.exp((1 - u) / 0.131) - 1);
+    const x1 = 52 / 255;
+    const x2 = 168 / 255;
+    if (x <= x1) return 2.585 * x;
+    if (x >= x2) return Math.min(1, tail(x));
+    return bcHermite(x1, 2.585 * x1, 2.585, x2, tail(x2), ((0.4 / 255) / 0.131) * Math.exp((1 - x2) / 0.131), x);
+  };
+  // Brightness raised by b (0 to 150), as Photoshop does it without Use Legacy: a line from
+  // black, of slope 1.375^(b/50), up to 126, then a curve into white of last slope
+  // 1 / (1 + 0.084 b). Past about +110 no such curve stays under white: a rounder one, flat at
+  // white, which from +109.5 to +150 becomes Photoshop's +150 little by little. Black and white
+  // stay where they are. Within about a level of what Photoshop gives.
+  const BC_KNEE = 126 / 255;
+  const bcRaise = (b) => {
+    const s = 1.375 ** (b / 50);
+    const e = 1 / (1 + 0.084 * b);
+    const x0 = Math.min(1, BC_KNEE / s);
+    const h = Math.max(1e-6, 1 - x0);
+    const a = (s * h) / (1 - BC_KNEE);
+    const z = (e * h) / (1 - BC_KNEE);
+    const round = a * a + z * z > 9;
+    const toward = Math.min(1, Math.max(0, (b - 109.5) / 40.5));
+    return (x) => {
+      let y;
+      if (x <= x0) y = Math.min(BC_KNEE, s * x);
+      else if (round) y = 1 - (1 - BC_KNEE) * Math.max(0, 1 - (x - x0) / h) ** a;
+      else y = bcHermite(x0, BC_KNEE, s, 1, 1, e, x);
+      if (toward > 0) {
+        const top = bcBrightness150(x);
+        const held = Math.min(y, top);
+        y = held + toward * (top - held);
+      }
+      return Math.min(1, Math.max(0, y));
+    };
+  };
+  // Lowered, the same curve read the other way: what was raised to y comes back to it
+  const bcBrightness = (b) => {
+    if (!b) return (x) => x;
+    const raise = bcRaise(Math.abs(b));
+    if (b > 0) return raise;
+    return (y) => {
+      if (y <= 0 || y >= 1) return y;
+      let low = 0;
+      let high = 1;
+      for (let i = 0; i < 32; i++) {
+        const mid = (low + high) / 2;
+        if (raise(mid) < y) low = mid;
+        else high = mid;
+      }
+      return (low + high) / 2;
+    };
+  };
+  // Contrast without Use Legacy, as Photoshop's: an S around the middle grey, of slope 1 - c/128
+  // at black and white and 1 + c/128 in the middle. Black, the middle grey and white stay.
+  const bcContrast = (c) => {
+    if (!c) return (v) => v;
+    const half = (v) => bcHermite(0, 0, 1 - c / 128, 0.5, 0.5, 1 + c / 128, v);
+    return (v) => (v <= 0.5 ? half(v) : 1 - half(1 - v));
+  };
+  // What each of the 256 values becomes, on each channel alike. Brightness first, then Contrast.
+  // Legacy: Brightness adds to each value and Contrast spreads them from 128 in a straight line
+  // (all black or white at +100, all 128 at -100), Brightness before Contrast when it is raised
+  // and after it when lowered; what goes past black or white is lost.
+  const brightnessContrastTable = ({ brightness = 0, contrast = 0, legacy = false }) => {
+    const table = new Uint8Array(256);
+    if (legacy) {
+      const before = contrast >= 0 ? brightness : 0;
+      const after = contrast >= 0 ? 0 : brightness;
+      const k = contrast >= 0 ? 100 / (100 - Math.min(contrast, 100)) : 1 + Math.max(contrast, -100) / 100;
+      for (let v = 0; v < 256; v++) {
+        const out = k === Infinity ? (v + before >= 128 ? 255 : 0) : (v + before - 128) * k + 128 + after;
+        table[v] = Math.round(Math.min(255, Math.max(0, out)));
+      }
+      return table;
+    }
+    const bright = bcBrightness(brightness);
+    const contrasted = bcContrast(contrast);
+    for (let v = 0; v < 256; v++) table[v] = Math.round(255 * Math.min(1, Math.max(0, contrasted(bright(v / 255)))));
+    return table;
+  };
+  // Use Legacy stays as it was last applied, as in Photoshop
+  let bcLegacy = false;
+
+  // `preset`: an action's { brightness, contrast, legacy } to start from. Resolves with the
+  // values applied, or null when cancelled or not possible.
+  const showBrightnessContrast = async (preset) => {
+    if (pixelsOnly()) return null;
+    settleForResize();
+    const begun = ops.levelsBegin();
+    if (begun.error) {
+      toast(levelsWhy(begun.error));
+      return null;
+    }
+    let values = bcValues(preset || { legacy: bcLegacy });
+    let previewOn = true;
+    const make = (tag, className, parent, text) => {
+      const el = document.createElement(tag);
+      if (className) el.className = className;
+      if (text !== undefined) el.textContent = text;
+      if (parent) parent.appendChild(el);
+      return el;
+    };
+    const plain = () => !values.brightness && !values.contrast;
+
+    const body = make("div", "bc-props");
+    const sliders = [["brightness", T("Brightness")], ["contrast", T("Contrast")]].map(([key, label]) => {
+      const row = make("label", "bc-props__row", body);
+      make("span", "", row, label);
+      const range = make("input", "", row);
+      range.type = "range";
+      range.step = "1";
+      range.setAttribute("aria-label", label);
+      const number = make("input", "", row);
+      number.type = "number";
+      number.step = "1";
+      number.setAttribute("aria-label", label);
+      range.addEventListener("input", () => set(key, range.value, range));
+      number.addEventListener("input", () => { if (number.value !== "" && !Number.isNaN(Number(number.value))) set(key, number.value, number); });
+      number.addEventListener("change", () => show());
+      // Back to 0, as Levels' points go back to their place
+      range.addEventListener("dblclick", () => set(key, 0));
+      return { key, range, number };
+    });
+    const line = make("div", "bc-props__line", body);
+    const legacyRow = make("label", "levels__preview", line);
+    legacyRow.title = T("Moves the values in a straight line: what goes past white or black is lost.");
+    const legacyBox = make("input", "", legacyRow);
+    legacyBox.type = "checkbox";
+    make("span", "", legacyRow, T("Use Legacy"));
+    const reset = make("button", "btn", line, T("Reset"));
+    reset.type = "button";
+
+    const foot = make("div", "levels__foot", body);
+    make("span", "levels__where", foot, begun.selection ? fill(T("Selection on {layer}"), { layer: begun.name }) : fill(T("Layer: {layer}"), { layer: begun.name }));
+    const previewRow = make("label", "levels__preview", foot);
+    const previewBox = make("input", "", previewRow);
+    previewBox.type = "checkbox";
+    previewBox.checked = true;
+    make("span", "", previewRow, T("Preview"));
+
+    // The page shows the values once a frame at most, and not again while they stay the same
+    let shown = "";
+    let frame = 0;
+    const queue = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const changed = previewOn && !plain();
+        const key = changed ? `${values.brightness} ${values.contrast} ${values.legacy}` : "";
+        if (key === shown) return;
+        shown = key;
+        const table = changed ? brightnessContrastTable(values) : null;
+        ops.levelsPreview(table && [table, table, table]);
+      });
+    };
+    function show(from) {
+      const ranges = bcRanges(values.legacy);
+      sliders.forEach(({ key, range, number }) => {
+        const [low, high] = ranges[key];
+        range.min = number.min = String(low);
+        range.max = number.max = String(high);
+        if (from !== range) range.value = String(values[key]);
+        if (from !== number) number.value = String(values[key]);
+        showSliderFill(range);
+      });
+      legacyBox.checked = values.legacy;
+      reset.disabled = plain();
+      queue();
+    }
+    function set(key, value, from) {
+      values = bcValues(Object.assign({}, values, { [key]: value }));
+      show(from);
+    }
+    legacyBox.addEventListener("change", () => {
+      values = bcValues(Object.assign({}, values, { legacy: legacyBox.checked }));
+      show();
+    });
+    reset.addEventListener("click", () => {
+      values = bcValues({ legacy: values.legacy });
+      show();
+    });
+    previewBox.addEventListener("change", () => {
+      previewOn = previewBox.checked;
+      queue();
+    });
+
+    show();
+    const pending = dialog({
+      title: T("Brightness/Contrast"),
+      body,
+      ready: () => ui.modal.classList.add("modal--levels"),
+    });
+    // The page has to be seen: the window moves by its title, as Levels'
+    const modal = ui.modal;
+    const head = modal.querySelector(".modal__head");
+    head.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      const [x0, y0] = (modal.style.translate || "0px 0px").split(" ").map((value) => parseFloat(value) || 0);
+      const { clientX, clientY } = event;
+      head.setPointerCapture(event.pointerId);
+      const move = (e) => { modal.style.translate = `${x0 + e.clientX - clientX}px ${y0 + e.clientY - clientY}px`; };
+      const stop = () => {
+        head.removeEventListener("pointermove", move);
+        head.removeEventListener("pointerup", stop);
+        head.removeEventListener("pointercancel", stop);
+      };
+      head.addEventListener("pointermove", move);
+      head.addEventListener("pointerup", stop);
+      head.addEventListener("pointercancel", stop);
+    });
+    sliders[0].number.focus();
+    sliders[0].number.select();
+    const answer = await pending;
+    modal.style.translate = "";
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    if (answer) bcLegacy = values.legacy;
+    const changed = Boolean(answer) && !plain();
+    const table = changed ? brightnessContrastTable(values) : null;
+    ops.levelsEnd(table && [table, table, table], "Brightness/Contrast");
+    if (changed) recordStep("brightnessContrast", values);
+    return answer ? values : null;
+  };
+  // Brightness/Contrast without its dialog, as an action plays it
+  const applyBrightnessContrast = (preset) => {
+    if (pixelsOnly()) throw new Error(T("This tool works on the layer's pixels: click its thumbnail, left of the mask's."));
+    settleForResize();
+    const begun = ops.levelsBegin();
+    if (begun.error) throw new Error(levelsWhy(begun.error));
+    const values = bcValues(preset);
+    const table = values.brightness || values.contrast ? brightnessContrastTable(values) : null;
+    ops.levelsEnd(table && [table, table, table], "Brightness/Contrast");
+  };
+
   /* ---- Filter > Gaussian Blur: Photoshop's, on pixels, a mask, or a text that stays one ---- */
   // The last one run, for Filter > Last Filter: its radius, and how a text was blurred
   let lastFilter = null;
@@ -21742,6 +21998,8 @@
       { label: "Settings…", keys: "Cmd+K", action: () => showSettings() },
     ]],
     ["Image", [
+      // Photoshop has no key for it
+      { label: "Brightness/Contrast…", enabled: hasDoc, action: showBrightnessContrast },
       { label: "Levels…", keys: "Cmd+L", enabled: hasDoc, action: showLevels },
       // On a mask or the Quick Mask: black and white change places
       { label: "Invert", keys: "Cmd+I", enabled: () => Boolean(maskedTarget() || (app.doc && app.doc.state.quickMask)), action: invertTarget },
@@ -24857,6 +25115,8 @@
       activeLayers,
       showLevels,
       applyLevels,
+      showBrightnessContrast,
+      applyBrightnessContrast,
       showGaussianBlur,
       applyGaussianBlur,
       showMotionBlur,
