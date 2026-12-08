@@ -1443,6 +1443,14 @@
     Object.keys(next).forEach((key) => { recipe[key] = next[key]; });
   }, null, label || "SFX Preset");
 
+  // A name no other holds: "BOOM", then "BOOM 2", "BOOM 3"… so that keeping one never replaces another
+  const freeName = (list, wanted) => {
+    let name = wanted;
+    for (let n = 2; list.some((item) => item.name === name); n++) name = `${wanted} ${n}`;
+    return name;
+  };
+  // Removed only once confirmed: a click on the × is easily made by mistake
+  const confirmRemove = async (title, name) => Boolean(await App().dialog({ title, body: `“${name}”`, ok: T("Delete") }));
   // An SFX kept on a page of one resolution, as it is on a page of another: its lengths are
   // in pixels and its sizes in points, so that it covers the same part of the page
   const forResolution = (recipe, from, to) => {
@@ -1461,7 +1469,7 @@
     if (!values || !String(values.name || "").trim()) return;
     const group = activeSfx();
     const recipe = group ? settled(app.doc, group).recipe : defaults;
-    presets = presets.filter((item) => item.name !== values.name.trim()).concat([{ name: values.name.trim(), look: lookOf(recipe, true) }]);
+    presets = presets.concat([{ name: freeName(presets, values.name.trim()), look: lookOf(recipe, true) }]);
     writeStore(STORE_PRESETS, presets);
     renderPanel(true);
     renderOptions();
@@ -1477,9 +1485,10 @@
     kept.origin = [0, 0];
     kept.angle = recipe.angle;
     if (kept.source) kept.source.at = toLocal(recipe, recipe.source.at[0], recipe.source.at[1]);
-    bank = bank.filter((item) => item.name !== values.name.trim()).concat([{ name: values.name.trim(), recipe: kept, sourceLocal: Boolean(kept.source), resolution: app.doc.resolution }]);
+    const name = freeName(bank, values.name.trim());
+    bank = bank.concat([{ name, recipe: kept, sourceLocal: Boolean(kept.source), resolution: app.doc.resolution }]);
     writeStore(STORE_BANK, bank);
-    App().toast(fill(T("{name} is in the SFX bank."), { name: values.name.trim() }));
+    App().toast(fill(T("{name} is in the SFX bank."), { name }));
     renderPanel(true);
   };
 
@@ -3444,7 +3453,8 @@
     const word = thumbWord(recipe);
     if (galleryTab === "styles") {
       BUILTIN.forEach((item) => tile(grid, T(item.name), () => usePreset(`b:${item.id}`), { look: builtinLook(item), word, from: recipe }));
-      presets.forEach((item, i) => tile(grid, item.name, () => usePreset(`u:${i}`), { look: item.look, word, from: recipe }, () => {
+      presets.forEach((item, i) => tile(grid, item.name, () => usePreset(`u:${i}`), { look: item.look, word, from: recipe }, async () => {
+        if (!(await confirmRemove(T("Delete this preset"), item.name)) || presets[i] !== item) return;
         presets.splice(i, 1);
         writeStore(STORE_PRESETS, presets);
         renderPanel(true);
@@ -3454,7 +3464,8 @@
       addTile(grid, T("Save…"), T("Save as a preset"), savePreset);
       return;
     }
-    bank.forEach((item, i) => tile(grid, item.name, () => placeFromBank(item), { recipe: item.recipe, sourceLocal: item.sourceLocal, resolution: item.resolution }, () => {
+    bank.forEach((item, i) => tile(grid, item.name, () => placeFromBank(item), { recipe: item.recipe, sourceLocal: item.sourceLocal, resolution: item.resolution }, async () => {
+      if (!(await confirmRemove(T("Remove from the bank"), item.name)) || bank[i] !== item) return;
       bank.splice(i, 1);
       writeStore(STORE_BANK, bank);
       renderPanel(true);
