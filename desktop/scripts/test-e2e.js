@@ -587,6 +587,193 @@ const main = async () => {
     }, start);
   }
 
+  /* ------------------------------ the Brush's Opacity and Smoothing ------------------------------ */
+  {
+    const start = await page.evaluate(() => window.TypeRPhotoshop.app.doc.historyIndex);
+    const setup = await page.evaluate(() => {
+      const { ops, app } = window.TypeRPhotoshop;
+      const doc = app.doc;
+      const layer = ops.newLayer("Painted");
+      app.brush.size = Math.max(8, Math.round(doc.width / 40));
+      app.brush.hardness = 100;
+      app.fg = { r: 0, g: 0, b: 0 };
+      window.TypeRApp.setTool("brush");
+      window.TypeRApp.fitView();
+      document.getElementById("stage").focus();
+      return { id: layer.id, width: doc.width, height: doc.height };
+    });
+    const W = setup.width;
+    const H = setup.height;
+    const screen = (points) => page.evaluate((list) => {
+      const stage = document.getElementById("stage").getBoundingClientRect();
+      return list.map(([x, y]) => { const [sx, sy] = window.TypeRApp.toScreen(x, y); return [stage.left + sx, stage.top + sy]; });
+    }, points);
+    // The layer's alpha at points of the page
+    const alphas = (id, points) => page.evaluate(([id, list]) => {
+      const { app, visualOf } = window.TypeRPhotoshop;
+      const doc = app.doc;
+      const visual = visualOf(doc.state.layers.find((one) => one.id === id), doc);
+      if (!visual) return list.map(() => 0);
+      const canvas = document.createElement("canvas");
+      canvas.width = doc.width;
+      canvas.height = doc.height;
+      const c = canvas.getContext("2d", { willReadFrequently: true });
+      c.drawImage(visual.canvas, visual.x, visual.y);
+      const data = c.getImageData(0, 0, doc.width, doc.height).data;
+      return list.map(([x, y]) => data[(Math.round(y) * doc.width + Math.round(x)) * 4 + 3]);
+    }, [id, points]);
+    // How far a stroke along y = `y` strays from it, on average, between x0 and x1; and whether
+    // it reaches `end`
+    const wander = (id, y, x0, x1, reach, end) => page.evaluate(([id, y, x0, x1, reach, end]) => {
+      const { app, visualOf } = window.TypeRPhotoshop;
+      const doc = app.doc;
+      const visual = visualOf(doc.state.layers.find((one) => one.id === id), doc);
+      const canvas = document.createElement("canvas");
+      canvas.width = doc.width;
+      canvas.height = doc.height;
+      const c = canvas.getContext("2d", { willReadFrequently: true });
+      c.drawImage(visual.canvas, visual.x, visual.y);
+      const data = c.getImageData(0, 0, doc.width, doc.height).data;
+      let total = 0;
+      let columns = 0;
+      for (let x = Math.round(x0); x <= x1; x += 2) {
+        let sum = 0;
+        let weight = 0;
+        for (let py = Math.round(y - reach); py <= y + reach; py++) {
+          const a = data[(py * doc.width + x) * 4 + 3];
+          sum += a * py;
+          weight += a;
+        }
+        if (!weight) continue;
+        total += Math.abs(sum / weight - y);
+        columns++;
+      }
+      return { wander: columns ? total / columns : -1, columns, end: data[(Math.round(end[1]) * doc.width + Math.round(end[0])) * 4 + 3] };
+    }, [id, y, x0, x1, reach, end]);
+    const drag = async (points, steps = 6) => {
+      const on = await screen(points);
+      await page.mouse.move(on[0][0], on[0][1]);
+      await page.mouse.down();
+      for (let k = 1; k < on.length; k++) {
+        for (let i = 1; i <= steps; i++) await page.mouse.move(on[k - 1][0] + ((on[k][0] - on[k - 1][0]) * i) / steps, on[k - 1][1] + ((on[k][1] - on[k - 1][1]) * i) / steps);
+      }
+      await page.mouse.up();
+    };
+    const field = (id) => page.evaluate((name) => { const input = document.getElementById(name); return input ? Number(input.value) : null; }, id);
+
+    // The number keys, as in Photoshop: 4 then 5 quickly for 45 %, 0 for 100 %, 5 for 50 %
+    await page.keyboard.press("4");
+    await page.keyboard.press("5");
+    const typed45 = await field("paint-opacity");
+    await wait(900);
+    await page.keyboard.press("0");
+    const typed100 = await field("paint-opacity");
+    await wait(900);
+    await page.keyboard.press("5");
+    const typed50 = await field("paint-opacity");
+    const layerOpacity = await page.evaluate((id) => window.TypeRPhotoshop.app.doc.state.layers.find((one) => one.id === id).opacity, setup.id);
+    step("Brush: the number keys set its Opacity (4 then 5: 45 %, 0: 100 %, 5: 50 %), not the layer's", typed45 === 45 && typed100 === 100 && typed50 === 50 && layerOpacity === 1, JSON.stringify({ typed45, typed100, typed50, layerOpacity }));
+
+    // A stroke at 50 % that goes out and comes back over itself, then a second one across it
+    const y1 = Math.round(H * 0.3);
+    await drag([[W * 0.2, y1], [W * 0.6, y1], [W * 0.4, y1]]);
+    const once = await alphas(setup.id, [[W * 0.3, y1], [W * 0.5, y1]]);
+    const snapshot = await page.evaluate((id) => {
+      const { app, visualOf } = window.TypeRPhotoshop;
+      const visual = visualOf(app.doc.state.layers.find((one) => one.id === id), app.doc);
+      window.__brushShot = { data: Array.from(visual.canvas.getContext("2d").getImageData(0, 0, visual.canvas.width, visual.canvas.height).data), x: visual.x, y: visual.y };
+      return app.doc.history[app.doc.historyIndex].name;
+    }, setup.id);
+    await page.evaluate(() => window.TypeRPhotoshop.ops.undo());
+    const undone = await alphas(setup.id, [[W * 0.5, y1]]);
+    await page.evaluate(() => window.TypeRPhotoshop.ops.redo());
+    const replay = await page.evaluate((id) => {
+      const { app, visualOf } = window.TypeRPhotoshop;
+      const visual = visualOf(app.doc.state.layers.find((one) => one.id === id), app.doc);
+      const now = visual.canvas.getContext("2d").getImageData(0, 0, visual.canvas.width, visual.canvas.height).data;
+      const shot = window.__brushShot;
+      let most = 0;
+      if (shot.x !== visual.x || shot.y !== visual.y || shot.data.length !== now.length) return -1;
+      for (let i = 0; i < now.length; i++) most = Math.max(most, Math.abs(now[i] - shot.data[i]));
+      window.__brushShot = null;
+      return most;
+    }, setup.id);
+    step("Brush at 50 % Opacity: about half covered, and no more where the stroke goes back over itself; undone and redone the same", snapshot === "Brush" && once.every((a) => Math.abs(a - 128) <= 6) && undone[0] === 0 && replay >= 0 && replay <= 2, JSON.stringify({ once, history: snapshot, undone, replay }));
+    await drag([[W * 0.5, H * 0.22], [W * 0.5, H * 0.38]]);
+    const crossed = await alphas(setup.id, [[W * 0.5, y1], [W * 0.5, H * 0.25]]);
+    step("Brush at 50 % Opacity: a second stroke builds up over the first (75 %)", Math.abs(crossed[0] - 191) <= 8 && Math.abs(crossed[1] - 128) <= 6, JSON.stringify({ crossed }));
+
+    // The Eraser has its own Opacity
+    await page.evaluate(() => {
+      window.TypeRApp.setTool("eraser");
+      document.getElementById("stage").focus();
+    });
+    await page.keyboard.press("3");
+    const eraser = await field("paint-opacity");
+    await drag([[W * 0.24, y1], [W * 0.34, y1]]);
+    const erased = await alphas(setup.id, [[W * 0.3, y1]]);
+    await page.evaluate(() => window.TypeRApp.setTool("brush"));
+    const brushAgain = await field("paint-opacity");
+    step("Eraser at 30 % Opacity takes away 30 %, and the Brush keeps its own Opacity", eraser === 30 && Math.abs(erased[0] - 90) <= 6 && brushAgain === 50, JSON.stringify({ eraser, erased, brushAgain }));
+
+    // Smoothing: the same zig-zag, without, then with 60 %. Drawn through the same input as
+    // page.mouse, each move 8 ms after the last, as a mouse or a pen says it: Smoothing goes by
+    // time, not by how fast the page takes the moves.
+    const smooth = await page.evaluate(() => {
+      const layer = window.TypeRPhotoshop.ops.newLayer("Smoothed");
+      document.getElementById("stage").focus();
+      return layer.id;
+    });
+    await page.keyboard.press("0");
+    await page.evaluate(() => { window.TypeRPhotoshop.app.brush.size = Math.max(4, Math.round(window.TypeRPhotoshop.app.doc.width / 100)); });
+    const y2 = Math.round(H * 0.6);
+    const zigzag = [];
+    for (let i = 0; i <= 24; i++) zigzag.push([W * (0.15 + (0.7 * i) / 24), y2 + (i % 2 ? 1 : -1) * H * 0.03]);
+    zigzag[24][1] = y2;
+    const reach = Math.round(H * 0.06);
+    const zig = async (pointerType) => {
+      const cdp = await page.context().newCDPSession(page);
+      const on = await screen(zigzag);
+      let time = await page.evaluate(() => performance.timeOrigin + performance.now());
+      const send = (type, [x, y], buttons) => cdp.send("Input.dispatchMouseEvent", Object.assign({ type, x, y, button: "left", buttons, clickCount: type === "mouseMoved" ? 0 : 1, pointerType, timestamp: (time += 8) / 1000 }, pointerType === "pen" ? { force: 0.6 } : {}));
+      await send("mousePressed", on[0], 1);
+      for (let k = 1; k < on.length; k++) {
+        for (let i = 1; i <= 3; i++) await send("mouseMoved", [on[k - 1][0] + ((on[k][0] - on[k - 1][0]) * i) / 3, on[k - 1][1] + ((on[k][1] - on[k - 1][1]) * i) / 3], 1);
+      }
+      await send("mouseReleased", on[on.length - 1], 0);
+      await cdp.detach();
+      const drawn = await wander(smooth, y2, W * 0.25, W * 0.75, reach, zigzag[24]);
+      return Object.assign(drawn, { kind: await page.evaluate(() => window.TypeRPhotoshop.app.doc.history[window.TypeRPhotoshop.app.doc.historyIndex].name) });
+    };
+    let raw = null;
+    let steadied = null;
+    let pen = null;
+    let smoothing = null;
+    try {
+      raw = await zig("mouse");
+      await page.evaluate(() => window.TypeRPhotoshop.ops.undo());
+      await page.fill("#paint-smoothing", "60");
+      await page.press("#paint-smoothing", "Enter");
+      smoothing = await field("paint-smoothing");
+      steadied = await zig("mouse");
+      // With a pen, at 50 %
+      await page.evaluate(() => {
+        window.TypeRPhotoshop.ops.undo();
+        document.getElementById("stage").focus();
+      });
+      await page.keyboard.press("5");
+      pen = await zig("pen");
+    } catch (error) {
+      pen = Object.assign({}, pen, { error: String(error).slice(0, 160) });
+    }
+    step("Brush with 60 % Smoothing: a zig-zag comes out smoother, and the stroke still ends where it was let go", Boolean(raw && steadied) && smoothing === 60 && raw.wander > 10 && steadied.wander >= 0 && steadied.wander < raw.wander * 0.4 && steadied.end > 200, JSON.stringify({ smoothing, raw, steadied }));
+    step("Brush with a pen: 50 % Opacity and 60 % Smoothing as with the mouse, ending where the pen was lifted", Boolean(pen && steadied && pen.kind === "Brush") && Math.abs(pen.wander - steadied.wander) < 1 && Math.abs(pen.end - 128) <= 6, JSON.stringify(pen));
+    await page.evaluate((index) => {
+      while (window.TypeRPhotoshop.app.doc.historyIndex > index) window.TypeRPhotoshop.ops.undo();
+      window.TypeRApp.setTool("move");
+    }, start);
+  }
+
   /* --------------------------- Free Transform: Cmd + a side skews -------------------------- */
   {
     const start = await page.evaluate(() => window.TypeRPhotoshop.app.doc.historyIndex);
@@ -1137,6 +1324,14 @@ const main = async () => {
   });
   step("the session comes back after a restart", back.docs >= 3, JSON.stringify(back));
   step("recent files come back", back.recent.includes("page 2.psd"), back.recent.join(", "));
+  const paintKept = await run.page.evaluate(() => {
+    window.TypeRApp.setTool("brush");
+    const value = (id) => (document.getElementById(id) ? Number(document.getElementById(id).value) : null);
+    const kept = { opacity: value("paint-opacity"), smoothing: value("paint-smoothing") };
+    window.TypeRApp.setTool("move");
+    return kept;
+  });
+  step("the Brush's Opacity and Smoothing come back after a restart", paintKept.opacity === 50 && paintKept.smoothing === 60, JSON.stringify(paintKept));
   const before2 = fs.statSync(psd).mtimeMs;
   await run.page.evaluate(() => {
     const { app, ops } = window.TypeRPhotoshop;
