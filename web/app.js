@@ -12349,9 +12349,41 @@
     const vVersion = visual ? (visual.version || 0) : 0;
     const vx = visual ? visual.x : 0;
     const vy = visual ? visual.y : 0;
-    if (kept && kept.pixels === pixels && kept.vCanvas === vCanvas && kept.vVersion === vVersion && kept.vx === vx && kept.vy === vy && kept.dw === doc.width && kept.dh === doc.height) {
-      kept.layer = layer;
-      return kept.canvas;
+    if (kept && kept.pixels === pixels && kept.vCanvas === vCanvas && kept.vx === vx && kept.vy === vy && kept.dw === doc.width && kept.dh === doc.height) {
+      if (kept.vVersion === vVersion) {
+        kept.layer = layer;
+        return kept.canvas;
+      }
+      const dirty = vCanvas && PS.touchedSince ? PS.touchedSince(vCanvas, kept.vVersion, vVersion) : null;
+      if (dirty) {
+        if (dirty.right > dirty.left && dirty.bottom > dirty.top) {
+          const scale = pixels / Math.max(doc.width, doc.height);
+          const tx0 = Math.max(0, Math.floor((vx + dirty.left) * scale) - 1);
+          const ty0 = Math.max(0, Math.floor((vy + dirty.top) * scale) - 1);
+          const tx1 = Math.min(kept.canvas.width, Math.ceil((vx + dirty.right) * scale) + 1);
+          const ty1 = Math.min(kept.canvas.height, Math.ceil((vy + dirty.bottom) * scale) + 1);
+          if (tx1 > tx0 && ty1 > ty0) {
+            const sx0 = Math.max(0, Math.floor(tx0 / scale - vx));
+            const sy0 = Math.max(0, Math.floor(ty0 / scale - vy));
+            const sx1 = Math.min(vCanvas.width, Math.ceil(tx1 / scale - vx));
+            const sy1 = Math.min(vCanvas.height, Math.ceil(ty1 / scale - vy));
+            const ctx = kept.canvas.getContext("2d");
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(tx0, ty0, tx1 - tx0, ty1 - ty0);
+            ctx.clip();
+            ctx.clearRect(tx0, ty0, tx1 - tx0, ty1 - ty0);
+            if (sx1 > sx0 && sy1 > sy0) {
+              ctx.imageSmoothingQuality = (sx1 - sx0) * (sy1 - sy0) > 4e6 ? "medium" : "high";
+              ctx.drawImage(vCanvas, sx0, sy0, sx1 - sx0, sy1 - sy0, (vx + sx0) * scale, (vy + sy0) * scale, (sx1 - sx0) * scale, (sy1 - sy0) * scale);
+            }
+            ctx.restore();
+          }
+        }
+        kept.layer = layer;
+        kept.vVersion = vVersion;
+        return kept.canvas;
+      }
     }
     if (thumbs.size > 400) {
       const alive = new Set(app.docs.flatMap((item) => item.state.layers.map((each) => each.id)));
@@ -12371,8 +12403,18 @@
       // A layer past the graphics card's largest texture (a webtoon strip's) is made small by
       // the processor, where it is: sent whole to the card, it holds up the end of each stroke
       const ctx = canvas.getContext("2d", PS.offCard(visual.canvas) ? { willReadFrequently: true } : undefined);
-      ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(visual.canvas, visual.x * scale, visual.y * scale, visual.canvas.width * scale, visual.canvas.height * scale);
+      const only = !layer.bitmap && vVersion > 0 && PS.touchedSince ? PS.touchedSince(visual.canvas, 0, vVersion) : null;
+      if (only && only.right > only.left && only.bottom > only.top) {
+        const sx = only.left;
+        const sy = only.top;
+        const sw = only.right - sx;
+        const sh = only.bottom - sy;
+        ctx.imageSmoothingQuality = sw * sh > 4e6 ? "medium" : "high";
+        ctx.drawImage(visual.canvas, sx, sy, sw, sh, (visual.x + sx) * scale, (visual.y + sy) * scale, sw * scale, sh * scale);
+      } else {
+        ctx.imageSmoothingQuality = visual.canvas.width * visual.canvas.height > 4e6 ? "medium" : "high";
+        ctx.drawImage(visual.canvas, visual.x * scale, visual.y * scale, visual.canvas.width * scale, visual.canvas.height * scale);
+      }
     }
     if (kept && kept.canvas) {
       kept.canvas.width = 0;

@@ -18169,6 +18169,7 @@
     drawTextLayer,
     paintDoc,
     offCard,
+    touchedSince,
     halve,
     smaller,
     canvasFits,
