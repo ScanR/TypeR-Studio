@@ -686,6 +686,118 @@ const main = async () => {
     }, start);
   }
 
+  /* ------------------- Image > Brightness/Contrast, through its dialog ------------------- */
+  {
+    const start = await page.evaluate(() => window.TypeRPhotoshop.app.doc.historyIndex);
+    // The curves the page should get: the app's own (scripts/test-brightness-contrast.js)
+    const source = fs.readFileSync(path.join(REPO, "web", "app.js"), "utf8");
+    const curves = source.slice(source.indexOf("  /* ---- Image > Brightness/Contrast"), source.indexOf("  // Use Legacy stays as it was last applied"));
+    const table = require("vm").runInNewContext(`${curves}; brightnessContrastTable`);
+    const SAMPLES = [0, 40, 64, 100, 128, 192, 215, 240, 255];
+    // A ramp from black to white, a pixel layer of its own
+    await page.evaluate(() => {
+      const { ops } = window.TypeRPhotoshop;
+      ops.deselect();
+      const canvas = document.createElement("canvas");
+      canvas.width = 256;
+      canvas.height = 24;
+      const ctx = canvas.getContext("2d");
+      for (let v = 0; v < 256; v++) {
+        ctx.fillStyle = `rgb(${v}, ${v}, ${v})`;
+        ctx.fillRect(v, 0, 1, 24);
+      }
+      ops.newLayer("Ramp", undefined, { bitmap: canvas, left: 0, top: 0 });
+    });
+    const made = await page.evaluate(() => window.TypeRPhotoshop.app.doc.historyIndex);
+    const ramp = (samples) => page.evaluate((samples) => {
+      const { app } = window.TypeRPhotoshop;
+      const layer = app.doc.state.layers.find((one) => one.name === "Ramp");
+      const ctx = layer.bitmap.getContext("2d");
+      return { values: samples.map((v) => ctx.getImageData(v - (layer.left || 0), 12 - (layer.top || 0), 1, 1).data[0]), history: app.doc.history[app.doc.historyIndex].name, preview: Boolean(app.doc.preview) };
+    }, samples);
+    const menu = (top, label) => page.evaluate(([top, label]) => {
+      const App = window.TypeRApp;
+      const item = App.MENUS.find(([name]) => name === top)[1].find((one) => one && one.label === label);
+      App.renderMenusState();
+      item.row.click();
+    }, [top, label]);
+    const open = async () => {
+      await menu("Image", "Brightness/Contrast…");
+      await page.waitForSelector("#modal[open] .bc-props");
+      return page.$$("#modal[open] .bc-props input[type=number]");
+    };
+    let fields = await open();
+    await fields[0].fill("40");
+    await fields[1].fill("30");
+    await page.waitForFunction(() => Boolean(window.TypeRPhotoshop.app.doc.preview), null, { timeout: 5000 }).catch(() => {});
+    const previewed = await ramp(SAMPLES);
+    await page.click("#modal[open] .modal__foot .btn--main");
+    const modern = await ramp(SAMPLES);
+    const want = table({ brightness: 40, contrast: 30 });
+    step("Image > Brightness/Contrast: the preview shows on the page first; OK keeps black and white, lifts the tones between, in one step", previewed.preview && previewed.values.every((v, i) => v === SAMPLES[i]) && !modern.preview && modern.history === "Brightness/Contrast" && modern.values[0] === 0 && modern.values[SAMPLES.length - 1] === 255 && modern.values.every((v, i) => v === want[SAMPLES[i]] && (i === 0 || i === SAMPLES.length - 1 || v > SAMPLES[i])), JSON.stringify({ previewed, modern, want: SAMPLES.map((v) => want[v]) }));
+    // Use Legacy: every value moved as much, what passes white is lost; cancelled, nothing at all
+    await page.evaluate(() => window.TypeRPhotoshop.ops.undo());
+    fields = await open();
+    await page.click("#modal[open] .bc-props__line input[type=checkbox]");
+    await fields[0].fill("40");
+    await page.click("#modal[open] .modal__foot .btn--main");
+    const legacy = await ramp(SAMPLES);
+    const before = await page.evaluate(() => window.TypeRPhotoshop.app.doc.historyIndex);
+    fields = await open();
+    const kept = await page.evaluate(() => document.querySelector("#modal[open] .bc-props__line input[type=checkbox]").checked);
+    await fields[0].fill("-60");
+    await page.keyboard.press("Escape");
+    const cancelled = await ramp(SAMPLES);
+    const after = await page.evaluate(() => window.TypeRPhotoshop.app.doc.historyIndex);
+    step("Brightness/Contrast with Use Legacy adds to every value and clips at white, Use Legacy is kept for next time, Cancel changes nothing", JSON.stringify(legacy.values) === JSON.stringify([40, 80, 104, 140, 168, 232, 255, 255, 255]) && legacy.history === "Brightness/Contrast" && kept && JSON.stringify(cancelled.values) === JSON.stringify(legacy.values) && !cancelled.preview && after === before, JSON.stringify({ legacy, kept, cancelled, steps: after - before }));
+    // A selection: only what is in it changes
+    await page.evaluate(() => {
+      const { ops } = window.TypeRPhotoshop;
+      ops.undo();
+      ops.rectangle(0, 0, 128, 24);
+    });
+    fields = await open();
+    await page.click("#modal[open] .bc-props__line input[type=checkbox]");
+    await fields[0].fill("-50");
+    await page.click("#modal[open] .modal__foot .btn--main");
+    const selected = await ramp(SAMPLES);
+    const down = table({ brightness: -50 });
+    step("Brightness/Contrast on a selection changes only what is selected", SAMPLES.every((v, i) => selected.values[i] === (v < 128 ? down[v] : v)) && selected.values[3] < 100, JSON.stringify({ selected: selected.values, want: SAMPLES.map((v) => (v < 128 ? down[v] : v)) }));
+    // An action records it as Photoshop's step, and plays it back to the same pixels
+    await page.evaluate((index) => {
+      const A = window.TypeRActions;
+      const ATN = window.TypeRATN;
+      while (window.TypeRPhotoshop.app.doc.historyIndex > index) window.TypeRPhotoshop.ops.undo();
+      const [set] = A.loadBytes(ATN.write(ATN.file("E2E Brightness", [ATN.action("Clean-up", [])])), "E2E Brightness.atn");
+      A.startRecording(set.actions[0]);
+    }, made);
+    fields = await open();
+    await fields[0].fill("25");
+    await fields[1].fill("10");
+    await page.click("#modal[open] .modal__foot .btn--main");
+    const byHand = await ramp(SAMPLES);
+    const played = await page.evaluate(async (index) => {
+      const A = window.TypeRActions;
+      const ATN = window.TypeRATN;
+      const { app, ops } = window.TypeRPhotoshop;
+      A.stopRecording();
+      const set = A.sets.find((one) => one.name === "E2E Brightness");
+      const action = set.actions[0];
+      const steps = action.items.map((item) => ({ event: item.event, values: ["Brgh", "Cntr", "useLegacy"].map((key) => ATN.value(ATN.get(item.descriptor, key))), playable: A.playable(item) }));
+      while (app.doc.historyIndex > index) ops.undo();
+      await A.playAction(action);
+      const grew = app.doc.historyIndex - index;
+      A.sets.splice(A.sets.indexOf(set), 1);
+      A.refresh();
+      return { steps, grew };
+    }, made);
+    const replayed = await ramp(SAMPLES);
+    step("an action records Brightness/Contrast as Photoshop's step, and plays it to the same pixels", JSON.stringify(played.steps) === JSON.stringify([{ event: "brightnessEvent", values: [25, 10, false], playable: true }]) && played.grew === 1 && JSON.stringify(replayed.values) === JSON.stringify(byHand.values) && byHand.history === "Brightness/Contrast", JSON.stringify({ played, byHand: byHand.values, replayed: replayed.values }));
+    await page.evaluate((index) => {
+      while (window.TypeRPhotoshop.app.doc.historyIndex > index) window.TypeRPhotoshop.ops.undo();
+    }, start);
+  }
+
   /* ------------------- Actions: recorded through the menus, played, saved as .atn ------------------ */
   {
     const front = await page.evaluate(() => window.TypeRPhotoshop.app.doc && window.TypeRPhotoshop.app.doc.id);
