@@ -2838,8 +2838,7 @@
   // A soft brush can't be a line: it's stamped along the way, every tenth of its size, and the
   // stamps build up as in Photoshop. The spacing carries over from one segment to the next.
   const softStrokes = new WeakMap();
-  // `like`: the canvas the stroke ends on, when drawn on another first (see fadeShape)
-  const softStroke = (ctx, op, points, like = ctx.canvas) => {
+  const softState = (op, like) => {
     let state = softStrokes.get(op);
     if (!state) {
       const radius = op.size / 2;
@@ -2858,17 +2857,48 @@
       state = { dab: offCard(like) ? offCardCopy(dab) : dab, side, spacing: Math.max(1, op.size / 10), rest: 0 };
       softStrokes.set(op, state);
     }
-    const stamp = (x, y) => ctx.drawImage(state.dab, x - state.side / 2, y - state.side / 2);
+    return state;
+  };
+  const softDabs = (state, points, out) => {
+    out.length = 0;
     if (points.length === 1) {
       state.rest = 0;
-      stamp(points[0][0], points[0][1]);
+      out.push(points[0][0], points[0][1]);
+      return 2;
+    }
+    const a = points[0];
+    const b = points[1];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const length = Math.hypot(dx, dy);
+    let at = state.spacing - state.rest;
+    if (at > length) {
+      state.rest += length;
+      return 0;
+    }
+    while (at <= length) {
+      out.push(a[0] + (dx * at) / length, a[1] + (dy * at) / length);
+      at += state.spacing;
+    }
+    state.rest = length - (at - state.spacing);
+    return out.length;
+  };
+  // `like`: the canvas the stroke ends on, when drawn on another first (see fadeSegment)
+  const softStroke = (ctx, op, points, like = ctx.canvas) => {
+    const state = softState(op, like);
+    const half = state.side / 2;
+    if (points.length === 1) {
+      state.rest = 0;
+      ctx.drawImage(state.dab, points[0][0] - half, points[0][1] - half);
       return;
     }
     const [a, b] = points;
-    const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const length = Math.hypot(dx, dy);
     let at = state.spacing - state.rest;
     while (at <= length) {
-      stamp(a[0] + ((b[0] - a[0]) * at) / length, a[1] + ((b[1] - a[1]) * at) / length);
+      ctx.drawImage(state.dab, a[0] + (dx * at) / length - half, a[1] + (dy * at) / length - half);
       at += state.spacing;
     }
     state.rest = length - (at - state.spacing);
@@ -3084,31 +3114,24 @@
   // A stroke below 100% Opacity (`op.opacity`, 0 to 1), as in Photoshop: the most it covers.
   // It is drawn whole on a picture of its own, then laid at its opacity on what the layer (or
   // the mask) held before it: where it crosses itself it doesn't build up; the next stroke does.
-  // A piece of it alone: as much as it covers, in its colour (black for the Eraser and on a
-  // mask), cut by the selection, from the corner of `fade.scratch`, made larger when needed.
-  // Gives the box it stands for, in the layer's pixels. `like`: the canvas it ends on.
-  const fadeShape = (fade, op, points, like, mask) => {
-    const box = strokeBox(points, op.size);
-    let scratch = fade.scratch;
-    if (!scratch || scratch.width < box.width || scratch.height < box.height) {
-      const width = Math.max(box.width, scratch ? scratch.width : 0);
-      const height = Math.max(box.height, scratch ? scratch.height : 0);
-      releaseCanvas(scratch);
-      scratch = fade.scratch = canvasLike(like, width, height);
+  // Tight bounds of a piece of stroke, in whole pixels (half the diameter plus anti-aliasing).
+  const fadeBox = (points, size) => {
+    let minX = points[0][0];
+    let maxX = minX;
+    let minY = points[0][1];
+    let maxY = minY;
+    for (let i = 1; i < points.length; i++) {
+      const x = points[i][0];
+      const y = points[i][1];
+      if (x < minX) minX = x;
+      else if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      else if (y > maxY) maxY = y;
     }
-    const c = scratch.getContext("2d");
-    c.setTransform(1, 0, 0, 1, 0, 0);
-    c.globalCompositeOperation = "source-over";
-    c.clearRect(0, 0, box.width, box.height);
-    c.translate(-box.left, -box.top);
-    c.strokeStyle = mask || op.erase ? "#000" : colorCss(op.color);
-    paintStroke(c, op, points, like);
-    if (op.clip) {
-      c.globalCompositeOperation = "destination-in";
-      if (op.clip.canvas) c.drawImage(op.clip.canvas, op.clip.x, op.clip.y);
-      else c.fillRect(op.clip.x, op.clip.y, op.clip.width, op.clip.height);
-    }
-    return box;
+    const r = size / 2 + 2;
+    const left = Math.floor(minX - r);
+    const top = Math.floor(minY - r);
+    return { left, top, width: Math.ceil(maxX + r) - left, height: Math.ceil(maxY + r) - top };
   };
   // The stroke so far (a part of `picture`, at x, y) laid at its opacity on what was there
   const layFaded = (ctx, op, picture, sx, sy, w, h, x, y, mask) => {
@@ -3126,22 +3149,71 @@
   // One more piece of a stroke being painted. The stroke's picture and what the canvas held
   // before it are kept in tiles, as far as it reaches; where the piece falls, the canvas gets
   // back what it held, and the stroke over it. `x0`, `y0`: the canvas's corner, in the layer's
-  // (or the mask's) pixels.
+  // (or the mask's) pixels. Returns whether any pixel was painted.
   const FADE_TILE = 256;
   const fadeSegment = (entry, live, points, x0, y0, mask) => {
-    const fade = live.fade || (live.fade = { tiles: new Map(), scratch: null });
+    const op = live.op;
     const canvas = entry.canvas;
-    const box = fadeShape(fade, live.op, points, canvas, mask);
+    const fade = live.fade || (live.fade = { tiles: new Map(), scratch: null, scratchCtx: null, dabs: [], off: offCard(canvas), css: mask || op.erase ? "#000" : colorCss(op.color) });
+    const soft = op.hardness < 100;
+    let state = null;
+    let dabCount = 0;
+    let box;
+    if (soft) {
+      state = softState(op, canvas);
+      dabCount = softDabs(state, points, fade.dabs);
+      if (!dabCount) return false;
+      const d = fade.dabs;
+      const xA = d[0];
+      const yA = d[1];
+      const xB = d[dabCount - 2];
+      const yB = d[dabCount - 1];
+      const half = state.side / 2;
+      const left = Math.floor(Math.min(xA, xB) - half);
+      const top = Math.floor(Math.min(yA, yB) - half);
+      box = { left, top, width: Math.ceil(Math.max(xA, xB) + half) - left, height: Math.ceil(Math.max(yA, yB) + half) - top };
+    } else {
+      box = fadeBox(points, op.size);
+    }
     const bx = box.left - x0;
     const by = box.top - y0;
-    const left = Math.max(0, bx);
-    const top = Math.max(0, by);
-    const right = Math.min(canvas.width, bx + box.width);
-    const bottom = Math.min(canvas.height, by + box.height);
-    if (right <= left || bottom <= top) return;
+    const clipRect = op.clip && !op.clip.canvas ? op.clip : null;
+    const left = Math.max(0, bx, clipRect ? Math.floor(clipRect.x - x0) : 0);
+    const top = Math.max(0, by, clipRect ? Math.floor(clipRect.y - y0) : 0);
+    const right = Math.min(canvas.width, bx + box.width, clipRect ? Math.ceil(clipRect.x + clipRect.width - x0) : canvas.width);
+    const bottom = Math.min(canvas.height, by + box.height, clipRect ? Math.ceil(clipRect.y + clipRect.height - y0) : canvas.height);
+    if (right <= left || bottom <= top) return false;
+    const useScratch = Boolean(op.clip && op.clip.canvas);
+    const half = soft ? state.side / 2 : 0;
+    const d = fade.dabs;
+    if (useScratch) {
+      let scratch = fade.scratch;
+      if (!scratch || scratch.width < box.width || scratch.height < box.height) {
+        const width = Math.max(box.width, scratch ? scratch.width : 0);
+        const height = Math.max(box.height, scratch ? scratch.height : 0);
+        releaseCanvas(scratch);
+        scratch = fade.scratch = canvasLike(canvas, width, height);
+        fade.scratchCtx = scratch.getContext("2d");
+      }
+      const c = fade.scratchCtx;
+      c.setTransform(1, 0, 0, 1, 0, 0);
+      c.globalCompositeOperation = "source-over";
+      c.clearRect(0, 0, box.width, box.height);
+      c.translate(-box.left, -box.top);
+      if (soft) {
+        for (let i = 0; i < dabCount; i += 2) c.drawImage(state.dab, d[i] - half, d[i + 1] - half);
+      } else {
+        c.strokeStyle = fade.css;
+        traceStroke(c, op, points);
+        c.stroke();
+      }
+      c.globalCompositeOperation = "destination-in";
+      c.drawImage(op.clip.canvas, op.clip.x, op.clip.y);
+    }
     const ctx = entry.ctx;
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const savedTiles = !mask && !fade.off ? live.savedTiles : null;
     for (let ty = Math.floor(top / FADE_TILE); ty * FADE_TILE < bottom; ty++) {
       for (let tx = Math.floor(left / FADE_TILE); tx * FADE_TILE < right; tx++) {
         const key = ty * 65536 + tx;
@@ -3151,9 +3223,18 @@
           const y = ty * FADE_TILE;
           const w = Math.min(FADE_TILE, canvas.width - x);
           const h = Math.min(FADE_TILE, canvas.height - y);
-          const base = canvasLike(canvas, w, h);
-          base.getContext("2d").drawImage(canvas, x, y, w, h, 0, 0, w, h);
-          tile = { x, y, w, h, base, cover: canvasLike(canvas, w, h) };
+          let base;
+          let sharedBase = false;
+          const saved = savedTiles && savedTiles.get(key);
+          if (saved) {
+            base = saved.canvas;
+            sharedBase = Boolean(base);
+          } else {
+            base = canvasLike(canvas, w, h);
+            base.getContext("2d").drawImage(canvas, x, y, w, h, 0, 0, w, h);
+          }
+          const cover = canvasLike(canvas, w, h);
+          tile = { x, y, w, h, base, sharedBase, cover, coverCtx: cover.getContext("2d") };
           fade.tiles.set(key, tile);
         }
         const l = Math.max(left, tile.x);
@@ -3161,20 +3242,50 @@
         const w = Math.min(right, tile.x + tile.w) - l;
         const h = Math.min(bottom, tile.y + tile.h) - t;
         if (w <= 0 || h <= 0) continue;
-        tile.cover.getContext("2d").drawImage(fade.scratch, l - bx, t - by, w, h, l - tile.x, t - tile.y, w, h);
+        const cc = tile.coverCtx;
+        if (useScratch) {
+          cc.drawImage(fade.scratch, l - bx, t - by, w, h, l - tile.x, t - tile.y, w, h);
+        } else {
+          const needClip = clipRect && (tile.x < clipRect.x - x0 || tile.y < clipRect.y - y0 || tile.x + tile.w > clipRect.x + clipRect.width - x0 || tile.y + tile.h > clipRect.y + clipRect.height - y0);
+          if (needClip) {
+            cc.save();
+            cc.beginPath();
+            cc.rect(clipRect.x - x0 - tile.x, clipRect.y - y0 - tile.y, clipRect.width, clipRect.height);
+            cc.clip();
+          }
+          if (soft) {
+            const ox = x0 + tile.x + half;
+            const oy = y0 + tile.y + half;
+            const side = state.side;
+            for (let i = 0; i < dabCount; i += 2) {
+              const dx = d[i] - ox;
+              const dy = d[i + 1] - oy;
+              if (dx + side <= 0 || dx >= tile.w || dy + side <= 0 || dy >= tile.h) continue;
+              cc.drawImage(state.dab, dx, dy);
+            }
+          } else {
+            cc.setTransform(1, 0, 0, 1, -(x0 + tile.x), -(y0 + tile.y));
+            cc.strokeStyle = fade.css;
+            traceStroke(cc, op, points);
+            cc.stroke();
+            cc.setTransform(1, 0, 0, 1, 0, 0);
+          }
+          if (needClip) cc.restore();
+        }
         ctx.globalAlpha = 1;
         ctx.globalCompositeOperation = "source-over";
         ctx.clearRect(l, t, w, h);
-        ctx.drawImage(tile.base, l - tile.x, t - tile.y, w, h, l, t, w, h);
-        layFaded(ctx, live.op, tile.cover, l - tile.x, t - tile.y, w, h, l, t, mask);
+        if (tile.base) ctx.drawImage(tile.base, l - tile.x, t - tile.y, w, h, l, t, w, h);
+        layFaded(ctx, op, tile.cover, l - tile.x, t - tile.y, w, h, l, t, mask);
       }
     }
     ctx.restore();
+    return true;
   };
   const dropFade = (live) => {
     if (!live.fade) return;
     live.fade.tiles.forEach((tile) => {
-      releaseCanvas(tile.base);
+      if (tile.base && !tile.sharedBase) releaseCanvas(tile.base);
       releaseCanvas(tile.cover);
     });
     releaseCanvas(live.fade.scratch);
@@ -3182,18 +3293,23 @@
   };
   // Such a stroke drawn again from its points, piece by piece as it was painted
   const drawFaded = (ctx, op, mask) => {
-    const box = strokeBox(op.points, op.size);
+    if (!op.points.length) return;
+    const box = fadeBox(op.points, op.size);
     const cover = canvasLike(ctx.canvas, box.width, box.height);
     const c = cover.getContext("2d");
-    const fade = { scratch: null };
-    op.points.forEach((point, index) => {
-      const piece = fadeShape(fade, op, index ? [op.points[index - 1], point] : [point], ctx.canvas, mask);
-      c.drawImage(fade.scratch, 0, 0, piece.width, piece.height, piece.left - box.left, piece.top - box.top, piece.width, piece.height);
-    });
+    c.translate(-box.left, -box.top);
+    c.strokeStyle = mask || op.erase ? "#000" : colorCss(op.color);
+    for (let i = 0; i < op.points.length; i++) {
+      paintStroke(c, op, i ? [op.points[i - 1], op.points[i]] : [op.points[0]], ctx.canvas);
+    }
+    if (op.clip) {
+      c.globalCompositeOperation = "destination-in";
+      if (op.clip.canvas) c.drawImage(op.clip.canvas, op.clip.x, op.clip.y);
+      else c.fillRect(op.clip.x, op.clip.y, op.clip.width, op.clip.height);
+    }
     ctx.save();
     layFaded(ctx, op, cover, 0, 0, box.width, box.height, box.left, box.top, mask);
     ctx.restore();
-    releaseCanvas(fade.scratch);
     releaseCanvas(cover);
   };
 
@@ -3522,7 +3638,11 @@
   const UNDO_STROKE_MAX = 12 * 1024 * 1024;
   const dropSavedTiles = (live) => {
     if (!live || !live.savedTiles) return;
-    live.savedTiles.forEach((tile) => releaseCanvas(tile.canvas));
+    live.savedTiles.forEach((tile) => {
+      const fadeTile = live.fade && live.fade.tiles.get(tile.key);
+      if (fadeTile && fadeTile.base === tile.canvas) fadeTile.sharedBase = false;
+      else releaseCanvas(tile.canvas);
+    });
     live.savedTiles = null;
     live.savedBytes = 0;
   };
@@ -4535,6 +4655,7 @@
   // Smoothing with TypeR's own brushes: the pointer steadied as for the library's (see
   // brush-engine.js). A point given back by it is marked STEADIED.
   const STEADIED = {};
+  const extendSteadied = (to) => ops.extendStroke(to.x, to.y, STEADIED);
   const steadyOf = (fields) => (fields.smoothing > 0 && window.TypeRBrushEngine ? window.TypeRBrushEngine.steadier(fields.smoothing) : null);
   const extendPreset = (live, x, y, pen) => {
     const pt = live.preset;
@@ -10758,11 +10879,17 @@
       const b = now[i];
       if (a === b) continue;
       if (a.id !== b.id || a.kind !== b.kind || a.kind === "group" || a.adjustment || b.adjustment || Boolean(a.clipping) !== Boolean(b.clipping) || (a.group || null) !== (b.group || null)) return undefined;
+      let pad = 0;
       if (b.group) {
         byId = byId || new Map(now.map((layer) => [layer.id, layer]));
-        if (nearestStyledOf(b, byId, now)) return undefined;
+        const styled = nearestStyledOf(b, byId, now);
+        if (styled) {
+          const stroke = groupStroke(styled);
+          if (!tried || effectsOn(styled) || strokeIsGradient(stroke) || styledParentOf(styled, byId, now)) return undefined;
+          pad = Math.ceil(strokeReach(stroke)) + 4;
+        }
         // In a hidden folder, nothing of it shows
-        if (!chainOf(Object.assign({}, b, { visible: true }), byId).visible) continue;
+        if (!chainOf(b.visible === false ? Object.assign({}, b, { visible: true }) : b, byId).visible) continue;
       }
       if (a.kind === "raster" && a.visible !== false && b.visible !== false && a.opacity === b.opacity && a.blend === b.blend && a.bitmap === b.bitmap && (a.left || 0) === (b.left || 0) && (a.top || 0) === (b.top || 0) && (a.dx || 0) === (b.dx || 0) && (a.dy || 0) === (b.dy || 0) && a.mask === b.mask && a.vectorMask === b.vectorMask && a.stroke === b.stroke && a.effects === b.effects && fillOf(a) === fillOf(b) && !rasterStrokeOf(a) && !effectsOn(a)) {
         const ap = a.paint || NONE;
@@ -10784,14 +10911,17 @@
         if (known && opBox) {
           const dx = a.dx || 0;
           const dy = a.dy || 0;
-          box = unionOf(box, { left: opBox.left + dx, top: opBox.top + dy, right: opBox.right + dx, bottom: opBox.bottom + dy });
+          box = unionOf(box, { left: opBox.left + dx - pad, top: opBox.top + dy - pad, right: opBox.right + dx + pad, bottom: opBox.bottom + dy + pad });
           continue;
         }
       }
       for (const layer of [a, b]) {
         if (layer.visible === false) continue;
         const visual = pageVisualOf(layer, doc);
-        if (visual && visual.canvas && visual.canvas.width) box = unionOf(box, visualRect(visual));
+        if (visual && visual.canvas && visual.canvas.width) {
+          const r = visualRect(visual);
+          box = unionOf(box, pad ? { left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad } : r);
+        }
       }
     }
     return box ? pageRect(doc, box.left, box.top, box.right, box.bottom) : NO_RECT;
@@ -11944,30 +12074,129 @@
   };
 
   // Levels on the selected part of the layer's picture, from the pixels it had at the start
+  const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+  const sameLut = (a, b) => {
+    if (a === b) return true;
+    for (let i = 0; i < 256; i++) if (a[i] !== b[i]) return false;
+    return true;
+  };
+  const sameTables = (a, b) => Boolean(a && b) && sameLut(a[0], b[0]) && sameLut(a[1], b[1]) && sameLut(a[2], b[2]);
   const levelsPaint = (session, tables) => {
     const { source, output, box, inside, ctx } = session;
-    const src = source.data;
-    const out = output.data;
     const width = source.width;
     const bw = box.right - box.left;
-    const [red, green, blue] = tables || [];
-    for (let y = box.top; y < box.bottom; y++) {
-      let i = (y * width + box.left) * 4;
-      let k = (y - box.top) * bw;
-      for (let x = box.left; x < box.right; x++, i += 4, k++) {
-        if (inside && !inside[k]) continue;
-        if (tables) {
+    const bh = box.bottom - box.top;
+    if (!tables) {
+      ctx.putImageData(source, 0, 0, box.left, box.top, bw, bh);
+      session.painted = null;
+      return;
+    }
+    const [red, green, blue] = tables;
+    if (LITTLE_ENDIAN && session.src32) {
+      const src32 = session.src32;
+      const out32 = session.out32;
+      const r32 = session.r32;
+      const g32 = session.g32;
+      const b32 = session.b32;
+      const sameCh = red === green && green === blue;
+      if (!inside && box.left === 0 && bw === width) {
+        const start = box.top * width;
+        const end = box.bottom * width;
+        if (sameCh && session.gray === true) {
+          if (session.opaque) {
+            for (let v = 0; v < 256; v++) {
+              const lv = red[v];
+              r32[v] = 0xff000000 | lv | (lv << 8) | (lv << 16);
+            }
+            for (let i = start; i < end; i++) out32[i] = r32[src32[i] & 255];
+          } else {
+            for (let v = 0; v < 256; v++) {
+              const lv = red[v];
+              r32[v] = lv | (lv << 8) | (lv << 16);
+            }
+            for (let i = start; i < end; i++) {
+              const p = src32[i];
+              out32[i] = (p & 0xff000000) | r32[p & 255];
+            }
+          }
+        } else if (session.opaque === true) {
+          for (let v = 0; v < 256; v++) {
+            r32[v] = red[v];
+            g32[v] = green[v] << 8;
+            b32[v] = 0xff000000 | (blue[v] << 16);
+          }
+          for (let i = start; i < end; i++) {
+            const p = src32[i];
+            out32[i] = b32[(p >>> 16) & 255] | g32[(p >>> 8) & 255] | r32[p & 255];
+          }
+        } else {
+          for (let v = 0; v < 256; v++) {
+            r32[v] = red[v];
+            g32[v] = green[v] << 8;
+            b32[v] = blue[v] << 16;
+          }
+          if (session.gray === undefined) {
+            let diff = 0;
+            let alphaAnd = 0xff000000;
+            for (let i = start; i < end; i++) {
+              const p = src32[i];
+              diff |= (p ^ (p >>> 8)) & 0xffff;
+              alphaAnd &= p;
+              out32[i] = (p & 0xff000000) | b32[(p >>> 16) & 255] | g32[(p >>> 8) & 255] | r32[p & 255];
+            }
+            session.gray = diff === 0;
+            session.opaque = (alphaAnd >>> 24) === 255;
+          } else {
+            for (let i = start; i < end; i++) {
+              const p = src32[i];
+              out32[i] = (p & 0xff000000) | b32[(p >>> 16) & 255] | g32[(p >>> 8) & 255] | r32[p & 255];
+            }
+          }
+        }
+      } else {
+        for (let v = 0; v < 256; v++) {
+          r32[v] = red[v];
+          g32[v] = green[v] << 8;
+          b32[v] = blue[v] << 16;
+        }
+        if (inside) {
+          for (let y = box.top; y < box.bottom; y++) {
+            let i = y * width + box.left;
+            let k = (y - box.top) * bw;
+            for (let x = box.left; x < box.right; x++, i++, k++) {
+              if (!inside[k]) continue;
+              const p = src32[i];
+              out32[i] = (p & 0xff000000) | b32[(p >>> 16) & 255] | g32[(p >>> 8) & 255] | r32[p & 255];
+            }
+          }
+        } else {
+          for (let y = box.top; y < box.bottom; y++) {
+            let i = y * width + box.left;
+            const end = i + bw;
+            for (; i < end; i++) {
+              const p = src32[i];
+              out32[i] = (p & 0xff000000) | b32[(p >>> 16) & 255] | g32[(p >>> 8) & 255] | r32[p & 255];
+            }
+          }
+        }
+      }
+    } else {
+      const src = source.data;
+      const out = output.data;
+      for (let y = box.top; y < box.bottom; y++) {
+        let i = (y * width + box.left) * 4;
+        let k = (y - box.top) * bw;
+        for (let x = box.left; x < box.right; x++, i += 4, k++) {
+          if (inside && !inside[k]) continue;
           out[i] = red[src[i]];
           out[i + 1] = green[src[i + 1]];
           out[i + 2] = blue[src[i + 2]];
-        } else {
-          out[i] = src[i];
-          out[i + 1] = src[i + 1];
-          out[i + 2] = src[i + 2];
+          out[i + 3] = src[i + 3];
         }
       }
     }
-    ctx.putImageData(output, 0, 0, box.left, box.top, bw, box.bottom - box.top);
+    ctx.putImageData(output, 0, 0, box.left, box.top, bw, bh);
+    session.painted = [red, green, blue];
   };
   // A masked layer keeps a picture of itself, and this one changes in place
   const levelsForget = (session) => {
@@ -16104,7 +16333,7 @@
       }
       // Smoothing: the stroke goes where the steadied pen does
       if (live.steady && pen !== STEADIED) {
-        live.steady.feed({ x, y, pressure: 1, tilt: null, time: pen && pen.time ? pen.time : performance.now() }, (to) => ops.extendStroke(to.x, to.y, STEADIED));
+        live.steady.feed({ x, y, pressure: 1, tilt: null, time: pen && pen.time ? pen.time : performance.now() }, extendSteadied);
         return;
       }
       const point = [x - live.dx, y - live.dy];
@@ -16120,8 +16349,9 @@
         const holder = maskHolder(doc, live.target, live.layerId);
         if (!holder) return;
         const entry = maskEntry(holder, doc);
-        if (live.op.opacity < 1) fadeSegment(entry, live, segment, entry.x0, entry.y0, true);
-        else maskDrawOp(entry.ctx, live.op, segment);
+        if (live.op.opacity < 1) {
+          if (!fadeSegment(entry, live, segment, entry.x0, entry.y0, true)) return;
+        } else maskDrawOp(entry.ctx, live.op, segment);
         entry.version++;
         touched(entry.canvas, entry.version - 1, entry.version, onCanvas(entry, entry.x0, entry.y0));
       } else {
@@ -16130,8 +16360,9 @@
         const onC = onCanvas(entry, entry.cx0, entry.cy0);
         captureBeforeStroke(entry, live, onC);
         if (live.op.source) cloneSegment(entry, live, segment);
-        else if (live.op.opacity < 1) fadeSegment(entry, live, segment, entry.cx0, entry.cy0, false);
-        else drawOp(entry.ctx, live.op, segment);
+        else if (live.op.opacity < 1) {
+          if (!fadeSegment(entry, live, segment, entry.cx0, entry.cy0, false)) return;
+        } else drawOp(entry.ctx, live.op, segment);
         entry.version++;
         touched(entry.canvas, entry.version - 1, entry.version, onC);
       }
@@ -16144,7 +16375,7 @@
       const live = doc && doc.liveStroke;
       if (!live) return;
       // Smoothing: the stroke ends where the pointer was let go
-      if (live.steady) live.steady.end((to) => ops.extendStroke(to.x, to.y, STEADIED));
+      if (live.steady) live.steady.end(extendSteadied);
       doc.liveStroke = null;
       dropFade(live);
       if (live.retouch) {
@@ -17751,7 +17982,7 @@
     /* ---- Image > Levels ---- */
     // The active pixel layer, or what of it is selected. Its pixels are read once: each change
     // redraws the selected part only, and the page shows it before anything is applied.
-    levelsBegin() {
+    levelsBegin({ histogram = true } = {}) {
       const doc = app.doc;
       if (!doc) return { error: "none" };
       const layer = activeRaster(doc);
@@ -17765,7 +17996,6 @@
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
       ctx.drawImage(visual.canvas, 0, 0);
       const source = ctx.getImageData(0, 0, width, height);
-      const output = new ImageData(new Uint8ClampedArray(source.data), width, height);
       let box = { left: 0, top: 0, right: width, bottom: height };
       let inside = null;
       const selection = doc.state.selection;
@@ -17792,26 +18022,49 @@
           }
         }
       }
+      const output = inside ? new ImageData(new Uint8ClampedArray(source.data), width, height) : new ImageData(width, height);
       // What the pixels hold, channel by channel, transparent ones left out
-      const rgb = new Uint32Array(256);
-      const r = new Uint32Array(256);
-      const g = new Uint32Array(256);
-      const b = new Uint32Array(256);
-      const data = source.data;
-      const bw = box.right - box.left;
-      for (let y = box.top; y < box.bottom; y++) {
-        let i = (y * width + box.left) * 4;
-        let k = (y - box.top) * bw;
-        for (let x = box.left; x < box.right; x++, i += 4, k++) {
-          if (!data[i + 3] || (inside && !inside[k])) continue;
-          r[data[i]]++;
-          g[data[i + 1]]++;
-          b[data[i + 2]]++;
-          rgb[(data[i] * 77 + data[i + 1] * 151 + data[i + 2] * 28) >> 8]++;
+      let histograms = null;
+      if (histogram) {
+        const rgb = new Uint32Array(256);
+        const r = new Uint32Array(256);
+        const g = new Uint32Array(256);
+        const b = new Uint32Array(256);
+        const data = source.data;
+        const bw = box.right - box.left;
+        for (let y = box.top; y < box.bottom; y++) {
+          let i = (y * width + box.left) * 4;
+          let k = (y - box.top) * bw;
+          for (let x = box.left; x < box.right; x++, i += 4, k++) {
+            if (!data[i + 3] || (inside && !inside[k])) continue;
+            r[data[i]]++;
+            g[data[i + 1]]++;
+            b[data[i + 2]]++;
+            rgb[(data[i] * 77 + data[i + 1] * 151 + data[i + 2] * 28) >> 8]++;
+          }
         }
+        histograms = { rgb, r, g, b };
       }
-      doc.levels = { id: layer.id, visual, canvas, ctx, source, output, box, inside, shown: false };
-      return { histograms: { rgb, r, g, b }, selection: Boolean(selection), name: layer.name };
+      doc.levels = {
+        id: layer.id,
+        visual,
+        canvas,
+        ctx,
+        source,
+        output,
+        src32: new Uint32Array(source.data.buffer),
+        out32: new Uint32Array(output.data.buffer),
+        r32: new Uint32Array(256),
+        g32: new Uint32Array(256),
+        b32: new Uint32Array(256),
+        box,
+        inside,
+        shown: false,
+        painted: null,
+        gray: undefined,
+        opaque: undefined,
+      };
+      return { histograms, selection: Boolean(selection), name: layer.name };
     },
     // `tables` is three lists of 256 values, red, green and blue; none shows the layer as it was
     levelsPreview(tables) {
@@ -17841,7 +18094,7 @@
         emit("render");
         return;
       }
-      levelsPaint(session, tables);
+      if (!sameTables(session.painted, tables)) levelsPaint(session, tables);
       commitState(doc, name, { layers: replaceLayer(doc, layer, withPixels(layer, session.canvas, session.visual.x, session.visual.y, pageMask(layer, doc))) });
       firePanelEvent(EVENT_HISTORY);
     },
