@@ -894,7 +894,8 @@
   // of a picture start, for a page shown small), with a margin for the smoothing to read past
   // the screen's edges. Null when that part is large too: a page shown small, drawn whole.
   let onScreen = null;
-  const partOnScreen = (doc, x, y, zoom) => {
+  let onScreenMeta = null;
+  const partOnScreen = (doc, x, y, zoom, dirty) => {
     const pad = Math.ceil(4 / Math.min(1, zoom));
     const edge = (value, size, up) => Math.max(0, Math.min(size, (up ? Math.ceil(value / 64) : Math.floor(value / 64)) * 64));
     const left = edge((-under.l - x) / zoom - pad, doc.width, false);
@@ -903,15 +904,26 @@
     const height = edge((stageH + under.b - y) / zoom + pad, doc.height, true) - top;
     if (width <= 0 || height <= 0) return { width: 0, height: 0 };
     if (width * height > 8e6) return null;
+    let fresh = false;
     if (!onScreen || onScreen.width < width || onScreen.height < height) {
       onScreen = document.createElement("canvas");
       onScreen.width = width;
       onScreen.height = height;
       onScreen.getContext("2d", { willReadFrequently: true });
+      fresh = true;
     }
     const c = onScreen.getContext("2d");
     c.globalCompositeOperation = "copy";
-    c.drawImage(docCanvas, left, top, width, height, 0, 0, width, height);
+    if (!fresh && dirty && onScreenMeta && onScreenMeta.doc === doc && onScreenMeta.left === left && onScreenMeta.top === top && onScreenMeta.width === width && onScreenMeta.height === height) {
+      const dl = Math.max(left, Math.floor(dirty.left));
+      const dt = Math.max(top, Math.floor(dirty.top));
+      const dr = Math.min(left + width, Math.ceil(dirty.right));
+      const db = Math.min(top + height, Math.ceil(dirty.bottom));
+      if (dr > dl && db > dt) c.drawImage(docCanvas, dl, dt, dr - dl, db - dt, dl - left, dt - top, dr - dl, db - dt);
+    } else {
+      c.drawImage(docCanvas, left, top, width, height, 0, 0, width, height);
+      onScreenMeta = { doc, left, top, width, height };
+    }
     return { canvas: onScreen, left, top, width, height };
   };
   // The page shown below 75% (in the screen's pixels) comes from a copy of it made smaller in
@@ -1013,25 +1025,31 @@
   // in as they are read.
   let pageStamp = 0;
   let shownAs = "";
+  let shownView = "";
   // The picture on screen is drawn at the size it shows: small pages stay sharp
-  const blit = () => {
+  const blit = (dirty) => {
     const ratio = dpr();
     const w = Math.round((stageW + under.l + under.r) * ratio);
     const h = Math.round((stageH + under.t + under.b) * ratio);
     const quality = pinch || gesture || performance.now() < quickUntil ? "low" : "high";
-    const as = app.doc && settings.workspace !== "flow" ? [app.doc.id, pageStamp, app.doc.width, app.doc.height, w, h, under.l, under.t, Math.round(app.doc.view.x), Math.round(app.doc.view.y), app.doc.view.zoom, quality].join(" ") : "";
-    if (as && as === shownAs && ui.canvas.width === w && ui.canvas.height === h) return;
+    const viewKey = app.doc && settings.workspace !== "flow" ? [app.doc.id, app.doc.width, app.doc.height, w, h, under.l, under.t, Math.round(app.doc.view.x), Math.round(app.doc.view.y), app.doc.view.zoom, quality].join(" ") : "";
+    const as = viewKey ? `${viewKey} ${pageStamp}` : "";
+    const sameSize = ui.canvas.width === w && ui.canvas.height === h;
+    if (as && as === shownAs && sameSize) return;
+    const partial = Boolean(dirty && viewKey && viewKey === shownView && sameSize);
     shownAs = as;
-    if (ui.canvas.width !== w || ui.canvas.height !== h) {
+    shownView = viewKey;
+    if (!sameSize) {
       ui.canvas.width = w;
       ui.canvas.height = h;
     }
     const ctx = ui.canvas.getContext("2d");
     ctx.setTransform(ratio, 0, 0, ratio, under.l * ratio, under.t * ratio);
-    ctx.clearRect(-under.l, -under.t, stageW + under.l + under.r, stageH + under.t + under.b);
     const doc = app.doc;
     if (!doc) {
+      ctx.clearRect(-under.l, -under.t, stageW + under.l + under.r, stageH + under.t + under.b);
       onScreen = null;
+      onScreenMeta = null;
       return;
     }
     const v = doc.view;
@@ -1039,10 +1057,33 @@
     const y = Math.round(v.y);
     const dw = doc.width * v.zoom;
     const dh = doc.height * v.zoom;
+    let visL = -under.l;
+    let visT = -under.t;
+    let visR = stageW + under.r;
+    let visB = stageH + under.b;
+    if (partial) {
+      const margin = Math.ceil(4 * Math.max(1, v.zoom)) + 4;
+      const cl = Math.max(visL, Math.floor((x + dirty.left * v.zoom - margin) * ratio) / ratio);
+      const ct = Math.max(visT, Math.floor((y + dirty.top * v.zoom - margin) * ratio) / ratio);
+      const cr = Math.min(visR, Math.ceil((x + dirty.right * v.zoom + margin) * ratio) / ratio);
+      const cb = Math.min(visB, Math.ceil((y + dirty.bottom * v.zoom + margin) * ratio) / ratio);
+      if (cr <= cl || cb <= ct) return;
+      visL = cl;
+      visT = ct;
+      visR = cr;
+      visB = cb;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(visL, visT, visR - visL, visB - visT);
+      ctx.clip();
+      ctx.clearRect(visL, visT, visR - visL, visB - visT);
+    } else {
+      ctx.clearRect(visL, visT, visR - visL, visB - visT);
+    }
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = pinch || gesture || performance.now() < quickUntil ? "low" : "high";
+    ctx.imageSmoothingQuality = quality;
     // In Flow, the other pages on screen first
-    const flowing = Flow ? Flow.drawUnder(ctx) : false;
+    const flowing = !partial && Flow ? Flow.drawUnder(ctx) : false;
     if (!checker) {
       const tile = document.createElement("canvas");
       tile.width = tile.height = 16;
@@ -1055,32 +1096,55 @@
       checker = ctx.createPattern(tile, "repeat");
     }
     ctx.fillStyle = checker;
-    ctx.fillRect(x, y, dw, dh);
+    const fx0 = Math.max(x, visL);
+    const fy0 = Math.max(y, visT);
+    const fx1 = Math.min(x + dw, visR);
+    const fy1 = Math.min(y + dh, visB);
+    if (fx1 > fx0 && fy1 > fy0) ctx.fillRect(fx0, fy0, fx1 - fx0, fy1 - fy0);
     ctx.imageSmoothingEnabled = v.zoom < 2;
     // While something moves, speed: the sharp picture comes when it stops
     ctx.imageSmoothingQuality = quality;
     const small = v.zoom * ratio * 2 <= 1 / SMALL ? pageAt(v.zoom * ratio) : null;
-    const part = !small && PS.offCard(docCanvas) ? partOnScreen(doc, x, y, v.zoom) : null;
-    if (!part) onScreen = null;
+    const part = !small && PS.offCard(docCanvas) ? partOnScreen(doc, x, y, v.zoom, partial ? dirty : null) : null;
+    if (!part) {
+      onScreen = null;
+      onScreenMeta = null;
+    }
     if (small) ctx.drawImage(small, x, y, dw, dh);
-    else if (!part) ctx.drawImage(docCanvas, x, y, dw, dh);
-    else if (part.width && part.height) ctx.drawImage(part.canvas, 0, 0, part.width, part.height, x + part.left * v.zoom, y + part.top * v.zoom, part.width * v.zoom, part.height * v.zoom);
+    else if (!part) {
+      const pad = Math.ceil(4 / Math.min(1, v.zoom));
+      const sx = Math.max(0, Math.floor((visL - x) / v.zoom) - pad);
+      const sy = Math.max(0, Math.floor((visT - y) / v.zoom) - pad);
+      const sr = Math.min(doc.width, Math.ceil((visR - x) / v.zoom) + pad);
+      const sb = Math.min(doc.height, Math.ceil((visB - y) / v.zoom) + pad);
+      if (sr > sx && sb > sy) ctx.drawImage(docCanvas, sx, sy, sr - sx, sb - sy, x + sx * v.zoom, y + sy * v.zoom, (sr - sx) * v.zoom, (sb - sy) * v.zoom);
+    } else if (part.width && part.height) {
+      const pad = Math.ceil(4 / Math.min(1, v.zoom));
+      const sx = Math.max(0, Math.floor((visL - x) / v.zoom) - part.left - pad);
+      const sy = Math.max(0, Math.floor((visT - y) / v.zoom) - part.top - pad);
+      const sr = Math.min(part.width, Math.ceil((visR - x) / v.zoom) - part.left + pad);
+      const sb = Math.min(part.height, Math.ceil((visB - y) / v.zoom) - part.top + pad);
+      if (sr > sx && sb > sy) ctx.drawImage(part.canvas, sx, sy, sr - sx, sb - sy, x + (part.left + sx) * v.zoom, y + (part.top + sy) * v.zoom, (sr - sx) * v.zoom, (sb - sy) * v.zoom);
+    }
     // In Flow, open on the side of the page it faces, two by two
     if (flowing) Flow.frameFront(ctx, x, y, dw, dh);
-    else {
+    else if (!partial || visL <= x + 1 || visT <= y + 1 || visR >= x + dw - 1 || visB >= y + dh - 1) {
       ctx.strokeStyle = "#111";
       ctx.lineWidth = 1;
       ctx.strokeRect(x - 0.5, y - 0.5, dw + 1, dh + 1);
     }
+    if (partial) ctx.restore();
     if (flowing) Flow.drawOver(ctx);
   };
   // A canvas the browser emptied (its graphics card lost, the window back from sleep) is drawn again
   ["contextlost", "contextrestored"].forEach((type) => ui.canvas.addEventListener(type, () => {
     shownAs = "";
+    shownView = "";
     schedule(false);
   }));
   document.addEventListener("visibilitychange", () => {
     shownAs = "";
+    shownView = "";
     if (!document.hidden) schedule(false);
   });
 
@@ -1095,6 +1159,7 @@
   const paintNow = () => {
     paintRequest = 0;
     const doc = app.doc;
+    let dirty = null;
     if (doc && needCompose) {
       if (docCanvas.width !== doc.width || docCanvas.height !== doc.height) {
         docCanvas.width = doc.width;
@@ -1104,9 +1169,11 @@
       if (composeAll || composedDoc !== doc || !composeRect) {
         PS.paintDoc(doc, docCanvas.getContext("2d"), { screen: true });
         pageChanged(null);
+        onScreenMeta = null;
       } else if (composeRect.right > composeRect.left && composeRect.bottom > composeRect.top) {
         PS.paintDoc(doc, docCanvas.getContext("2d"), { rect: composeRect, screen: true });
         pageChanged(composeRect);
+        dirty = composeRect;
       }
       composedDoc = doc;
       pageStamp++;
@@ -1117,11 +1184,13 @@
     // Nothing on screen: no reason to hold a page's worth of pixels, or the closed page
     if (!doc) {
       composedDoc = null;
+      onScreen = null;
+      onScreenMeta = null;
       docCanvas.width = 1;
       docCanvas.height = 1;
       pageHalves.splice(0).forEach((half) => (half.canvas.width = half.canvas.height = 0));
     }
-    blit();
+    blit(dirty);
     placeScrollbars();
     drawOverlay();
     placeTaskBar();
