@@ -913,14 +913,18 @@
       fresh = true;
     }
     const c = onScreen.getContext("2d");
-    c.globalCompositeOperation = "copy";
     if (!fresh && dirty && onScreenMeta && onScreenMeta.doc === doc && onScreenMeta.left === left && onScreenMeta.top === top && onScreenMeta.width === width && onScreenMeta.height === height) {
       const dl = Math.max(left, Math.floor(dirty.left));
       const dt = Math.max(top, Math.floor(dirty.top));
       const dr = Math.min(left + width, Math.ceil(dirty.right));
       const db = Math.min(top + height, Math.ceil(dirty.bottom));
-      if (dr > dl && db > dt) c.drawImage(docCanvas, dl, dt, dr - dl, db - dt, dl - left, dt - top, dr - dl, db - dt);
+      if (dr > dl && db > dt) {
+        c.globalCompositeOperation = "source-over";
+        c.clearRect(dl - left, dt - top, dr - dl, db - dt);
+        c.drawImage(docCanvas, dl, dt, dr - dl, db - dt, dl - left, dt - top, dr - dl, db - dt);
+      }
     } else {
+      c.globalCompositeOperation = "copy";
       c.drawImage(docCanvas, left, top, width, height, 0, 0, width, height);
       onScreenMeta = { doc, left, top, width, height };
     }
