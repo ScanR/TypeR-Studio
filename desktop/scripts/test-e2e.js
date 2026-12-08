@@ -825,6 +825,271 @@ const main = async () => {
     step("Actions: the sets are kept where the app keeps its presets", kept);
   }
 
+  /* ------------------- what users reported: groups, SFX, sizes, typing, styles ------------------- */
+  {
+    const M = process.platform === "darwin" ? "Meta" : "Control";
+    const front = await page.evaluate(() => window.TypeRPhotoshop.app.doc && window.TypeRPhotoshop.app.doc.id);
+    const toolBefore = await page.evaluate(() => window.TypeRPhotoshop.app.tool);
+    // The test's own pages, white, closed at the end
+    const newPage = (name, width, height, resolution) => page.evaluate(async ([name, width, height, resolution]) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, width, height);
+      const doc = await window.TypeRPhotoshop.ops.loadImage(canvas.toDataURL("image/png"), name, undefined, undefined, resolution);
+      window.TypeRApp.fitView();
+      return doc.resolution;
+    }, [name, width, height, resolution]);
+    const menu = (top, label) => page.evaluate(([top, label]) => {
+      const App = window.TypeRApp;
+      const item = App.MENUS.find(([name]) => name === top)[1].flatMap((one) => (one && one.submenu ? [one, ...one.submenu] : [one])).find((one) => one && one.label === label);
+      App.renderMenusState();
+      item.row.click();
+    }, [top, label]);
+    // Where a layer's middle is on the screen
+    const screenOf = (id) => page.evaluate((layerId) => {
+      const PS = window.TypeRPhotoshop;
+      const box = PS.boxOf(PS.app.doc.state.layers.find((layer) => layer.id === layerId), PS.app.doc);
+      const rect = document.getElementById("stage").getBoundingClientRect();
+      const view = PS.app.doc.view;
+      return { x: rect.left + view.x + box.xMid * view.zoom, y: rect.top + view.y + box.yMid * view.zoom, page: box.xMid };
+    }, id);
+    await newPage("reported.png", 900, 1300);
+    await wait(300);
+
+    // A group is duplicated with all it holds (Cmd+J)
+    const twin = await page.evaluate(() => {
+      const { ops, app } = window.TypeRPhotoshop;
+      const start = app.doc.historyIndex;
+      const pixels = ops.newLayer("In the group");
+      const text = ops.newText(200, 200, "In the group too");
+      ops.selectLayer(pixels.id);
+      ops.selectLayer(text.id, true);
+      const group = ops.groupLayers("Pair");
+      const before = app.doc.state.layers.length;
+      ops.selectLayer(group.id);
+      ops.duplicateLayers();
+      const layers = app.doc.state.layers;
+      const copy = layers.find((layer) => layer.kind === "group" && layer.name === "Pair copy");
+      const out = { grew: layers.length - before, inCopy: copy ? layers.filter((layer) => layer.group === copy.id).length : 0, inFirst: layers.filter((layer) => layer.group === group.id).length, active: Boolean(copy) && app.doc.state.activeIds.join() === String(copy.id) };
+      while (app.doc.historyIndex > start) ops.undo();
+      return out;
+    });
+    step("Duplicate Layer (Cmd+J) copies a group with all it holds", twin.grew === 3 && twin.inCopy === 2 && twin.inFirst === 2 && twin.active, JSON.stringify(twin));
+
+    // An SFX saved in a PSD and opened again: changed, its letters are replaced, not doubled
+    const sfx = await page.evaluate(async () => {
+      const { ops, app } = window.TypeRPhotoshop;
+      const S = window.TypeRSFX;
+      const lettersOf = (doc) => {
+        const group = doc.state.layers.find((layer) => layer.kind === "group" && layer.sfx);
+        return group ? doc.state.layers.filter((layer) => layer.group === group.id && layer.kind === "text").length : -1;
+      };
+      await S.newSfx({ at: [400, 500], text: "BOOM" });
+      const made = lettersOf(app.doc);
+      const bytes = new Uint8Array(await window.TypeRPSD.write(app.doc, "reported sfx.psd"));
+      await ops.openBlob(new File([bytes], "reported sfx.psd"), "reported sfx.psd");
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const group = app.doc.state.layers.find((layer) => layer.kind === "group" && layer.sfx);
+      if (!group) return { made, opened: -1 };
+      const opened = lettersOf(app.doc);
+      ops.selectLayer(group.id);
+      S.edit((recipe) => { recipe.origin = [recipe.origin[0] + 60, recipe.origin[1] + 40]; }, null, "SFX");
+      const moved = lettersOf(app.doc);
+      S.edit((recipe) => { recipe.chaos = 80; }, null, "SFX");
+      return { made, opened, moved, changed: lettersOf(app.doc) };
+    });
+    step("an SFX opened again from its PSD keeps one layer a letter when it is moved or changed", sfx.made === 4 && sfx.opened === 4 && sfx.moved === 4 && sfx.changed === 4, JSON.stringify(sfx));
+    await page.evaluate(() => {
+      const { app } = window.TypeRPhotoshop;
+      window.TypeRApp.switchDoc(app.docs.find((doc) => doc.name === "reported.png"));
+    });
+
+    // The wheel and a drag on Size go by whole numbers, from a size that isn't one
+    const texts = await page.evaluate(() => {
+      const { ops, app } = window.TypeRPhotoshop;
+      window.TypeRApp.setTool("move");
+      // Above the page's own layer, not in the SFX's folder
+      ops.selectLayer(app.doc.state.layers[0].id);
+      const first = ops.newText(450, 300, "First text here");
+      const second = ops.newText(450, 800, "Second text here");
+      ops.setTextStyle([first.id, second.id], { size: 32.55 });
+      ops.selectLayer(first.id);
+      document.getElementById("stage").focus();
+      return [first.id, second.id];
+    });
+    const sizeOf = (id) => page.evaluate((layerId) => {
+      const style = window.TypeRPhotoshop.app.doc.state.layers.find((layer) => layer.id === layerId).params.layerText.textStyleRange[0].textStyle;
+      return style.impliedFontSize || style.size;
+    }, id);
+    const overSize = async () => {
+      await wait(200);
+      const box = await (await page.$(".obar .combo input[type=number]")).boundingBox();
+      await page.mouse.move(box.x + 10, box.y + box.height / 2);
+    };
+    await overSize();
+    await page.mouse.wheel(0, -100);
+    await wait(200);
+    const wheeledUp = await sizeOf(texts[0]);
+    await page.evaluate((id) => window.TypeRPhotoshop.ops.setTextStyle([id], { size: 32.55 }), texts[0]);
+    await overSize();
+    await page.mouse.wheel(0, 100);
+    await wait(200);
+    const wheeledDown = await sizeOf(texts[0]);
+    await page.evaluate((id) => window.TypeRPhotoshop.ops.setTextStyle([id], { size: 32.55 }), texts[0]);
+    await wait(200);
+    const name = await (await page.$(".obar .scrub")).boundingBox();
+    await page.mouse.move(name.x + name.width / 2, name.y + name.height / 2);
+    await page.mouse.down();
+    for (let i = 1; i <= 8; i++) await page.mouse.move(name.x + name.width / 2 + i, name.y + name.height / 2);
+    await page.mouse.up();
+    await wait(300);
+    const dragged = await sizeOf(texts[0]);
+    step("the wheel and a drag on a text's Size land on whole numbers: 32.55 goes to 33, 32, then 40", wheeledUp === 33 && wheeledDown === 32 && dragged === 40, JSON.stringify({ wheeledUp, wheeledDown, dragged }));
+
+    // Two texts selected: the Type tool's click in one keeps only that one
+    await page.evaluate((ids) => {
+      const { ops } = window.TypeRPhotoshop;
+      ops.selectLayer(ids[0]);
+      ops.selectLayer(ids[1], true);
+      window.TypeRApp.setTool("text");
+    }, texts);
+    const second = await screenOf(texts[1]);
+    await page.mouse.click(second.x, second.y);
+    await wait(200);
+    const clicked = await page.evaluate(() => ({ active: window.TypeRPhotoshop.app.doc.state.activeIds.slice(), editing: window.TypeRApp.isEditing() }));
+    step("with two texts selected, the Type tool's click in one selects it alone", clicked.active.join() === String(texts[1]) && clicked.editing, JSON.stringify(clicked));
+
+    // While typing, Cmd or Ctrl + drag inside the text moves it, and the typing goes on
+    await page.keyboard.down(M);
+    await page.mouse.move(second.x, second.y);
+    await page.mouse.down();
+    for (let i = 1; i <= 10; i++) await page.mouse.move(second.x + 6 * i, second.y + 3 * i);
+    await page.mouse.up();
+    await wait(200);
+    const carried = await screenOf(texts[1]);
+    await page.mouse.click(carried.x, carried.y);
+    await page.keyboard.up(M);
+    await wait(200);
+    const typing = await page.evaluate((id) => ({ editing: window.TypeRApp.isEditing(), turned: Boolean(window.TypeRPhotoshop.app.doc.state.layers.find((layer) => layer.id === id).rotated) }), texts[1]);
+    step("while typing, Cmd (Ctrl) + drag inside the text moves it without turning it, and the typing goes on", Math.abs(carried.x - second.x - 60) < 4 && Math.abs(carried.y - second.y - 30) < 4 && typing.editing && !typing.turned, JSON.stringify({ dx: carried.x - second.x, dy: carried.y - second.y, typing }));
+    await page.keyboard.press("Escape");
+    await wait(200);
+
+    // A style given with a click leaves the arrows to the layer, and replaces a stroke of its colour
+    const styled = await page.evaluate((id) => {
+      const { ops, app } = window.TypeRPhotoshop;
+      window.TypeRApp.setTool("move");
+      const style = window.TypeRStyles.styles.find((one) => one.stroke);
+      ops.setLayers(app.doc.state.layers.map((layer) => (layer.id === id ? Object.assign({}, layer, { stroke: Object.assign(JSON.parse(JSON.stringify(style.stroke)), { size: style.stroke.size + 5 }) }) : layer)), "Stroke");
+      ops.selectLayer(id);
+      return { name: style.name, size: style.stroke.size };
+    }, texts[0]);
+    const stylesShown = await page.evaluate(() => window.TypeRWorkspace.isVisible("styles"));
+    if (!stylesShown) await menu("Window", "Styles");
+    await wait(300);
+    const tile = await page.evaluate((name) => {
+      const item = Array.from(document.querySelectorAll(".styles__item")).find((one) => one.title === name || one.getAttribute("aria-label") === name);
+      if (!item) return null;
+      item.scrollIntoView({ block: "nearest" });
+      const box = item.getBoundingClientRect();
+      return [box.left + box.width / 2, box.top + box.height / 2];
+    }, styled.name);
+    if (tile) await page.mouse.click(tile[0], tile[1]);
+    await wait(300);
+    const given = await page.evaluate((id) => {
+      const layer = window.TypeRPhotoshop.app.doc.state.layers.find((one) => one.id === id);
+      return { focus: document.activeElement && document.activeElement.id, stroke: layer.stroke && layer.stroke.size };
+    }, texts[0]);
+    const beforeArrow = await screenOf(texts[0]);
+    await page.keyboard.press("ArrowRight");
+    await wait(200);
+    const afterArrow = await screenOf(texts[0]);
+    step("a style clicked in the Styles panel replaces the layer's stroke and leaves the arrow keys to the layer", Boolean(tile) && given.focus === "stage" && given.stroke === styled.size && Math.abs(afterArrow.page - beforeArrow.page - 1) < 0.01, JSON.stringify({ given, moved: afterArrow.page - beforeArrow.page }));
+    if (!stylesShown) await page.evaluate(() => window.TypeRWorkspace.setVisible("styles", false));
+
+    // A style's colour written as unit floats, or out of range, is read as 0 to 255
+    const colours = await page.evaluate(() => {
+      const style = { textProps: { layerText: { textKey: "", textStyleRange: [{ from: 0, to: 1, textStyle: { fontPostScriptName: "WildjessNormal", fontName: "Wildjess", fontStyleName: "Normal", size: 20, color: { redFloat: 1.02, greenFloat: 0.5, blueFloat: -0.001 } } }], paragraphStyleRange: [{ from: 0, to: 1, paragraphStyle: {} }] } } };
+      const params = window.TypeRPhotoshop.paramsFromStyle(style, "Hi", [{ text: "H", textStyle: { color: { red: 300, green: -4, blue: 12.5 } } }, { text: "i" }]);
+      return params.layerText.textStyleRange.map((range) => range.textStyle.color);
+    });
+    step("a style's colour written as unit floats (redFloat…) or out of range is read as 0 to 255", colours.length === 2 && colours[0].red === 255 && colours[0].green === 0 && colours[0].blue === 12.5 && colours[1].red === 255 && colours[1].green === 127.5 && colours[1].blue === 0, JSON.stringify(colours));
+
+    // The SFX bank: a name already taken keeps both, an SFX kept at 600 ppi covers the same
+    // part of a page at 300 ppi, and removing one asks first
+    const highRes = await newPage("reported 600.png", 1800, 2600, 600);
+    await wait(300);
+    const spanOf = () => page.evaluate(() => {
+      const PS = window.TypeRPhotoshop;
+      const group = PS.app.doc.state.layers.filter((layer) => layer.kind === "group" && layer.sfx).pop();
+      const letters = PS.app.doc.state.layers.filter((layer) => layer.group === group.id && layer.kind === "text");
+      const boxes = letters.map((layer) => PS.boxOf(layer, PS.app.doc));
+      return { letters: letters.length, width: Math.max(...boxes.map((box) => box.right)) - Math.min(...boxes.map((box) => box.left)), height: Math.max(...boxes.map((box) => box.bottom)) - Math.min(...boxes.map((box) => box.top)), stroke: (letters[0].stroke && letters[0].stroke.size) || (group.stroke && group.stroke.size) || 0 };
+    });
+    await page.evaluate(async () => {
+      const S = window.TypeRSFX;
+      window.TypeRApp.setTool("sfx");
+      await S.newSfx({ at: [900, 1200], line: [[500, 1200], [1300, 1200]], text: "BOOM" });
+      S.edit((recipe) => {
+        recipe.stroke.enabled = true;
+        recipe.stroke.size = 12;
+        recipe.chaos = 60;
+        recipe.letters[1].o = { dx: 0, dy: -80 };
+      }, null, "SFX");
+    });
+    await wait(300);
+    const large = await spanOf();
+    const keep = async () => {
+      const kept = page.evaluate(() => window.TypeRSFX.keepInBank());
+      await page.waitForSelector("#modal[open] input[type=text]", { timeout: 5000 });
+      await page.fill("#modal[open] input[type=text]", "E2E Boom");
+      await page.click("#modal[open] .modal__foot .btn--main");
+      await kept;
+      await wait(200);
+    };
+    await keep();
+    await keep();
+    const banked = () => page.evaluate(() => (JSON.parse(localStorage.getItem("typer.web.sfx.bank")) || []).filter((item) => /^E2E Boom/.test(item.name)).map((item) => [item.name, item.resolution]));
+    const bank = await banked();
+    step("the SFX bank keeps both SFX given the same name, the second as “E2E Boom 2”", bank.length === 2 && bank[0][0] === "E2E Boom" && bank[1][0] === "E2E Boom 2" && bank[0][1] === highRes, JSON.stringify(bank));
+    await newPage("reported 300.png", 900, 1300, 300);
+    await wait(300);
+    await page.evaluate(() => window.TypeRApp.setTool("sfx"));
+    await wait(300);
+    await page.evaluate(() => document.querySelectorAll(".sfx__tab")[1].click());
+    await wait(300);
+    await page.evaluate(() => Array.from(document.querySelectorAll(".sfx__tile-pick")).find((one) => one.title === "E2E Boom").click());
+    await wait(800);
+    const small = await spanOf();
+    step("an SFX kept in the bank on a page at 600 ppi covers the same part of a page at 300 ppi, its stroke too", small.letters === large.letters && Math.abs(small.width / large.width - 0.5) < 0.03 && Math.abs(small.height / large.height - 0.5) < 0.03 && Math.abs(small.stroke / large.stroke - 0.5) < 0.01, JSON.stringify({ large, small }));
+    const remove = async (name, confirm) => {
+      await page.evaluate((wanted) => Array.from(document.querySelectorAll(".sfx__tile")).find((one) => one.querySelector(".sfx__tile-pick").title === wanted).querySelector(".sfx__tile-x").click(), name);
+      await page.waitForSelector("#modal[open] .modal__foot .btn--main", { timeout: 5000 });
+      const asked = await page.evaluate(() => document.querySelector("#modal[open]").textContent);
+      await page.click(confirm ? "#modal[open] .modal__foot .btn--main" : "#modal[open] .modal__foot .btn:not(.btn--main)");
+      await wait(300);
+      return asked;
+    };
+    const asked = await remove("E2E Boom 2", false);
+    const afterCancel = (await banked()).length;
+    await remove("E2E Boom 2", true);
+    const afterRemove = (await banked()).map((item) => item[0]);
+    step("removing an SFX from the bank asks first, and Cancel keeps it", asked.includes("E2E Boom 2") && afterCancel === 2 && afterRemove.join() === "E2E Boom", JSON.stringify({ afterCancel, afterRemove }));
+    await remove("E2E Boom", true);
+
+    // The test's pages go, and the tool and the page in front come back
+    await page.evaluate(([id, tool]) => {
+      const { app, ops } = window.TypeRPhotoshop;
+      app.docs.filter((doc) => /^reported/.test(doc.name)).forEach((doc) => ops.closeDoc(doc));
+      const back = app.docs.find((doc) => doc.id === id);
+      if (back) window.TypeRApp.switchDoc(back);
+      window.TypeRApp.setTool(tool);
+    }, [front, toolBefore]);
+  }
+
   /* ---------------------------------- leaving the app --------------------------------- */
   // The steps above changed a page a moment ago: once the session has kept it, a link that
   // leaves the page asks nothing ("Save your changes before closing?" would wait for an answer)
