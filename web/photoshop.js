@@ -2307,8 +2307,11 @@
       });
     };
     // A canvas the size of this one, with its transform, to draw a part apart
+    const apartList = [];
     const apart = () => {
-      const g = newCanvas(ctx.canvas.width, ctx.canvas.height).getContext("2d");
+      const c = newCanvas(ctx.canvas.width, ctx.canvas.height);
+      apartList.push(c);
+      const g = c.getContext("2d");
       g.setTransform(ctx.getTransform());
       g.textBaseline = ctx.textBaseline;
       g.textAlign = ctx.textAlign;
@@ -2406,6 +2409,7 @@
       ctx.drawImage(ring.canvas, 0, 0);
     }
     ctx.restore();
+    apartList.forEach(releaseCanvas);
   };
 
   // Vector drawing, at any scale (the site's pictures use it)
@@ -4567,7 +4571,7 @@
       ctx.save();
       if (bands) inBands();
       ctx.setTransform(a, b, c, d, e, f);
-      draw(ctx);
+      draw(ctx, 0, 0, canvas.width, canvas.height);
       ctx.restore();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       return;
@@ -4580,17 +4584,38 @@
     if (bands) inBands();
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "medium";
-    for (let y0 = 0; y0 < canvas.height; y0 += tileH) {
-      if (bands && !bands.some(([from, to]) => from < y0 + tileH && to > y0)) continue;
-      for (let x0 = 0; x0 < canvas.width; x0 += tileW) {
-        g.setTransform(1, 0, 0, 1, 0, 0);
-        g.clearRect(0, 0, tile.width, tile.height);
-        g.setTransform(a * k, b * k, c * k, d * k, (e - x0) * k, (f - y0) * k);
-        draw(g);
-        ctx.drawImage(tile, x0, y0, tileW, tileH);
+    try {
+      for (let y0 = 0; y0 < canvas.height; y0 += tileH) {
+        const dh = Math.min(tileH, canvas.height - y0);
+        let subY0 = 0;
+        let subY1 = dh;
+        if (bands) {
+          subY0 = dh;
+          subY1 = 0;
+          for (let i = 0; i < bands.length; i++) {
+            const lo = Math.max(0, bands[i][0] - y0);
+            const hi = Math.min(dh, bands[i][1] - y0);
+            if (hi > lo) {
+              if (lo < subY0) subY0 = lo;
+              if (hi > subY1) subY1 = hi;
+            }
+          }
+          if (subY1 <= subY0) continue;
+        }
+        const subH = subY1 - subY0;
+        for (let x0 = 0; x0 < canvas.width; x0 += tileW) {
+          const dw = Math.min(tileW, canvas.width - x0);
+          g.setTransform(1, 0, 0, 1, 0, 0);
+          g.clearRect(0, subY0 * k, dw * k, subH * k);
+          g.setTransform(a * k, b * k, c * k, d * k, (e - x0) * k, (f - y0) * k);
+          if (draw(g, x0, y0 + subY0, dw, subH) === false) continue;
+          ctx.drawImage(tile, 0, subY0 * k, dw * k, subH * k, x0, y0 + subY0, dw, subH);
+        }
       }
+    } finally {
+      ctx.restore();
+      releaseCanvas(tile);
     }
-    ctx.restore();
   };
 
   // Letters drawn on their stroke, all in one colour: where they part cover a pixel of it the
@@ -4627,8 +4652,36 @@
   // A text's lines on a canvas, through `transform`, then the anti-aliasing and the blend of
   // the letters' edges: into the page, or into the stroke they stand on.
   // `bands`: the only rows to draw (see keptRows)
-  const drawText = (canvas, ctx, transform, k, lines, stroke, layer, antiAlias, opacity, bands) => {
-    drawFromOutlines(canvas, ctx, transform, k, (g) => drawLines(g, lines, stroke, layer), bands);
+  const drawText = (canvas, ctx, transform, k, lines, stroke, layer, antiAlias, opacity, bands, skipFinish) => {
+    const [a, b, c, d, e, f] = transform;
+    const straight = a === 1 && b === 0 && c === 0 && d === 1 && !verticalOf(layer.params.layerText);
+    const gradientStroke = Boolean(stroke && (strokeIsGradient(stroke) || (stroke.outer && stroke.outer.color && stroke.outer.color.gradient)));
+    let lineBounds = null;
+    if (straight && !gradientStroke && lines.length > 4) {
+      let largest = 0;
+      for (let i = 0; i < lines.length; i++) {
+        const placed = lines[i].m.placed;
+        for (let j = 0; j < placed.length; j++) if (placed[j].size > largest) largest = placed[j].size;
+      }
+      const margin = Math.ceil(strokeReach(stroke) + largest * 0.5 + 8);
+      lineBounds = lines.map((line) => [line.baseline - line.m.ascent - margin, line.baseline + line.m.descent + margin]);
+    }
+    drawFromOutlines(canvas, ctx, transform, k, (g, x0, y0, tileW, tileH) => {
+      if (lineBounds) {
+        const minY = y0 - f;
+        const maxY = y0 + tileH - f;
+        const subset = [];
+        for (let i = 0; i < lines.length; i++) {
+          if (lineBounds[i][1] >= minY && lineBounds[i][0] <= maxY) subset.push(lines[i]);
+        }
+        if (!subset.length) return false;
+        drawLines(g, subset, stroke, layer);
+        return true;
+      }
+      drawLines(g, lines, stroke, layer);
+      return true;
+    }, bands);
+    if (skipFinish) return;
     // One colour of letters on one stroke: two strokes, or letters of several colours, can't be
     // told apart from their pixels
     const letters = antiAlias !== "antiAliasNone" && strokeUnder(layer, stroke) && !(stroke.outer && stroke.outer.size > 0) ? oneColourOf(layer) : null;
@@ -4838,7 +4891,7 @@
   const drawTextFrom = (entry, ctx, pad, relative, stroke, layer, doc, antiAlias, opacity, entryKey, forLayout) => {
     const { canvas, x, y } = entry;
     const k = outlineScale(relative.lines, 1);
-    const draw = (bands, scale) => drawText(canvas, ctx, [1, 0, 0, 1, -x, -y], scale || k, relative.lines, stroke, layer, antiAlias, opacity, bands);
+    const draw = (bands, scale, skipFinish) => drawText(canvas, ctx, [1, 0, 0, 1, -x, -y], scale || k, relative.lines, stroke, layer, antiAlias, opacity, bands, skipFinish);
     // Drawn whole each time: letters large enough to be drawn at their own size, which is
     // quick, and whose edges a band would cut otherwise; a gradient, which spans all the
     // letters; and a stroke inside the letters or below 100%, drawn apart on canvases that
@@ -4865,7 +4918,7 @@
     for (let y0 = 0; y0 < canvas.height; y0 += tiles[1]) {
       if (bands.some(([from, to]) => from < y0 + tiles[1] && to > y0)) cost += across;
     }
-    const roughly = quick && cost > QUICK_TILES;
+    const roughly = quick && cost > 0;
     if (rows) {
       ctx.save();
       ctx.imageSmoothingEnabled = false;
@@ -4873,7 +4926,7 @@
       rows.copies.forEach(([from, to]) => ctx.drawImage(earlier.canvas, 0, from, width, to - from, 0, from, width, to - from));
       ctx.restore();
     }
-    if (bands.length) draw(rows || roughly ? bands : undefined, roughly ? Math.max(1, k >> 3) : k);
+    if (bands.length) draw(rows || roughly ? bands : undefined, roughly ? 1 : k, roughly);
     // The rows that aren't as they should be: those drawn quickly now, and those kept that were
     const mask = new Uint8Array(canvas.height);
     if (roughly) bands.forEach(([from, to]) => mask.fill(1, from, to));
@@ -7703,6 +7756,7 @@
   // anything else gets it as it should be
   const paintDoc = (doc, ctx, options = {}) => {
     if (!options.screen) {
+      doc.quickTextId = null;
       settleTexts();
       paintPage(doc, ctx, options);
       return;
@@ -7712,6 +7766,7 @@
       paintPage(doc, ctx, options);
     } finally {
       roughShown--;
+      doc.quickTextId = null;
     }
   };
   const paintPage = (doc, ctx, options) => {
@@ -7734,7 +7789,14 @@
         const known = visualBoxes.get(layer);
         if (known && (known.x >= rect.right || known.y >= rect.bottom || known.x + known.width <= rect.left || known.y + known.height <= rect.top)) return;
       }
-      const visual = pageVisualOf(shown, doc);
+      const isQuick = Boolean(options.screen && doc.quickTextId && shown.id === doc.quickTextId);
+      if (isQuick) quickTexts++;
+      let visual;
+      try {
+        visual = pageVisualOf(shown, doc);
+      } finally {
+        if (isQuick) quickTexts--;
+      }
       if (!visual || !visual.canvas || !visual.canvas.width) return;
       // A text's shadow and glow reach past its letters
       const area = visual.under ? visualRect(visual) : null;
@@ -10515,8 +10577,81 @@
     if (!entry) return;
     entry.state = entry.state === before ? doc.state : Object.assign({}, entry.state, { activeIds: ids });
   };
+  // Fast geometric bounds for a plain straight text layer without rasterizing its bitmap
+  const fastTextBounds = (layer, doc) => {
+    if (!layer || layer.kind !== "text" || layer.raster || layer.warp || meshOn(layer) || envelopeOn(layer) || spinOf(layer) || layer.effects || filtersOn(layer) || maskOn(layer) || vectorOn(layer)) return null;
+    const stroke = layer.stroke && layer.stroke.enabled && layer.stroke.size > 0 ? layer.stroke : null;
+    if (strokeFaded(stroke)) return null;
+    const layout = layoutLayer(layer, doc);
+    const relative = layout.relative;
+    let largest = 0;
+    for (let i = 0; i < relative.lines.length; i++) {
+      const placed = relative.lines[i].m.placed;
+      for (let j = 0; j < placed.length; j++) if (placed[j].size > largest) largest = placed[j].size;
+    }
+    const pad = Math.ceil(6 + largest * 0.2 + strokeReach(stroke) * 1.5);
+    const b = relative.box;
+    const x = Math.floor(b.left - pad);
+    const y = Math.floor(b.top - pad);
+    const w = Math.ceil(b.right + pad) - x;
+    const h = Math.ceil(b.bottom + pad) - y;
+    if (w <= 0 || h <= 0) return null;
+    const ax = Math.round(layout.anchor[0]);
+    const ay = Math.round(layout.anchor[1]);
+    return { left: ax + x, top: ay + y, right: ax + x + w, bottom: ay + y + h };
+  };
+  // Tighter dirty rect when typing in a straight text layer: only the lines that changed
+  const textEditRect = (beforeLayer, afterLayer, doc, beforeBox, afterBox) => {
+    if (!beforeBox || !afterBox) return unionRect(doc, beforeBox, afterBox);
+    if (verticalOf(beforeLayer.params.layerText) || verticalOf(afterLayer.params.layerText)) return unionRect(doc, beforeBox, afterBox);
+    if (beforeLayer.raster || beforeLayer.warp || meshOn(beforeLayer) || envelopeOn(beforeLayer) || spinOf(beforeLayer) || beforeLayer.effects || filtersOn(beforeLayer) || maskOn(beforeLayer) || vectorOn(beforeLayer)) return unionRect(doc, beforeBox, afterBox);
+    const bl = layoutLayer(beforeLayer, doc);
+    const al = layoutLayer(afterLayer, doc);
+    if (Math.round(bl.anchor[0]) !== Math.round(al.anchor[0]) || Math.round(bl.anchor[1]) !== Math.round(al.anchor[1])) return unionRect(doc, beforeBox, afterBox);
+    const stroke = afterLayer.stroke && afterLayer.stroke.enabled && afterLayer.stroke.size > 0 ? afterLayer.stroke : null;
+    const oldLines = bl.relative.lines;
+    const newLines = al.relative.lines;
+    let largest = 0;
+    for (let i = 0; i < newLines.length; i++) {
+      const p = newLines[i].m.placed;
+      for (let j = 0; j < p.length; j++) if (p[j].size > largest) largest = p[j].size;
+    }
+    const pad = Math.ceil(6 + largest * 0.25 + strokeReach(stroke) * 1.5);
+    const sameLine = (a, b) => {
+      if (!a || !b || a.baseline !== b.baseline || a.x !== b.x || a.m.placed.length !== b.m.placed.length) return false;
+      for (let j = 0; j < a.m.placed.length; j++) {
+        const pa = a.m.placed[j];
+        const pb = b.m.placed[j];
+        if (pa.shown !== pb.shown || pa.x !== pb.x || pa.size !== pb.size || pa.scaleX !== pb.scaleX || pa.scaleY !== pb.scaleY || pa.shift !== pb.shift || styleKeyOf(pa.run.style) !== styleKeyOf(pb.run.style)) return false;
+      }
+      return true;
+    };
+    const ay = Math.round(al.anchor[1]);
+    let minY = Infinity;
+    let maxY = -Infinity;
+    const count = Math.max(oldLines.length, newLines.length);
+    for (let i = 0; i < count; i++) {
+      const a = oldLines[i];
+      const b = newLines[i];
+      if (sameLine(a, b)) continue;
+      if (a) {
+        minY = Math.min(minY, ay + a.baseline - a.m.ascent - pad);
+        maxY = Math.max(maxY, ay + a.baseline + a.m.descent + pad);
+      }
+      if (b) {
+        minY = Math.min(minY, ay + b.baseline - b.m.ascent - pad);
+        maxY = Math.max(maxY, ay + b.baseline + b.m.descent + pad);
+      }
+    }
+    if (!isFinite(minY)) return NO_RECT;
+    const left = Math.min(beforeBox.left, afterBox.left);
+    const right = Math.max(beforeBox.right, afterBox.right);
+    return pageRect(doc, left, Math.max(Math.min(beforeBox.top, afterBox.top), Math.floor(minY)), right, Math.min(Math.max(beforeBox.bottom, afterBox.bottom), Math.ceil(maxY)));
+  };
   // The part of the page a layer's picture covers
   const visualBounds = (layer, doc) => {
+    const fast = fastTextBounds(layer, doc);
+    if (fast) return fast;
     const visual = layer.kind === "group" ? null : visualOf(layer, doc);
     return visual && visual.canvas && visual.canvas.width ? visualRect(visual) : null;
   };
@@ -15864,10 +15999,13 @@
       // A letter typed may be drawn quickly, and drawn again once the typing pauses (see
       // drawTextFrom): that pause starts again with each letter
       const typing = coalesce === "typing";
-      if (typing) quickTexts++;
+      if (typing) {
+        doc.quickTextId = next.id;
+        quickTexts++;
+      }
       try {
         const before = styled ? null : visualBounds(layer, doc);
-        commitState(doc, "Edit Type", { layers: doc.state.layers.map((item) => (item.id === layer.id ? next : item)) }, coalesce, () => unionRect(doc, before, before && visualBounds(next, doc)));
+        commitState(doc, "Edit Type", { layers: doc.state.layers.map((item) => (item.id === layer.id ? next : item)) }, coalesce, () => (before ? textEditRect(layer, next, doc, before, visualBounds(next, doc)) : undefined));
       } finally {
         if (typing) quickTexts--;
       }
