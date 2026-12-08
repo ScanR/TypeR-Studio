@@ -19625,7 +19625,10 @@
         // As the panel does on a black bubble, on a dark one: white text
         whiteOnDarkBubble(doc, plan, params, session.text.stroke);
         let layer = newTextLayer(doc, params, session.text.stroke, session.layerName);
-        if (data.pointText === false) layer = asParagraph(layer, doc);
+        // Each text has its own type, from the style it is pasted with; a request without one
+        // has the setting
+        const pointText = session.pointText === undefined ? data.pointText : session.pointText;
+        if (pointText === false) layer = asParagraph(layer, doc);
         // As TypeR's hosts settle a pasted text (_smartSettleInk): the middle of its ink box on
         // the bubble's centre, where the engine laid it out and where Align puts it. Photoshop
         // reads whole pixels and moves when half a pixel off; Studio's ink and moves are exact,

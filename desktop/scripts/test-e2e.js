@@ -879,6 +879,23 @@ const main = async () => {
     });
     step("Duplicate Layer (Cmd+J) copies a group with all it holds", twin.grew === 3 && twin.inCopy === 2 && twin.inFirst === 2 && twin.active, JSON.stringify(twin));
 
+    // Smart Paste: each text has the type its own style asks for, else the setting
+    const kinds = await page.evaluate(() => {
+      const { ops, app, host } = window.TypeRPhotoshop;
+      const start = app.doc.historyIndex;
+      const model = ops.newText(200, 200, "Model");
+      const params = JSON.parse(JSON.stringify(model.params));
+      ops.undo();
+      const session = (name, pointText) => ({ plan: { selectionBounds: { left: 100, top: 100, right: 400, bottom: 400 } }, text: { params, stroke: null }, layerName: name, pointText });
+      const sessions = [session("Own paragraph", false), session("Own point", true), session("Setting", undefined)];
+      const reply = JSON.parse(host.smartPasteCommit({ documentId: app.doc.id, pointText: false, sessions }));
+      const typeOf = (id) => app.doc.state.layers.find((layer) => layer.id === id).params.layerText.textShape[0].textType;
+      const out = (reply.layerIds || []).map(typeOf);
+      while (app.doc.historyIndex > start) ops.undo();
+      return out;
+    });
+    step("Smart Paste pastes each text as point or paragraph text from its own style, else from the setting", kinds.join() === "box,point,box", JSON.stringify(kinds));
+
     // An SFX saved in a PSD and opened again: changed, its letters are replaced, not doubled
     const sfx = await page.evaluate(async () => {
       const { ops, app } = window.TypeRPhotoshop;
