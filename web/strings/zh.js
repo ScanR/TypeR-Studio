@@ -3,6 +3,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   zh: {
     "Diameter": "直径",
     "Hardness": "硬度",
+    "Number keys: 1 = 10%, 0 = 100%, 4 then 5 = 45%": "数字键：1 = 10%，0 = 100%，先 4 后 5 = 45%",
     "Like Photoshop": "与 Photoshop 相同",
     "Mouse zooms, trackpad scrolls": "鼠标缩放,触控板滚动",
     "The wheel scrolls up and down. Alt + wheel zooms, Ctrl or Cmd + wheel scrolls sideways. On a trackpad, two fingers scroll and a pinch zooms.": "滚轮上下滚动。Alt + 滚轮缩放,Ctrl 或 Cmd + 滚轮左右滚动。在触控板上,双指滚动,捏合缩放。",

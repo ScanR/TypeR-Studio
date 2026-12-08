@@ -3,6 +3,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ru: {
     "Diameter": "Диаметр",
     "Hardness": "Жёсткость",
+    "Number keys: 1 = 10%, 0 = 100%, 4 then 5 = 45%": "Цифровые клавиши: 1 = 10 %, 0 = 100 %, 4, затем 5 = 45 %",
     "Like Photoshop": "Как в Photoshop",
     "Mouse zooms, trackpad scrolls": "Мышь масштабирует, трекпад прокручивает",
     "The wheel scrolls up and down. Alt + wheel zooms, Ctrl or Cmd + wheel scrolls sideways. On a trackpad, two fingers scroll and a pinch zooms.": "Колесо прокручивает по вертикали. Alt + колесо масштабирует, Ctrl или Cmd + колесо прокручивает по горизонтали. На трекпаде два пальца прокручивают, щипок масштабирует.",

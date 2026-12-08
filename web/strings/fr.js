@@ -16,6 +16,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Adobe refused access to Firefly. Check your plan and account on the Firefly website.": "Adobe a refusé l’accès à Firefly. Vérifiez votre abonnement et votre compte sur le site Firefly.",
     "Diameter": "Diamètre",
     "Hardness": "Dureté",
+    "Number keys: 1 = 10%, 0 = 100%, 4 then 5 = 45%": "Touches numériques : 1 = 10 %, 0 = 100 %, 4 puis 5 = 45 %",
     "Like Photoshop": "Comme Photoshop",
     "Mouse zooms, trackpad scrolls": "La souris zoome, le trackpad défile",
     "The wheel scrolls up and down. Alt + wheel zooms, Ctrl or Cmd + wheel scrolls sideways. On a trackpad, two fingers scroll and a pinch zooms.": "La molette fait défiler verticalement. Alt + molette zoome, Ctrl ou Cmd + molette fait défiler horizontalement. Sur un trackpad, deux doigts font défiler et le pincement zoome.",
