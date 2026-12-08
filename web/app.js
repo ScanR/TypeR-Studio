@@ -12344,6 +12344,17 @@
   };
   // One per layer: a layer's past versions, kept by the history, don't keep a thumbnail each
   const thumbs = new Map();
+  const pruneThumbs = () => {
+    if (!thumbs.size) return;
+    const alive = new Set(app.docs.flatMap((item) => item.state.layers.map((each) => each.id)));
+    thumbs.forEach((item, id) => {
+      if (!alive.has(id)) {
+        item.canvas.width = 0;
+        item.canvas.height = 0;
+        thumbs.delete(id);
+      }
+    });
+  };
   const thumbOf = (layer, doc) => {
     const pixels = thumbPixels();
     const kept = thumbs.get(layer.id);
@@ -12389,16 +12400,7 @@
         return kept.canvas;
       }
     }
-    if (thumbs.size > 400) {
-      const alive = new Set(app.docs.flatMap((item) => item.state.layers.map((each) => each.id)));
-      thumbs.forEach((item, id) => {
-        if (!alive.has(id)) {
-          item.canvas.width = 0;
-          item.canvas.height = 0;
-          thumbs.delete(id);
-        }
-      });
-    }
+    if (thumbs.size > 400) pruneThumbs();
     const canvas = document.createElement("canvas");
     const scale = pixels / Math.max(doc.width, doc.height);
     canvas.width = Math.max(1, Math.round(doc.width * scale));
@@ -12655,6 +12657,8 @@
     clearDrops();
     ui.layers.querySelectorAll(".is-dragged").forEach((row) => row.classList.remove("is-dragged"));
   };
+  let layersScroll = 0;
+  ui.layers.addEventListener("scroll", () => { layersScroll = ui.layers.scrollTop; }, { passive: true });
   let shownActive = "";
 
   const renderLayers = () => {
@@ -12716,8 +12720,8 @@
     const bases = new Set(Array.from(clipping.baseOf.values()).map((base) => base.id));
     const single = doc.state.activeIds.length === 1 ? doc.state.activeIds[0] : null;
     const filtered = finding();
-    const scroll = ui.layers.scrollTop;
-    ui.layers.textContent = "";
+    const scroll = layersScroll;
+    const frag = document.createDocumentFragment();
     doc.state.layers.slice().reverse().forEach((layer) => {
       if (filtered ? !foundLayer(layer) : hiddenByFolder(layer, byId)) return;
       const depth = filtered ? 0 : depthOf(layer, byId);
@@ -13146,26 +13150,38 @@
         maskDrag = null;
         fxDrag = null;
       });
-      ui.layers.appendChild(row);
-      if (hasFx(layer) && fxOpen.has(layer.id) && !filtered) fxRows(layer, doc, depth).forEach((sub) => ui.layers.appendChild(sub));
+      frag.appendChild(row);
+      if (hasFx(layer) && fxOpen.has(layer.id) && !filtered) fxRows(layer, doc, depth).forEach((sub) => frag.appendChild(sub));
     });
-    if (filtered && !ui.layers.firstChild) {
+    if (filtered && !frag.firstChild) {
       const none = document.createElement("li");
       none.className = "layers__none";
       none.setAttribute("role", "presentation");
       none.textContent = T("No layer matches.");
-      ui.layers.appendChild(none);
+      frag.appendChild(none);
     }
-    ui.layers.scrollTop = scroll;
+    ui.layers.textContent = "";
+    ui.layers.appendChild(frag);
+    if (scroll) ui.layers.scrollTop = scroll;
     // The active layer, chosen from anywhere, comes into view: just enough, as in Photoshop
-    const lead = activeChanged && $(`layer-row-${doc.state.activeIds[doc.state.activeIds.length - 1]}`);
-    if (lead) {
-      const box = ui.layers.getBoundingClientRect();
-      const rect = lead.getBoundingClientRect();
-      if (rect.top < box.top) ui.layers.scrollTop -= box.top - rect.top;
-      else if (rect.bottom > box.bottom) ui.layers.scrollTop += rect.bottom - box.bottom;
+    if (activeChanged) {
+      const leadId = doc.state.activeIds[doc.state.activeIds.length - 1];
+      if (!layersScrollFrame) {
+        layersScrollFrame = requestAnimationFrame(() => {
+          layersScrollFrame = 0;
+          const lead = layersScrollId != null && $(`layer-row-${layersScrollId}`);
+          if (!lead || ui.layers.closest("[hidden]")) return;
+          const box = ui.layers.getBoundingClientRect();
+          const rect = lead.getBoundingClientRect();
+          if (rect.top < box.top) ui.layers.scrollTop -= box.top - rect.top;
+          else if (rect.bottom > box.bottom) ui.layers.scrollTop += rect.bottom - box.bottom;
+        });
+      }
+      layersScrollId = leadId;
     }
   };
+  let layersScrollFrame = 0;
+  let layersScrollId = null;
 
   // A layer's effects, each on its own line under it: its eye turns it off and on, a double-click
   // opens Layer Style on it, a drag takes it to another layer (Alt: a copy), and onto the bin it
@@ -13521,9 +13537,17 @@
       const cls = (index === doc.historyIndex ? "is-on" : index > doc.historyIndex ? "is-after" : "") + (index === source ? " is-source" : "");
       if (row.className !== cls.trim()) row.className = cls.trim();
     }
-    const on = rows[doc.historyIndex];
-    if (on) on.scrollIntoView({ block: "nearest" });
+    if (!historyScrollFrame && !ui.history.closest("[hidden]")) {
+      historyScrollFrame = requestAnimationFrame(() => {
+        historyScrollFrame = 0;
+        const d = app.doc;
+        if (!d || ui.history.closest("[hidden]")) return;
+        const on = ui.history.children[d.historyIndex];
+        if (on) on.scrollIntoView({ block: "nearest" });
+      });
+    }
   };
+  let historyScrollFrame = 0;
 
   /* ------------------------------- character ------------------------------ */
 
@@ -14446,6 +14470,23 @@
     tab.addEventListener("pointerup", done);
     tab.addEventListener("pointercancel", done);
   };
+  let renderedTabIds = "";
+  let tabsLayoutFrame = 0;
+  let tabsSavedScroll = null;
+  const scheduleTabsLayout = (scroll) => {
+    if (scroll !== undefined && tabsSavedScroll === null) tabsSavedScroll = scroll;
+    if (!tabsLayoutFrame) {
+      tabsLayoutFrame = requestAnimationFrame(() => {
+        tabsLayoutFrame = 0;
+        const kept = tabsSavedScroll;
+        tabsSavedScroll = null;
+        fitTabs();
+        if (kept !== null) ui.tabs.scrollLeft = kept;
+        syncTabBar();
+        revealTab();
+      });
+    }
+  };
   const renderTabs = () => {
     // A touch screen has its pages elsewhere (touch.js)
     if (Shell.touch || tabDrag) return;
@@ -14453,14 +14494,40 @@
     const key = JSON.stringify([app.docs.map((doc) => [doc.id, doc.name, PS.isDirty(doc)]), app.doc ? app.doc.id : 0, picked.map((doc) => doc.id)]);
     if (ui.tabs.dataset.key === key) return;
     ui.tabs.dataset.key = key;
+    const ids = app.docs.map((doc) => doc.id).join(",");
+    const pickedSet = picked.length ? new Set(picked) : null;
+    if (ids === renderedTabIds && ui.tabs.children.length === app.docs.length) {
+      let labelChanged = false;
+      for (let i = 0; i < app.docs.length; i++) {
+        const doc = app.docs[i];
+        const tab = ui.tabs.children[i];
+        const isOn = doc === app.doc;
+        const isPicked = Boolean(pickedSet && pickedSet.has(doc));
+        const cls = "tab" + (isOn ? " is-on" : "") + (isPicked ? " is-picked" : "");
+        if (tab.className !== cls) tab.className = cls;
+        const sel = String(isOn || isPicked);
+        if (tab.getAttribute("aria-selected") !== sel) tab.setAttribute("aria-selected", sel);
+        if (tab.title !== doc.name) tab.title = doc.name;
+        const label = tab.firstChild;
+        const nextText = tabLabel(doc);
+        if (label && label.textContent !== nextText) {
+          label.textContent = nextText;
+          labelChanged = true;
+        }
+      }
+      scheduleTabsLayout(labelChanged ? ui.tabs.scrollLeft : undefined);
+      return;
+    }
+    renderedTabIds = ids;
     const scroll = ui.tabs.scrollLeft;
-    ui.tabs.textContent = "";
+    const frag = document.createDocumentFragment();
     app.docs.forEach((doc) => {
       const tab = document.createElement("div");
-      tab.className = "tab" + (doc === app.doc ? " is-on" : "") + (picked.includes(doc) ? " is-picked" : "");
+      const isPicked = Boolean(pickedSet && pickedSet.has(doc));
+      tab.className = "tab" + (doc === app.doc ? " is-on" : "") + (isPicked ? " is-picked" : "");
       tab.dataset.id = String(doc.id);
       tab.setAttribute("role", "tab");
-      tab.setAttribute("aria-selected", String(doc === app.doc || picked.includes(doc)));
+      tab.setAttribute("aria-selected", String(doc === app.doc || isPicked));
       tab.title = doc.name;
       const label = document.createElement("span");
       label.textContent = tabLabel(doc);
@@ -14480,7 +14547,7 @@
           pickTab(doc, event.shiftKey);
           return;
         }
-        if (picked.length) setTabPicks([]);
+        if (pickedDocs().length) setTabPicks([]);
         if (doc !== app.doc) switchDoc(doc);
       });
       tab.addEventListener("contextmenu", (event) => tabMenu(event, doc));
@@ -14494,12 +14561,11 @@
         event.preventDefault();
         closeDoc(doc);
       });
-      ui.tabs.appendChild(tab);
+      frag.appendChild(tab);
     });
-    fitTabs();
-    ui.tabs.scrollLeft = scroll;
-    syncTabBar();
-    revealTab();
+    ui.tabs.textContent = "";
+    ui.tabs.appendChild(frag);
+    scheduleTabsLayout(scroll);
   };
   ui.tabs.addEventListener("wheel", (event) => {
     if (ui.tabs.scrollWidth <= ui.tabs.clientWidth) return;
@@ -23902,6 +23968,7 @@
     else if (type === "confirm") {
       dialog({ title: "TypeR", body: detail.text }).then((answer) => detail.answer(Boolean(answer)));
     } else if (type === "document") {
+      pruneThumbs();
       layersKey = "";
       historyKey = "";
       characterKey = "";
