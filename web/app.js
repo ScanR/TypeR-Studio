@@ -2364,7 +2364,8 @@
   };
   const beginPlace = (bitmap, name, source) => {
     const doc = app.doc;
-    const t = placeLayer(bitmap, name, source, pastePoint(doc));
+    // In the middle of the page, as in Photoshop, wherever the view is; of the selection when there is one
+    const t = placeLayer(bitmap, name, source, doc.state.selection ? pastePoint(doc) : [doc.width / 2, doc.height / 2]);
     if (!t) return false;
     t.sx = t.sy = placeFit(doc, bitmap);
     showTransform();
