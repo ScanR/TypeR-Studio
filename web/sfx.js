@@ -667,6 +667,19 @@
     layers.forEach((layer) => {
       if (layer.group === group.id && layer.sfxPart) old.set(partKey(layer.sfxPart), layer);
     });
+    // An SFX read back from a file has lost its letters' marks: they are found again by what
+    // they say, so that they are replaced here and not left under the new ones
+    const stale = new Set();
+    if (!old.size && group.sfx) {
+      const kids = layers.filter((layer) => layer.group === group.id && layer.kind === "text");
+      if (kids.length && kids.every((layer) => doc.state.layers.includes(layer))) {
+        lettersOf(doc, group, normal(group.sfx)).forEach((layer, key) => {
+          old.set(partKey({ role: "letter", key }), layer);
+          stale.add(layer.id);
+        });
+        if (stale.size) kids.forEach((layer) => { if (roleByName(layer).role !== "letter") stale.add(layer.id); });
+      }
+    }
     const order = stacked(recipe, layout.letters);
     const parts = [];
     const add = (pose, part, look) => parts.push(partLayer(doc, group, pose, part, old.get(partKey(part)), look));
@@ -707,7 +720,7 @@
         at = rest.length;
         return;
       }
-      if (layer.group === group.id && layer.sfxPart) return;
+      if (layer.group === group.id && (layer.sfxPart || stale.has(layer.id))) return;
       rest.push(layer);
     });
     if (at < 0) at = rest.length;
