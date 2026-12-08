@@ -3351,16 +3351,23 @@
         const w = Math.min(UNDO_TILE, entry.canvas.width - x);
         const h = Math.min(UNDO_TILE, entry.canvas.height - y);
         if (w <= 0 || h <= 0) continue;
+        // On a blank layer (no base bitmap), tiles never painted yet are known empty: no copy needed
+        if (entry.paintedTiles && !entry.paintedTiles.has(key)) {
+          entry.paintedTiles.add(key);
+          live.savedTiles.set(key, { x, y, w, h, key, canvas: null });
+          continue;
+        }
         const bytes = w * h * 4;
         if (live.savedBytes + bytes > UNDO_STROKE_MAX) {
           dropSavedTiles(live);
+          entry.paintedTiles = null;
           return;
         }
         const canvas = newCanvas(w, h);
         const c = canvas.getContext("2d");
         c.globalCompositeOperation = "copy";
         c.drawImage(entry.canvas, x, y, w, h, 0, 0, w, h);
-        live.savedTiles.set(key, { x, y, canvas });
+        live.savedTiles.set(key, { x, y, w, h, key, canvas });
         live.savedBytes += bytes;
       }
     }
@@ -3421,10 +3428,14 @@
         for (let s = 0; s < steps; s++) {
           const patch = entry.undos.pop();
           for (const tile of patch.tiles) {
-            entry.ctx.clearRect(tile.x, tile.y, tile.canvas.width, tile.canvas.height);
-            entry.ctx.drawImage(tile.canvas, tile.x, tile.y);
-            dirty = unionOf(dirty, { left: tile.x, top: tile.y, right: tile.x + tile.canvas.width, bottom: tile.y + tile.canvas.height });
-            releaseCanvas(tile.canvas);
+            entry.ctx.clearRect(tile.x, tile.y, tile.w, tile.h);
+            if (tile.canvas) {
+              entry.ctx.drawImage(tile.canvas, tile.x, tile.y);
+              releaseCanvas(tile.canvas);
+            } else if (entry.paintedTiles) {
+              entry.paintedTiles.delete(tile.key);
+            }
+            dirty = unionOf(dirty, { left: tile.x, top: tile.y, right: tile.x + tile.w, bottom: tile.y + tile.h });
           }
           entry.bytes -= patch.bytes;
           rasterBytes -= patch.bytes;
@@ -3466,7 +3477,7 @@
         }
       }
       const markBytes = reusableMarks.reduce((sum, item) => sum + item.canvas.width * item.canvas.height * 4, 0);
-      entry = { canvas, ctx, cx0, cy0, cx1, cy1, bitmap: layer.bitmap, paint: mark ? paint.slice(0, mark.count) : NONE, version: 0, docId: doc.id, marks: reusableMarks, undos: [], bytes: canvas.width * canvas.height * 4 + markBytes };
+      entry = { canvas, ctx, cx0, cy0, cx1, cy1, bitmap: layer.bitmap, paint: mark ? paint.slice(0, mark.count) : NONE, version: 0, docId: doc.id, marks: reusableMarks, undos: [], paintedTiles: !layer.bitmap && !mark ? new Set() : null, bytes: canvas.width * canvas.height * 4 + markBytes };
       rasterCache.set(layer.id, entry);
       rasterBytes += entry.bytes;
       keepRasterInBudget();
@@ -3483,7 +3494,11 @@
           const onC = withinCanvas({ left: opRect.left - entry.cx0, top: opRect.top - entry.cy0, right: opRect.right - entry.cx0, bottom: opRect.bottom - entry.cy0 }, entry.canvas);
           captureBeforeStroke(entry, tempLive, onC);
           dirty = unionOf(dirty, onC);
-        } else dirty = null;
+        } else {
+          // Non-tracked op may paint anywhere on the layer: stop assuming untouched tiles are blank
+          entry.paintedTiles = null;
+          dirty = null;
+        }
         drawOp(entry.ctx, op);
         const nextSlice = i === paint.length - 1 ? paint : paint.slice(0, i + 1);
         if (tempLive && tempLive.savedTiles && tempLive.savedTiles.size) {
@@ -3980,6 +3995,7 @@
       Object.assign(rt, { layerId: layer.id, ox: layer.dx || 0, oy: layer.dy || 0, all: Boolean(sampleAll || !layerId), lock: lockOf(layer, "transparency") });
       Object.assign(live, { layerId: layer.id, dx: rt.ox, dy: rt.oy });
       rt.entry = rasterEntry(layer, doc);
+      rt.entry.paintedTiles = null;
       visualBoxes.delete(layer);
     }
     const selection = doc.state.selection;
@@ -4160,6 +4176,7 @@
       Object.assign(pt, { ox: layer.dx || 0, oy: layer.dy || 0, lock: lockOf(layer, "transparency") });
       Object.assign(live, { layerId: layer.id, dx: pt.ox, dy: pt.oy });
       pt.entry = rasterEntry(layer, doc);
+      pt.entry.paintedTiles = null;
       visualBoxes.delete(layer);
     }
     const selection = doc.state.selection;
