@@ -1673,6 +1673,112 @@ const main = async () => {
     step("SFX tool: a quick pass over the font list lays the SFX out once, a font not loaded yet shows once it is, and a click keeps the font in one step of History",
       swept.laid === 1 && sweptShown && (!unloaded || unloaded.shown || unloaded.missing) && picked.font === "WildjessNormal" && picked.letters === "WildjessNormal" && picked.shown === null && picked.steps === atStart.steps + 1 && picked.at === atStart.at + 1 && picked.last === "SFX" && picked.dirty && !picked.menu,
       JSON.stringify({ swept, unloaded, picked }));
+    // Files dropped from the Finder or the Explorer: a PSD on the page is placed in it, as with
+    // File > Place Embedded, where it was let go; on the tabs or with Alt, it opens, as images do
+    // on the tabs
+    {
+      const drops = path.join(WORK, "drops");
+      fs.mkdirSync(drops);
+      await newPage("reported psd source.png", 240, 160);
+      const psdBytes = await page.evaluate(async () => {
+        const { app, ops } = window.TypeRPhotoshop;
+        const source = app.doc;
+        const bytes = new Uint8Array(await window.TypeRPSD.write(source, "drop 1.psd"));
+        let text = "";
+        for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768));
+        ops.closeDoc(source);
+        return btoa(text);
+      });
+      ["drop 1.psd", "drop 2.psd", "drop 3.psd"].forEach((name) => fs.writeFileSync(path.join(drops, name), Buffer.from(psdBytes, "base64")));
+      await makePng(page, path.join(drops, "drop picture.png"));
+      await newPage("reported drop.png", 900, 1300);
+      await wait(300);
+      // A real drop, as the system makes it, at a place of the window
+      const dropOn = (names, at, modifiers = 0) => run.app.evaluate(async ({ BrowserWindow }, [files, x, y, keys]) => {
+        const { debugger: cdp } = BrowserWindow.getAllWindows()[0].webContents;
+        const data = { items: [], files, dragOperationsMask: 1 };
+        cdp.attach("1.3");
+        try {
+          for (const type of ["dragEnter", "dragOver", "drop"]) await cdp.sendCommand("Input.dispatchDragEvent", { type, x, y, data, modifiers: keys });
+        } finally {
+          if (cdp.isAttached()) cdp.detach();
+        }
+      }, [names.map((name) => path.join(drops, name)), at.x, at.y, modifiers]);
+      const onScreen = (x, y) => page.evaluate(([x, y]) => {
+        const rect = document.getElementById("stage").getBoundingClientRect();
+        const view = window.TypeRPhotoshop.app.doc.view;
+        return { x: Math.round(rect.left + view.x + x * view.zoom), y: Math.round(rect.top + view.y + y * view.zoom) };
+      }, [x, y]);
+      const tabsAt = await page.evaluate(() => {
+        const rect = document.getElementById("tabs").getBoundingClientRect();
+        return { x: Math.round(rect.right - 40), y: Math.round(rect.top + rect.height / 2) };
+      });
+      const dropPage = await page.evaluate(() => window.TypeRPhotoshop.app.doc.id);
+      const pageState = () => page.evaluate(() => {
+        const PS = window.TypeRPhotoshop;
+        const { doc } = PS.app;
+        return {
+          doc: doc.name,
+          docs: PS.app.docs.length,
+          placing: Boolean(doc.liveTransform),
+          step: doc.history[doc.historyIndex].name,
+          layers: doc.state.layers.filter((layer) => /^drop/.test(layer.name)).map((layer) => {
+            const box = PS.boxOf(layer, doc);
+            return { name: layer.name, x: Math.round(box.xMid), y: Math.round(box.yMid), width: Math.round(box.right - box.left) };
+          }),
+        };
+      });
+      const waitPlacing = (name) => page.waitForFunction((wanted) => {
+        const { doc } = window.TypeRPhotoshop.app;
+        return Boolean(doc.liveTransform) && doc.state.layers.some((layer) => layer.name === wanted);
+      }, name, { timeout: 10000 }).then(() => true, () => false);
+      const docsBefore = await docCount(page);
+      const point = await onScreen(300, 420);
+      await dropOn(["drop 1.psd", "drop 2.psd"], point);
+      const first = await waitPlacing("drop 1");
+      const waiting = await pageState();
+      await page.keyboard.press("Enter");
+      const second = await waitPlacing("drop 2");
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => !window.TypeRPhotoshop.app.doc.liveTransform, null, { timeout: 5000 }).catch(() => {});
+      const placed = await pageState();
+      const steps = await page.evaluate(() => {
+        const { doc } = window.TypeRPhotoshop.app;
+        return doc.history.slice(doc.historyIndex - 1, doc.historyIndex + 1).map((entry) => entry.name);
+      });
+      step("PSDs dropped on the page are placed in it one after another, as with Place Embedded, where they were let go", first && second && waiting.layers.length === 1 && placed.docs === docsBefore && placed.layers.length === 2 && placed.layers.every((layer) => Math.abs(layer.x - 300) <= 2 && Math.abs(layer.y - 420) <= 2 && layer.width === 240) && steps.join() === "Place Embedded,Place Embedded", JSON.stringify({ first, second, waiting, placed, steps }));
+      // Esc takes the one waiting back, with its layer
+      await dropOn(["drop 3.psd"], point);
+      const third = await waitPlacing("drop 3");
+      await page.keyboard.press("Escape");
+      await wait(300);
+      const takenBack = await pageState();
+      step("Esc takes a dropped PSD back", third && !takenBack.placing && takenBack.layers.length === 2 && takenBack.step === "Place Embedded", JSON.stringify(takenBack));
+      // An image dropped on the page is still a layer at once, with no transform
+      await dropOn(["drop picture.png"], point);
+      await page.waitForFunction(() => window.TypeRPhotoshop.app.doc.state.layers.some((layer) => layer.name === "drop picture"), null, { timeout: 10000 }).catch(() => {});
+      const picture = await pageState();
+      step("an image dropped on the page is still added as a layer", picture.docs === docsBefore && !picture.placing && picture.layers.some((layer) => layer.name === "drop picture"), JSON.stringify(picture));
+      // With Alt held, or on the tabs, a PSD opens as a page; on the tabs, an image does too
+      const opens = async (names, at, modifiers) => {
+        const count = await docCount(page);
+        await dropOn(names, at, modifiers);
+        const opened = await waitDocs(page, count + 1).then(() => true, () => false);
+        const state = await page.evaluate(() => window.TypeRPhotoshop.app.doc.name);
+        await page.evaluate((id) => {
+          const { app, ops } = window.TypeRPhotoshop;
+          if (/^drop/.test(app.doc.name)) ops.closeDoc(app.doc);
+          window.TypeRApp.switchDoc(app.docs.find((doc) => doc.id === id));
+        }, dropPage);
+        await waitDocs(page, count).catch(() => {});
+        return opened && state;
+      };
+      const withAlt = await opens(["drop 1.psd"], point, 1);
+      const onTabs = await opens(["drop 1.psd"], tabsAt);
+      const pictureOnTabs = await opens(["drop picture.png"], tabsAt);
+      const untouched = await pageState();
+      step("a PSD dropped with Alt held or on the tabs opens as a page, and so does an image on the tabs", withAlt === "drop 1.psd" && onTabs === "drop 1.psd" && pictureOnTabs === "drop picture.png" && untouched.layers.length === 3, JSON.stringify({ withAlt, onTabs, pictureOnTabs, layers: untouched.layers.length }));
+    }
 
     // The test's pages go, and the tool and the page in front come back
     await page.evaluate(([id, tool]) => {
@@ -1683,6 +1789,51 @@ const main = async () => {
       window.TypeRApp.setTool(tool);
     }, [front, toolBefore]);
   }
+
+  /* ----------------------- the selection tools' modes, kept per tool ----------------------- */
+  // Subtract from selection picked for the Lasso stays the Lasso's; Shift held changes it for
+  // one selection only. It comes back after the restart below.
+  const subtractTitle = await page.evaluate(() => window.TypeRApp.T("Subtract from selection"));
+  const lassoMode = async () => {
+    await page.evaluate(() => window.TypeRApp.setTool("lasso"));
+    await page.click(`#options button[title="${subtractTitle}"]`);
+    const picked = await page.evaluate(() => window.TypeRPhotoshop.app.selectionMode);
+    await page.evaluate(() => window.TypeRApp.setTool("rectangle"));
+    const rectangle = await page.evaluate(() => window.TypeRPhotoshop.app.selectionMode);
+    await page.evaluate(() => {
+      window.TypeRApp.setTool("lasso");
+      window.TypeRPhotoshop.ops.deselect();
+    });
+    const lassoAgain = await page.evaluate(() => window.TypeRPhotoshop.app.selectionMode);
+    // A lasso drawn with Shift held adds, though the Lasso subtracts
+    const box = await page.evaluate(() => {
+      const rect = document.getElementById("stage").getBoundingClientRect();
+      const { view, width, height } = window.TypeRPhotoshop.app.doc;
+      const at = (x, y) => [rect.left + view.x + x * width * view.zoom, rect.top + view.y + y * height * view.zoom];
+      return [at(0.3, 0.3), at(0.6, 0.3), at(0.6, 0.6), at(0.3, 0.6)];
+    });
+    await page.keyboard.down("Shift");
+    await page.mouse.move(box[0][0], box[0][1]);
+    await page.mouse.down();
+    for (const [x, y] of box.slice(1)) await page.mouse.move(x, y, { steps: 4 });
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+    await wait(200);
+    const after = await page.evaluate(() => ({
+      selected: Boolean(window.TypeRPhotoshop.app.doc.state.selection),
+      mode: window.TypeRPhotoshop.app.selectionMode,
+      kept: JSON.parse(localStorage.getItem("typer.web.selectionModes") || "{}"),
+    }));
+    await page.evaluate(() => {
+      window.TypeRPhotoshop.ops.deselect();
+      // The Polygonal Lasso, last used in the Lasso's group, shows there after the restart
+      window.TypeRApp.setTool("polygon");
+      window.TypeRApp.setTool("move");
+    });
+    return { picked, rectangle, lassoAgain, ...after };
+  };
+  const modes = await lassoMode();
+  step("Subtract from selection picked for the Lasso is the Lasso's own, and Shift held adds for one selection only", modes.picked === "subtract" && modes.rectangle === "new" && modes.lassoAgain === "subtract" && modes.selected && modes.mode === "subtract" && modes.kept.lasso === "subtract" && !modes.kept.rectangle, JSON.stringify(modes));
 
   /* ---------------------------------- leaving the app --------------------------------- */
   // The steps above changed a page a moment ago: once the session has kept it, a link that
@@ -1722,6 +1873,18 @@ const main = async () => {
     return kept;
   });
   step("the Brush's Opacity and Smoothing come back after a restart", paintKept.opacity === 50 && paintKept.smoothing === 60, JSON.stringify(paintKept));
+  const modesBack = await run.page.evaluate((title) => {
+    const App = window.TypeRApp;
+    const shown = Array.from(document.querySelectorAll("#tools [data-tool]")).map((button) => button.dataset.tool);
+    App.setTool("lasso");
+    const lasso = window.TypeRPhotoshop.app.selectionMode;
+    const button = document.querySelector(`#options button[title="${title}"]`);
+    App.setTool("rectangle");
+    const rectangle = window.TypeRPhotoshop.app.selectionMode;
+    App.setTool("move");
+    return { lasso, pressed: button && button.getAttribute("aria-pressed"), rectangle, polygonShown: shown.includes("polygon") && !shown.includes("lasso") };
+  }, subtractTitle);
+  step("the Lasso's Subtract from selection and the Polygonal Lasso in its group come back after a restart", modesBack.lasso === "subtract" && modesBack.pressed === "true" && modesBack.rectangle === "new" && modesBack.polygonShown, JSON.stringify(modesBack));
   const before2 = fs.statSync(psd).mtimeMs;
   await run.page.evaluate(() => {
     const { app, ops } = window.TypeRPhotoshop;

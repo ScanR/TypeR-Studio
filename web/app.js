@@ -2364,6 +2364,7 @@
     const placed = t.place && t.doc === app.doc && t.state === t.doc.state;
     endTransform();
     if (placed) ops.rollbackHistory(t.place.index);
+    if (t.place) placeNextDropped(t);
   };
   const commitTransform = () => {
     const t = transformOf();
@@ -2383,6 +2384,7 @@
     endTransform();
     if (t.place) {
       settlePlace(t, matrix, unchanged);
+      placeNextDropped(t);
       return;
     }
     if (unchanged) return;
@@ -2435,10 +2437,11 @@
       dy: b * place.xMid + d * place.yMid + f - doc.height / 2,
     });
   };
-  const beginPlace = (bitmap, name, source) => {
+  const beginPlace = (bitmap, name, source, at) => {
     const doc = app.doc;
-    // In the middle of the page, as in Photoshop, wherever the view is; of the selection when there is one
-    const t = placeLayer(bitmap, name, source, doc.state.selection ? pastePoint(doc) : [doc.width / 2, doc.height / 2]);
+    // In the middle of the page, as in Photoshop, wherever the view is; of the selection when
+    // there is one. Dropped on the page, where it was let go.
+    const t = placeLayer(bitmap, name, source, at || (doc.state.selection ? pastePoint(doc) : [doc.width / 2, doc.height / 2]));
     if (!t) return false;
     t.sx = t.sy = placeFit(doc, bitmap);
     showTransform();
@@ -3351,6 +3354,8 @@
     }
     ui.stage.style.cursor = "";
     app.tool = tool;
+    // Its own selection mode, unless the review of Remove Text on Several Pages lends one
+    if (!(textBatch && textBatch.review)) app.selectionMode = toolSelectionMode(tool);
     ui.stage.dataset.tool = tool;
     rememberPairTool(tool);
     // A group shows the tool last chosen in it, by its list or by its key
@@ -5877,6 +5882,29 @@
     keepPaint();
     renderOptions();
   };
+  // Each selection tool's mode in the options bar (New, Add to, Subtract from, Intersect with
+  // selection) is its own and comes back after a reload, as in Photoshop. Shift and Alt change
+  // it for one selection only, the review of Remove Text on Several Pages for its own time.
+  const STORE_SELECTION_MODES = "typer.web.selectionModes";
+  const SELECTION_MODES = ["new", "add", "subtract", "intersect"];
+  const selectionModes = {};
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(STORE_SELECTION_MODES)) || {};
+    Object.keys(saved).forEach((tool) => {
+      if ((SELECTION_TOOLS.has(tool) || tool === "patch") && SELECTION_MODES.includes(saved[tool])) selectionModes[tool] = saved[tool];
+    });
+  } catch (error) {
+    console.warn("TypeR web: could not read the selection tools' modes", error);
+  }
+  const toolSelectionMode = (tool) => selectionModes[tool] || "new";
+  const keepSelectionMode = (tool, mode) => {
+    selectionModes[tool] = mode;
+    try {
+      window.localStorage.setItem(STORE_SELECTION_MODES, JSON.stringify(selectionModes));
+    } catch (error) {
+      console.warn("TypeR web: could not keep the selection tools' modes", error);
+    }
+  };
   // A font kept from last time that is no longer on this computer gives way to the first one.
   // What was kept stays: the font may come back.
   const checkTextToolFont = async () => {
@@ -8297,8 +8325,8 @@
       waitKind: "",
       controller: new AbortController(),
       // While reviewing, a drawn selection adds to the text found rather than replacing it, and a
-      // click on a text leaves it out: with a selection tool, given back at the end
-      mode: app.selectionMode,
+      // click on a text leaves it out: with a selection tool, given back at the end with the
+      // tool's own mode
       tool: app.tool,
     };
     textBatch = batch;
@@ -8593,7 +8621,7 @@
     // The pages it opened: saved and closed once their art is drawn
     batch.pages.forEach((page) => { if (page.opened) finishBatchPage(page); });
     if (batch.review) {
-      app.selectionMode = batch.mode;
+      app.selectionMode = toolSelectionMode(app.tool);
       if (app.tool !== batch.tool && SELECTION_TOOLS.has(app.tool) && !SELECTION_TOOLS.has(batch.tool)) setTool(batch.tool);
       renderOptions();
     }
@@ -8978,6 +9006,7 @@
       [["new", "modeNew", "New selection"], ["add", "modeAdd", "Add to selection"], ["subtract", "modeSub", "Subtract from selection"], ["intersect", "modeInt", "Intersect with selection"]].forEach(([value, icon, title]) => {
         modes.appendChild(iconButton(icon, T(title), app.selectionMode === value, () => {
           app.selectionMode = value;
+          keepSelectionMode(tool, value);
           renderOptions();
         }));
       });
@@ -23914,6 +23943,8 @@
   // counts. The sides stay off the page, unless it fills the screen: then they are a strip on it.
   const MIN_SIDE_ZONE = 48;
   const IS_PICTURE = /^image\/(png|jpeg|webp)$/;
+  // What a PSD is called while it's dragged, when the system knows; once dropped, its name says
+  const IS_PSD = /^(image\/(vnd\.adobe\.photoshop|x-photoshop|psd)|application\/(x-)?photoshop)$/;
   ui.spreads.left.lastElementChild.textContent = T("Add as a page on the left");
   ui.spreads.right.lastElementChild.textContent = T("Add as a page on the right");
   ui.tabs.dataset.drop = T("Open in a new tab");
@@ -23953,8 +23984,20 @@
     ui.tabs.classList.remove("is-drop", "is-drop-on");
   };
   const showDropZones = (event) => {
-    const pictures = Array.from(event.dataTransfer.items || []).some((item) => item.kind === "file" && IS_PICTURE.test(item.type));
+    const files = Array.from(event.dataTransfer.items || []).filter((item) => item.kind === "file");
+    const pictures = files.some((item) => IS_PICTURE.test(item.type));
     const areas = pictures ? dropAreas() : null;
+    // PSDs alone over a page are placed in it; on the tabs, or with Alt held, they open
+    if (!areas && app.doc && files.some((item) => IS_PSD.test(item.type))) {
+      const tab = within(event, ui.tabs.getBoundingClientRect());
+      const text = T(event.altKey ? "Open in a new tab" : "Place Embedded");
+      if (ui.drop.firstElementChild.textContent !== text) ui.drop.firstElementChild.textContent = text;
+      ui.drop.hidden = false;
+      ui.drop.classList.toggle("is-on", !tab);
+      ui.tabs.classList.add("is-drop");
+      ui.tabs.classList.toggle("is-drop-on", tab);
+      return tab ? "tab" : null;
+    }
     if (!areas) {
       hideDropZones();
       ui.drop.hidden = false;
@@ -24063,20 +24106,38 @@
   // The files placed or picked for an action since the app opened, by the path a Place step
   // names: an action that places one again finds it without asking
   const placedFiles = new Map();
-  const placeEmbedded = async () => {
-    const doc = app.doc;
-    const entry = await pickPlaceFile();
-    if (!entry) return;
+  // A file placed on `doc`, at `at` when given: the transform it waits in, or null
+  const placeFile = async (entry, doc, at) => {
     const bitmap = await pictureOfFile(entry.file);
     // The page was left while the file was read
-    if (!bitmap || app.doc !== doc) return;
+    if (!bitmap || app.doc !== doc) return null;
     // The file's place on the disk, which the desktop app knows: what an action records, and
     // Photoshop finds the file there too. The browser only knows its name.
     let source = entry.file.name;
     if (Studio && entry.handle) source = (await whereIs(entry.handle).catch(() => null)) || source;
-    if (app.doc !== doc) return;
+    if (app.doc !== doc) return null;
     placedFiles.set(source, entry.file);
-    if (!beginPlace(bitmap, layerNameOfFile(entry.file.name), source)) toast(fill(T("{name} is empty: there is nothing to place."), { name: entry.file.name }), true);
+    if (beginPlace(bitmap, layerNameOfFile(entry.file.name), source, at)) return transform;
+    toast(fill(T("{name} is empty: there is nothing to place."), { name: entry.file.name }), true);
+    return null;
+  };
+  const placeEmbedded = async () => {
+    const doc = app.doc;
+    const entry = await pickPlaceFile();
+    if (entry) await placeFile(entry, doc);
+  };
+  // PSDs dropped on the page are placed one after another, as in Photoshop: the next comes once
+  // the one before is committed (Enter) or taken back (Esc), on the same page
+  let droppedPlaces = null;
+  const placeDropped = async (queue) => {
+    while (queue === droppedPlaces && queue.entries.length && app.doc === queue.doc) {
+      queue.current = await placeFile(queue.entries.shift(), queue.doc, queue.at);
+      if (queue.current) return;
+    }
+    if (queue === droppedPlaces) droppedPlaces = null;
+  };
+  const placeNextDropped = (t) => {
+    if (droppedPlaces && droppedPlaces.current === t) placeDropped(droppedPlaces);
   };
   // An action's Place step: the file it names. The desktop app reads it where it is; else,
   // and in the browser, which can't, the user shows it once.
@@ -24130,6 +24191,12 @@
     const spot = showDropZones(event);
     hideDropZones();
     const at = spot === "layer" ? toDoc(event) : null;
+    // PSDs let go over the page are placed in it, as with File > Place Embedded: centred where
+    // they were let go, or in its middle beside it. On the tabs, with Alt held, or with files
+    // that open as pages, they open too.
+    const doc = app.doc;
+    const onPage = Boolean(doc) && !event.altKey && !within(event, ui.tabs.getBoundingClientRect()) && within(event, ui.stage.getBoundingClientRect());
+    const placeAt = onPage && spot !== "left" && spot !== "right" ? toDoc(event).map((value, axis) => Math.min(axis ? doc.height : doc.width, Math.max(0, value))) : null;
     let entries = await entriesFromDrop(event);
     const folder = entries.folder;
     if (spot === "left" || spot === "right" || spot === "layer") {
@@ -24145,7 +24212,10 @@
     const toolbar = entries.find((entry) => /\.tbr$/i.test(entry.file.name));
     if (toolbar) importToolbar(toolbar.file);
     const pages = entries.filter((entry) => !/\.(ttf|otf|ttc|otc|woff2?|zip|json|tbr)$/i.test(entry.file.name));
-    if (pages.length) (folder ? openChapter(pages) : openFiles(pages));
+    if (onPage && !folder && pages.length && app.doc === doc && pages.every((entry) => /\.ps[db]$/i.test(entry.file.name))) {
+      droppedPlaces = { doc, entries: pages, at: placeAt, current: null };
+      placeDropped(droppedPlaces);
+    } else if (pages.length) (folder ? openChapter(pages) : openFiles(pages));
   });
 
   const measureStage = () => {
