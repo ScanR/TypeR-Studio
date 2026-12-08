@@ -4084,8 +4084,11 @@
   // The wheel over a number changes it, one per notch. A panel that scrolls keeps the wheel
   // over the name and the rest of the row, unless the field has the focus: scrolling past a
   // number must not change it. Over the field itself, the wheel is meant for the number.
+  // A number changed by whole steps lands on whole numbers, as in Photoshop: 32.55 goes up to
+  // 33 and down to 32, not to 33.55. A field with finer steps of its own keeps them.
+  const wholeFrom = (input, value, by) => (by && !(Number(input.step) % 1 > 0) && !Number.isInteger(value) ? (by > 0 ? Math.floor(value) : Math.ceil(value)) : value);
   const addSteps = (input) => (steps, shift) => {
-    input.value = Math.round(withinLimits(input, (Number(input.value) || 0) + steps * (shift ? 10 : 1)) * 100) / 100;
+    input.value = Math.round(withinLimits(input, wholeFrom(input, Number(input.value) || 0, steps) + steps * (shift ? 10 : 1)) * 100) / 100;
     input.dispatchEvent(new Event("change"));
   };
   // The steps a turn of the wheel makes: one per notch
@@ -4202,8 +4205,9 @@
         if (!scrubbing && Math.abs(moved.clientX - start) < (moved.pointerType === "touch" ? 8 : 3)) return;
         scrubbing = true;
         dragged = true;
-        value = withinLimits(input, value + (moved.clientX - last) * (moved.shiftKey ? 10 : 1));
-        last = moved.clientX;
+        const by = Math.round(moved.clientX - last) * (moved.shiftKey ? 10 : 1);
+        value = withinLimits(input, wholeFrom(input, value, by) + by);
+        last += Math.round(moved.clientX - last);
         input.value = Math.round(value * 100) / 100;
         if (!frame) frame = requestAnimationFrame(commit);
       };
