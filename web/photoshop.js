@@ -3084,6 +3084,7 @@
         c.stroke();
       }
       ctx.drawImage(shape, left, top);
+      releaseCanvas(shape);
     } else if (op.t === "image") {
       ctx.drawImage(op.canvas, op.x, op.y);
     } else if (op.t === "gradient") {
@@ -3116,6 +3117,7 @@
         }
         ctx.globalCompositeOperation = op.erase ? "destination-out" : over;
         ctx.drawImage(shape, left, top);
+        releaseCanvas(shape);
       } else {
         ctx.globalCompositeOperation = op.erase ? "destination-out" : over;
         ctx.strokeStyle = op.erase ? "#000" : colorCss(op.color);
@@ -3153,6 +3155,7 @@
         ctx.globalCompositeOperation = "lighter";
       }
       ctx.drawImage(shape, op.source.x, op.source.y);
+      releaseCanvas(shape);
     } else if (op.t === "fill" && !op.clip.canvas) {
       ctx.globalCompositeOperation = op.erase ? "destination-out" : over;
       ctx.fillStyle = op.erase ? "#000" : colorCss(op.color);
@@ -3169,6 +3172,7 @@
         c.fillStyle = colorCss(op.color);
         c.fillRect(0, 0, shape.width, shape.height);
         ctx.drawImage(shape, op.clip.x, op.clip.y);
+        releaseCanvas(shape);
       }
     }
     ctx.restore();
@@ -3220,33 +3224,54 @@
       entry.undos.length = 0;
     }
   };
-  const keepRasterInBudget = () => {
+  const keepRasterInBudget = (budget = RASTER_BUDGET) => {
     for (const [id, entry] of rasterCache) {
-      if (rasterBytes <= RASTER_BUDGET) return;
+      if (rasterBytes <= budget) return;
       if (!app.doc || entry.docId !== app.doc.id) forgetRaster(id, entry);
     }
-    if (rasterBytes <= RASTER_BUDGET || !app.doc) return;
+    if (rasterBytes <= budget || !app.doc || budget < RASTER_BUDGET) return;
     // The page on screen alone is over the budget: first the layers it no longer has (undone,
     // deleted: drawn again if they come back), then the pictures undo starts from
     const present = new Set(app.doc.state.layers.map((layer) => layer.id));
     for (const [id, entry] of rasterCache) {
-      if (rasterBytes <= RASTER_BUDGET) return;
+      if (rasterBytes <= budget) return;
       if (!present.has(id)) forgetRaster(id, entry);
     }
     for (const entry of rasterCache.values()) {
-      if (rasterBytes <= RASTER_BUDGET) return;
-      while (entry.undos && entry.undos.length && rasterBytes > RASTER_BUDGET) {
+      if (rasterBytes <= budget) return;
+      while (entry.undos && entry.undos.length && rasterBytes > budget) {
         const gone = entry.undos.shift();
         gone.tiles.forEach((tile) => releaseCanvas(tile.canvas));
         entry.bytes -= gone.bytes;
         rasterBytes -= gone.bytes;
       }
-      while (entry.marks.length && rasterBytes > RASTER_BUDGET) {
+      while (entry.marks.length && rasterBytes > budget) {
         const gone = entry.marks.shift();
         const bytes = gone.canvas.width * gone.canvas.height * 4;
         releaseCanvas(gone.canvas);
         entry.bytes -= bytes;
         rasterBytes -= bytes;
+      }
+    }
+  };
+  const trimInactiveVisuals = () => {
+    const activeId = app.doc ? app.doc.id : null;
+    if (maskedVisuals.size > 40) {
+      for (const [id, entry] of maskedVisuals) {
+        if (maskedVisuals.size <= 30) break;
+        if (entry.docId !== activeId) {
+          maskedVisuals.delete(id);
+          releaseVisual(entry.visual);
+        }
+      }
+    }
+    if (groupVisuals.size > 40) {
+      for (const [id, entry] of groupVisuals) {
+        if (groupVisuals.size <= 30) break;
+        if (entry.docId !== activeId) {
+          groupVisuals.delete(id);
+          releaseVisual(entry.visual);
+        }
       }
     }
   };
@@ -3284,10 +3309,36 @@
       if (key.startsWith(textPrefix)) {
         forgetRough(item);
         drawnTexts.delete(key);
+        if (!textKept.some((kept) => kept.entry.canvas === item.canvas)) releaseCanvas(item.canvas);
       }
     }
     doc.sampleCache = null;
     doc.sampleKey = null;
+  };
+  // Releases layer & history canvases owned solely by a closed/detached document
+  const releaseDocOwnPixels = (doc) => {
+    if (!doc) return;
+    const owned = new Set();
+    const seen = new Set();
+    if (doc.state) pixelsOfState(doc.state, owned, seen);
+    if (doc.openStep && doc.openStep.state) pixelsOfState(doc.openStep.state, owned, seen);
+    if (doc.history) doc.history.forEach((entry) => { if (entry && entry.state) pixelsOfState(entry.state, owned, seen); });
+    if (!owned.size) return;
+    const live = new Set();
+    const liveSeen = new Set();
+    app.docs.forEach((other) => {
+      if (other === doc) return;
+      if (other.state) pixelsOfState(other.state, live, liveSeen);
+      if (other.openStep && other.openStep.state) pixelsOfState(other.openStep.state, live, liveSeen);
+      if (other.history) other.history.forEach((entry) => { if (entry && entry.state) pixelsOfState(entry.state, live, liveSeen); });
+    });
+    if (app.layerClipboard && app.layerClipboard.layers) {
+      app.layerClipboard.layers.forEach((layer) => pixelsOfLayer(layer, live));
+    }
+    owned.forEach((item) => {
+      if (!live.has(item) && item && typeof item.getContext === "function") releaseCanvas(item);
+    });
+    if (doc.path && !app.docs.some((other) => other !== doc && other.path === doc.path)) app.files.delete(doc.path);
   };
   // What a stroke changed on a canvas kept from one frame to the next, from one `version` to the
   // next (a rectangle of the canvas): what is made from it (its Fill, its mask's cut, its
@@ -5279,6 +5330,18 @@
   const TEXT_BUDGET = 128 * 1024 * 1024;
   const textKept = [];
   let textBytes = 0;
+  const isDrawnCanvas = (canvas) => {
+    for (const item of drawnTexts.values()) if (item.canvas === canvas) return true;
+    return false;
+  };
+  const releaseAllTexts = () => {
+    while (textKept.length) {
+      const oldest = textKept.shift();
+      if (oldest.forLayout.get(oldest.key) === oldest.entry) oldest.forLayout.delete(oldest.key);
+      if (!isDrawnCanvas(oldest.entry.canvas)) releaseCanvas(oldest.entry.canvas);
+    }
+    textBytes = 0;
+  };
   const keepText = (forLayout, key, entry) => {
     forLayout.set(key, entry);
     const bytes = entry.canvas.width * entry.canvas.height * 4;
@@ -5288,6 +5351,7 @@
       const oldest = textKept.shift();
       textBytes -= oldest.bytes;
       if (oldest.forLayout.get(oldest.key) === oldest.entry) oldest.forLayout.delete(oldest.key);
+      if (!isDrawnCanvas(oldest.entry.canvas)) releaseCanvas(oldest.entry.canvas);
     }
   };
 
@@ -8299,10 +8363,32 @@
     held.forEach((item) => { if (!now.has(item)) bytes += bytesOf(item); });
     return bytes;
   };
+  const GLOBAL_HISTORY_BUDGET = 512 * 1024 * 1024;
   const trimHistory = (doc) => {
     while (doc.history.length > MIN_STEPS && historyOnlyBytes(doc) > HISTORY_BUDGET) {
       doc.history.shift();
       doc.historyIndex--;
+    }
+    if (app.docs.length > 2) {
+      let total = 0;
+      const byDoc = app.docs.map((item) => {
+        const bytes = item.history.length > MIN_STEPS ? historyOnlyBytes(item) : 0;
+        total += bytes;
+        return { item, bytes };
+      });
+      if (total > GLOBAL_HISTORY_BUDGET) {
+        for (const entry of byDoc) {
+          if (total <= GLOBAL_HISTORY_BUDGET) break;
+          if (entry.item === doc || entry.bytes <= 0) continue;
+          while (entry.item.history.length > MIN_STEPS && total > GLOBAL_HISTORY_BUDGET) {
+            entry.item.history.shift();
+            entry.item.historyIndex--;
+            const next = historyOnlyBytes(entry.item);
+            total -= entry.bytes - next;
+            entry.bytes = next;
+          }
+        }
+      }
     }
   };
 
@@ -10475,6 +10561,8 @@
       app.doc.sampleKey = null;
     }
     app.doc = doc;
+    if (rasterBytes > 96 * 1024 * 1024) keepRasterInBudget(96 * 1024 * 1024);
+    trimInactiveVisuals();
     emit("document", doc);
     emit("render");
     emit("history");
@@ -17192,6 +17280,7 @@
     },
     dropDetached(doc) {
       forgetDocPixels(doc);
+      releaseDocOwnPixels(doc);
     },
     // A page opened in a tab behind the one in front (Remove Text on several pages, on the
     // chapter's closed pages): the page being worked on stays in front
@@ -17246,7 +17335,11 @@
       if (at < 0) return;
       app.docs.splice(at, 1);
       forgetDocPixels(doc);
-      if (!app.docs.length) releaseScratch();
+      releaseDocOwnPixels(doc);
+      if (!app.docs.length) {
+        releaseScratch();
+        releaseAllTexts();
+      }
       if (app.doc === doc) setDoc(app.docs[Math.min(at, app.docs.length - 1)] || null);
       else emit("document", app.doc);
     },
@@ -17258,10 +17351,15 @@
       emit("history");
     },
     closeAll() {
-      app.docs.forEach(forgetDocPixels);
-      releaseScratch();
+      const closed = app.docs.slice();
       app.docs = [];
       app.doc = null;
+      closed.forEach((doc) => {
+        forgetDocPixels(doc);
+        releaseDocOwnPixels(doc);
+      });
+      releaseScratch();
+      releaseAllTexts();
     },
   };
 
