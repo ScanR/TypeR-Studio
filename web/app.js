@@ -3354,6 +3354,8 @@
     }
     ui.stage.style.cursor = "";
     app.tool = tool;
+    // Its own selection mode, unless the review of Remove Text on Several Pages lends one
+    if (!(textBatch && textBatch.review)) app.selectionMode = toolSelectionMode(tool);
     ui.stage.dataset.tool = tool;
     rememberPairTool(tool);
     // A group shows the tool last chosen in it, by its list or by its key
@@ -5824,6 +5826,29 @@
       console.warn("TypeR web: could not keep the Magic Wand's settings", error);
     }
   };
+  // Each selection tool's mode in the options bar (New, Add to, Subtract from, Intersect with
+  // selection) is its own and comes back after a reload, as in Photoshop. Shift and Alt change
+  // it for one selection only, the review of Remove Text on Several Pages for its own time.
+  const STORE_SELECTION_MODES = "typer.web.selectionModes";
+  const SELECTION_MODES = ["new", "add", "subtract", "intersect"];
+  const selectionModes = {};
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(STORE_SELECTION_MODES)) || {};
+    Object.keys(saved).forEach((tool) => {
+      if ((SELECTION_TOOLS.has(tool) || tool === "patch") && SELECTION_MODES.includes(saved[tool])) selectionModes[tool] = saved[tool];
+    });
+  } catch (error) {
+    console.warn("TypeR web: could not read the selection tools' modes", error);
+  }
+  const toolSelectionMode = (tool) => selectionModes[tool] || "new";
+  const keepSelectionMode = (tool, mode) => {
+    selectionModes[tool] = mode;
+    try {
+      window.localStorage.setItem(STORE_SELECTION_MODES, JSON.stringify(selectionModes));
+    } catch (error) {
+      console.warn("TypeR web: could not keep the selection tools' modes", error);
+    }
+  };
   // A font kept from last time that is no longer on this computer gives way to the first one.
   // What was kept stays: the font may come back.
   const checkTextToolFont = async () => {
@@ -8244,8 +8269,8 @@
       waitKind: "",
       controller: new AbortController(),
       // While reviewing, a drawn selection adds to the text found rather than replacing it, and a
-      // click on a text leaves it out: with a selection tool, given back at the end
-      mode: app.selectionMode,
+      // click on a text leaves it out: with a selection tool, given back at the end with the
+      // tool's own mode
       tool: app.tool,
     };
     textBatch = batch;
@@ -8540,7 +8565,7 @@
     // The pages it opened: saved and closed once their art is drawn
     batch.pages.forEach((page) => { if (page.opened) finishBatchPage(page); });
     if (batch.review) {
-      app.selectionMode = batch.mode;
+      app.selectionMode = toolSelectionMode(app.tool);
       if (app.tool !== batch.tool && SELECTION_TOOLS.has(app.tool) && !SELECTION_TOOLS.has(batch.tool)) setTool(batch.tool);
       renderOptions();
     }
@@ -8925,6 +8950,7 @@
       [["new", "modeNew", "New selection"], ["add", "modeAdd", "Add to selection"], ["subtract", "modeSub", "Subtract from selection"], ["intersect", "modeInt", "Intersect with selection"]].forEach(([value, icon, title]) => {
         modes.appendChild(iconButton(icon, T(title), app.selectionMode === value, () => {
           app.selectionMode = value;
+          keepSelectionMode(tool, value);
           renderOptions();
         }));
       });
