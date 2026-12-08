@@ -23767,6 +23767,8 @@
     const panelBusy = fromPanel && (event.defaultPrevented || event.target.ownerDocument.querySelector(".app-modal:not(.app-modal--walkthrough):not(.app-modal--coached)"));
     for (const item of allShortcuts()) {
       if (item.virtual && panelBusy) continue;
+      // Ctrl+F that TypeR's panel took for its script's own find bar
+      if (item === searchItem && fromPanel && event.defaultPrevented) continue;
       if (matches(event, item.keys) || (item.alias && matches(event, item.alias))) {
         // Tab still goes from one control to the next when the keyboard brought the focus there,
         // not on a button just clicked, nor in TypeR's panel
