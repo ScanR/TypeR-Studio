@@ -1097,6 +1097,163 @@ const main = async () => {
     step("removing an SFX from the bank asks first, and Cancel keeps it", asked.includes("E2E Boom 2") && afterCancel === 2 && afterRemove.join() === "E2E Boom", JSON.stringify({ afterCancel, afterRemove }));
     await remove("E2E Boom", true);
 
+    // The SFX tool's font list: the font under the pointer shows on the SFX at once, only shown
+    await newPage("reported fonts.png", 900, 1300);
+    await wait(300);
+    await page.evaluate(async () => {
+      window.TypeRApp.setTool("sfx");
+      await window.TypeRSFX.newSfx({ at: [450, 650], line: [[200, 650], [700, 650]], text: "BOOM" });
+      // As if just saved: a font only shown doesn't make it changed
+      const doc = window.TypeRPhotoshop.app.doc;
+      doc.savedId = doc.history[doc.historyIndex].id;
+    });
+    await page.waitForSelector("#options .sfx__family", { timeout: 5000 });
+    await wait(300);
+    const sfxFonts = () => page.evaluate(() => {
+      const PS = window.TypeRPhotoshop;
+      const doc = PS.app.doc;
+      const group = doc.state.layers.filter((layer) => layer.kind === "group" && layer.sfx).pop();
+      const letters = doc.state.layers.filter((layer) => layer.group === group.id && layer.kind === "text");
+      const fontOf = (layer) => layer.params.layerText.textStyleRange[0].textStyle.fontPostScriptName;
+      const tried = doc.stylePreview && doc.stylePreview.state === doc.state ? doc.stylePreview.layers : null;
+      return {
+        font: group.sfx.font.ps,
+        letters: Array.from(new Set(letters.map(fontOf))).join(),
+        shown: tried ? Array.from(new Set(letters.map((layer) => fontOf(tried.get(layer.id) || layer)))).join() : null,
+        steps: doc.history.length,
+        at: doc.historyIndex,
+        last: doc.history[doc.historyIndex].name,
+        dirty: PS.isDirty(doc),
+        menu: Boolean(document.querySelector(".font-menu")),
+      };
+    });
+    const openSfxFonts = async () => {
+      await page.click("#options .sfx__family");
+      await page.waitForSelector(".font-menu .font-menu__item", { timeout: 5000 });
+      // The list only holds the rows in view: scrolled to Wildjess
+      await page.evaluate(async () => {
+        const list = document.querySelector(".font-menu__list");
+        const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const row = () => document.querySelector('.font-menu__item[data-family="Wildjess"]');
+        for (let top = 0; !row() && top <= list.scrollHeight; top += list.clientHeight) {
+          list.scrollTop = top;
+          await frames();
+        }
+        if (row()) row().scrollIntoView({ block: "center" });
+        await frames();
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      });
+    };
+    const WILDJESS = '.font-menu__item[data-family="Wildjess"]';
+    const shownIn = (font) => page.waitForFunction((wanted) => {
+      const doc = window.TypeRPhotoshop.app.doc;
+      const tried = doc.stylePreview && doc.stylePreview.state === doc.state ? doc.stylePreview.layers : null;
+      if (wanted === null) return !tried;
+      return Boolean(tried) && Array.from(tried.values()).every((layer) => layer.params.layerText.textStyleRange[0].textStyle.fontPostScriptName === wanted);
+    }, font, { timeout: 5000 }).then(() => true, () => false);
+    const atStart = await sfxFonts();
+    // What the page is told to draw again while the font is only shown
+    await page.evaluate(() => {
+      window.__sfxRedrawn = [];
+      window.__sfxStopRedrawn = window.TypeRPhotoshop.on((type, detail) => { if (type === "render") window.__sfxRedrawn.push(detail ? Object.assign({}, detail) : null); });
+    });
+    await openSfxFonts();
+    await page.hover(WILDJESS);
+    const hoverShown = await shownIn("WildjessNormal");
+    const hovered = await sfxFonts();
+    // Only the SFX's part of the page is drawn again, and it is what drawing the whole page gives
+    const redrawn = await page.evaluate(() => {
+      const PS = window.TypeRPhotoshop;
+      const doc = PS.app.doc;
+      const rect = window.__sfxRedrawn.find((item) => item && item.right > item.left) || null;
+      const all = window.__sfxRedrawn.some((item) => item === null);
+      const paint = (withTried, part) => {
+        const canvas = document.createElement("canvas");
+        canvas.width = doc.width;
+        canvas.height = doc.height;
+        const kept = doc.stylePreview;
+        if (!withTried) doc.stylePreview = null;
+        PS.paintDoc(doc, canvas.getContext("2d"), part ? { rect: part } : {});
+        doc.stylePreview = kept;
+        return canvas;
+      };
+      const whole = paint(true);
+      const before = paint(false);
+      if (rect) before.getContext("2d").drawImage(paint(true, rect), rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top);
+      const a = whole.getContext("2d").getImageData(0, 0, doc.width, doc.height).data;
+      const b = before.getContext("2d").getImageData(0, 0, doc.width, doc.height).data;
+      let differ = 0;
+      for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2] || a[i + 3] !== b[i + 3]) differ++;
+      let changed = 0;
+      const plain = paint(false).getContext("2d").getImageData(0, 0, doc.width, doc.height).data;
+      for (let i = 0; i < a.length; i += 4) if (a[i] !== plain[i] || a[i + 3] !== plain[i + 3]) changed++;
+      return { all, part: rect ? Math.round(((rect.right - rect.left) * (rect.bottom - rect.top) * 100) / (doc.width * doc.height)) : 100, differ, changed };
+    });
+    // Off the list, the SFX is as it was; back on the font, shown again
+    const box = await page.evaluate(() => document.querySelector(".font-menu").getBoundingClientRect().toJSON());
+    await page.mouse.move(Math.max(5, box.left - 40), box.top + box.height / 2);
+    const leftBack = await shownIn(null);
+    const left = await sfxFonts();
+    await page.hover(WILDJESS);
+    const backShown = await shownIn("WildjessNormal");
+    // Escape: the list closes, the SFX as it was
+    await page.keyboard.press("Escape");
+    const escBack = await shownIn(null);
+    const escaped = await sfxFonts();
+    // A quick pass over the fonts in view lays the SFX out once, in the last one
+    await openSfxFonts();
+    const swept = await page.evaluate(async () => {
+      const { ops } = window.TypeRPhotoshop;
+      const real = ops.previewLayers;
+      let laid = 0;
+      ops.previewLayers = function (layers, doc) {
+        if (layers) laid++;
+        return real.call(this, layers, doc);
+      };
+      const rows = Array.from(document.querySelectorAll(".font-menu__item")).sort((a, b) => a._index - b._index);
+      const last = rows.find((row) => row.dataset.family === "Wildjess");
+      rows.filter((row) => row !== last).concat([last]).forEach((row) => row.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" })));
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      ops.previewLayers = real;
+      return { rows: rows.length, laid };
+    });
+    const sweptShown = await shownIn("WildjessNormal");
+    // A font of the computer not loaded yet shows once it is (when one is in view)
+    const unloaded = await page.evaluate(() => {
+      const App = window.TypeRApp;
+      const Fonts = window.TypeRFonts;
+      const row = Array.from(document.querySelectorAll(".font-menu__item")).find((item) => {
+        const face = App.mainFace(App.facesOf(item.dataset.family));
+        return face && !face.ready && !Fonts.isMissing(face.postScriptName);
+      });
+      if (!row) return null;
+      const box = row.getBoundingClientRect();
+      return { family: row.dataset.family, ps: App.mainFace(App.facesOf(row.dataset.family)).postScriptName, x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    });
+    if (unloaded) {
+      await page.mouse.move(unloaded.x, unloaded.y);
+      unloaded.shown = await shownIn(unloaded.ps);
+      unloaded.missing = await page.evaluate((ps) => window.TypeRFonts.isMissing(ps), unloaded.ps);
+    }
+    // A click keeps it, in one step of history
+    await page.hover(WILDJESS);
+    await page.click(WILDJESS);
+    await page.waitForFunction(() => {
+      const group = window.TypeRPhotoshop.app.doc.state.layers.filter((layer) => layer.kind === "group" && layer.sfx).pop();
+      return group && group.sfx.font.ps === "WildjessNormal";
+    }, null, { timeout: 5000 }).catch(() => {});
+    await wait(200);
+    const picked = await sfxFonts();
+    await page.evaluate(() => window.__sfxStopRedrawn());
+    const same = (a, b) => a.steps === b.steps && a.at === b.at && a.dirty === b.dirty && a.font === b.font && a.letters === b.letters;
+    step("SFX tool: the font under the pointer in the font list shows on the SFX, only that part of the page drawn again; off the list and with Escape it is as it was, History unchanged",
+      atStart.font === "Bangers-Regular" && !atStart.dirty && hoverShown && hovered.shown === "WildjessNormal" && same(hovered, atStart) && !redrawn.all && redrawn.part < 50 && redrawn.differ === 0 && redrawn.changed > 0
+        && leftBack && same(left, atStart) && left.menu && backShown && escBack && same(escaped, atStart) && !escaped.menu,
+      JSON.stringify({ atStart, hovered, redrawn, left, escaped }));
+    step("SFX tool: a quick pass over the font list lays the SFX out once, a font not loaded yet shows once it is, and a click keeps the font in one step of History",
+      swept.laid === 1 && sweptShown && (!unloaded || unloaded.shown || unloaded.missing) && picked.font === "WildjessNormal" && picked.letters === "WildjessNormal" && picked.shown === null && picked.steps === atStart.steps + 1 && picked.at === atStart.at + 1 && picked.last === "SFX" && picked.dirty && !picked.menu,
+      JSON.stringify({ swept, unloaded, picked }));
+
     // The test's pages go, and the tool and the page in front come back
     await page.evaluate(([id, tool]) => {
       const { app, ops } = window.TypeRPhotoshop;
