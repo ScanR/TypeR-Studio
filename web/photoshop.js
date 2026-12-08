@@ -14242,9 +14242,23 @@
       if (!doc) return;
       const layers = doc.state.layers.slice();
       const created = [];
+      // A group is copied with all it holds: what is chosen inside a chosen group comes with it
+      const held = new Set();
+      doc.state.activeIds.forEach((id) => {
+        const layer = layers.find((item) => item.id === id);
+        if (layer && layer.kind === "group") familyOf(layers, id).forEach((member) => { if (member !== id) held.add(member); });
+      });
       doc.state.activeIds.forEach((id) => {
         const at = layers.findIndex((item) => item.id === id);
-        if (at < 0 || layers[at].kind === "group") return;
+        if (at < 0 || held.has(id)) return;
+        if (layers[at].kind === "group") {
+          const family = familyOf(layers, id);
+          const fresh = new Map(Array.from(family, (member) => [member, newId()]));
+          const copies = layers.filter((item) => family.has(item.id)).map((item) => Object.assign({}, item, { id: fresh.get(item.id), group: item.id === id ? item.group || null : fresh.get(item.group), name: item.id === id ? item.name + " copy" : item.name, isBackground: false, raw: item.raw ? Object.assign({}, item.raw) : undefined }));
+          layers.splice(at + 1, 0, ...copies);
+          created.push(fresh.get(id));
+          return;
+        }
         const copy = Object.assign({}, layers[at], { id: newId(), name: layers[at].name + " copy", isBackground: false, raw: layers[at].raw ? Object.assign({}, layers[at].raw) : undefined });
         layers.splice(at + 1, 0, copy);
         created.push(copy.id);
