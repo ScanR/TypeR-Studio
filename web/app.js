@@ -23978,7 +23978,21 @@
     const x = event.clientX - rect.left;
     return x <= areas.left.x1 ? "left" : x >= areas.right.x0 ? "right" : "layer";
   };
+  let dropMode = "";
+  let dropTabsRect = null;
+  let dropTab = null;
+  let dropText = "";
+  const hasDropFiles = (event) => {
+    const types = event.dataTransfer && event.dataTransfer.types;
+    if (!types) return false;
+    for (let i = 0; i < types.length; i++) if (types[i] === "Files") return true;
+    return false;
+  };
   const hideDropZones = () => {
+    dropMode = "";
+    dropTabsRect = null;
+    dropTab = null;
+    dropText = "";
     ui.spreads.left.hidden = true;
     ui.spreads.right.hidden = true;
     ui.drop.hidden = true;
@@ -23988,25 +24002,52 @@
     ui.tabs.classList.remove("is-drop", "is-drop-on");
   };
   const showDropZones = (event) => {
-    const files = Array.from(event.dataTransfer.items || []).filter((item) => item.kind === "file");
-    const pictures = files.some((item) => IS_PICTURE.test(item.type));
+    const items = event.dataTransfer && event.dataTransfer.items;
+    let pictures = false;
+    let psds = false;
+    if (items) {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.kind !== "file") continue;
+        if (IS_PICTURE.test(item.type)) {
+          pictures = true;
+          break;
+        }
+        if (!psds && IS_PSD.test(item.type)) psds = true;
+      }
+    }
     const areas = pictures ? dropAreas() : null;
     // PSDs alone over a page are placed in it; on the tabs, or with Alt held, they open
-    if (!areas && app.doc && files.some((item) => IS_PSD.test(item.type))) {
-      const tab = within(event, ui.tabs.getBoundingClientRect());
+    if (!areas && app.doc && psds) {
+      if (dropMode !== "psd") {
+        if (dropMode) hideDropZones();
+        dropMode = "psd";
+        dropTabsRect = ui.tabs.getBoundingClientRect();
+        ui.drop.hidden = false;
+        ui.tabs.classList.add("is-drop");
+      }
+      const tab = within(event, dropTabsRect);
       const text = T(event.altKey ? "Open in a new tab" : "Place Embedded");
-      if (ui.drop.firstElementChild.textContent !== text) ui.drop.firstElementChild.textContent = text;
-      ui.drop.hidden = false;
-      ui.drop.classList.toggle("is-on", !tab);
-      ui.tabs.classList.add("is-drop");
-      ui.tabs.classList.toggle("is-drop-on", tab);
+      if (dropText !== text) {
+        dropText = text;
+        ui.drop.firstElementChild.textContent = text;
+      }
+      if (dropTab !== tab) {
+        dropTab = tab;
+        ui.drop.classList.toggle("is-on", !tab);
+        ui.tabs.classList.toggle("is-drop-on", tab);
+      }
       return tab ? "tab" : null;
     }
     if (!areas) {
-      hideDropZones();
-      ui.drop.hidden = false;
+      if (dropMode !== "plain") {
+        hideDropZones();
+        dropMode = "plain";
+        ui.drop.hidden = false;
+      }
       return null;
     }
+    dropMode = "areas";
     const spot = dropSpot(event, areas);
     [["left", ui.spreads.left], ["layer", ui.drop], ["right", ui.spreads.right]].forEach(([name, el]) => {
       const area = areas[name];
@@ -24181,7 +24222,7 @@
   };
   window.addEventListener("dragover", (event) => {
     if (dragIds) return;
-    if (!Array.from(event.dataTransfer.types || []).includes("Files")) return;
+    if (!hasDropFiles(event)) return;
     event.preventDefault();
     showDropZones(event);
   });
@@ -24190,7 +24231,7 @@
   });
   window.addEventListener("drop", async (event) => {
     if (dragIds) return;
-    if (!Array.from(event.dataTransfer.types || []).includes("Files")) return;
+    if (!hasDropFiles(event)) return;
     event.preventDefault();
     const spot = showDropZones(event);
     hideDropZones();
