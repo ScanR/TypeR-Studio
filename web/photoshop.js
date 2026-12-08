@@ -2838,7 +2838,8 @@
   // A soft brush can't be a line: it's stamped along the way, every tenth of its size, and the
   // stamps build up as in Photoshop. The spacing carries over from one segment to the next.
   const softStrokes = new WeakMap();
-  const softStroke = (ctx, op, points) => {
+  // `like`: the canvas the stroke ends on, when drawn on another first (see fadeShape)
+  const softStroke = (ctx, op, points, like = ctx.canvas) => {
     let state = softStrokes.get(op);
     if (!state) {
       const radius = op.size / 2;
@@ -2854,7 +2855,7 @@
         c.fillStyle = colorCss(op.color);
         c.fillRect(0, 0, side, side);
       }
-      state = { dab: offCard(ctx.canvas) ? offCardCopy(dab) : dab, side, spacing: Math.max(1, op.size / 10), rest: 0 };
+      state = { dab: offCard(like) ? offCardCopy(dab) : dab, side, spacing: Math.max(1, op.size / 10), rest: 0 };
       softStrokes.set(op, state);
     }
     const stamp = (x, y) => ctx.drawImage(state.dab, x - state.side / 2, y - state.side / 2);
@@ -2872,8 +2873,8 @@
     }
     state.rest = length - (at - state.spacing);
   };
-  const paintStroke = (ctx, op, points) => {
-    if (op.hardness < 100) softStroke(ctx, op, points);
+  const paintStroke = (ctx, op, points, like) => {
+    if (op.hardness < 100) softStroke(ctx, op, points, like);
     else {
       traceStroke(ctx, op, points);
       ctx.stroke();
@@ -3042,11 +3043,13 @@
   // Brush's (`restore`) in its place, as much as the brush covers, so that what was transparent
   // then is again: what is there goes as much as the brush covers, and the source comes in
   // added. Only where the source has pixels: the layer's beyond the page stay. On a layer whose
-  // transparent pixels are locked, both only go where there are pixels.
+  // transparent pixels are locked, both only go where there are pixels. Below 100% Opacity, as
+  // much less: the stroke is laid whole each time, so it doesn't build up where it crosses itself.
   const laySource = (ctx, op, box, drawCoverage) => {
     const cover = op.restore && !op.atop ? {} : null;
     const pixels = clonedPixels(op, box, drawCoverage, cover);
     ctx.save();
+    if (op.opacity < 1) ctx.globalAlpha = op.opacity;
     if (cover) {
       ctx.beginPath();
       ctx.rect(op.source.x, op.source.y, op.source.canvas.width, op.source.canvas.height);
@@ -3076,6 +3079,122 @@
     entry.ctx.clearRect(box.left, box.top, box.width, box.height);
     entry.ctx.drawImage(live.base, box.left - entry.cx0, box.top - entry.cy0, box.width, box.height, box.left, box.top, box.width, box.height);
     laySource(entry.ctx, op, box, (c) => c.drawImage(live.coverage, entry.cx0, entry.cy0));
+  };
+
+  // A stroke below 100% Opacity (`op.opacity`, 0 to 1), as in Photoshop: the most it covers.
+  // It is drawn whole on a picture of its own, then laid at its opacity on what the layer (or
+  // the mask) held before it: where it crosses itself it doesn't build up; the next stroke does.
+  // A piece of it alone: as much as it covers, in its colour (black for the Eraser and on a
+  // mask), cut by the selection, from the corner of `fade.scratch`, made larger when needed.
+  // Gives the box it stands for, in the layer's pixels. `like`: the canvas it ends on.
+  const fadeShape = (fade, op, points, like, mask) => {
+    const box = strokeBox(points, op.size);
+    let scratch = fade.scratch;
+    if (!scratch || scratch.width < box.width || scratch.height < box.height) {
+      const width = Math.max(box.width, scratch ? scratch.width : 0);
+      const height = Math.max(box.height, scratch ? scratch.height : 0);
+      releaseCanvas(scratch);
+      scratch = fade.scratch = canvasLike(like, width, height);
+    }
+    const c = scratch.getContext("2d");
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.globalCompositeOperation = "source-over";
+    c.clearRect(0, 0, box.width, box.height);
+    c.translate(-box.left, -box.top);
+    c.strokeStyle = mask || op.erase ? "#000" : colorCss(op.color);
+    paintStroke(c, op, points, like);
+    if (op.clip) {
+      c.globalCompositeOperation = "destination-in";
+      if (op.clip.canvas) c.drawImage(op.clip.canvas, op.clip.x, op.clip.y);
+      else c.fillRect(op.clip.x, op.clip.y, op.clip.width, op.clip.height);
+    }
+    return box;
+  };
+  // The stroke so far (a part of `picture`, at x, y) laid at its opacity on what was there
+  const layFaded = (ctx, op, picture, sx, sy, w, h, x, y, mask) => {
+    ctx.globalAlpha = op.opacity;
+    if (mask) {
+      // On a mask, toward the grey it paints (see maskDrawOp)
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.drawImage(picture, sx, sy, w, h, x, y, w, h);
+      if (!(op.gray > 0)) return;
+      ctx.globalCompositeOperation = "lighter";
+      ctx.globalAlpha = (op.opacity * op.gray) / 255;
+    } else ctx.globalCompositeOperation = op.erase ? "destination-out" : op.atop ? "source-atop" : "source-over";
+    ctx.drawImage(picture, sx, sy, w, h, x, y, w, h);
+  };
+  // One more piece of a stroke being painted. The stroke's picture and what the canvas held
+  // before it are kept in tiles, as far as it reaches; where the piece falls, the canvas gets
+  // back what it held, and the stroke over it. `x0`, `y0`: the canvas's corner, in the layer's
+  // (or the mask's) pixels.
+  const FADE_TILE = 256;
+  const fadeSegment = (entry, live, points, x0, y0, mask) => {
+    const fade = live.fade || (live.fade = { tiles: new Map(), scratch: null });
+    const canvas = entry.canvas;
+    const box = fadeShape(fade, live.op, points, canvas, mask);
+    const bx = box.left - x0;
+    const by = box.top - y0;
+    const left = Math.max(0, bx);
+    const top = Math.max(0, by);
+    const right = Math.min(canvas.width, bx + box.width);
+    const bottom = Math.min(canvas.height, by + box.height);
+    if (right <= left || bottom <= top) return;
+    const ctx = entry.ctx;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    for (let ty = Math.floor(top / FADE_TILE); ty * FADE_TILE < bottom; ty++) {
+      for (let tx = Math.floor(left / FADE_TILE); tx * FADE_TILE < right; tx++) {
+        const key = ty * 65536 + tx;
+        let tile = fade.tiles.get(key);
+        if (!tile) {
+          const x = tx * FADE_TILE;
+          const y = ty * FADE_TILE;
+          const w = Math.min(FADE_TILE, canvas.width - x);
+          const h = Math.min(FADE_TILE, canvas.height - y);
+          const base = canvasLike(canvas, w, h);
+          base.getContext("2d").drawImage(canvas, x, y, w, h, 0, 0, w, h);
+          tile = { x, y, w, h, base, cover: canvasLike(canvas, w, h) };
+          fade.tiles.set(key, tile);
+        }
+        const l = Math.max(left, tile.x);
+        const t = Math.max(top, tile.y);
+        const w = Math.min(right, tile.x + tile.w) - l;
+        const h = Math.min(bottom, tile.y + tile.h) - t;
+        if (w <= 0 || h <= 0) continue;
+        tile.cover.getContext("2d").drawImage(fade.scratch, l - bx, t - by, w, h, l - tile.x, t - tile.y, w, h);
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "source-over";
+        ctx.clearRect(l, t, w, h);
+        ctx.drawImage(tile.base, l - tile.x, t - tile.y, w, h, l, t, w, h);
+        layFaded(ctx, live.op, tile.cover, l - tile.x, t - tile.y, w, h, l, t, mask);
+      }
+    }
+    ctx.restore();
+  };
+  const dropFade = (live) => {
+    if (!live.fade) return;
+    live.fade.tiles.forEach((tile) => {
+      releaseCanvas(tile.base);
+      releaseCanvas(tile.cover);
+    });
+    releaseCanvas(live.fade.scratch);
+    live.fade = null;
+  };
+  // Such a stroke drawn again from its points, piece by piece as it was painted
+  const drawFaded = (ctx, op, mask) => {
+    const box = strokeBox(op.points, op.size);
+    const cover = canvasLike(ctx.canvas, box.width, box.height);
+    const c = cover.getContext("2d");
+    const fade = { scratch: null };
+    op.points.forEach((point, index) => {
+      const piece = fadeShape(fade, op, index ? [op.points[index - 1], point] : [point], ctx.canvas, mask);
+      c.drawImage(fade.scratch, 0, 0, piece.width, piece.height, piece.left - box.left, piece.top - box.top, piece.width, piece.height);
+    });
+    ctx.save();
+    layFaded(ctx, op, cover, 0, 0, box.width, box.height, box.left, box.top, mask);
+    ctx.restore();
+    releaseCanvas(fade.scratch);
+    releaseCanvas(cover);
   };
 
   // One painted thing on a layer, in the layer's own coordinates
@@ -3112,6 +3231,8 @@
         c.strokeStyle = "#000";
         op.points.forEach((point, index) => paintStroke(c, op, index ? [op.points[index - 1], point] : [point]));
       });
+    } else if (op.t === "stroke" && !points && op.opacity < 1) {
+      drawFaded(ctx, op, false);
     } else if (op.t === "stroke" && !points) {
       // Redrawn the way it was painted, segment by segment: its edges come out the same
       op.points.forEach((point, index) => drawOp(ctx, op, index ? [op.points[index - 1], point] : [point]));
@@ -4254,7 +4375,7 @@
       pt.sel = selection.mask ? { mask: selection.mask, left: Math.round(b.left), top: Math.round(b.top) } : { left: b.left, top: b.top, right: b.right, bottom: b.bottom };
     }
     pt.opacity = opacity === undefined ? brush.settings.opacity : opacity;
-    pt.stroke = Engine.begin(brush, { size, opacity: pt.opacity, color, sub });
+    pt.stroke = Engine.begin(brush, { size, opacity: pt.opacity, color, sub, smoothing: fields.smoothing });
     doc.liveStroke = live;
     return true;
   };
@@ -4411,6 +4532,10 @@
     live.box = unionOf(live.box, area);
     emit("render", pageRect(doc, area.left, area.top, area.right, area.bottom));
   };
+  // Smoothing with TypeR's own brushes: the pointer steadied as for the library's (see
+  // brush-engine.js). A point given back by it is marked STEADIED.
+  const STEADIED = {};
+  const steadyOf = (fields) => (fields.smoothing > 0 && window.TypeRBrushEngine ? window.TypeRBrushEngine.steadier(fields.smoothing) : null);
   const extendPreset = (live, x, y, pen) => {
     const pt = live.preset;
     ptShow(pt, live, pt.stroke.add(x, y, pen && pen.pressure > 0 ? pen.pressure : 1, pen && pen.time ? pen.time : performance.now(), pen && pen.tilt ? pen.tilt : null));
@@ -6453,6 +6578,10 @@
     let x = 0;
     let y = 0;
     if (op.t === "stroke") {
+      if (!points && op.opacity < 1) {
+        drawFaded(ctx, op, true);
+        return;
+      }
       if (!points) {
         op.points.forEach((point, index) => maskDrawOp(ctx, op, index ? [op.points[index - 1], point] : [point]));
         return;
@@ -15893,6 +16022,8 @@
     // `fields.target`: "mask" paints the layer's mask, "quick" the Quick Mask, in `fields.gray`
     // `fields.retouch`: the Smudge, Blur or Sharpen tool (see beginRetouch)
     // `fields.preset`: a brush of the library (see beginPreset)
+    // `fields.opacity`: below 1, the most the stroke covers (see fadeSegment)
+    // `fields.smoothing`: 0 to 100, how steadied the pointer is (see brush-engine.js's steadier)
     beginStroke(layerId, fields) {
       const doc = app.doc;
       if (doc && fields.retouch) return beginRetouch(doc, layerId, fields);
@@ -15907,8 +16038,9 @@
         const [ox, oy] = maskOrigin(holder);
         const op = { t: "stroke", points: [], size: fields.size, hardness: fields.hardness, gray: fields.gray };
         if (fields.erase) op.erase = true;
+        if (fields.opacity < 1) op.opacity = fields.opacity;
         if (doc.state.selection) op.clip = clipOf(doc.state.selection, ox, oy);
-        doc.liveStroke = { layerId, holderId: holder.id, target: fields.target, op, dx: ox, dy: oy };
+        doc.liveStroke = { layerId, holderId: holder.id, target: fields.target, op, dx: ox, dy: oy, steady: steadyOf(fields) };
         maskEntry(holder, doc);
         return true;
       }
@@ -15921,7 +16053,8 @@
       const selection = doc.state.selection;
       const dx = layer.dx || 0;
       const dy = layer.dy || 0;
-      const { clone, history, ...rest } = fields;
+      const { clone, history, smoothing, ...rest } = fields;
+      if (!(rest.opacity < 1)) delete rest.opacity;
       // The History Brush: the page as it was at the source step, which a page cropped or
       // resized since can't give
       const past = history ? historyShot(doc, layer) : null;
@@ -15948,7 +16081,7 @@
         op.restore = true;
       }
       if (selection) op.clip = clipOf(selection, dx, dy);
-      doc.liveStroke = { layerId, op, dx, dy, savedTiles: new Map(), savedBytes: 0 };
+      doc.liveStroke = { layerId, op, dx, dy, savedTiles: new Map(), savedBytes: 0, steady: steadyOf(fields) };
       rasterEntry(layer, doc);
       // Painted, a layer shows its canvas over all the page, not only where its picture was:
       // the parts of the page drawn again during the stroke find it there
@@ -15969,6 +16102,11 @@
         extendPreset(live, x, y, pen);
         return;
       }
+      // Smoothing: the stroke goes where the steadied pen does
+      if (live.steady && pen !== STEADIED) {
+        live.steady.feed({ x, y, pressure: 1, tilt: null, time: pen && pen.time ? pen.time : performance.now() }, (to) => ops.extendStroke(to.x, to.y, STEADIED));
+        return;
+      }
       const point = [x - live.dx, y - live.dy];
       const previous = live.op.points[live.op.points.length - 1];
       live.op.points.push(point);
@@ -15982,7 +16120,8 @@
         const holder = maskHolder(doc, live.target, live.layerId);
         if (!holder) return;
         const entry = maskEntry(holder, doc);
-        maskDrawOp(entry.ctx, live.op, segment);
+        if (live.op.opacity < 1) fadeSegment(entry, live, segment, entry.x0, entry.y0, true);
+        else maskDrawOp(entry.ctx, live.op, segment);
         entry.version++;
         touched(entry.canvas, entry.version - 1, entry.version, onCanvas(entry, entry.x0, entry.y0));
       } else {
@@ -15991,6 +16130,7 @@
         const onC = onCanvas(entry, entry.cx0, entry.cy0);
         captureBeforeStroke(entry, live, onC);
         if (live.op.source) cloneSegment(entry, live, segment);
+        else if (live.op.opacity < 1) fadeSegment(entry, live, segment, entry.cx0, entry.cy0, false);
         else drawOp(entry.ctx, live.op, segment);
         entry.version++;
         touched(entry.canvas, entry.version - 1, entry.version, onC);
@@ -16003,7 +16143,10 @@
       const doc = app.doc;
       const live = doc && doc.liveStroke;
       if (!live) return;
+      // Smoothing: the stroke ends where the pointer was let go
+      if (live.steady) live.steady.end((to) => ops.extendStroke(to.x, to.y, STEADIED));
       doc.liveStroke = null;
+      dropFade(live);
       if (live.retouch) {
         endRetouch(doc, live);
         return;

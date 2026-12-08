@@ -5830,6 +5830,53 @@
       console.warn("TypeR web: could not keep the Magic Wand's settings", error);
     }
   };
+  // The painting tools' Opacity (1 to 100 %) and Smoothing (0 to 100 %), each tool its own, as
+  // in Photoshop. They come back after a reload too.
+  const STORE_PAINT = "typer.web.paint";
+  const OPACITY_TOOLS = new Set(["brush", "eraser", "stamp", "historyBrush"]);
+  const SMOOTHING_TOOLS = new Set(["brush", "eraser"]);
+  const paintPrefs = { opacity: {}, smoothing: {} };
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(STORE_PAINT)) || {};
+    [["opacity", OPACITY_TOOLS, 1], ["smoothing", SMOOTHING_TOOLS, 0]].forEach(([field, tools, min]) => {
+      tools.forEach((tool) => {
+        const value = saved[field] && saved[field][tool];
+        if (typeof value === "number" && value >= min && value <= 100) paintPrefs[field][tool] = Math.round(value);
+      });
+    });
+  } catch (error) {
+    console.warn("TypeR web: could not read the painting tools' settings", error);
+  }
+  const keepPaint = () => {
+    try {
+      window.localStorage.setItem(STORE_PAINT, JSON.stringify(paintPrefs));
+    } catch (error) {
+      console.warn("TypeR web: could not keep the painting tools' settings", error);
+    }
+  };
+  const paintOpacityOf = (tool) => (OPACITY_TOOLS.has(tool) && paintPrefs.opacity[tool] !== undefined ? paintPrefs.opacity[tool] : 100);
+  const smoothingOf = (tool) => (SMOOTHING_TOOLS.has(tool) && paintPrefs.smoothing[tool]) || 0;
+  // One of them in the options bar
+  const paintPercent = (text, field, tool, min) => {
+    const input = numberInput(field === "opacity" ? paintOpacityOf(tool) : smoothingOf(tool), min, 100, (value) => {
+      paintPrefs[field][tool] = Math.max(min, Math.min(100, Math.round(value) || min));
+      input.value = paintPrefs[field][tool];
+      keepPaint();
+    });
+    input.id = `paint-${field}`;
+    if (field === "opacity") input.title = T("Number keys: 1 = 10%, 0 = 100%, 4 then 5 = 45%");
+    return scrubbed(text, input, withUnit(input, "%"));
+  };
+  // The number keys (see opacityByKey): a brush of the library keeps its own
+  const setPaintOpacity = (percent) => {
+    if (app.tool === "brush" && window.TypeRLibrary && window.TypeRLibrary.chosen()) {
+      window.TypeRLibrary.setOpacity(percent);
+      return;
+    }
+    paintPrefs.opacity[app.tool] = Math.max(1, Math.min(100, Math.round(percent)));
+    keepPaint();
+    renderOptions();
+  };
   // A font kept from last time that is no longer on this computer gives way to the first one.
   // What was kept stays: the font may come back.
   const checkTextToolFont = async () => {
@@ -9034,6 +9081,8 @@
       // A brush of the library has its own edge: no hardness to set
       if (tool === "heal" || (tool === "brush" && window.TypeRLibrary && window.TypeRLibrary.chosen())) bar.append(labelled(T("Size"), size), number);
       else bar.append(labelled(T("Size"), size), number, labelled(T("Hardness"), hardness), percent);
+      // Opacity, as in Photoshop (a brush of the library has its own: library.js)
+      if (OPACITY_TOOLS.has(tool) && !(tool === "brush" && window.TypeRLibrary && window.TypeRLibrary.chosen())) bar.appendChild(paintPercent(T("Opacity"), "opacity", tool, 1));
       if (tool === "stamp") {
         bar.appendChild(checkbox(T("Aligned"), stamp.aligned, (on) => {
           stamp.aligned = on;
@@ -9059,6 +9108,7 @@
     if ((tool === "heal" || tool === "gradient" || RETOUCH_BRUSHES.has(tool)) && window.TypeRRetouch) window.TypeRRetouch.options(bar);
     if (tool === "patch" && window.TypeRPatchTool) window.TypeRPatchTool.options(bar);
     if (tool === "brush" && window.TypeRLibrary) window.TypeRLibrary.options(bar);
+    if (SMOOTHING_TOOLS.has(tool)) bar.appendChild(paintPercent(T("Smoothing"), "smoothing", tool, 0));
     if (tool === "text") {
       const c = textControls(bar, true);
       bar.append(c.family, c.faces, scrubbed(T("Size"), c.size, c.sizeBox), labelled("aa", c.antiAlias), c.color, c.aligns, ...[recentGradientSwatches()].filter(Boolean), hiddenCharsButton());
@@ -9155,11 +9205,19 @@
       const preset = Object.assign({ color: window.TypeRLibrary.rgbOf(toRgb(app.fg)), sub: window.TypeRLibrary.rgbOf(toRgb(app.bg)) }, chosen);
       return painting ? { size, target: painting.target, gray: PS.grayOf(toRgb(app.fg)), preset } : { size, preset };
     }
+    // Below 100 %, the most a stroke covers
+    const opacity = paintOpacityOf(tool) < 100 ? { opacity: paintOpacityOf(tool) / 100 } : null;
     // The History Brush paints back pixels, never on a mask (see pixelsOnly)
-    if (tool === "historyBrush") return { size, hardness, color: { red: 0, green: 0, blue: 0 }, history: true };
-    if (painting && tool !== "stamp") return { size, hardness, target: painting.target, gray: PS.grayOf(toRgb(tool === "eraser" ? app.bg : app.fg)), erase: tool === "eraser" };
-    if (tool === "stamp") return { size, hardness, color: { red: 0, green: 0, blue: 0 }, clone: { ox: stamp.offset[0], oy: stamp.offset[1], sample: stamp.sample } };
-    return tool === "eraser" ? { size, hardness, erase: true } : { size, hardness, color: toRgb(app.fg) };
+    if (tool === "historyBrush") return Object.assign({ size, hardness, color: { red: 0, green: 0, blue: 0 }, history: true }, opacity);
+    if (painting && tool !== "stamp") return Object.assign({ size, hardness, target: painting.target, gray: PS.grayOf(toRgb(tool === "eraser" ? app.bg : app.fg)), erase: tool === "eraser" }, opacity);
+    if (tool === "stamp") return Object.assign({ size, hardness, color: { red: 0, green: 0, blue: 0 }, clone: { ox: stamp.offset[0], oy: stamp.offset[1], sample: stamp.sample } }, opacity);
+    return Object.assign(tool === "eraser" ? { size, hardness, erase: true } : { size, hardness, color: toRgb(app.fg) }, opacity);
+  };
+  // A stroke drawn by hand: with its tool's Smoothing too (a path stroked keeps its shape)
+  const handStroke = (tool, alt) => {
+    const fields = strokeFields(tool, alt);
+    if (smoothingOf(tool) > 0) fields.smoothing = smoothingOf(tool);
+    return fields;
   };
 
   // Alt and the right button, or Ctrl, Option and a click on a Mac, as in Photoshop: the brush
@@ -9646,7 +9704,7 @@
     if (app.tool === "historyBrush" && pixelsOnly()) return false;
     const layer = RETOUCH_BRUSHES.has(app.tool) ? retouchTarget() : paintTarget();
     if (!layer) return false;
-    const ok = ops.beginStroke(layer.id, strokeFields(app.tool, current.altAtStart));
+    const ok = ops.beginStroke(layer.id, handStroke(app.tool, current.altAtStart));
     if (!ok) return false;
     // Its first dab redraws the part of the page it touched, not the whole page
     strokeTo(current, current.start);
@@ -9658,9 +9716,10 @@
   // in the same document. Shift held while painting: straight across or straight down from
   // where Shift was pressed, whichever way the pointer goes first.
   let lastStrokeEnd = null;
-  // `event`: the pointer's, for what a pen says of itself (a mouse presses fully)
+  // `event`: the pointer's, for what a pen says of itself (a mouse presses fully), and when
   const penOf = (event) => {
-    if (!event || event.pointerType !== "pen") return undefined;
+    if (!event) return undefined;
+    if (event.pointerType !== "pen") return { time: event.timeStamp };
     const tilt = Math.min(1, Math.hypot(event.tiltX || 0, event.tiltY || 0) / 90);
     return { pressure: event.pressure > 0 ? event.pressure : 0.01, tilt, time: event.timeStamp };
   };
@@ -10167,7 +10226,7 @@
     if (tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "historyBrush" || RETOUCH_BRUSHES.has(tool)) {
       const layer = RETOUCH_BRUSHES.has(tool) ? retouchTarget() : paintTarget();
       if (!layer) return;
-      const ok = ops.beginStroke(layer.id, strokeFields(tool, event.altKey));
+      const ok = ops.beginStroke(layer.id, handStroke(tool, event.altKey));
       if (!ok) return;
       gesture = Object.assign(base, { kind: "stroke" });
       // Its first dab redraws the part of the page it touched, not the whole page
@@ -23503,7 +23562,8 @@
   };
 
   // 1 gives 10 %, 5 gives 50 %, 0 gives 100 %; two keys within a moment give their number,
-  // 4 then 5 for 45 %, 0 then 0 for 0 %. The painting tools keep the keys, as in Photoshop.
+  // 4 then 5 for 45 %, 0 then 0 for 0 %. The painting tools keep the keys, as in Photoshop: the
+  // Brush, the Eraser, the Clone Stamp and the History Brush for their Opacity.
   const PAINTING_TOOLS = new Set(["brush", "eraser", "magicEraser", "stamp", "historyBrush", "clean", "heal", "gradient", "blur", "sharpen", "smudge"]);
   let opacityKey = null;
   let opacityKeys = 0;
@@ -23516,6 +23576,14 @@
       const second = opacityKey && opacityKey.strength && now - opacityKey.time < 800;
       window.TypeRRetouch.setStrength(second ? opacityKey.digit * 10 + digit : digit === 0 ? 100 : digit * 10);
       opacityKey = second ? null : { time: now, digit, strength: true };
+      return true;
+    }
+    if (OPACITY_TOOLS.has(app.tool) && !toFill) {
+      const now = performance.now();
+      // The first key of two was for this tool, not one chosen since
+      const second = opacityKey && opacityKey.paint === app.tool && now - opacityKey.time < 800;
+      setPaintOpacity(second ? opacityKey.digit * 10 + digit : digit === 0 ? 100 : digit * 10);
+      opacityKey = second ? null : { time: now, digit, paint: app.tool };
       return true;
     }
     if (!doc || PAINTING_TOOLS.has(app.tool) || maskPainting()) return false;

@@ -3,6 +3,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   pl: {
     "Diameter": "Średnica",
     "Hardness": "Twardość",
+    "Smoothing": "Wygładzanie",
+    "Number keys: 1 = 10%, 0 = 100%, 4 then 5 = 45%": "Klawisze cyfr: 1 = 10%, 0 = 100%, 4, potem 5 = 45%",
     "Like Photoshop": "Jak w Photoshopie",
     "Mouse zooms, trackpad scrolls": "Mysz powiększa, gładzik przewija",
     "The wheel scrolls up and down. Alt + wheel zooms, Ctrl or Cmd + wheel scrolls sideways. On a trackpad, two fingers scroll and a pinch zooms.": "Kółko przewija w pionie. Alt + kółko powiększa, Ctrl lub Cmd + kółko przewija w poziomie. Na gładziku dwa palce przewijają, a uszczypnięcie powiększa.",

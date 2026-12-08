@@ -3,6 +3,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   tr: {
     "Diameter": "Çap",
     "Hardness": "Sertlik",
+    "Smoothing": "Yumuşatma",
+    "Number keys: 1 = 10%, 0 = 100%, 4 then 5 = 45%": "Rakam tuşları: 1 = %10, 0 = %100, 4 sonra 5 = %45",
     "Like Photoshop": "Photoshop gibi",
     "Mouse zooms, trackpad scrolls": "Fare yakınlaştırır, izleme dörtgeni kaydırır",
     "The wheel scrolls up and down. Alt + wheel zooms, Ctrl or Cmd + wheel scrolls sideways. On a trackpad, two fingers scroll and a pinch zooms.": "Tekerlek dikey kaydırır. Alt + tekerlek yakınlaştırır, Ctrl veya Cmd + tekerlek yatay kaydırır. İzleme dörtgeninde iki parmak kaydırır, kıstırma yakınlaştırır.",
