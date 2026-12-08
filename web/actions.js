@@ -269,6 +269,8 @@
   const colorOf = (v) => {
     if (!v || (v.type !== "Objc" && v.type !== "GlbO")) return null;
     const n = (key) => Number(ATN.value(get(v, key)) || 0);
+    // Photoshop writes some RGB colours as unit floats, which may go a little past 0 and 1
+    if (same(v.classId, "RGBC") && get(v, "redFloat")) return { r: Math.max(0, Math.min(255, n("redFloat") * 255)), g: Math.max(0, Math.min(255, n("greenFloat") * 255)), b: Math.max(0, Math.min(255, n("blueFloat") * 255)) };
     if (same(v.classId, "RGBC")) return { r: n("Rd  "), g: n("Grn "), b: n("Bl  ") };
     if (same(v.classId, "Grsc")) {
       const g = 255 - (n("Gry ") / 100) * 255;

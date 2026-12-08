@@ -2094,7 +2094,25 @@
     return rectFrom(visual.x, visual.y, visual.x + visual.canvas.width, visual.y + visual.canvas.height);
   };
 
-  const rgbCss = (color) => (color ? `rgb(${color.red},${color.green},${color.blue})` : "#000");
+  // A text's colour as red, green and blue from 0 to 255, however a style wrote it: Photoshop
+  // gives some as unit floats (redFloat…), which may go a little past 0 and 1, and a number may
+  // be out of range. One already right is returned as it is.
+  const channelOf = (value) => {
+    const number = Number(value);
+    return Number.isFinite(number) ? Math.max(0, Math.min(255, number)) : 0;
+  };
+  const inRange = (value) => typeof value === "number" && value >= 0 && value <= 255;
+  const textColorOf = (color) => {
+    if (!color || typeof color !== "object") return color;
+    if (inRange(color.red) && inRange(color.green) && inRange(color.blue)) return color;
+    if (color.red === undefined && color.redFloat !== undefined) return { red: channelOf(color.redFloat * 255), green: channelOf(color.greenFloat * 255), blue: channelOf(color.blueFloat * 255) };
+    if (color.red === undefined && color.green === undefined && color.blue === undefined) return color;
+    return { red: channelOf(color.red), green: channelOf(color.green === undefined ? color.grain : color.green), blue: channelOf(color.blue) };
+  };
+  const rgbCss = (color) => {
+    const known = textColorOf(color);
+    return known && known.red !== undefined ? `rgb(${known.red},${known.green},${known.blue})` : "#000";
+  };
 
   // Photoshop's Fill: how much of a layer's own pixels show, its stroke left whole. 0 is the
   // hollow text of an SFX (`knockout`); a value between, `fill`.
@@ -18097,6 +18115,7 @@
     const params = resolution ? paramsInPoints(source, resolution) : clone(source);
     const toPoints = resolution ? pointsPerTypeUnit(source.typeUnit, resolution) : 1;
     const lt = params.layerText;
+    (lt.textStyleRange || []).forEach((range) => { if (range.textStyle && range.textStyle.color) range.textStyle.color = textColorOf(range.textStyle.color); });
     const base = (lt.textStyleRange && lt.textStyleRange[0] && lt.textStyleRange[0].textStyle) || { fontPostScriptName: "WildjessNormal", fontName: "Wildjess", fontStyleName: "Normal", size: 34, autoLeading: true, color: { red: 0, green: 0, blue: 0 } };
     if (sizeOverride) {
       base.size = sizeOverride;
@@ -18112,6 +18131,7 @@
         if (!length) return;
         const style = clone(base);
         if (run.textStyle) Object.assign(style, asWritten(lengthsInPoints(clone(run.textStyle), toPoints)));
+        if (style.color) style.color = textColorOf(style.color);
         if (run.bold) style.syntheticBold = true;
         if (run.italic) style.syntheticItalic = true;
         ranges.push({ from: at, to: at + length, textStyle: style });
