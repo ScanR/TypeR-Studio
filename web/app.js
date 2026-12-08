@@ -19649,7 +19649,7 @@
   const showBrightnessContrast = async (preset) => {
     if (pixelsOnly()) return null;
     settleForResize();
-    const begun = ops.levelsBegin();
+    const begun = ops.levelsBegin({ histogram: false });
     if (begun.error) {
       toast(levelsWhy(begun.error));
       return null;
@@ -19703,17 +19703,19 @@
 
     // The page shows the values once a frame at most, and not again while they stay the same
     let shown = "";
+    let shownTable = null;
     let frame = 0;
+    const keyOf = () => `${values.brightness} ${values.contrast} ${values.legacy}`;
     const queue = () => {
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         const changed = previewOn && !plain();
-        const key = changed ? `${values.brightness} ${values.contrast} ${values.legacy}` : "";
+        const key = changed ? keyOf() : "";
         if (key === shown) return;
         shown = key;
-        const table = changed ? brightnessContrastTable(values) : null;
-        ops.levelsPreview(table && [table, table, table]);
+        shownTable = changed ? brightnessContrastTable(values) : null;
+        ops.levelsPreview(shownTable && [shownTable, shownTable, shownTable]);
       });
     };
     function show(from) {
@@ -19779,7 +19781,7 @@
     frame = 0;
     if (answer) bcLegacy = values.legacy;
     const changed = Boolean(answer) && !plain();
-    const table = changed ? brightnessContrastTable(values) : null;
+    const table = changed ? (shownTable && shown === keyOf() ? shownTable : brightnessContrastTable(values)) : null;
     ops.levelsEnd(table && [table, table, table], "Brightness/Contrast");
     if (changed) recordStep("brightnessContrast", values);
     return answer ? values : null;
@@ -19788,7 +19790,7 @@
   const applyBrightnessContrast = (preset) => {
     if (pixelsOnly()) throw new Error(T("This tool works on the layer's pixels: click its thumbnail, left of the mask's."));
     settleForResize();
-    const begun = ops.levelsBegin();
+    const begun = ops.levelsBegin({ histogram: false });
     if (begun.error) throw new Error(levelsWhy(begun.error));
     const values = bcValues(preset);
     const table = values.brightness || values.contrast ? brightnessContrastTable(values) : null;

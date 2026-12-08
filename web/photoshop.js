@@ -12074,30 +12074,129 @@
   };
 
   // Levels on the selected part of the layer's picture, from the pixels it had at the start
+  const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+  const sameLut = (a, b) => {
+    if (a === b) return true;
+    for (let i = 0; i < 256; i++) if (a[i] !== b[i]) return false;
+    return true;
+  };
+  const sameTables = (a, b) => Boolean(a && b) && sameLut(a[0], b[0]) && sameLut(a[1], b[1]) && sameLut(a[2], b[2]);
   const levelsPaint = (session, tables) => {
     const { source, output, box, inside, ctx } = session;
-    const src = source.data;
-    const out = output.data;
     const width = source.width;
     const bw = box.right - box.left;
-    const [red, green, blue] = tables || [];
-    for (let y = box.top; y < box.bottom; y++) {
-      let i = (y * width + box.left) * 4;
-      let k = (y - box.top) * bw;
-      for (let x = box.left; x < box.right; x++, i += 4, k++) {
-        if (inside && !inside[k]) continue;
-        if (tables) {
+    const bh = box.bottom - box.top;
+    if (!tables) {
+      ctx.putImageData(source, 0, 0, box.left, box.top, bw, bh);
+      session.painted = null;
+      return;
+    }
+    const [red, green, blue] = tables;
+    if (LITTLE_ENDIAN && session.src32) {
+      const src32 = session.src32;
+      const out32 = session.out32;
+      const r32 = session.r32;
+      const g32 = session.g32;
+      const b32 = session.b32;
+      const sameCh = red === green && green === blue;
+      if (!inside && box.left === 0 && bw === width) {
+        const start = box.top * width;
+        const end = box.bottom * width;
+        if (sameCh && session.gray === true) {
+          if (session.opaque) {
+            for (let v = 0; v < 256; v++) {
+              const lv = red[v];
+              r32[v] = 0xff000000 | lv | (lv << 8) | (lv << 16);
+            }
+            for (let i = start; i < end; i++) out32[i] = r32[src32[i] & 255];
+          } else {
+            for (let v = 0; v < 256; v++) {
+              const lv = red[v];
+              r32[v] = lv | (lv << 8) | (lv << 16);
+            }
+            for (let i = start; i < end; i++) {
+              const p = src32[i];
+              out32[i] = (p & 0xff000000) | r32[p & 255];
+            }
+          }
+        } else if (session.opaque === true) {
+          for (let v = 0; v < 256; v++) {
+            r32[v] = red[v];
+            g32[v] = green[v] << 8;
+            b32[v] = 0xff000000 | (blue[v] << 16);
+          }
+          for (let i = start; i < end; i++) {
+            const p = src32[i];
+            out32[i] = b32[(p >>> 16) & 255] | g32[(p >>> 8) & 255] | r32[p & 255];
+          }
+        } else {
+          for (let v = 0; v < 256; v++) {
+            r32[v] = red[v];
+            g32[v] = green[v] << 8;
+            b32[v] = blue[v] << 16;
+          }
+          if (session.gray === undefined) {
+            let diff = 0;
+            let alphaAnd = 0xff000000;
+            for (let i = start; i < end; i++) {
+              const p = src32[i];
+              diff |= (p ^ (p >>> 8)) & 0xffff;
+              alphaAnd &= p;
+              out32[i] = (p & 0xff000000) | b32[(p >>> 16) & 255] | g32[(p >>> 8) & 255] | r32[p & 255];
+            }
+            session.gray = diff === 0;
+            session.opaque = (alphaAnd >>> 24) === 255;
+          } else {
+            for (let i = start; i < end; i++) {
+              const p = src32[i];
+              out32[i] = (p & 0xff000000) | b32[(p >>> 16) & 255] | g32[(p >>> 8) & 255] | r32[p & 255];
+            }
+          }
+        }
+      } else {
+        for (let v = 0; v < 256; v++) {
+          r32[v] = red[v];
+          g32[v] = green[v] << 8;
+          b32[v] = blue[v] << 16;
+        }
+        if (inside) {
+          for (let y = box.top; y < box.bottom; y++) {
+            let i = y * width + box.left;
+            let k = (y - box.top) * bw;
+            for (let x = box.left; x < box.right; x++, i++, k++) {
+              if (!inside[k]) continue;
+              const p = src32[i];
+              out32[i] = (p & 0xff000000) | b32[(p >>> 16) & 255] | g32[(p >>> 8) & 255] | r32[p & 255];
+            }
+          }
+        } else {
+          for (let y = box.top; y < box.bottom; y++) {
+            let i = y * width + box.left;
+            const end = i + bw;
+            for (; i < end; i++) {
+              const p = src32[i];
+              out32[i] = (p & 0xff000000) | b32[(p >>> 16) & 255] | g32[(p >>> 8) & 255] | r32[p & 255];
+            }
+          }
+        }
+      }
+    } else {
+      const src = source.data;
+      const out = output.data;
+      for (let y = box.top; y < box.bottom; y++) {
+        let i = (y * width + box.left) * 4;
+        let k = (y - box.top) * bw;
+        for (let x = box.left; x < box.right; x++, i += 4, k++) {
+          if (inside && !inside[k]) continue;
           out[i] = red[src[i]];
           out[i + 1] = green[src[i + 1]];
           out[i + 2] = blue[src[i + 2]];
-        } else {
-          out[i] = src[i];
-          out[i + 1] = src[i + 1];
-          out[i + 2] = src[i + 2];
+          out[i + 3] = src[i + 3];
         }
       }
     }
-    ctx.putImageData(output, 0, 0, box.left, box.top, bw, box.bottom - box.top);
+    ctx.putImageData(output, 0, 0, box.left, box.top, bw, bh);
+    session.painted = [red, green, blue];
   };
   // A masked layer keeps a picture of itself, and this one changes in place
   const levelsForget = (session) => {
@@ -17883,7 +17982,7 @@
     /* ---- Image > Levels ---- */
     // The active pixel layer, or what of it is selected. Its pixels are read once: each change
     // redraws the selected part only, and the page shows it before anything is applied.
-    levelsBegin() {
+    levelsBegin({ histogram = true } = {}) {
       const doc = app.doc;
       if (!doc) return { error: "none" };
       const layer = activeRaster(doc);
@@ -17897,7 +17996,6 @@
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
       ctx.drawImage(visual.canvas, 0, 0);
       const source = ctx.getImageData(0, 0, width, height);
-      const output = new ImageData(new Uint8ClampedArray(source.data), width, height);
       let box = { left: 0, top: 0, right: width, bottom: height };
       let inside = null;
       const selection = doc.state.selection;
@@ -17924,26 +18022,49 @@
           }
         }
       }
+      const output = inside ? new ImageData(new Uint8ClampedArray(source.data), width, height) : new ImageData(width, height);
       // What the pixels hold, channel by channel, transparent ones left out
-      const rgb = new Uint32Array(256);
-      const r = new Uint32Array(256);
-      const g = new Uint32Array(256);
-      const b = new Uint32Array(256);
-      const data = source.data;
-      const bw = box.right - box.left;
-      for (let y = box.top; y < box.bottom; y++) {
-        let i = (y * width + box.left) * 4;
-        let k = (y - box.top) * bw;
-        for (let x = box.left; x < box.right; x++, i += 4, k++) {
-          if (!data[i + 3] || (inside && !inside[k])) continue;
-          r[data[i]]++;
-          g[data[i + 1]]++;
-          b[data[i + 2]]++;
-          rgb[(data[i] * 77 + data[i + 1] * 151 + data[i + 2] * 28) >> 8]++;
+      let histograms = null;
+      if (histogram) {
+        const rgb = new Uint32Array(256);
+        const r = new Uint32Array(256);
+        const g = new Uint32Array(256);
+        const b = new Uint32Array(256);
+        const data = source.data;
+        const bw = box.right - box.left;
+        for (let y = box.top; y < box.bottom; y++) {
+          let i = (y * width + box.left) * 4;
+          let k = (y - box.top) * bw;
+          for (let x = box.left; x < box.right; x++, i += 4, k++) {
+            if (!data[i + 3] || (inside && !inside[k])) continue;
+            r[data[i]]++;
+            g[data[i + 1]]++;
+            b[data[i + 2]]++;
+            rgb[(data[i] * 77 + data[i + 1] * 151 + data[i + 2] * 28) >> 8]++;
+          }
         }
+        histograms = { rgb, r, g, b };
       }
-      doc.levels = { id: layer.id, visual, canvas, ctx, source, output, box, inside, shown: false };
-      return { histograms: { rgb, r, g, b }, selection: Boolean(selection), name: layer.name };
+      doc.levels = {
+        id: layer.id,
+        visual,
+        canvas,
+        ctx,
+        source,
+        output,
+        src32: new Uint32Array(source.data.buffer),
+        out32: new Uint32Array(output.data.buffer),
+        r32: new Uint32Array(256),
+        g32: new Uint32Array(256),
+        b32: new Uint32Array(256),
+        box,
+        inside,
+        shown: false,
+        painted: null,
+        gray: undefined,
+        opaque: undefined,
+      };
+      return { histograms, selection: Boolean(selection), name: layer.name };
     },
     // `tables` is three lists of 256 values, red, green and blue; none shows the layer as it was
     levelsPreview(tables) {
@@ -17973,7 +18094,7 @@
         emit("render");
         return;
       }
-      levelsPaint(session, tables);
+      if (!sameTables(session.painted, tables)) levelsPaint(session, tables);
       commitState(doc, name, { layers: replaceLayer(doc, layer, withPixels(layer, session.canvas, session.visual.x, session.visual.y, pageMask(layer, doc))) });
       firePanelEvent(EVENT_HISTORY);
     },
