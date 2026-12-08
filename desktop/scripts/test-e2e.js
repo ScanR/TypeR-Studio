@@ -457,6 +457,127 @@ const main = async () => {
   const againTabs = await scriptTabs();
   step("the same script again goes back to its tab, with no copy", againTabs.count === 1 && againTabs.current && !fs.existsSync(request), JSON.stringify(againTabs));
 
+  /* ------------------------------ Batch Save's format folders ----------------------------- */
+  // A folder of two pages, given to the page as a real folder of the disk: dropped on the window,
+  // its handle kept by the test, then handed out by the folder picker
+  const batchFolder = path.join(WORK, "batch");
+  fs.mkdirSync(batchFolder);
+  await makePng(page, path.join(batchFolder, "01.png"));
+  await makePng(page, path.join(batchFolder, "02.png"));
+  await page.evaluate(() => {
+    Object.defineProperty(window, "TypeRDesktopOpening", { configurable: true, get: () => false, set: () => {} });
+    window.typerDropped = null;
+    const swallow = (event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    const grab = (event) => {
+      swallow(event);
+      window.typerDropped = event.dataTransfer.items[0].getAsFileSystemHandle();
+      window.removeEventListener("dragenter", swallow, true);
+      window.removeEventListener("dragover", swallow, true);
+      window.removeEventListener("drop", grab, true);
+    };
+    window.addEventListener("dragenter", swallow, true);
+    window.addEventListener("dragover", swallow, true);
+    window.addEventListener("drop", grab, true);
+  });
+  await run.app.evaluate((_, folder) => global.typerTest.openPaths([folder]), batchFolder);
+  await page.waitForFunction(() => window.typerDropped, null, { timeout: 10000 });
+  await page.evaluate(async () => {
+    delete window.TypeRDesktopOpening;
+    window.typerBatchFolder = await window.typerDropped;
+    window.typerPickerBefore = window.showDirectoryPicker;
+    window.showDirectoryPicker = async () => window.typerBatchFolder;
+    // The images of a folder, as JPEG and PSD, next to them; the rest as a new user has it
+    localStorage.setItem("typer.web.batchSave", JSON.stringify({ source: "folder", target: "same", formats: { jpeg: true, psd: true } }));
+  });
+  const card = (at) => `#modal[open] .bsave__format >> nth=${at}`;
+  const JPEG = 0;
+  const PNG = 1;
+  const WEBP = 2;
+  const PSD = 3;
+  // Batch Save from its dialog: the folder chosen, what `change` does, Save, and Replace if asked
+  const batchRun = async (change) => {
+    const going = page.evaluate(() => window.TypeRApp.batchSave());
+    let finished = false;
+    going.then(() => { finished = true; }, () => { finished = true; });
+    await page.waitForSelector("#modal[open].modal--batch", { timeout: 5000 });
+    await page.click("#modal[open] .bsave__folder button >> nth=0");
+    await page.waitForSelector("#modal[open] .modal__foot .btn--main:not([disabled])", { timeout: 5000 });
+    const seen = change ? await change() : null;
+    await page.click("#modal[open] .modal__foot .btn--main");
+    let replaced = false;
+    for (let tries = 0; tries < 300 && !finished; tries++) {
+      if (await page.$("#modal[open] .batch ul")) {
+        replaced = true;
+        await page.click("#modal[open] .modal__foot .btn--main");
+      }
+      await wait(100);
+    }
+    await going;
+    return { seen, replaced };
+  };
+  const filesIn = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => !name.startsWith(".")).sort() : []);
+  const startsWith = (file, bytes) => fs.existsSync(file) && fs.readFileSync(file).subarray(0, bytes.length).equals(Buffer.from(bytes));
+  const isJpeg = (file) => startsWith(file, [0xff, 0xd8, 0xff]);
+  const isPng = (file) => startsWith(file, [0x89, 0x50, 0x4e, 0x47]);
+  const isWebp = (file) => startsWith(file, [0x52, 0x49, 0x46, 0x46]);
+  const isPsd = (file) => startsWith(file, [0x38, 0x42, 0x50, 0x53]);
+  const pageBytes = fs.readFileSync(path.join(batchFolder, "01.png"));
+
+  // As before: a JPEG/ and a PSD/ folder
+  const asBefore = await batchRun(() => page.evaluate(() => ({
+    on: document.querySelector("#modal[open] .bsave__step:nth-child(2) .bsave__check input").checked,
+    names: [...document.querySelectorAll("#modal[open] .bsave__sub")].map((label) => (label.hidden ? null : label.querySelector("input").value)),
+  })));
+  step("Batch Save puts each format in its own subfolder by default, JPEG/ and PSD/, each named in its format's line", asBefore.seen.on && asBefore.seen.names.join() === "JPEG,,,PSD" && filesIn(batchFolder).join() === "01.png,02.png,JPEG,PSD" && filesIn(path.join(batchFolder, "JPEG")).join() === "01.jpg,02.jpg" && filesIn(path.join(batchFolder, "PSD")).join() === "01.psd,02.psd" && isJpeg(path.join(batchFolder, "JPEG", "01.jpg")) && isPsd(path.join(batchFolder, "PSD", "02.psd")), JSON.stringify({ seen: asBefore.seen, files: filesIn(batchFolder) }));
+
+  // Named: what a file name can't hold isn't typed, an empty name or one Windows keeps for itself
+  // is the format's own, and two formats named alike share a folder
+  const named = await batchRun(async () => {
+    await page.click(`${card(PNG)} >> .bsave__name input`);
+    await page.click(`${card(WEBP)} >> .bsave__name input`);
+    await page.fill(`${card(JPEG)} >> .bsave__sub input`, "  Ex:port  ");
+    const typed = await page.$eval(`${card(JPEG)} >> .bsave__sub input`, (input) => ({ value: input.value, said: input.validationMessage }));
+    await page.fill(`${card(PNG)} >> .bsave__sub input`, "export");
+    await page.fill(`${card(WEBP)} >> .bsave__sub input`, "");
+    await page.press(`${card(WEBP)} >> .bsave__sub input`, "Tab");
+    await page.fill(`${card(PSD)} >> .bsave__sub input`, "  nul.  ");
+    const empty = await page.$eval(`${card(WEBP)} >> .bsave__sub input`, (input) => input.value);
+    return { typed, empty };
+  });
+  const batchKept = await page.evaluate(() => JSON.parse(localStorage.getItem("typer.web.batchSave")));
+  step("Batch Save's subfolders take the names given, trimmed, without : and the like, a name left empty or reserved by Windows being the format's own", named.seen.typed.value === "  Export  " && named.seen.typed.said !== "" && named.seen.empty === "WebP" && named.replaced && filesIn(batchFolder).join() === "01.png,02.png,Export,JPEG,PSD,WebP" && filesIn(path.join(batchFolder, "Export")).join() === "01.jpg,01.png,02.jpg,02.png" && filesIn(path.join(batchFolder, "WebP")).join() === "01.webp,02.webp" && isPng(path.join(batchFolder, "Export", "01.png")) && isWebp(path.join(batchFolder, "WebP", "01.webp")) && isPsd(path.join(batchFolder, "PSD", "01.psd")), JSON.stringify({ seen: named.seen, replaced: named.replaced, files: filesIn(batchFolder), exported: filesIn(path.join(batchFolder, "Export")) }));
+  step("Batch Save remembers the subfolders' names", batchKept.formatFolders === true && JSON.stringify(batchKept.folderNames) === JSON.stringify({ jpeg: "Export", png: "export", webp: "WebP", psd: "PSD" }), JSON.stringify(batchKept.folderNames));
+
+  // No subfolder: page 01.psd next to 01.jpg, in the folder itself
+  const flat = await batchRun(async () => {
+    const names = await page.$$eval("#modal[open] .bsave__sub input", (inputs) => inputs.map((input) => input.value));
+    await page.click(`${card(PNG)} >> .bsave__name input`);
+    await page.click(`${card(WEBP)} >> .bsave__name input`);
+    await page.click("#modal[open] .bsave__step:nth-child(2) .bsave__check input >> nth=0");
+    const shown = await page.$$eval("#modal[open] .bsave__sub", (labels) => labels.filter((label) => !label.hidden).length);
+    return { names, shown };
+  });
+  const keptFlat = await page.evaluate(() => JSON.parse(localStorage.getItem("typer.web.batchSave")));
+  step("Batch Save without subfolders puts every file in the chosen folder, and remembers it", flat.seen.names.join() === "Export,export,WebP,PSD" && flat.seen.shown === 0 && !flat.replaced && filesIn(batchFolder).join() === "01.jpg,01.png,01.psd,02.jpg,02.png,02.psd,Export,JPEG,PSD,WebP" && isJpeg(path.join(batchFolder, "01.jpg")) && isPsd(path.join(batchFolder, "02.psd")) && fs.readFileSync(path.join(batchFolder, "01.png")).equals(pageBytes) && keptFlat.formatFolders === false, JSON.stringify({ seen: flat.seen, replaced: flat.replaced, files: filesIn(batchFolder) }));
+  // With the subfolders included, the format folders made before, by any name, aren't taken for pages
+  const going = page.evaluate(() => window.TypeRApp.batchSave());
+  await page.waitForSelector("#modal[open].modal--batch", { timeout: 5000 });
+  await page.click("#modal[open] .bsave__folder button >> nth=0");
+  await page.waitForSelector("#modal[open] .modal__foot .btn--main:not([disabled])", { timeout: 5000 });
+  await page.click("#modal[open] .bsave__step:nth-child(1) .bsave__check input");
+  await page.waitForFunction(() => /·\s*\d/.test(document.querySelector("#modal[open] .bsave__said").textContent), null, { timeout: 5000 });
+  const scanned = await page.$eval("#modal[open] .bsave__said", (said) => said.textContent);
+  await page.click("#modal[open] .modal__foot .btn:not(.btn--main)");
+  await going;
+  step("Batch Save leaves out the format folders it made, by their names, when it includes subfolders", /·\D*6(\D|$)/.test(scanned), scanned);
+  await page.evaluate(() => {
+    window.showDirectoryPicker = window.typerPickerBefore;
+    localStorage.removeItem("typer.web.batchSave");
+  });
+
   /* ------------------------------------ the menus ------------------------------------- */
   if (process.platform === "darwin") {
     await wait(400);

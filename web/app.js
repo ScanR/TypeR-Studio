@@ -17295,8 +17295,9 @@
   };
 
   // Batch Save: Photoshop's Image Processor, made simpler. The open pages or a folder of them,
-  // in JPEG, PNG, WebP and PSD at once. Each format gets its own folder, as in Photoshop, next to the
-  // images or in another folder; a browser that can't write to a folder downloads them.
+  // in JPEG, PNG, WebP and PSD at once. Each format gets its own folder, as in Photoshop, named as
+  // the user likes, or every file goes in the folder itself; next to the images or in another
+  // folder. A browser that can't write to a folder downloads them.
   const BATCH_STORE = "typer.web.batchSave";
   const BATCH_FORMATS = [
     { id: "jpeg", label: "JPEG", folder: "JPEG", extension: ".jpg", type: "image/jpeg", fits: true },
@@ -17307,6 +17308,16 @@
   // Each lossy format keeps its own quality
   const QUALITY_KEYS = { jpeg: "quality", webp: "webpQuality" };
   const FORMAT_FOLDERS = new Set(BATCH_FORMATS.map((format) => format.folder.toUpperCase()));
+  // A folder name both Windows and macOS take: the characters they refuse are left out, as are
+  // the spaces and dots at its ends that Windows drops. Left empty, or a name Windows keeps for
+  // itself (CON, NUL, COM1…), it is the format's own name.
+  const REFUSED_IN_NAMES = /[<>:"/\\|?*\u0000-\u001f]/g;
+  const batchFolderName = (value, fallback) => {
+    const name = String(value || "").replace(REFUSED_IN_NAMES, "").slice(0, 64).trim().replace(/[\s.]+$/, "");
+    return !name || /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(name) ? fallback : name;
+  };
+  // The format folders a batch made before, by their own names or the ones given
+  const outputFolders = (settings) => new Set([...FORMAT_FOLDERS, ...BATCH_FORMATS.map((format) => batchFolderName(settings.folderNames[format.id], format.folder).toUpperCase())]);
   const canPickFolder = () => typeof window.showDirectoryPicker === "function";
 
   const batchSettings = () => {
@@ -17329,6 +17340,9 @@
       subfolders: Boolean(saved.subfolders),
       target: saved.target === "other" ? "other" : "same",
       keepTree: saved.keepTree !== false,
+      // Each format in a subfolder of its own, as in Photoshop: the folder's name for each
+      formatFolders: saved.formatFolders !== false,
+      folderNames: Object.fromEntries(BATCH_FORMATS.map((format) => [format.id, batchFolderName(saved.folderNames && saved.folderNames[format.id], format.folder)])),
       formats: { jpeg: Boolean(formats.jpeg), png: Boolean(formats.png), webp: Boolean(formats.webp) && canWriteWebp, psd: Boolean(formats.psd) },
       quality: quality(saved.quality),
       webpQuality: quality(saved.webpQuality),
@@ -17340,11 +17354,11 @@
 
   // The images of a folder, in the subfolders too when asked. The format folders a batch made
   // there before are left out.
-  const imagesOfFolder = async (folder, deep, path = []) => {
+  const imagesOfFolder = async (folder, deep, path = [], skip = FORMAT_FOLDERS) => {
     const found = [];
     for await (const handle of folder.values()) {
       if (handle.kind === "file" && PAGE_FILES.test(handle.name)) found.push({ handle, name: handle.name, path });
-      else if (handle.kind === "directory" && deep && !(path.length === 0 && FORMAT_FOLDERS.has(handle.name.toUpperCase()))) found.push(...(await imagesOfFolder(handle, deep, [...path, handle.name])));
+      else if (handle.kind === "directory" && deep && !(path.length === 0 && skip.has(handle.name.toUpperCase()))) found.push(...(await imagesOfFolder(handle, deep, [...path, handle.name], skip)));
     }
     return found;
   };
@@ -17441,7 +17455,7 @@
       state.scanning = true;
       render();
       try {
-        state.items = inReadingOrder(await imagesOfFolder(state.sourceFolder, settings.subfolders));
+        state.items = inReadingOrder(await imagesOfFolder(state.sourceFolder, settings.subfolders, [], outputFolders(settings)));
       } catch (error) {
         state.items = [];
         toast(fill(T("{name} can't be read: {error}"), { name: state.sourceName, error: error.message || error }), true);
@@ -17507,14 +17521,16 @@
       }
     }) : null;
     if (!toFolder) make("p", "bsave__note", two, T("The files will go to your downloads."));
+    // Off: every file goes in the folder itself, 01.psd next to 01.jpg
+    const formatFolders = check(two, T("Put each format in a subfolder"), () => settings.formatFolders, (on) => { settings.formatFolders = on; });
     const keepTree = check(two, T("Keep the subfolders"), () => settings.keepTree, (on) => { settings.keepTree = on; });
-    const where = make("p", "bsave__note", two);
 
     // 3. The formats
     const three = step("3", T("Formats"));
     const formatRows = BATCH_FORMATS.map((format) => {
       const card = make("div", "bsave__format", three);
-      const main = check(card, format.label, () => settings.formats[format.id], (on) => { settings.formats[format.id] = on; });
+      const top = make("div", "bsave__top", card);
+      const main = check(top, format.label, () => settings.formats[format.id], (on) => { settings.formats[format.id] = on; });
       main.row.classList.add("bsave__name");
       if (format.id === "webp" && !canWriteWebp) {
         main.input.disabled = true;
@@ -17522,6 +17538,34 @@
         make("p", "bsave__note", card, noWebpText());
         return { format, card, sync: main.sync };
       }
+      // The name of its subfolder. What Windows or macOS refuse in a name isn't typed, and the
+      // field says why, as their own windows do.
+      const subfolder = make("label", "bsave__sub", top);
+      make("span", "", subfolder, T("Subfolder"));
+      const folderInput = make("input", "", subfolder);
+      folderInput.type = "text";
+      folderInput.maxLength = 64;
+      folderInput.spellcheck = false;
+      folderInput.autocomplete = "off";
+      folderInput.placeholder = format.folder;
+      folderInput.value = settings.folderNames[format.id];
+      folderInput.addEventListener("input", () => {
+        const kept = folderInput.value.replace(REFUSED_IN_NAMES, "");
+        folderInput.setCustomValidity("");
+        if (kept !== folderInput.value) {
+          const at = Math.max(0, (folderInput.selectionStart || 0) - (folderInput.value.length - kept.length));
+          folderInput.value = kept;
+          folderInput.setSelectionRange(at, at);
+          folderInput.setCustomValidity(fill(T("A folder name can't contain any of the following characters: {characters}"), { characters: '\\ / : * ? " < > |' }));
+          folderInput.reportValidity();
+        }
+        settings.folderNames[format.id] = folderInput.value;
+      });
+      // Left empty, it is the format's own name again
+      folderInput.addEventListener("change", () => {
+        folderInput.setCustomValidity("");
+        folderInput.value = settings.folderNames[format.id] = batchFolderName(folderInput.value, format.folder);
+      });
       const options = make("div", "bsave__options", card);
       const qualityKey = QUALITY_KEYS[format.id];
       if (qualityKey) {
@@ -17563,9 +17607,9 @@
         make("span", "", sides, "×");
         side("height", T("Height"));
         make("span", "", sides, T("px"));
-        return { format, card, sync: () => { main.sync(); resize.sync(); } };
+        return { format, card, subfolder, sync: () => { main.sync(); resize.sync(); } };
       }
-      return { format, card, sync: main.sync };
+      return { format, card, subfolder, sync: main.sync };
     });
 
     // 4. An action played on each image before it is saved
@@ -17621,15 +17665,16 @@
         target.said.classList.toggle("is-empty", !state.targetFolder);
         target.said.textContent = state.targetFolder ? state.targetFolder.name : T("No folder chosen yet.");
       }
+      // Downloads have no folders
+      formatFolders.row.hidden = !toFolder;
+      formatFolders.sync();
       keepTree.row.hidden = !(fromFolder && settings.subfolders && toFolder);
       keepTree.sync();
       syncAction();
-      const chosen = BATCH_FORMATS.filter((format) => settings.formats[format.id]);
-      where.hidden = !toFolder || !chosen.length;
-      where.textContent = fill(T("Each format goes in its own folder: {folders}"), { folders: chosen.map((format) => `${format.folder}/`).join(", ") });
-      formatRows.forEach(({ format, card, sync }) => {
+      formatRows.forEach(({ format, card, subfolder, sync }) => {
         sync();
         card.classList.toggle("is-on", settings.formats[format.id]);
+        if (subfolder) subfolder.hidden = !(toFolder && settings.formatFolders && settings.formats[format.id]);
       });
       if (okButton) okButton.disabled = !ready();
     }
@@ -17646,6 +17691,7 @@
         resolve(null);
         return;
       }
+      BATCH_FORMATS.forEach((format) => { settings.folderNames[format.id] = batchFolderName(settings.folderNames[format.id], format.folder); });
       try {
         window.localStorage.setItem(BATCH_STORE, JSON.stringify(settings));
       } catch (error) {
@@ -17740,6 +17786,15 @@
     // A dropped folder can be read, not yet written to
     if (root && root.queryPermission && (await root.queryPermission({ mode: "readwrite" })) !== "granted" && (await root.requestPermission({ mode: "readwrite" })) !== "granted") return;
     const formats = BATCH_FORMATS.filter((format) => settings.formats[format.id]);
+    // Each format's subfolder, or none. Two formats given one name share its folder, written
+    // as the first one has it: Windows and macOS see "Export" and "export" as one folder.
+    const spelt = new Map();
+    const formatDir = new Map(formats.map((format) => {
+      if (!settings.formatFolders) return [format, []];
+      const name = batchFolderName(settings.folderNames[format.id], format.folder);
+      if (!spelt.has(name.toLowerCase())) spelt.set(name.toLowerCase(), name);
+      return [format, [spelt.get(name.toLowerCase())]];
+    }));
     // Two images can end up with one file name: two 01.psd from two folders, put together
     const taken = new Set();
     const unique = (dir, base, extension) => {
@@ -17756,7 +17811,7 @@
         item,
         outputs: formats.map((format) => {
           const extension = format.id !== "psd" ? format.extension : item.doc ? photoshopExtension(item.doc) : /\.psb$/i.test(item.name) ? ".psb" : ".psd";
-          const dir = root ? [format.folder, ...tree] : [];
+          const dir = root ? [...formatDir.get(format), ...tree] : [];
           return { format, dir, name: unique(dir, base, extension) };
         }),
       };
