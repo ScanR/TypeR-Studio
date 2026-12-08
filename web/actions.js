@@ -444,6 +444,19 @@
         } else host.applyLevels(preset);
       };
     },
+    // Brightness/Contrast: its two values and Use Legacy, the dialog when the step shows it
+    brightnessEvent(item) {
+      const d = item.descriptor;
+      if (!d) return null;
+      const number = (key) => Number(ATN.value(get(d, key)) || 0);
+      const preset = { brightness: number("Brgh"), contrast: number("Cntr"), legacy: ATN.value(get(d, "useLegacy")) === true };
+      return async () => {
+        needDoc();
+        if (withDialog(item)) {
+          if (!(await host.showBrightnessContrast(preset))) throw new Stopped();
+        } else host.applyBrightnessContrast(preset);
+      };
+    },
     gaussianBlur(item) {
       const radius = pixels(get(item.descriptor, "Rds "));
       if (!(radius > 0)) return null;
@@ -1678,6 +1691,7 @@
         })),
       })];
     },
+    brightnessContrast: (values) => [ATN.make.brightnessContrast(values)],
     gaussianBlur: ({ radius }) => [ATN.make.gaussianBlur({ radius })],
     motionBlur: ({ angle, distance }) => [ATN.make.motionBlur({ angle, distance })],
     transform: (t) => [ATN.make.transform({
@@ -1753,7 +1767,7 @@
   // The commands whose operation, or dialog, records the step
   const OP_COMMANDS = new Set([
     "Select:All", "Select:Deselect", "Select:Reselect", "Select:Inverse", "Select:Expand…", "Select:Contract…",
-    "Image:Levels…", "Image:Canvas Size…", "Image:Image Size…",
+    "Image:Brightness/Contrast…", "Image:Levels…", "Image:Canvas Size…", "Image:Image Size…",
     "Layer:New Layer", "Layer:New Group", "Layer:Duplicate Layer", "Layer:Delete Layer", "Layer:Group Layers", "Layer:Merge Down", "Layer:Merge Visible", "Layer:Flatten Image", "Layer:Clear Layer Style",
     "Layer:Apply Last Gradient", "Layer:Blending Options…", "Layer:Stroke…", "Layer:Inner Shadow…", "Layer:Inner Glow…", "Layer:Colour Overlay…", "Layer:Gradient Overlay…", "Layer:Outer Glow…", "Layer:Drop Shadow…",
     "Edit:Fill with Foreground Colour", "Edit:Fill with Background Colour", "Edit:Content-Aware Fill…", "Edit:Clear", "Edit:Free Transform",

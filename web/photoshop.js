@@ -17685,7 +17685,8 @@
       const { box, visual } = session;
       emit("render", pageRect(doc, visual.x + box.left, visual.y + box.top, visual.x + box.right, visual.y + box.bottom));
     },
-    levelsEnd(tables) {
+    // `name`: the step's, in History (Image > Brightness/Contrast goes through here too)
+    levelsEnd(tables, name = "Levels") {
       const doc = app.doc;
       const session = doc && doc.levels;
       if (!session) return;
@@ -17698,7 +17699,7 @@
         return;
       }
       levelsPaint(session, tables);
-      commitState(doc, "Levels", { layers: replaceLayer(doc, layer, withPixels(layer, session.canvas, session.visual.x, session.visual.y, pageMask(layer, doc))) });
+      commitState(doc, name, { layers: replaceLayer(doc, layer, withPixels(layer, session.canvas, session.visual.x, session.visual.y, pageMask(layer, doc))) });
       firePanelEvent(EVENT_HISTORY);
     },
     /* ---- Filter > Gaussian Blur ---- */
