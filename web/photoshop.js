@@ -3121,6 +3121,10 @@
     releaseCanvas(entry.canvas);
     entry.marks.forEach((mark) => releaseCanvas(mark.canvas));
     entry.marks.length = 0;
+    if (entry.undos) {
+      entry.undos.forEach((patch) => patch.tiles.forEach((tile) => releaseCanvas(tile.canvas)));
+      entry.undos.length = 0;
+    }
   };
   const keepRasterInBudget = () => {
     for (const [id, entry] of rasterCache) {
@@ -3137,7 +3141,13 @@
     }
     for (const entry of rasterCache.values()) {
       if (rasterBytes <= RASTER_BUDGET) return;
-      while (entry.marks.length) {
+      while (entry.undos && entry.undos.length && rasterBytes > RASTER_BUDGET) {
+        const gone = entry.undos.shift();
+        gone.tiles.forEach((tile) => releaseCanvas(tile.canvas));
+        entry.bytes -= gone.bytes;
+        rasterBytes -= gone.bytes;
+      }
+      while (entry.marks.length && rasterBytes > RASTER_BUDGET) {
         const gone = entry.marks.shift();
         const bytes = gone.canvas.width * gone.canvas.height * 4;
         releaseCanvas(gone.canvas);
@@ -3221,6 +3231,62 @@
 
   // A picture of the layer every so many strokes, the last two: undoing replays a few of them
   const MARK_EVERY = 16;
+  // Small before-stroke tile snapshots so recent brush undos restore in place without replay
+  const UNDO_TILE = 256;
+  const UNDO_MAX_STEPS = 24;
+  const UNDO_MAX_BYTES = 32 * 1024 * 1024;
+  const UNDO_STROKE_MAX = 12 * 1024 * 1024;
+  const dropSavedTiles = (live) => {
+    if (!live || !live.savedTiles) return;
+    live.savedTiles.forEach((tile) => releaseCanvas(tile.canvas));
+    live.savedTiles = null;
+    live.savedBytes = 0;
+  };
+  const captureBeforeStroke = (entry, live, rect) => {
+    if (!live || !live.savedTiles || emptyRect(rect)) return;
+    const tx0 = Math.floor(rect.left / UNDO_TILE);
+    const tx1 = Math.floor((rect.right - 1) / UNDO_TILE);
+    const ty0 = Math.floor(rect.top / UNDO_TILE);
+    const ty1 = Math.floor((rect.bottom - 1) / UNDO_TILE);
+    for (let ty = ty0; ty <= ty1; ty++) {
+      for (let tx = tx0; tx <= tx1; tx++) {
+        const key = ty * 65536 + tx;
+        if (live.savedTiles.has(key)) continue;
+        const x = tx * UNDO_TILE;
+        const y = ty * UNDO_TILE;
+        const w = Math.min(UNDO_TILE, entry.canvas.width - x);
+        const h = Math.min(UNDO_TILE, entry.canvas.height - y);
+        if (w <= 0 || h <= 0) continue;
+        const bytes = w * h * 4;
+        if (live.savedBytes + bytes > UNDO_STROKE_MAX) {
+          dropSavedTiles(live);
+          return;
+        }
+        const canvas = newCanvas(w, h);
+        const c = canvas.getContext("2d");
+        c.globalCompositeOperation = "copy";
+        c.drawImage(entry.canvas, x, y, w, h, 0, 0, w, h);
+        live.savedTiles.set(key, { x, y, canvas });
+        live.savedBytes += bytes;
+      }
+    }
+  };
+  const pushUndoPatch = (entry, paint, prevPaint, tiles, bytes) => {
+    if (!entry.undos) entry.undos = [];
+    entry.undos.push({ paint, prevPaint, tiles, bytes });
+    entry.bytes += bytes;
+    rasterBytes += bytes;
+    let total = 0;
+    entry.undos.forEach((p) => { total += p.bytes; });
+    while (entry.undos.length > UNDO_MAX_STEPS || (total > UNDO_MAX_BYTES && entry.undos.length > 1)) {
+      const gone = entry.undos.shift();
+      gone.tiles.forEach((tile) => releaseCanvas(tile.canvas));
+      total -= gone.bytes;
+      entry.bytes -= gone.bytes;
+      rasterBytes -= gone.bytes;
+    }
+    keepRasterInBudget();
+  };
   const markRaster = (entry, ops) => {
     if (entry.marks.some((item) => item.count === ops.length)) return;
     const canvas = newCanvas(entry.canvas.width, entry.canvas.height);
@@ -3244,6 +3310,38 @@
     const top = layer.top || 0;
     let entry = rasterCache.get(layer.id);
     const covers = entry && entry.cx0 <= Math.min(0, -dx) && entry.cy0 <= Math.min(0, -dy) && entry.cx1 >= Math.max(doc.width, doc.width - dx) && entry.cy1 >= Math.max(doc.height, doc.height - dy);
+    // In-place undo using saved before-stroke tiles: avoids re-allocating and replaying strokes
+    if (entry && covers && entry.bitmap === layer.bitmap && entry.paint.length > paint.length && entry.undos && entry.undos.length) {
+      let cur = entry.paint;
+      let steps = 0;
+      for (let i = entry.undos.length - 1; i >= 0 && cur.length > paint.length; i--) {
+        if (entry.undos[i].paint !== cur) break;
+        cur = entry.undos[i].prevPaint;
+        steps++;
+      }
+      if (steps > 0 && cur.length === paint.length && cur.every((op, i) => op === paint[i])) {
+        let dirty = null;
+        entry.ctx.save();
+        entry.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        entry.ctx.globalCompositeOperation = "source-over";
+        for (let s = 0; s < steps; s++) {
+          const patch = entry.undos.pop();
+          for (const tile of patch.tiles) {
+            entry.ctx.clearRect(tile.x, tile.y, tile.canvas.width, tile.canvas.height);
+            entry.ctx.drawImage(tile.canvas, tile.x, tile.y);
+            dirty = unionOf(dirty, { left: tile.x, top: tile.y, right: tile.x + tile.canvas.width, bottom: tile.y + tile.canvas.height });
+            releaseCanvas(tile.canvas);
+          }
+          entry.bytes -= patch.bytes;
+          rasterBytes -= patch.bytes;
+        }
+        entry.ctx.restore();
+        entry.paint = paint;
+        entry.version++;
+        if (dirty) touched(entry.canvas, entry.version - 1, entry.version, dirty);
+        return entry;
+      }
+    }
     const usable = entry && covers && entry.bitmap === layer.bitmap && entry.paint.length <= paint.length && entry.paint.every((op, i) => op === paint[i]);
     if (!usable) {
       const w = layer.bitmap ? layer.bitmap.width : 0;
@@ -3255,25 +3353,53 @@
       const canvas = newCanvas(cx1 - cx0, cy1 - cy0);
       const ctx = canvas.getContext("2d");
       // Undo starts from the nearest picture saved along the way, not from the first stroke
-      const mark = entry && entry.marks.filter((item) => item.bitmap === layer.bitmap && item.count <= paint.length && item.cx0 === cx0 && item.cy0 === cy0 && item.canvas.width === canvas.width && item.canvas.height === canvas.height && item.ops.every((op, i) => op === paint[i])).pop();
+      const reusableMarks = entry ? entry.marks.filter((item) => item.bitmap === layer.bitmap && item.count <= paint.length && item.ops.every((op, i) => op === paint[i])) : [];
+      const mark = reusableMarks.filter((item) => item.cx0 === cx0 && item.cy0 === cy0 && item.canvas.width === canvas.width && item.canvas.height === canvas.height).pop();
       if (mark) ctx.drawImage(mark.canvas, 0, 0);
       ctx.translate(-cx0, -cy0);
       if (layer.bitmap && !mark) ctx.drawImage(asCanvas(layer.bitmap), left, top);
       const previous = rasterCache.get(layer.id);
-      if (previous) forgetRaster(layer.id, previous);
-      const marks = entry ? entry.marks.filter((item) => item.bitmap === layer.bitmap && item.count <= paint.length && item.ops.every((op, i) => op === paint[i])) : [];
-      entry = { canvas, ctx, cx0, cy0, cx1, cy1, bitmap: layer.bitmap, paint: mark ? paint.slice(0, mark.count) : NONE, version: 0, docId: doc.id, marks, bytes: canvas.width * canvas.height * 4 * (1 + marks.length) };
+      if (previous) {
+        const keep = new Set(reusableMarks);
+        rasterBytes -= previous.bytes;
+        rasterCache.delete(layer.id);
+        releaseCanvas(previous.canvas);
+        previous.marks.forEach((item) => { if (!keep.has(item)) releaseCanvas(item.canvas); });
+        previous.marks.length = 0;
+        if (previous.undos) {
+          previous.undos.forEach((patch) => patch.tiles.forEach((tile) => releaseCanvas(tile.canvas)));
+          previous.undos.length = 0;
+        }
+      }
+      const markBytes = reusableMarks.reduce((sum, item) => sum + item.canvas.width * item.canvas.height * 4, 0);
+      entry = { canvas, ctx, cx0, cy0, cx1, cy1, bitmap: layer.bitmap, paint: mark ? paint.slice(0, mark.count) : NONE, version: 0, docId: doc.id, marks: reusableMarks, undos: [], bytes: canvas.width * canvas.height * 4 + markBytes };
       rasterCache.set(layer.id, entry);
       rasterBytes += entry.bytes;
       keepRasterInBudget();
     }
     if (entry.paint.length < paint.length) {
+      let dirty = null;
+      const trackUndo = paint.length - entry.paint.length <= 4;
       for (let i = entry.paint.length; i < paint.length; i++) {
-        drawOp(entry.ctx, paint[i]);
-        if ((i + 1) % MARK_EVERY === 0) markRaster(entry, paint.slice(0, i + 1));
+        const op = paint[i];
+        const opRect = paintOpRect(op);
+        let tempLive = null;
+        if (trackUndo && opRect) {
+          tempLive = { savedTiles: new Map(), savedBytes: 0 };
+          const onC = withinCanvas({ left: opRect.left - entry.cx0, top: opRect.top - entry.cy0, right: opRect.right - entry.cx0, bottom: opRect.bottom - entry.cy0 }, entry.canvas);
+          captureBeforeStroke(entry, tempLive, onC);
+          dirty = unionOf(dirty, onC);
+        } else dirty = null;
+        drawOp(entry.ctx, op);
+        const nextSlice = i === paint.length - 1 ? paint : paint.slice(0, i + 1);
+        if (tempLive && tempLive.savedTiles && tempLive.savedTiles.size) {
+          pushUndoPatch(entry, nextSlice, i === entry.paint.length ? entry.paint : paint.slice(0, i), Array.from(tempLive.savedTiles.values()), tempLive.savedBytes);
+        }
+        if ((i + 1) % MARK_EVERY === 0) markRaster(entry, nextSlice);
       }
       entry.paint = paint;
       entry.version++;
+      if (dirty) touched(entry.canvas, entry.version - 1, entry.version, dirty);
     }
     return entry;
   };
@@ -10199,6 +10325,20 @@
   // and glow included; what is clipped to it shows only there too. Undefined when more can have
   // changed: the whole page then. So on a page of fifty million pixels an arrow key, an undo or
   // a new font redraws a bubble, not the page.
+  const paintOpRect = (op) => {
+    if (!op) return null;
+    if (op.t === "stroke" && op.points && op.points.length) {
+      const b = strokeBox(op.points, op.size || 1);
+      return { left: b.left, top: b.top, right: b.left + b.width, bottom: b.top + b.height };
+    }
+    if (op.t === "image" && op.canvas) return { left: op.x, top: op.y, right: op.x + op.canvas.width, bottom: op.y + op.canvas.height };
+    if (op.t === "pixels" && op.pieces && op.pieces.length) {
+      let out = null;
+      for (const piece of op.pieces) out = unionOf(out, { left: piece.x, top: piece.y, right: piece.x + piece.canvas.width, bottom: piece.y + piece.canvas.height });
+      return out;
+    }
+    return null;
+  };
   const changedRect = (doc, before, after) => {
     if (doc.looseShown || looseOn(doc) || doc.live || doc.liveStroke || before.quickMask || after.quickMask) return undefined;
     const was = before.layers;
@@ -10217,6 +10357,30 @@
         if (nearestStyledOf(b, byId, now)) return undefined;
         // In a hidden folder, nothing of it shows
         if (!chainOf(Object.assign({}, b, { visible: true }), byId).visible) continue;
+      }
+      if (a.kind === "raster" && a.visible !== false && b.visible !== false && a.opacity === b.opacity && a.blend === b.blend && a.bitmap === b.bitmap && (a.left || 0) === (b.left || 0) && (a.top || 0) === (b.top || 0) && (a.dx || 0) === (b.dx || 0) && (a.dy || 0) === (b.dy || 0) && a.mask === b.mask && a.vectorMask === b.vectorMask && a.stroke === b.stroke && a.effects === b.effects && fillOf(a) === fillOf(b) && !rasterStrokeOf(a) && !effectsOn(a)) {
+        const ap = a.paint || NONE;
+        const bp = b.paint || NONE;
+        let k = 0;
+        while (k < ap.length && k < bp.length && ap[k] === bp[k]) k++;
+        let opBox = null;
+        let known = true;
+        for (let j = k; j < ap.length && known; j++) {
+          const r = paintOpRect(ap[j]);
+          if (r) opBox = unionOf(opBox, r);
+          else known = false;
+        }
+        for (let j = k; j < bp.length && known; j++) {
+          const r = paintOpRect(bp[j]);
+          if (r) opBox = unionOf(opBox, r);
+          else known = false;
+        }
+        if (known && opBox) {
+          const dx = a.dx || 0;
+          const dy = a.dy || 0;
+          box = unionOf(box, { left: opBox.left + dx, top: opBox.top + dy, right: opBox.right + dx, bottom: opBox.bottom + dy });
+          continue;
+        }
       }
       for (const layer of [a, b]) {
         if (layer.visible === false) continue;
@@ -14456,7 +14620,7 @@
         op.restore = true;
       }
       if (selection) op.clip = clipOf(selection, dx, dy);
-      doc.liveStroke = { layerId, op, dx, dy };
+      doc.liveStroke = { layerId, op, dx, dy, savedTiles: new Map(), savedBytes: 0 };
       rasterEntry(layer, doc);
       // Painted, a layer shows its canvas over all the page, not only where its picture was:
       // the parts of the page drawn again during the stroke find it there
@@ -14496,10 +14660,12 @@
       } else {
         const layer = doc.state.layers.find((item) => item.id === live.layerId);
         const entry = rasterEntry(layer, doc);
+        const onC = onCanvas(entry, entry.cx0, entry.cy0);
+        captureBeforeStroke(entry, live, onC);
         if (live.op.source) cloneSegment(entry, live, segment);
         else drawOp(entry.ctx, live.op, segment);
         entry.version++;
-        touched(entry.canvas, entry.version - 1, entry.version, onCanvas(entry, entry.cx0, entry.cy0));
+        touched(entry.canvas, entry.version - 1, entry.version, onC);
       }
       const rect = pageRect(doc, area.left + live.dx, area.top + live.dy, area.right + live.dx, area.bottom + live.dy);
       live.box = unionOf(live.box, rect);
@@ -14534,14 +14700,22 @@
         return;
       }
       const layer = doc.state.layers.find((item) => item.id === live.layerId);
-      if (!live.op.points.length) return;
+      if (!live.op.points.length) {
+        dropSavedTiles(live);
+        return;
+      }
       if (live.op.source) cropCloneSource(live.op);
-      const paint = (layer.paint || NONE).concat([live.op]);
+      const prevPaint = layer.paint || NONE;
+      const paint = prevPaint.concat([live.op]);
       const entry = rasterCache.get(layer.id);
       if (entry) {
         entry.paint = paint;
+        if (live.savedTiles && live.savedTiles.size) {
+          pushUndoPatch(entry, paint, prevPaint, Array.from(live.savedTiles.values()), live.savedBytes);
+          live.savedTiles = null;
+        } else dropSavedTiles(live);
         if (paint.length % MARK_EVERY === 0) markRaster(entry, paint);
-      }
+      } else dropSavedTiles(live);
       if (effectsOn(layer)) settleEffects(doc, layer.id);
       commitState(doc, live.op.restore ? "History Brush" : live.op.source ? "Clone Stamp" : live.op.erase ? "Eraser" : "Brush", { layers: replaceLayer(doc, layer, { paint }) }, undefined, strokeEnd(doc, layer, live));
     },
