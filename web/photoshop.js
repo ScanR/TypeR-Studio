@@ -10879,11 +10879,17 @@
       const b = now[i];
       if (a === b) continue;
       if (a.id !== b.id || a.kind !== b.kind || a.kind === "group" || a.adjustment || b.adjustment || Boolean(a.clipping) !== Boolean(b.clipping) || (a.group || null) !== (b.group || null)) return undefined;
+      let pad = 0;
       if (b.group) {
         byId = byId || new Map(now.map((layer) => [layer.id, layer]));
-        if (nearestStyledOf(b, byId, now)) return undefined;
+        const styled = nearestStyledOf(b, byId, now);
+        if (styled) {
+          const stroke = groupStroke(styled);
+          if (!tried || effectsOn(styled) || strokeIsGradient(stroke) || styledParentOf(styled, byId, now)) return undefined;
+          pad = Math.ceil(strokeReach(stroke)) + 4;
+        }
         // In a hidden folder, nothing of it shows
-        if (!chainOf(Object.assign({}, b, { visible: true }), byId).visible) continue;
+        if (!chainOf(b.visible === false ? Object.assign({}, b, { visible: true }) : b, byId).visible) continue;
       }
       if (a.kind === "raster" && a.visible !== false && b.visible !== false && a.opacity === b.opacity && a.blend === b.blend && a.bitmap === b.bitmap && (a.left || 0) === (b.left || 0) && (a.top || 0) === (b.top || 0) && (a.dx || 0) === (b.dx || 0) && (a.dy || 0) === (b.dy || 0) && a.mask === b.mask && a.vectorMask === b.vectorMask && a.stroke === b.stroke && a.effects === b.effects && fillOf(a) === fillOf(b) && !rasterStrokeOf(a) && !effectsOn(a)) {
         const ap = a.paint || NONE;
@@ -10905,14 +10911,17 @@
         if (known && opBox) {
           const dx = a.dx || 0;
           const dy = a.dy || 0;
-          box = unionOf(box, { left: opBox.left + dx, top: opBox.top + dy, right: opBox.right + dx, bottom: opBox.bottom + dy });
+          box = unionOf(box, { left: opBox.left + dx - pad, top: opBox.top + dy - pad, right: opBox.right + dx + pad, bottom: opBox.bottom + dy + pad });
           continue;
         }
       }
       for (const layer of [a, b]) {
         if (layer.visible === false) continue;
         const visual = pageVisualOf(layer, doc);
-        if (visual && visual.canvas && visual.canvas.width) box = unionOf(box, visualRect(visual));
+        if (visual && visual.canvas && visual.canvas.width) {
+          const r = visualRect(visual);
+          box = unionOf(box, pad ? { left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad } : r);
+        }
       }
     }
     return box ? pageRect(doc, box.left, box.top, box.right, box.bottom) : NO_RECT;

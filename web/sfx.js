@@ -659,8 +659,7 @@
   };
 
   // The folder and its letters as the settings say: a new list of the document's layers
-  const laidLayers = (doc, group, recipe, layers = doc.state.layers) => {
-    const layout = layoutOf(recipe, doc);
+  const laidLayers = (doc, group, recipe, layers = doc.state.layers, layout = layoutOf(recipe, doc)) => {
     const fusion = recipe.mode === "fusion";
     const stroke = strokeFor(recipe.stroke);
     const old = new Map();
@@ -2830,6 +2829,9 @@
   const tryFontsOn = (doc, id) => {
     let face = null;
     let frame = 0;
+    let cacheState = null;
+    let cacheGen = -1;
+    const cache = new Map();
     const takeBack = () => {
       if (!tried) return;
       tried = null;
@@ -2841,19 +2843,37 @@
       const read = group && settledNow(doc, group);
       if (!read || read.failed) return;
       const own = Fonts.get(face.postScriptName) || face;
-      const recipe = normal(Object.assign({}, read.recipe, { font: { ps: own.postScriptName, family: own.family, style: own.style } }));
-      const laid = laidLayers(doc, group, recipe);
-      const now = doc.state.layers;
-      // In the letters' place, one for one. An SFX whose letters lost their marks (see
-      // laidLayers) and are laid out anew shows its new font once it is picked.
-      if (laid.length !== now.length || laid.some((layer, i) => layer.id !== now[i].id)) {
+      const gen = Fonts.generation;
+      if (tried && tried.doc === doc && tried.state === doc.state && tried.id === id && tried.ps === own.postScriptName && tried.gen === gen) return;
+      if (cacheState !== doc.state || cacheGen !== gen) {
+        cache.clear();
+        cacheState = doc.state;
+        cacheGen = gen;
+      }
+      let entry = cache.get(own.postScriptName);
+      if (entry === undefined) {
+        const recipe = normal(Object.assign({}, read.recipe, { font: { ps: own.postScriptName, family: own.family, style: own.style } }));
+        const layout = layoutOf(recipe, doc);
+        const now = doc.state.layers;
+        const laid = laidLayers(doc, group, recipe, now, layout);
+        // In the letters' place, one for one. An SFX whose letters lost their marks (see
+        // laidLayers) and are laid out anew shows its new font once it is picked.
+        if (laid.length !== now.length || laid.some((layer, i) => layer.id !== now[i].id)) {
+          cache.set(own.postScriptName, null);
+          takeBack();
+          return;
+        }
+        const layers = new Map();
+        laid.forEach((layer, i) => { if (layer !== now[i] && layer.kind !== "group") layers.set(layer.id, layer); });
+        entry = { layers, read: { recipe, layout, boxes: null } };
+        cache.set(own.postScriptName, entry);
+      }
+      if (!entry) {
         takeBack();
         return;
       }
-      const layers = new Map();
-      laid.forEach((layer, i) => { if (layer !== now[i] && layer.kind !== "group") layers.set(layer.id, layer); });
-      tried ={ doc, state: doc.state, id, read: { recipe, layout: layoutOf(recipe, doc), boxes: null } };
-      ops.previewLayers(layers, doc);
+      tried = { doc, state: doc.state, id, ps: own.postScriptName, gen, read: entry.read };
+      ops.previewLayers(entry.layers, doc);
     };
     return (next) => {
       face = next;
