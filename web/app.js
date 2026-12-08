@@ -2207,6 +2207,8 @@
   // sends. Only the main button's press.
   let ringOnly = false;
   const turnsAnywhere = (event) => !ringOnly && !ui.editor.hidden && Boolean(editing) && !pixelControls && Boolean(turnControls) && (IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey) && !event.altKey && !event.getModifierState("AltGraph") && !(event.button > 0) && !Shell.touch && !isFinger(event);
+  // With the same key, a drag that starts inside the box moves the text, as in Photoshop
+  const movesTyped = (event) => typingOnPage() && (IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey) && !event.altKey && !event.getModifierState("AltGraph") && event.button === 0 && !Shell.touch && !isFinger(event) && Boolean(event.target.closest && event.target.closest(".editor"));
   // In the ring just outside the box, which turns with or without the key
   const inRotateRing = (event) => {
     ringOnly = true;
@@ -9723,12 +9725,13 @@
   ui.stage.addEventListener("pointerdown", (event) => {
     if (spring) spring.used = true;
     if (shapeHold) shapeHold.used = true;
-    if (event.target.closest(".start, .editor")) return;
+    if (event.target.closest(".start, .editor") && !movesTyped(event)) return;
     // While typing, the handles still work: only a click elsewhere ends the edit. A finger
     // can also move the page, to see where the text goes: only its tap ends the edit.
     const turnWhileTyping = !ui.editor.hidden && Boolean(editing) && !hitHandle(event) && turnControls && !isFinger(event) && inRotateZone(event);
     const handleWhileTyping = !ui.editor.hidden && (hitHandle(event) || turnWhileTyping);
-    const moveWhileTyping = !handleWhileTyping && event.button === 0 && !moveLent(event) && inTypingMoveZone(event);
+    const moveInTyped = !handleWhileTyping && movesTyped(event);
+    const moveWhileTyping = moveInTyped || (!handleWhileTyping && event.button === 0 && !moveLent(event) && inTypingMoveZone(event));
     const fingerWhileTyping = !ui.editor.hidden && !handleWhileTyping && isFinger(event);
     if (!ui.editor.hidden && !handleWhileTyping && !fingerWhileTyping && !moveWhileTyping) {
       endEdit();
@@ -9782,7 +9785,7 @@
     const base = { id: event.pointerId, start: point, last: point, x: event.clientX, y: event.clientY, moved: false, slop: event.pointerType === "touch" ? 8 : 3, shiftAtStart: event.shiftKey, altAtStart: event.altKey, lent };
     if (moveWhileTyping) {
       if (ops.beginLiveMove([editing.id]).length) {
-        gesture = Object.assign(base, { kind: "move", endsEdit: true });
+        gesture = Object.assign(base, { kind: "move", endsEdit: true, staysTyped: moveInTyped });
         ui.stage.setPointerCapture(event.pointerId);
         event.preventDefault();
       } else {
@@ -10621,7 +10624,7 @@
       if (!cancelled && !current.moved && current.tapEdit) beginEdit(current.tapEdit, false, event);
       // Moved while typed in: the caret goes along. Only clicked: the edit ends, as anywhere outside.
       if (current.endsEdit) {
-        if (current.moved || cancelled) placeEditor();
+        if (current.moved || cancelled || current.staysTyped) placeEditor();
         else endEdit();
       }
     } else if (kind === "stroke") endStrokeOf(current);
@@ -11286,7 +11289,7 @@
   ui.editor.addEventListener("pointerdown", (event) => {
     caretGoal = null;
     // Ctrl + click on a Mac asks for the menu, spelling suggestions included
-    if (!typingOnPage() || event.button !== 0 || (IS_MAC && event.ctrlKey)) return;
+    if (!typingOnPage() || event.button !== 0 || (IS_MAC && event.ctrlKey) || movesTyped(event)) return;
     event.preventDefault();
     pressTyped(event, true);
   });
