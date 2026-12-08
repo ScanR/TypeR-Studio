@@ -1214,6 +1214,51 @@ const main = async () => {
     }, [front, toolBefore]);
   }
 
+  /* ----------------------- the selection tools' modes, kept per tool ----------------------- */
+  // Subtract from selection picked for the Lasso stays the Lasso's; Shift held changes it for
+  // one selection only. It comes back after the restart below.
+  const subtractTitle = await page.evaluate(() => window.TypeRApp.T("Subtract from selection"));
+  const lassoMode = async () => {
+    await page.evaluate(() => window.TypeRApp.setTool("lasso"));
+    await page.click(`#options button[title="${subtractTitle}"]`);
+    const picked = await page.evaluate(() => window.TypeRPhotoshop.app.selectionMode);
+    await page.evaluate(() => window.TypeRApp.setTool("rectangle"));
+    const rectangle = await page.evaluate(() => window.TypeRPhotoshop.app.selectionMode);
+    await page.evaluate(() => {
+      window.TypeRApp.setTool("lasso");
+      window.TypeRPhotoshop.ops.deselect();
+    });
+    const lassoAgain = await page.evaluate(() => window.TypeRPhotoshop.app.selectionMode);
+    // A lasso drawn with Shift held adds, though the Lasso subtracts
+    const box = await page.evaluate(() => {
+      const rect = document.getElementById("stage").getBoundingClientRect();
+      const { view, width, height } = window.TypeRPhotoshop.app.doc;
+      const at = (x, y) => [rect.left + view.x + x * width * view.zoom, rect.top + view.y + y * height * view.zoom];
+      return [at(0.3, 0.3), at(0.6, 0.3), at(0.6, 0.6), at(0.3, 0.6)];
+    });
+    await page.keyboard.down("Shift");
+    await page.mouse.move(box[0][0], box[0][1]);
+    await page.mouse.down();
+    for (const [x, y] of box.slice(1)) await page.mouse.move(x, y, { steps: 4 });
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+    await wait(200);
+    const after = await page.evaluate(() => ({
+      selected: Boolean(window.TypeRPhotoshop.app.doc.state.selection),
+      mode: window.TypeRPhotoshop.app.selectionMode,
+      kept: JSON.parse(localStorage.getItem("typer.web.selectionModes") || "{}"),
+    }));
+    await page.evaluate(() => {
+      window.TypeRPhotoshop.ops.deselect();
+      // The Polygonal Lasso, last used in the Lasso's group, shows there after the restart
+      window.TypeRApp.setTool("polygon");
+      window.TypeRApp.setTool("move");
+    });
+    return { picked, rectangle, lassoAgain, ...after };
+  };
+  const modes = await lassoMode();
+  step("Subtract from selection picked for the Lasso is the Lasso's own, and Shift held adds for one selection only", modes.picked === "subtract" && modes.rectangle === "new" && modes.lassoAgain === "subtract" && modes.selected && modes.mode === "subtract" && modes.kept.lasso === "subtract" && !modes.kept.rectangle, JSON.stringify(modes));
+
   /* ---------------------------------- leaving the app --------------------------------- */
   // The steps above changed a page a moment ago: once the session has kept it, a link that
   // leaves the page asks nothing ("Save your changes before closing?" would wait for an answer)
@@ -1244,6 +1289,18 @@ const main = async () => {
   });
   step("the session comes back after a restart", back.docs >= 3, JSON.stringify(back));
   step("recent files come back", back.recent.includes("page 2.psd"), back.recent.join(", "));
+  const modesBack = await run.page.evaluate((title) => {
+    const App = window.TypeRApp;
+    const shown = Array.from(document.querySelectorAll("#tools [data-tool]")).map((button) => button.dataset.tool);
+    App.setTool("lasso");
+    const lasso = window.TypeRPhotoshop.app.selectionMode;
+    const button = document.querySelector(`#options button[title="${title}"]`);
+    App.setTool("rectangle");
+    const rectangle = window.TypeRPhotoshop.app.selectionMode;
+    App.setTool("move");
+    return { lasso, pressed: button && button.getAttribute("aria-pressed"), rectangle, polygonShown: shown.includes("polygon") && !shown.includes("lasso") };
+  }, subtractTitle);
+  step("the Lasso's Subtract from selection and the Polygonal Lasso in its group come back after a restart", modesBack.lasso === "subtract" && modesBack.pressed === "true" && modesBack.rectangle === "new" && modesBack.polygonShown, JSON.stringify(modesBack));
   const before2 = fs.statSync(psd).mtimeMs;
   await run.page.evaluate(() => {
     const { app, ops } = window.TypeRPhotoshop;
