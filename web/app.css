@@ -125,6 +125,8 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .obar label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
 .obar label > * { color: var(--text); }
 .obar input[type="number"] { width: 52px; }
+/* A colour's square keeps its size when the bar has more than fits: squeezed, it was a thin line or nothing */
+.obar input[type="color"] { flex: none; }
 .obar__tool { display: flex; align-items: center; gap: 6px; padding-right: 12px; margin-right: 0; border-right: 1px solid var(--line); height: 22px; color: var(--muted); }
 .obar__tool svg { width: 18px; height: 18px; }
 .obar__group { display: inline-flex; gap: 1px; }
