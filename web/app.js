@@ -11381,7 +11381,8 @@
       toast(T("This layer is locked."));
       return;
     }
-    if (!app.doc.state.activeIds.includes(layer.id)) ops.selectLayer(layer.id);
+    // The text typed in is the only layer selected, as in Photoshop, whatever was selected with it
+    if (app.doc.state.activeIds.length !== 1 || app.doc.state.activeIds[0] !== layer.id) ops.selectLayer(layer.id);
     // Escape comes back to this step: for a new text, to the one before it was made
     ops.sealHistory();
     const { history, historyIndex } = app.doc;
