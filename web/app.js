@@ -36,8 +36,8 @@
   const notLoadedText = () => (Shell.touch
     ? fill(T("{font} isn't in TypeR yet. Add it in {menu}."), { menu: fontsPlace() })
     : window.TypeRDesktop
-      ? fill(T("{font} isn't installed on this computer. Install it, or load its file with {menu}."), { menu: `${T("File")} → ${T("Load Font Files…")}` })
-      : T("{font} isn't loaded. Use File > Use Installed Fonts, or load its file."));
+      ? fill(T("{font} isn't installed on this computer. Install it, or load its file with {menu}."), { menu: `${T("Text")} → ${T("Fonts")} → ${T("Load Font Files…")}` })
+      : T("{font} isn't loaded. Use Text > Fonts > Use Installed Fonts, or load its file."));
   // An error that stopped what the user asked for (an open, a save), counted without what it was
   // about, for Settings › Anonymous usage statistics (stats.js)
   const reportError = (error) => window.TypeRStats && window.TypeRStats.error(error);
@@ -1693,7 +1693,7 @@
       return { range, number, set };
     });
     // Photoshop reads the font's own file to place the warp: without it the shape can be a little off
-    const fontNote = make("p", "modal__hint", body, Shell.touch ? fill(T("To get exactly Photoshop's shape, TypeR has to read this font's file: add it in {menu}."), { menu: fontsPlace() }) : T("To get exactly Photoshop's shape, TypeR has to read this font's file: use File > Use Installed Fonts…, or load the font file."));
+    const fontNote = make("p", "modal__hint", body, Shell.touch ? fill(T("To get exactly Photoshop's shape, TypeR has to read this font's file: add it in {menu}."), { menu: fontsPlace() }) : T("To get exactly Photoshop's shape, TypeR has to read this font's file: use Text > Fonts > Use Installed Fonts…, or load the font file."));
     const showState = () => {
       const off = style === "none";
       turnInputs.forEach((input) => { input.disabled = off; });
@@ -22160,10 +22160,14 @@
       // Every open page with changes. Photoshop has none: Alt+Cmd+S is its Save a Copy, which
       // TypeR doesn't have
       { label: "Save All", keys: "Alt+Cmd+S", enabled: () => app.docs.some((doc) => PS.isDirty(doc)), action: () => saveMany(app.docs) },
-      { label: "Export as PNG…", enabled: hasDoc, action: () => exportImage("image/png") },
-      { label: "Export as JPEG…", enabled: hasDoc, action: () => exportImage("image/jpeg") },
-      { label: "Export as WebP…", enabled: () => hasDoc() && canWriteWebp, action: () => exportImage("image/webp") },
-      { label: "Export for InDesign (IDML)…", enabled: hasDoc, action: exportInDesign },
+      // File > Export, as Photoshop's
+      { label: "Export", submenu: [
+        { label: "Export as PNG…", enabled: hasDoc, action: () => exportImage("image/png") },
+        { label: "Export as JPEG…", enabled: hasDoc, action: () => exportImage("image/jpeg") },
+        { label: "Export as WebP…", enabled: () => hasDoc() && canWriteWebp, action: () => exportImage("image/webp") },
+        null,
+        { label: "Export for InDesign (IDML)…", enabled: hasDoc, action: exportInDesign },
+      ] },
       // Photoshop has no key for it: its Save for Web's, a save of another kind too
       { label: "Batch Save…", keys: "Alt+Shift+Cmd+S", action: batchSave },
       // The desktop app only, once its own part knows how
@@ -22172,12 +22176,6 @@
       { label: "Import Styles and Fonts (.zip, .json)…", action: () => $("file-kit").click() },
       // Clip Studio Paint's, into the Library panel (library.js)
       ...(window.TypeRLibrary || document.getElementById("pane-library") ? [{ label: "Import Brushes and Materials…", action: () => window.TypeRLibrary && window.TypeRLibrary.pick() }] : []),
-      // The app sees the computer's fonts from the start: there's nothing to ask for
-      ...(DESKTOP ? [] : [{ label: "Use Installed Fonts…", action: useInstalledFonts }]),
-      { label: "Load Font Files…", action: chooseFonts },
-      { label: "Loaded Fonts…", action: () => manageFonts() },
-      { label: "Reload Fonts", action: reloadFonts },
-      { label: "Replace Missing Fonts…", enabled: () => missingFonts().length > 0, action: replaceMissingFonts },
     ]],
     ["Edit", [
       { label: "Undo", keys: "Cmd+Z", enabled: () => hasDoc() && app.doc.historyIndex > 0, action: () => ops.undo() },
@@ -22208,11 +22206,15 @@
       null,
       // A browser tab keeps Ctrl+T for itself: Photoshop's shortcut only arrives in the installed app or full screen
       { label: "Free Transform", keys: DESKTOP ? "Cmd+T" : "Alt+Cmd+T", alias: DESKTOP ? undefined : "Cmd+T", keepsTransform: true, enabled: () => !Shell.touch && canTransform(), action: beginTransform },
-      { label: "Rotate 180°", keepsTransform: true, enabled: canTransform, action: () => transformStep(turnBy(180)) },
-      { label: "Rotate 90° Clockwise", keepsTransform: true, enabled: canTransform, action: () => transformStep(turnBy(90)) },
-      { label: "Rotate 90° Counterclockwise", keepsTransform: true, enabled: canTransform, action: () => transformStep(turnBy(-90)) },
-      { label: "Flip Horizontal", keepsTransform: true, enabled: canTransform, action: () => transformStep(flipH) },
-      { label: "Flip Vertical", keepsTransform: true, enabled: canTransform, action: () => transformStep(flipV) },
+      // Edit > Transform, as Photoshop's
+      { label: "Transform", submenu: [
+        { label: "Rotate 180°", keepsTransform: true, enabled: canTransform, action: () => transformStep(turnBy(180)) },
+        { label: "Rotate 90° Clockwise", keepsTransform: true, enabled: canTransform, action: () => transformStep(turnBy(90)) },
+        { label: "Rotate 90° Counterclockwise", keepsTransform: true, enabled: canTransform, action: () => transformStep(turnBy(-90)) },
+        null,
+        { label: "Flip Horizontal", keepsTransform: true, enabled: canTransform, action: () => transformStep(flipH) },
+        { label: "Flip Vertical", keepsTransform: true, enabled: canTransform, action: () => transformStep(flipV) },
+      ] },
       { label: "Auto-Align Layers…", enabled: canAutoAlign, action: autoAlignLayers },
       null,
       { label: "Check Spelling", check: () => settings.spellcheck, action: () => { settings.spellcheck = !settings.spellcheck; ui.editor.spellcheck = spellingChecked(editing && app.doc.state.layers.find((layer) => layer.id === editing.id)); keepSettings(); } },
@@ -22236,47 +22238,15 @@
       { label: "New Layer", keys: DESKTOP ? "Shift+Cmd+N" : "Alt+Shift+Cmd+N", alias: DESKTOP ? undefined : "Shift+Cmd+N", enabled: hasDoc, action: () => ops.newLayer(nextLayerName()) },
       { label: "New Group", enabled: hasDoc, action: () => ops.newGroup(T("Group")) },
       { label: "Duplicate Layer", keys: "Cmd+J", enabled: hasLayer, action: duplicateLayer },
-      // Photoshop's Layer via Cut keys, Shift+Cmd+J, open the browser's downloads or its console
-      // from a tab: they only surely arrive in the installed app
-      Object.assign(splitTextItem, DESKTOP ? {} : { keys: "Alt+Shift+Cmd+J", alias: "Shift+Cmd+J" }),
       // Edit > Clear's key deletes the layer when nothing is selected, as in Photoshop: said here
       { label: "Delete Layer", shownKeys: () => (clearKeys() ? keyLabel(clearKeys()) : ""), shownAccelerator: () => clearKeys().replace(/\bCmd\b/g, "CmdOrCtrl") || undefined, enabled: hasLayer, action: () => ops.deleteLayers() },
+      null,
       { label: "Group Layers", keys: "Cmd+G", enabled: () => activeLayers().some((layer) => !layer.isBackground), action: () => ops.groupLayers(T("Group")) },
       { label: "Ungroup Layers", keys: "Shift+Cmd+G", enabled: () => activeLayers().some((layer) => layer.kind === "group"), action: () => ops.ungroupLayers() },
-      null,
       { label: "Copy Layer", keys: "Alt+Shift+Cmd+C", enabled: hasLayer, action: () => { if (ops.copyLayers()) toast(T("Copied.")); } },
       { label: "Paste Layer", keys: "Alt+Shift+Cmd+V", enabled: () => hasDoc() && Boolean(app.layerClipboard), action: () => ops.pasteLayers() },
+      null,
       { label: "Layer Style", submenu: LAYER_STYLE_ITEMS },
-      null,
-      { label: "Bring to Front", keys: "Shift+Cmd+]", enabled: hasLayer, action: () => shiftLayerOrder(1, true) },
-      { label: "Bring Forward", keys: "Cmd+]", enabled: hasLayer, action: () => shiftLayerOrder(1) },
-      { label: "Send Backward", keys: "Cmd+[", enabled: hasLayer, action: () => shiftLayerOrder(-1) },
-      { label: "Send to Back", keys: "Shift+Cmd+[", enabled: hasLayer, action: () => shiftLayerOrder(-1, true) },
-      null,
-      // Photoshop's Type > Orientation and its Vertical Type tool in one: Chinese and Japanese
-      // pages are set from top to bottom
-      { label: "Vertical Text", keys: "Alt+Shift+T", anywhere: true, check: verticalShown, enabled: hasDoc, action: () => setVerticalText(!verticalShown()) },
-      { label: "Convert to Paragraph Text", enabled: () => activeTexts().some((layer) => !isParagraph(layer)), action: () => activeTexts().forEach((layer) => { if (!isParagraph(layer)) ops.convertText(layer.id); }) },
-      { label: "Convert to Point Text", enabled: () => activeTexts().some(isParagraph), action: () => activeTexts().forEach((layer) => { if (isParagraph(layer)) ops.convertText(layer.id); }) },
-      { label: "Hyphenate", keys: "Alt+Shift+Cmd+H", anywhere: true, check: hyphenateShown, enabled: hasDoc, action: () => setHyphenate(!hyphenateShown()) },
-      { label: "Link Leading to Size", anywhere: true, check: () => Boolean(app.textDefaults.leadingFollowsSize), action: toggleLeadingLink },
-      // Each text at the size its bubble and the chapter's other bubbles call for (harmonize.js)
-      { label: "Harmonize Text Sizes", keys: "Shift+A", title: harmonizeTitle, enabled: () => hasDoc() && Boolean(Harmonize) && app.docs.some((doc) => doc.state.layers.some((layer) => layer.kind === "text")), action: () => harmonizeTexts() },
-      harmonizeChapterItem,
-      // How full of their text it leaves the bubbles: chosen, it is asked for at once
-      { label: "Room Around the Text", submenu: harmonizeRoomItems },
-      warpTextItem,
-      { label: "Perspective", keys: "Shift+P", enabled: () => activeTexts().length === 1 && !activeTexts()[0].rotated && !activeTexts()[0].envelope, action: () => enterSurface(activeTexts()[0]) },
-      // A text over the line where two pages meet goes on, on the page above or under: both
-      // pages then hold it (across.js). In Flow, top to bottom, it does so by itself.
-      { label: "Text Across Pages", keys: "Shift+T", check: () => Boolean(Across && Across.on()), enabled: () => Boolean(Across && Across.can()), action: () => Across.toggle() },
-      { label: "Rasterize Type", enabled: () => activeTexts().length > 0, action: () => activeTexts().forEach((layer) => ops.rasterizeText(layer.id)) },
-      null,
-      { label: "New SFX", enabled: hasDoc, action: () => { setTool("sfx"); window.TypeRSFX.newSfx({}); } },
-      { label: "Convert to SFX", enabled: () => Boolean(window.TypeRSFX && window.TypeRSFX.canConvert()), action: () => window.TypeRSFX.convert() },
-      { label: "Separate SFX Letters", enabled: () => Boolean(window.TypeRSFX && window.TypeRSFX.activeSfx()), action: () => window.TypeRSFX.separate() },
-      { label: "Keep in the bank…", enabled: () => Boolean(window.TypeRSFX && window.TypeRSFX.activeSfx()), action: () => window.TypeRSFX.keepInBank() },
-      null,
       { label: "Layer Mask", submenu: [
         { label: "Reveal All", id: "Layer Mask: Reveal All", enabled: canAddMask, action: () => ops.addMask("revealAll") },
         { label: "Hide All", id: "Layer Mask: Hide All", enabled: canAddMask, action: () => ops.addMask("hideAll") },
@@ -22306,11 +22276,61 @@
       ] },
       { label: "Create Clipping Mask", keys: "Alt+Cmd+G", title: () => (ops.clippingPlan() === "release" ? "Release Clipping Mask" : "Create Clipping Mask"), enabled: () => Boolean(ops.clippingPlan()), action: () => ops.toggleClipping() },
       null,
+      // Layer > Arrange, as Photoshop's
+      { label: "Arrange", submenu: [
+        { label: "Bring to Front", keys: "Shift+Cmd+]", enabled: hasLayer, action: () => shiftLayerOrder(1, true) },
+        { label: "Bring Forward", keys: "Cmd+]", enabled: hasLayer, action: () => shiftLayerOrder(1) },
+        { label: "Send Backward", keys: "Cmd+[", enabled: hasLayer, action: () => shiftLayerOrder(-1) },
+        { label: "Send to Back", keys: "Shift+Cmd+[", enabled: hasLayer, action: () => shiftLayerOrder(-1, true) },
+      ] },
+      null,
       { label: "Merge Down", keys: "Cmd+E", enabled: hasLayer, action: () => ops.mergeSelected() },
       { label: "Merge Visible", keys: "Shift+Cmd+E", enabled: hasDoc, action: () => ops.mergeVisible() },
       { label: "Flatten Image", enabled: hasDoc, action: () => ops.flatten() },
     ]],
-    // Where Photoshop has its Type menu
+    // Photoshop's Type menu: the texts, the SFX and the fonts. Its commands were in Layer and
+    // File, and keep the names they had there in the shortcuts and the actions (home)
+    ["Text", [
+      // Photoshop's Type > Orientation and its Vertical Type tool in one: Chinese and Japanese
+      // pages are set from top to bottom
+      { label: "Vertical Text", home: "Layer", keys: "Alt+Shift+T", anywhere: true, check: verticalShown, enabled: hasDoc, action: () => setVerticalText(!verticalShown()) },
+      { label: "Convert to Paragraph Text", home: "Layer", enabled: () => activeTexts().some((layer) => !isParagraph(layer)), action: () => activeTexts().forEach((layer) => { if (!isParagraph(layer)) ops.convertText(layer.id); }) },
+      { label: "Convert to Point Text", home: "Layer", enabled: () => activeTexts().some(isParagraph), action: () => activeTexts().forEach((layer) => { if (isParagraph(layer)) ops.convertText(layer.id); }) },
+      // Photoshop's Layer via Cut keys, Shift+Cmd+J, open the browser's downloads or its console
+      // from a tab: they only surely arrive in the installed app
+      Object.assign(splitTextItem, { home: "Layer" }, DESKTOP ? {} : { keys: "Alt+Shift+Cmd+J", alias: "Shift+Cmd+J" }),
+      { label: "Hyphenate", home: "Layer", keys: "Alt+Shift+Cmd+H", anywhere: true, check: hyphenateShown, enabled: hasDoc, action: () => setHyphenate(!hyphenateShown()) },
+      { label: "Link Leading to Size", home: "Layer", anywhere: true, check: () => Boolean(app.textDefaults.leadingFollowsSize), action: toggleLeadingLink },
+      null,
+      // Each text at the size its bubble and the chapter's other bubbles call for (harmonize.js)
+      { label: "Harmonize Text Sizes", home: "Layer", keys: "Shift+A", title: harmonizeTitle, enabled: () => hasDoc() && Boolean(Harmonize) && app.docs.some((doc) => doc.state.layers.some((layer) => layer.kind === "text")), action: () => harmonizeTexts() },
+      Object.assign(harmonizeChapterItem, { home: "Layer" }),
+      // How full of their text it leaves the bubbles: chosen, it is asked for at once
+      { label: "Room Around the Text", home: "Layer", submenu: harmonizeRoomItems },
+      null,
+      Object.assign(warpTextItem, { home: "Layer" }),
+      { label: "Perspective", home: "Layer", keys: "Shift+P", enabled: () => activeTexts().length === 1 && !activeTexts()[0].rotated && !activeTexts()[0].envelope, action: () => enterSurface(activeTexts()[0]) },
+      // A text over the line where two pages meet goes on, on the page above or under: both
+      // pages then hold it (across.js). In Flow, top to bottom, it does so by itself.
+      { label: "Text Across Pages", home: "Layer", keys: "Shift+T", check: () => Boolean(Across && Across.on()), enabled: () => Boolean(Across && Across.can()), action: () => Across.toggle() },
+      null,
+      { label: "SFX", home: "Layer", submenu: [
+        { label: "New SFX", enabled: hasDoc, action: () => { setTool("sfx"); window.TypeRSFX.newSfx({}); } },
+        { label: "Convert to SFX", enabled: () => Boolean(window.TypeRSFX && window.TypeRSFX.canConvert()), action: () => window.TypeRSFX.convert() },
+        { label: "Separate SFX Letters", enabled: () => Boolean(window.TypeRSFX && window.TypeRSFX.activeSfx()), action: () => window.TypeRSFX.separate() },
+        { label: "Keep in the bank…", enabled: () => Boolean(window.TypeRSFX && window.TypeRSFX.activeSfx()), action: () => window.TypeRSFX.keepInBank() },
+      ] },
+      { label: "Rasterize Type", home: "Layer", enabled: () => activeTexts().length > 0, action: () => activeTexts().forEach((layer) => ops.rasterizeText(layer.id)) },
+      null,
+      { label: "Replace Missing Fonts…", home: "File", enabled: () => missingFonts().length > 0, action: replaceMissingFonts },
+      { label: "Fonts", home: "File", submenu: [
+        // The app sees the computer's fonts from the start: there's nothing to ask for
+        ...(DESKTOP ? [] : [{ label: "Use Installed Fonts…", action: useInstalledFonts }]),
+        { label: "Load Font Files…", action: chooseFonts },
+        { label: "Loaded Fonts…", action: () => manageFonts() },
+        { label: "Reload Fonts", action: reloadFonts },
+      ] },
+    ]],
     ["TypeR", TYPER_MENU],
     ["Select", [
       { label: "All", keys: "Cmd+A", enabled: hasDoc, action: () => ops.selectAll() },
@@ -22376,17 +22396,17 @@
       { label: "Previous Page", keys: "PageUp", enabled: () => Boolean(chapter) || app.docs.length > 1, action: () => stepPage(-1) },
       null,
       { label: "Show or Hide All Panels", keys: "Tab", action: toggleAllPanels },
+      // Shift+Tab, as in Photoshop: the panels alone, TypeR's script kept beside the page
+      { label: "Side Panels", keys: "Shift+Tab", check: () => Workspace().sideVisible(), action: () => { Workspace().toggleSide(); renderMenusState(); } },
+      null,
       { label: "TypeR", check: () => Workspace().isVisible("typer"), action: () => Workspace().toggle("typer") },
       // Parts of TypeR in panels of their own, out of the TypeR panel while they're open (workspace.js)
-      ...(Shell.touch ? [] : [
+      ...(Shell.touch ? [] : [{ label: "TypeR Panels", submenu: [
         { label: "Script", check: () => Workspace().isVisible("typer-script"), action: () => Workspace().toggle("typer-script") },
         { label: "TypeR Styles", check: () => Workspace().isVisible("typer-styles"), action: () => Workspace().toggle("typer-styles") },
         { label: "TextShapeR", check: () => Workspace().isVisible("typer-shaper"), action: () => Workspace().toggle("typer-shaper") },
         { label: "Paste and Center", check: () => Workspace().isVisible("typer-buttons"), action: () => Workspace().toggle("typer-buttons") },
-      ]),
-      // Shift+Tab, as in Photoshop: the panels alone, TypeR's script kept beside the page
-      { label: "Side Panels", keys: "Shift+Tab", check: () => Workspace().sideVisible(), action: () => { Workspace().toggleSide(); renderMenusState(); } },
-      null,
+      ] }]),
       { label: "Layers", check: () => Workspace().isVisible("layers"), action: () => Workspace().toggle("layers") },
       { label: "Character", check: () => Workspace().isVisible("character"), action: () => Workspace().toggle("character") },
       { label: "SFX", check: () => Workspace().isVisible("sfx"), action: () => Workspace().toggle("sfx") },
@@ -22402,9 +22422,12 @@
       { label: "Line Breaks", keys: "Alt+Cmd+L", check: () => Workspace().isVisible("breaks"), action: () => Workspace().toggle("breaks") },
       ...(Shell.touch ? [] : [{ label: "Contextual Task Bar", check: () => settings.taskBar, action: () => setTaskBar(!settings.taskBar) }]),
       null,
-      { label: "Reset Workspace", action: () => Workspace().reset() },
-      ...(Shell.touch ? [] : [{ label: "Import Photoshop Toolbar (.tbr)…", action: pickToolbar }, { label: "Reset Toolbar", action: resetToolbar }]),
-      ...(DESKTOP ? [] : [{ label: "Touch Interface", action: () => Shell.prefer("touch") }]),
+      // Window > Workspace, as Photoshop's
+      { label: "Workspace", submenu: [
+        { label: "Reset Workspace", action: () => Workspace().reset() },
+        ...(Shell.touch ? [] : [null, { label: "Import Photoshop Toolbar (.tbr)…", action: pickToolbar }, { label: "Reset Toolbar", action: resetToolbar }]),
+        ...(DESKTOP ? [] : [null, { label: "Touch Interface", action: () => Shell.prefer("touch") }]),
+      ] },
     ]],
     ["Help", [
       // The tutorials are a computer's, mouse and keys: fingers get the practice page (touch.js)
@@ -22438,7 +22461,8 @@
     ]],
   ];
 
-  const VIEW_ITEMS = new Set([...MENUS.find(([name]) => name === "View")[1], ...MENUS.find(([name]) => name === "Window")[1], ...MENUS.find(([name]) => name === "Help")[1]]);
+  // Their submenus' items too
+  const VIEW_ITEMS = new Set(["View", "Window", "Help"].flatMap((menu) => MENUS.find(([name]) => name === menu)[1]).flatMap((item) => (item && item.submenu ? item.submenu : [item])));
 
   const keyLabel = (keys) => {
     if (!keys) return "";
@@ -22504,14 +22528,16 @@
     { label: "Right click", mouse: 2, virtual: true, action: () => {} },
   ];
   // A submenu's items take their place in their menu's group, named after it too
-  const menuGroupItems = (items) => items.filter(Boolean).flatMap((item) => (item.submenu ? item.submenu.filter(Boolean).map((sub) => Object.assign(sub, { parent: item })) : [item]));
+  const menuGroupItems = (items) => items.filter(Boolean).flatMap((item) => (item.submenu ? item.submenu.filter(Boolean).map((sub) => Object.assign(sub, { parent: item }, item.home && !sub.home ? { home: item.home } : {})) : [item]));
   // The TypeR menu's keys are TypeR's own, set in its settings: not here too
   // The user's own actions (Actions panel), each with its keys if it has some: filled by
   // setActionItems as the actions change. Their keys are the action's own (item.setKeys), kept
   // with it, never in customShortcuts.
   const ACTION_ITEMS = [];
   const SHORTCUT_GROUPS = [["Tools", TOOL_ITEMS], ...MENUS.filter(([name]) => name !== "TypeR").map(([name, items]) => [name, menuGroupItems(items)]), ["Colours and brush", MORE_ITEMS], ["Layers and text", LAYER_AND_TEXT_ITEMS], ["Actions", ACTION_ITEMS], ["Mouse", MOUSE_ITEMS]];
-  const SHORTCUTS = SHORTCUT_GROUPS.flatMap(([group, items]) => items.map((item) => ({ id: `${group}:${item.id || item.label}`, group, item, keys: item.keys || "", alias: item.alias })));
+  // A command moved to another menu keeps the id of the one it was in (its home): the keys given
+  // to it and the actions that play it still find it
+  const SHORTCUTS = SHORTCUT_GROUPS.flatMap(([group, items]) => items.map((item) => ({ id: `${item.home || group}:${item.id || item.label}`, group, item, keys: item.keys || "", alias: item.alias })));
   // What the Shortcuts tab shows first: the keys of every day. The rest waits under Other
   // shortcuts, and the search goes through everything.
   const FEATURED_SHORTCUTS = new Set([
