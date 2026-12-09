@@ -88,6 +88,8 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
   readImage: (file) => ipcRenderer.invoke("read-image", file),
   // Help > Show Log File: the app's log, shown in the Finder or the Explorer
   showLog: () => ipcRenderer.invoke("show-log"),
+  // The app's crashes since the last time, given once: [{ at, crash }] (stats.js counts them)
+  takeCrashes: () => ipcRenderer.invoke("take-crashes"),
   // What Discord friends see while TypeR Studio is open (Settings > Discord activity): the
   // page says which page it is on, or null for nothing
   discord: {

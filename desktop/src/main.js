@@ -59,6 +59,36 @@ for (const level of ["warn", "error"]) {
   };
 }
 
+/* ------------------------------------- the crashes ---------------------------------- */
+
+// A process of the app that stopped on its own (the page, or one that draws or serves it): said
+// in the log, and kept until the page counts it with the errors of the day it happened
+// (web/stats.js), sent only if Settings > Anonymous usage statistics is on. What is kept: which
+// process, why it stopped, its exit code and how much memory the computer has. Nothing about
+// the pages.
+const CRASHES_KEPT = 20;
+const crashFile = () => path.join(app.getPath("userData"), "crashes.json");
+const readCrashes = () => {
+  try {
+    const list = JSON.parse(fs.readFileSync(crashFile(), "utf8"));
+    return Array.isArray(list) ? list : [];
+  } catch (error) {
+    return [];
+  }
+};
+const noteCrash = (what, { reason, exitCode }) => {
+  // Windows says why as a large code, better read and looked up in hexadecimal (0xC0000005)
+  const code = Math.abs(exitCode) > 0xffff ? `0x${(exitCode >>> 0).toString(16).toUpperCase()}` : String(exitCode);
+  const memory = Math.round(require("os").totalmem() / 2 ** 30);
+  console.error(`${what} stopped: ${reason}, exit ${code} (${memory} GB of memory)`);
+  try {
+    const list = readCrashes();
+    list.push({ at: Date.now(), crash: `Crash: ${what} ${reason}, exit ${code}, ${memory} GB` });
+    fs.mkdirSync(path.dirname(crashFile()), { recursive: true });
+    fs.writeFileSync(crashFile(), JSON.stringify(list.slice(-CRASHES_KEPT)));
+  } catch (error) {}
+};
+
 protocol.registerSchemesAsPrivileged([{
   scheme: SCHEME,
   privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true },
@@ -435,6 +465,7 @@ const createWindow = () => {
   page.on("context-menu", (event, params) => fieldMenu(params));
   page.on("render-process-gone", (event, details) => {
     if (details.reason === "clean-exit" || !win) return;
+    noteCrash("Page", details);
     // Pages kept by the session come back with the reload. If it goes down again right away, a
     // reload could go on forever, on pages too heavy for this computer: that's the user's call.
     const again = Date.now() - lastCrash < CRASH_WINDOW;
@@ -728,6 +759,15 @@ ipcMain.handle("firefly-disconnect", (event) => fromEditor(event) ? firefly.disc
 ipcMain.handle("firefly-generate", (event, id, request) => fromEditor(event) ? firefly.generate(id, request) : null);
 ipcMain.on("firefly-cancel", (event, id) => { if (fromEditor(event)) firefly.cancel(id); });
 app.on("before-quit", () => firefly.close());
+
+// The other processes (the one that draws, the network…): stopped by the system or as the app
+// quits, nothing went wrong
+let quitting = false;
+app.on("before-quit", () => { quitting = true; });
+app.on("child-process-gone", (event, details) => {
+  if (quitting || details.reason === "clean-exit" || details.reason === "killed") return;
+  noteCrash(details.name || details.type, details);
+});
 const localJobs = new Map();
 const localJob = async (event, id, run) => {
   if (!fromPage(event)) throw new Error("Not allowed.");
@@ -1336,6 +1376,14 @@ ipcMain.handle("read-image", async (event, file) => {
   } finally {
     if (handle) await handle.close().catch(() => {});
   }
+});
+
+// The crashes since the page last asked (see noteCrash): given once, then forgotten here
+ipcMain.handle("take-crashes", (event) => {
+  if (!fromPage(event)) return [];
+  const list = readCrashes();
+  fs.rmSync(crashFile(), { force: true });
+  return list;
 });
 
 // Help > Show Log File: the log, shown in the Finder or the Explorer
