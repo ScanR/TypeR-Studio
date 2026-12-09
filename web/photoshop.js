@@ -2488,10 +2488,13 @@
     const spin = spinOf(layer);
     return spin ? Math.atan2(spin[1], spin[0]) : 0;
   };
+  // A turned text as it is set, before its turn: its frame and its box are then its own,
+  // around its anchor
+  const straightOf = (layer) => Object.assign({}, layer, { rotated: false, spin: null, raster: null, mesh: null, outline: null });
   // A text's frame as it shows: the box its handles sit on, turned with it around its anchor.
-  // The corners go clockwise from the top left.
-  const turnedFrame = (layer, doc) => {
-    const f = frameOf(Object.assign({}, layer, { rotated: false, spin: null, raster: null, mesh: null, outline: null }), doc);
+  // The corners go clockwise from the top left. `box`: its paragraph box (see textBoxOf).
+  const turnedFrame = (layer, doc, box) => {
+    const f = (box ? textBoxOf : frameOf)(straightOf(layer), doc);
     const spin = spinOf(layer) || [1, 0, 0, 1];
     const [ax, ay] = anchorOf(layer.params.layerText, doc);
     const at = (x, y) => [ax + spin[0] * (x - ax) + spin[2] * (y - ay), ay + spin[1] * (x - ax) + spin[3] * (y - ay)];
@@ -17818,7 +17821,8 @@
       emit("render", whole ? undefined : changedRect(doc, shown(was), shown(doc.stylePreview && doc.stylePreview.layers), true));
     },
     // The side handles: the box changes and the text flows again. A base layer in, so
-    // a whole gesture starts from the same text.
+    // a whole gesture starts from the same text. A turned text's frame is its own, before its
+    // turn (see straightOf): it stays turned as it was, around where its anchor was.
     setTextFrame(base, frame, coalesce) {
       const doc = app.doc;
       if (!doc || !doc.state.layers.some((item) => item.id === base.id)) return;
@@ -17830,7 +17834,14 @@
       const verticalAlign = (boxShape(lt) && boxShape(lt).box.verticalAlign) || app.textDefaults.verticalAlign;
       lt.textShape = [{ textType: "box", orientation, box: { width: Math.max(1, frame.width), height: Math.max(1, frame.height), autoHeight: Boolean(frame.autoHeight), verticalAlign } }];
       // A vertical text's anchor is the top right of its box, where its first line is
-      lt.textClickPoint = { horizontal: ((orientation === "vertical" ? frame.left + Math.max(1, frame.width) : frame.left) / doc.width) * 100, vertical: (frame.top / doc.height) * 100 };
+      let x = orientation === "vertical" ? frame.left + Math.max(1, frame.width) : frame.left;
+      let y = frame.top;
+      const spin = spinOf(base);
+      if (spin) {
+        const [ax, ay] = anchorOf(base.params.layerText, doc);
+        [x, y] = [ax + spin[0] * (x - ax) + spin[2] * (y - ay), ay + spin[1] * (x - ax) + spin[3] * (y - ay)];
+      }
+      lt.textClickPoint = { horizontal: (x / doc.width) * 100, vertical: (y / doc.height) * 100 };
       commitState(doc, "Text Box", { layers: replaceLayer(doc, base, { params, raster: null }) }, coalesce);
       firePanelEvent(EVENT_HISTORY);
     },
@@ -17902,7 +17913,7 @@
       // Every line, the ones a box too small doesn't show too: nothing typed gets lost
       const rows = layout.relative.wrapped.map((runs) => ({ runs }));
       if (!boxShape(layer.params.layerText)) {
-        const f = textBoxOf(layer, doc);
+        const f = textBoxOf(spinOf(layer) ? straightOf(layer) : layer, doc);
         const widest = layout.relative.lines.reduce((max, line) => Math.max(max, line.m.advance), 0);
         // A vertical text's lines run down its box, which then grows to the left with them.
         // They stay where they are: the box starts where they do, by how they are aligned.
@@ -20151,6 +20162,7 @@
     onPage,
     turnOf,
     turnedFrame,
+    straightOf,
     lineModel,
     lineWidth,
     layoutLayer,

@@ -1902,7 +1902,7 @@
     // whatever tool opened it, the same controls as the move tool's
     const turnable = (app.tool === "move" || typing) && !bare;
     if (list[0].rotated) {
-      drawTurnedText(list[0], shift, live, turnable, bare);
+      drawTurnedText(list[0], shift, live, turnable, bare, typing);
       return;
     }
     // While it moves, only its frame: nothing in the way of the bubble it's being centred in
@@ -1935,10 +1935,20 @@
     }
   };
 
-  // A turned text: its frame turns with it, and only its corners scale it, around its middle
+  // A turned text whose box can be sized as a straight one's: on its own sides, the text
+  // flowing again in it. Not one on a mesh, an outline or an envelope.
+  const turnedBox = (layer) => Boolean(layer.rotated && layer.spin && !layer.warp && !layer.envelope && !PS.meshOk(layer.mesh) && !PS.outlineOk(layer.outline) && Math.abs(layer.spin[0] * layer.spin[3] - layer.spin[1] * layer.spin[2]) > 1e-6);
+  // A text as its box is sized: a turned one as it is set, before its turn
+  const flatOf = (layer) => (turnedBox(layer) ? PS.straightOf(layer) : layer);
+  // A turned text: its frame turns with it, and so do its handles. `typing`: it is typed in.
   const TURNED_CORNERS = ["nw", "ne", "se", "sw"];
-  const drawTurnedText = (layer, shift, live, turnable, bare) => {
-    const t = PS.turnedFrame(layer, app.doc);
+  const TURNED_SIDES = ["n", "e", "s", "w"];
+  const drawTurnedText = (layer, shift, live, turnable, bare, typing) => {
+    // Its wrapping box, dashed, while it is typed in or its box is sized (see showTextBox)
+    const boxed = turnedBox(layer);
+    const sizing = Boolean(gesture && gesture.kind === "side");
+    const paragraph = boxed && (sizing ? gesture.layer.id === layer.id : Boolean(typing && inBoxOf(layer)));
+    const t = PS.turnedFrame(layer, app.doc, paragraph);
     const points = t.corners.map(([x, y]) => toScreen(x + shift[0], y + shift[1]));
     const unit = ([x, y], fallback) => {
       const length = Math.hypot(x, y);
@@ -1953,18 +1963,29 @@
       return [x + pad * (su * u[0] + sv * v[0]), y + pad * (su * u[1] + sv * v[1])];
     });
     ui.box.setAttribute("hidden", "");
-    if (!bare) svgEl("path", { class: "transform-frame", d: `M${corners.map(([x, y]) => `${x} ${y}`).join("L")}Z` }, ui.handles);
+    if (!bare) svgEl("path", { class: paragraph ? "transform-frame box--paragraph" : "transform-frame", d: `M${corners.map(([x, y]) => `${x} ${y}`).join("L")}Z` }, ui.handles);
     if (live) return;
     const [mx, my] = toScreen(t.center[0] + shift[0], t.center[1] + shift[1]);
     const hw = Math.hypot(corners[1][0] - corners[0][0], corners[1][1] - corners[0][1]) / 2;
     const hh = Math.hypot(corners[3][0] - corners[0][0], corners[3][1] - corners[0][1]) / 2;
-    if (turnable) turnControls = { center: [mx, my], u, v, hw, hh, corners, pivot: [t.center[0] + shift[0], t.center[1] + shift[1]] };
+    // Turned around the middle of its letters, as a straight text is
+    const middle = paragraph ? PS.turnedFrame(layer, app.doc).center : t.center;
+    if (turnable) turnControls = { center: [mx, my], u, v, hw, hh, corners, pivot: [middle[0] + shift[0], middle[1] + shift[1]] };
     const HANDLE = handleSize();
     const degrees = (Math.atan2(u[1], u[0]) * 180) / Math.PI;
     handleArea = Math.min(hw, hh) * 2;
     if (!bare) corners.forEach(([x, y], index) => {
       svgEl("rect", { class: "handle handle--turned", x: x - HANDLE / 2, y: y - HANDLE / 2, width: HANDLE, height: HANDLE, transform: `rotate(${degrees} ${x} ${y})` }, ui.handles);
       handleBoxes.push({ x, y, kind: TURNED_CORNERS[index], angle: t.angle });
+    });
+    // The sides size its box, where there is room for them
+    const roomy = hw * 2 > (Shell.touch ? 64 : 26) && hh * 2 > (Shell.touch ? 64 : 26);
+    if (!bare && boxed && roomy) corners.forEach(([x0, y0], index) => {
+      const [x1, y1] = corners[(index + 1) % 4];
+      const x = (x0 + x1) / 2;
+      const y = (y0 + y1) / 2;
+      svgEl("rect", { class: "handle handle--turned", x: x - HANDLE / 2, y: y - HANDLE / 2, width: HANDLE, height: HANDLE, transform: `rotate(${degrees} ${x} ${y})` }, ui.handles);
+      handleBoxes.push({ x, y, kind: TURNED_SIDES[index], angle: t.angle });
     });
     if (PS.layoutLayer(layer, app.doc).overflow) {
       const [ox, oy] = corners[2];
@@ -2305,9 +2326,9 @@
   };
   const inRotateZone = (event) => Boolean(rotateZoneCursor(event));
   // While a text is typed in, its handles size the box and the text flows again in it, as in
-  // Photoshop; with Ctrl or Cmd, they size the letters. A turned text keeps sizing its letters.
-  // Otherwise, the side points size the box and the corners the letters.
-  const boxHandle = (handle, layer, typing, event) => (typing && !layer.rotated ? !isCommand(event) : handle.kind.length !== 2);
+  // Photoshop; with Ctrl or Cmd, they size the letters. Otherwise, the side points size the box
+  // and the corners the letters. A turned text the same, on its own sides (see turnedBox).
+  const boxHandle = (handle, layer, typing, event) => (typing && (!layer.rotated || turnedBox(layer)) ? !isCommand(event) : handle.kind.length !== 2);
   // While a text is typed in, a little further out than the ring that turns it, a drag moves
   // it, as in Photoshop. A click there still ends the edit.
   const MOVE_REACH = 48;
@@ -10105,11 +10126,13 @@
     if (handled) {
       gestureCount++;
       const kind = handle.kind.startsWith("warp") ? "warp" : handled.warp ? "surface" : boxHandle(handle, handled, handleWhileTyping, event) ? "side" : "scale";
-      const fromBox = kind === "side" && handleWhileTyping && inBoxOf(handled) && !handled.rotated;
-      const frame = fromBox ? PS.textBoxOf(handled, doc) : PS.frameOf(handled, doc);
-      const boxTop = kind === "side" ? PS.textBoxOf(handled, doc).top : frame.top;
+      const fromBox = kind === "side" && handleWhileTyping && inBoxOf(handled);
+      // A turned text's box is sized as it is set, before its turn
+      const flat = kind === "side" ? flatOf(handled) : handled;
+      const frame = fromBox ? PS.textBoxOf(flat, doc) : PS.frameOf(flat, doc);
+      const boxTop = kind === "side" ? PS.textBoxOf(flat, doc).top : frame.top;
       // A vertical text starts at the right of its box, as a horizontal one at the top
-      const boxRight = kind === "side" ? PS.textBoxOf(handled, doc).right : frame.right;
+      const boxRight = kind === "side" ? PS.textBoxOf(flat, doc).right : frame.right;
       gesture = Object.assign(base, { kind, handle: handle.kind, layer: handled, frame, boxTop, boxRight, token: `gesture:${gestureCount}` });
       if (Fonts.isMissing(handled.params.layerText.textStyleRange[0].textStyle.fontPostScriptName) && handled.raster) toast(T("This text's font is missing: it will be drawn with another font."), true);
       ui.stage.setPointerCapture(event.pointerId);
@@ -10600,8 +10623,13 @@
       const south = current.handle.includes("s");
       const baseHeight = Math.max(1, f.bottom - boxTop);
       let next = { left: f.left, top: boxTop, width: f.width, height: wasBox && !wasBox.autoHeight && !north && !south ? wasBox.height : baseHeight, autoHeight: wasBox ? Boolean(wasBox.autoHeight) : true };
-      const dx = point[0] - current.start[0];
-      const dy = point[1] - current.start[1];
+      let dx = point[0] - current.start[0];
+      let dy = point[1] - current.start[1];
+      // A turned text: along its own sides
+      if (turnedBox(current.layer)) {
+        const [a, b, c, d] = inverse2(current.layer.spin);
+        [dx, dy] = [a * dx + c * dy, b * dx + d * dy];
+      }
       if (PS.verticalOf(current.layer.params.layerText)) {
         // A vertical text, the other way round. Top and bottom: how long its lines are, the
         // width following the text unless it was set. Left and right: a fixed width, the
@@ -10642,7 +10670,7 @@
       // reaches this one (across.js)
       const now = app.doc.state.layers.find((layer) => layer.id === current.layer.id);
       if (now) {
-        const shown = PS.textBoxOf(now, doc);
+        const shown = PS.textBoxOf(flatOf(now), doc);
         hud(`${Math.round(shown.width)} × ${Math.round(shown.height)} px`, event);
       }
       placeEditor();
