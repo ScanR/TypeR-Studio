@@ -292,7 +292,63 @@ const halve = (from, to) => {
   if (H > 1) box(1, W - 1, H - 1, H);
 };
 
-// A PNG, a JPEG or a WebP, made smaller
+// Whether a picture has screentones that beat when shown small, as beats in photoshop.js
+// tells: `small` made smaller in halves, `plain` drawn at once, both the same size
+const beats = (small, plain) => {
+  const w = small.width;
+  const h = small.height;
+  if (w < 12 || h < 12) return false;
+  const grey = (picture) => {
+    const data = picture.getContext("2d").getImageData(0, 0, w, h).data;
+    const out = new Float32Array(w * h);
+    for (let i = 0; i < out.length; i++) out[i] = 0.3 * data[i * 4] + 0.59 * data[i * 4 + 1] + 0.11 * data[i * 4 + 2];
+    return out;
+  };
+  const a = grey(small);
+  const b = grey(plain);
+  const T = 8;
+  let tiles = 0;
+  let toned = 0;
+  for (let ty = 2; ty + T <= h - 2; ty += T) {
+    for (let tx = 2; tx + T <= w - 2; tx += T) {
+      tiles++;
+      let count = 0;
+      for (let y = ty; y < ty + T; y++) {
+        for (let x = tx; x < tx + T; x++) {
+          let lo = 255;
+          let hi = 0;
+          for (let j = -2; j <= 2; j++) {
+            for (let i = -2; i <= 2; i++) {
+              const v = a[(y + j) * w + x + i];
+              if (v < lo) lo = v;
+              if (v > hi) hi = v;
+            }
+          }
+          if (hi - lo > 12) continue;
+          let sa = 0;
+          let sb = 0;
+          let blo = 255;
+          let bhi = 0;
+          for (let j = -1; j <= 1; j++) {
+            for (let i = -1; i <= 1; i++) {
+              const q = (y + j) * w + x + i;
+              sa += a[q];
+              sb += b[q];
+              if (b[q] < blo) blo = b[q];
+              if (b[q] > bhi) bhi = b[q];
+            }
+          }
+          if (Math.abs(sa - sb) > 12 * 9 || bhi - blo > 32) count++;
+        }
+      }
+      if (count >= (T * T) / 2) toned++;
+    }
+  }
+  return toned >= Math.max(3, tiles / 1000);
+};
+
+// A PNG, a JPEG or a WebP, made smaller: halved first, then drawn, if it has screentones
+// that would beat (see beats); otherwise drawn at once
 const imagePicture = async (file, longest) => {
   const full = await createImageBitmap(file);
   const { width, height } = full;
@@ -328,7 +384,12 @@ const imagePicture = async (file, longest) => {
       }
     }
     if (from !== full) from.width = from.height = 0;
-    bitmap = canvas.transferToImageBitmap();
+    // Without screentones, drawn at once: a little sharper
+    const plain = new OffscreenCanvas(outW, outH);
+    const p = plain.getContext("2d");
+    p.imageSmoothingQuality = "high";
+    p.drawImage(full, 0, 0, outW, outH);
+    bitmap = (beats(canvas, plain) ? canvas : plain).transferToImageBitmap();
   } else bitmap = await createImageBitmap(full, { resizeWidth: outW, resizeHeight: outH, resizeQuality: "high" });
   full.close();
   return { width, height, bitmap };

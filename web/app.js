@@ -966,6 +966,35 @@
     }
     return from;
   };
+  // Whether the page has screentones (PS.toned): only then is it shown small that way, a page
+  // without any keeps the browser's drawing, a little sharper. Looked at when first shown
+  // small; changed since, it keeps what it had and is looked at again once the changes stop.
+  const pageTones = new WeakMap();
+  let tonesTimer = 0;
+  const tonesOf = (doc) => {
+    const known = pageTones.get(doc);
+    if (!known) {
+      const tones = PS.toned(docCanvas);
+      pageTones.set(doc, { tones, stale: false });
+      return tones;
+    }
+    if (known.stale) {
+      clearTimeout(tonesTimer);
+      tonesTimer = setTimeout(() => {
+        if (app.doc !== doc || composedDoc !== doc || needCompose || pageTones.get(doc) !== known) return;
+        const tones = PS.toned(docCanvas);
+        pageTones.set(doc, { tones, stale: false });
+        if (tones === known.tones) return;
+        shownAs = "";
+        schedule(false);
+      }, 1500);
+    }
+    return known.tones;
+  };
+  const tonesChanged = (doc) => {
+    const known = doc && pageTones.get(doc);
+    if (known) known.stale = true;
+  };
   // Where the columns leave room below their panels, the page shows through: the canvas and the
   // marks over it reach there, past the stage's edges. Fitting and centring keep to the stage.
   let under = { l: 0, t: 0, r: 0, b: 0 };
@@ -1106,7 +1135,9 @@
     ctx.imageSmoothingEnabled = v.zoom < 2;
     // While something moves, speed: the sharp picture comes when it stops
     ctx.imageSmoothingQuality = quality;
-    const small = v.zoom * ratio <= 0.5 ? pageAt(v.zoom * ratio) : null;
+    const tones = v.zoom * ratio < 1 && tonesOf(doc);
+    const small = tones && v.zoom * ratio <= 0.5 ? pageAt(v.zoom * ratio) : null;
+    if (!tones && pageHalves.length && v.zoom * ratio < 1) pageHalves.splice(0).forEach((half) => (half.canvas.width = half.canvas.height = 0));
     const part = !small && PS.offCard(docCanvas) ? partOnScreen(doc, x, y, v.zoom, partial ? dirty : null) : null;
     if (!part) {
       onScreen = null;
@@ -1119,7 +1150,7 @@
       const sy = Math.max(0, Math.floor((visT - y) / v.zoom) - pad);
       const sr = Math.min(doc.width, Math.ceil((visR - x) / v.zoom) + pad);
       const sb = Math.min(doc.height, Math.ceil((visB - y) / v.zoom) + pad);
-      if (sr > sx && sb > sy) PS.drawReduced(ctx, docCanvas, x + sx * v.zoom, y + sy * v.zoom, (sr - sx) * v.zoom, (sb - sy) * v.zoom, v.zoom * ratio, 1 / ratio, { x: sx, y: sy, w: sr - sx, h: sb - sy });
+      if (sr > sx && sb > sy) PS.drawReduced(ctx, docCanvas, x + sx * v.zoom, y + sy * v.zoom, (sr - sx) * v.zoom, (sb - sy) * v.zoom, tones ? v.zoom * ratio : 1, 1 / ratio, { x: sx, y: sy, w: sr - sx, h: sb - sy });
     } else if (part.width && part.height) {
       const pad = Math.ceil(4 / Math.min(1, v.zoom));
       const sx = Math.max(0, Math.floor((visL - x) / v.zoom) - part.left - pad);
@@ -1171,10 +1202,12 @@
       if (composeAll || composedDoc !== doc || !composeRect) {
         PS.paintDoc(doc, docCanvas.getContext("2d"), { screen: true });
         pageChanged(null);
+        tonesChanged(doc);
         onScreenMeta = null;
       } else if (composeRect.right > composeRect.left && composeRect.bottom > composeRect.top) {
         PS.paintDoc(doc, docCanvas.getContext("2d"), { rect: composeRect, screen: true });
         pageChanged(composeRect);
+        tonesChanged(doc);
         dirty = composeRect;
       }
       composedDoc = doc;
@@ -5460,6 +5493,7 @@
       if (drawn && needCompose && app.docs.includes(composedDoc)) {
         PS.paintDoc(composedDoc, docCanvas.getContext("2d"), {});
         pageChanged(null);
+        tonesChanged(composedDoc);
       }
       Flow.left(composedDoc, drawn ? docCanvas : null);
     }

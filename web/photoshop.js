@@ -2785,11 +2785,98 @@
     }
     ctx.globalAlpha = alpha;
   };
+  // Whether a picture has screentones that beat when shown small: `small`, made smaller in
+  // halves (halve), and `plain`, the same size drawn at once as the browser does. Where the
+  // first is flat, the second beats: a dot read here and missed there, or the tone darker or
+  // lighter than it is. Counted by patches of 8 × 8 pixels, so that the edges of the letters
+  // and of the lines (never flat) don't count, nor a few stray pixels. A page without any keeps
+  // the browser's drawing, a little sharper (flow-worker.js has a copy of this).
+  const beats = (small, plain) => {
+    const w = small.width;
+    const h = small.height;
+    if (w < 12 || h < 12) return false;
+    const grey = (picture) => {
+      const data = picture.getContext("2d").getImageData(0, 0, w, h).data;
+      const out = new Float32Array(w * h);
+      for (let i = 0; i < out.length; i++) out[i] = 0.3 * data[i * 4] + 0.59 * data[i * 4 + 1] + 0.11 * data[i * 4 + 2];
+      return out;
+    };
+    const a = grey(small);
+    const b = grey(plain);
+    const T = 8;
+    let tiles = 0;
+    let toned = 0;
+    for (let ty = 2; ty + T <= h - 2; ty += T) {
+      for (let tx = 2; tx + T <= w - 2; tx += T) {
+        tiles++;
+        let count = 0;
+        for (let y = ty; y < ty + T; y++) {
+          for (let x = tx; x < tx + T; x++) {
+            let lo = 255;
+            let hi = 0;
+            for (let j = -2; j <= 2; j++) {
+              for (let i = -2; i <= 2; i++) {
+                const v = a[(y + j) * w + x + i];
+                if (v < lo) lo = v;
+                if (v > hi) hi = v;
+              }
+            }
+            if (hi - lo > 12) continue;
+            let sa = 0;
+            let sb = 0;
+            let blo = 255;
+            let bhi = 0;
+            for (let j = -1; j <= 1; j++) {
+              for (let i = -1; i <= 1; i++) {
+                const q = (y + j) * w + x + i;
+                sa += a[q];
+                sb += b[q];
+                if (b[q] < blo) blo = b[q];
+                if (b[q] > bhi) bhi = b[q];
+              }
+            }
+            if (Math.abs(sa - sb) > 12 * 9 || bhi - blo > 32) count++;
+          }
+        }
+        if (count >= (T * T) / 2) toned++;
+      }
+    }
+    return toned >= Math.max(3, tiles / 1000);
+  };
+  // Whether a page has screentones (see beats): looked at a quarter and an eighth of its size
+  // (smaller for a large page), where a screentone beats whatever its fineness
+  const toned = (source) => {
+    let first = 2;
+    while ((source.width * source.height) / 4 ** first > 1.5e6) first++;
+    let from = source;
+    let found = false;
+    for (let k = 1; k <= first + 1 && !found && from.width >= 24 && from.height >= 24; k++) {
+      const half = newCanvas(from.width / 2, from.height / 2);
+      halve(from, half);
+      if (from !== source) from.width = from.height = 0;
+      from = half;
+      if (k < first) continue;
+      const plain = newCanvas(half.width, half.height);
+      const ctx = plain.getContext("2d");
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(source, 0, 0, half.width, half.height);
+      found = beats(half, plain);
+      plain.width = plain.height = 0;
+    }
+    if (from !== source) from.width = from.height = 0;
+    return found;
+  };
   // `source` made `width` × `height` (smaller): halved while it stays as large, then drawn
-  // (as the page on screen is, see pageAt in app.js)
+  // (as the page on screen is, see pageAt in app.js). Kept only if its screentones would beat
+  // drawn at once (see beats): otherwise drawn at once, a little sharper.
   const smaller = (source, width, height) => {
     width = Math.max(1, Math.round(width));
     height = Math.max(1, Math.round(height));
+    const plain = newCanvas(width, height);
+    const ctx = plain.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(source, 0, 0, width, height);
+    if (width >= source.width && height >= source.height) return plain;
     let from = source;
     while (from.width >= width * 2 && from.height >= height * 2) {
       const to = newCanvas(from.width / 2, from.height / 2);
@@ -2797,13 +2884,18 @@
       if (from !== source) from.width = from.height = 0;
       from = to;
     }
-    if (from.width === width && from.height === height && from !== source) return from;
-    const canvas = newCanvas(width, height);
-    const ctx = canvas.getContext("2d");
-    ctx.imageSmoothingQuality = "high";
-    drawReduced(ctx, from, 0, 0, width, height, width / from.width);
-    if (from !== source) from.width = from.height = 0;
-    return canvas;
+    let canvas = from;
+    if (from.width !== width || from.height !== height || from === source) {
+      canvas = newCanvas(width, height);
+      const c = canvas.getContext("2d");
+      c.imageSmoothingQuality = "high";
+      drawReduced(c, from, 0, 0, width, height, width / from.width);
+      if (from !== source) from.width = from.height = 0;
+    }
+    const keep = beats(canvas, plain) ? canvas : plain;
+    const drop = keep === canvas ? plain : canvas;
+    drop.width = drop.height = 0;
+    return keep;
   };
   const offCardCopy = (picture) => {
     const canvas = newCanvas(picture.width, picture.height);
@@ -20180,6 +20272,7 @@
     touchedSince,
     halve,
     drawReduced,
+    toned,
     smaller,
     canvasFits,
     visualOf,
