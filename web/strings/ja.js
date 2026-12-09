@@ -1882,5 +1882,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "In the middle of the view": "表示範囲の中央",
     "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "配置した画像は、画面に表示されているページ部分の中央に置かれます。縦長のウェブトゥーンのページに便利です。選択範囲があればその中央に置かれます。",
     "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "配置した画像は、Photoshop と同じくページの中央に置かれます。選択範囲があればその中央に置かれます。",
+    "New from Clipboard": "クリップボードから新規",
+    "There is no picture on the clipboard.": "クリップボードに画像がありません。",
   },
 });

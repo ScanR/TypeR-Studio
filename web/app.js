@@ -18540,6 +18540,34 @@
     ops.newDocument({ name: `${values.name || T("Untitled")}.psd`, width, height, resolution: Number(values.resolution) || 72, background: values.background });
   };
 
+  // A picture becomes a page of its own, of its size: the one on the clipboard (New from
+  // Clipboard), or the one pasted when no page is open
+  const newFromPicture = (picture) => {
+    if (!pageFits(picture.naturalWidth || picture.width, picture.naturalHeight || picture.height)) return;
+    ops.imageDocument(picture, `${T("Untitled")}.psd`, "new://" + PS.newId(), null, 72);
+  };
+  const newFromClipboard = async () => {
+    let blob = null;
+    try {
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find((name) => name.indexOf("image/") === 0);
+        if (type) {
+          blob = await item.getType(type);
+          break;
+        }
+      }
+    } catch {
+      // Refused, or nothing readable: said as no picture
+    }
+    const bitmap = blob && (await createImageBitmap(blob).catch(() => null));
+    if (!bitmap) {
+      toast(T("There is no picture on the clipboard."), true);
+      return;
+    }
+    newFromPicture(bitmap);
+    bitmap.close();
+  };
+
   const sayFonts = ({ added, failed, notKept }) => {
     if (failed.length) toast(fill(T("Could not load this font: {error}"), { error: failed.join(", ") }), true);
     else if (notKept.length) toast(fill(IN_APP ? T("{count} font(s) added, but the app couldn't keep them: add them again next time.") : T("{count} font(s) loaded, but this browser couldn't keep them: load them again next time."), { count: added.length }), true);
@@ -19070,9 +19098,10 @@
 
   // Pasting: a picture becomes a layer, a line of text a text layer
   document.addEventListener("paste", (event) => {
-    if (isText(document.activeElement) || !app.doc) return;
+    if (isText(document.activeElement)) return;
     const items = Array.from(event.clipboardData ? event.clipboardData.items : []);
     const image = items.find((item) => item.type.indexOf("image/") === 0);
+    if (!app.doc && (!image || ui.modal.open)) return;
     if (image) {
       event.preventDefault();
       const file = image.getAsFile();
@@ -19081,7 +19110,11 @@
       picture.onload = () => {
         const doc = app.doc;
         URL.revokeObjectURL(url);
-        if (!doc) return;
+        // With no page open, the picture makes one
+        if (!doc) {
+          newFromPicture(picture);
+          return;
+        }
         const bitmap = PS.newCanvas(picture.naturalWidth, picture.naturalHeight);
         bitmap.getContext("2d").drawImage(picture, 0, 0);
         const back = copiedFrom && copiedFrom.doc === doc && copiedFrom.width === bitmap.width && copiedFrom.height === bitmap.height;
@@ -22183,6 +22216,7 @@
   const MENUS = [
     ["File", [
       { label: "New…", keys: DESKTOP ? "Cmd+N" : "Alt+Cmd+N", action: newDocument },
+      { label: "New from Clipboard", keys: "Shift+Cmd+V", action: newFromClipboard },
       { label: "Open…", keys: "Cmd+O", action: openDialog },
       { label: "Open a Chapter…", id: "Open Folder…", keys: "Shift+Cmd+O", action: openPages },
       { label: "Open Recent…", enabled: () => Recent.available, action: showRecentFiles },

@@ -1882,5 +1882,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "In the middle of the view": "Di tengah tampilan",
     "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "Gambar yang ditempatkan masuk ke tengah bagian halaman yang terlihat di layar, praktis untuk halaman webtoon yang panjang, atau ke tengah seleksi jika ada.",
     "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "Gambar yang ditempatkan masuk ke tengah halaman, seperti di Photoshop, atau ke tengah seleksi jika ada.",
+    "New from Clipboard": "Baru dari Papan Klip",
+    "There is no picture on the clipboard.": "Tidak ada gambar di papan klip.",
   },
 });

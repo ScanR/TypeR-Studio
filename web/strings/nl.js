@@ -1882,5 +1882,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "In the middle of the view": "In het midden van de weergave",
     "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "De geplaatste afbeelding komt in het midden van het deel van de pagina dat op het scherm staat, handig bij een lange webtoonpagina, of van de selectie als die er is.",
     "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "De geplaatste afbeelding komt in het midden van de pagina, zoals in Photoshop, of van de selectie als die er is.",
+    "New from Clipboard": "Nieuw van klembord",
+    "There is no picture on the clipboard.": "Er staat geen afbeelding op het klembord.",
   },
 });

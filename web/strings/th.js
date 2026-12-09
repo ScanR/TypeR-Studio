@@ -1882,5 +1882,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "In the middle of the view": "กลางมุมมอง",
     "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "ภาพที่วางจะอยู่กลางส่วนของหน้าที่เห็นบนจอ สะดวกกับหน้าเว็บตูนยาว ๆ หรืออยู่กลางส่วนที่เลือกถ้ามี",
     "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "ภาพที่วางจะอยู่กลางหน้า เหมือนใน Photoshop หรืออยู่กลางส่วนที่เลือกถ้ามี",
+    "New from Clipboard": "สร้างใหม่จากคลิปบอร์ด",
+    "There is no picture on the clipboard.": "ไม่มีรูปภาพในคลิปบอร์ด",
   },
 });

@@ -1882,5 +1882,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "In the middle of the view": "보기 가운데",
     "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "가져온 이미지가 화면에 보이는 페이지 부분의 가운데에 놓입니다. 긴 웹툰 페이지에서 편리합니다. 선택 영역이 있으면 그 가운데에 놓입니다.",
     "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "가져온 이미지가 Photoshop처럼 페이지 가운데에 놓입니다. 선택 영역이 있으면 그 가운데에 놓입니다.",
+    "New from Clipboard": "클립보드에서 새로 만들기",
+    "There is no picture on the clipboard.": "클립보드에 이미지가 없습니다.",
   },
 });

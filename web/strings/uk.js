@@ -1882,5 +1882,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "In the middle of the view": "У центр видимої області",
     "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "Поміщене зображення стає в центр видимої на екрані частини сторінки, зручно на довгій сторінці вебтуна, або в центр виділення, якщо воно є.",
     "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "Поміщене зображення стає в центр сторінки, як у Photoshop, або в центр виділення, якщо воно є.",
+    "New from Clipboard": "Створити з буфера обміну",
+    "There is no picture on the clipboard.": "У буфері обміну немає зображення.",
   },
 });

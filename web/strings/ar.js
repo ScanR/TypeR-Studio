@@ -1882,5 +1882,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "In the middle of the view": "في وسط العرض",
     "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "توضع الصورة في وسط الجزء الظاهر من الصفحة على الشاشة، وهذا مفيد في صفحة ويبتون طويلة، أو في وسط التحديد إن وُجد.",
     "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "توضع الصورة في وسط الصفحة، كما في Photoshop، أو في وسط التحديد إن وُجد.",
+    "New from Clipboard": "جديد من الحافظة",
+    "There is no picture on the clipboard.": "لا توجد صورة في الحافظة.",
   },
 });

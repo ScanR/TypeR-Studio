@@ -1882,5 +1882,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "In the middle of the view": "Görünümün ortasına",
     "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "Yerleştirilen görsel, sayfanın ekranda görünen kısmının ortasına gelir; uzun bir webtoon sayfasında kullanışlıdır. Seçim varsa seçimin ortasına gelir.",
     "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "Yerleştirilen görsel, Photoshop'taki gibi sayfanın ortasına gelir. Seçim varsa seçimin ortasına gelir.",
+    "New from Clipboard": "Panodan Yeni",
+    "There is no picture on the clipboard.": "Panoda resim yok.",
   },
 });

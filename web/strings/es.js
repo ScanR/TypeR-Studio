@@ -1882,5 +1882,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "In the middle of the view": "En el centro de la vista",
     "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "La imagen colocada va al centro de la parte de la página que se ve en pantalla, práctico en una página larga de webtoon, o al de la selección si la hay.",
     "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "La imagen colocada va al centro de la página, como en Photoshop, o al de la selección si la hay.",
+    "New from Clipboard": "Nuevo desde el portapapeles",
+    "There is no picture on the clipboard.": "No hay ninguna imagen en el portapapeles.",
   },
 });
