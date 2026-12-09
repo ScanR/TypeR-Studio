@@ -11476,7 +11476,7 @@
 
   // A text under Free Transform stays a text. On a surface, the surface follows the transform.
   // Otherwise it grows, stretches and turns as the frame did, and its middle goes where the frame
-  // takes it. A flat text isn't mirrored: flipped, it still reads the right way.
+  // takes it. Flipped, it is mirrored, as in Photoshop: its frame keeps the mirror.
   const transformedText = (layer, matrix, doc) => {
     const [a, b, c, d, e, f] = matrix;
     const map = ([x, y]) => [a * x + c * y + e, b * x + d * y + f];
@@ -11488,22 +11488,22 @@
       const straight = Boolean(auto) && Math.abs(b) < 1e-9 && Math.abs(c) < 1e-9 && a > 0 && d > 0;
       return Object.assign({}, layer, auto && !straight ? { offSurface: true } : null, { raster: null, warp: Object.assign({}, layer.warp, { corners: layer.warp.corners.map(map), bendTop: linear(layer.warp.bendTop), bendBottom: linear(layer.warp.bendBottom), auto: straight ? [auto[0] * a, auto[1] * d] : undefined }) });
     }
-    // Skewed, or a skewed text: the text's own frame goes where the transform takes it
+    // Skewed or mirrored, or a text that was: the text's own frame goes where the transform
+    // takes it
     const own = spinOf(layer);
     const whole = own ? [a * own[0] + c * own[1], b * own[0] + d * own[1], a * own[2] + c * own[3], b * own[2] + d * own[3]] : [a, b, c, d];
-    if (skewedSpin(whole)) return skewedText(layer, whole, map(middleOfText(layer, doc)), doc);
+    const mirrored = (m) => m[0] * m[3] - m[1] * m[2] < 0;
+    if (skewedSpin(whole) || mirrored(whole)) return skewedText(layer, whole, map(middleOfText(layer, doc)), doc);
     // Its own frame, as it now is: stretched along its own sides, turned
     const [wa, wb, wc, wd] = whole;
     const sx = Math.hypot(wa, wb);
     const sy = Math.hypot(wc, wd);
     if (sx < 1e-6 || sy < 1e-6) return layer;
-    // Flipped, the turn is the one that leaves the text the most upright
-    const turns = [Math.atan2(wb, wa), Math.atan2(-wc, wd)];
-    const tilt = (angle) => Math.abs(Math.atan2(Math.sin(angle), Math.cos(angle)));
-    const turn = wa * wd - wb * wc < 0 ? (tilt(turns[1]) < tilt(turns[0]) ? turns[1] : turns[0]) : turns[0];
+    const turn = Math.atan2(wb, wa);
     const to = map(middleOfText(layer, doc));
-    // A skewed text made square again: straight, then turned as far as its frame now is
-    const unskewed = own && skewedSpin(own) ? Object.assign({}, layer, { rotated: false, spin: null }) : layer;
+    // A skewed or mirrored text made square again: straight, then turned as far as its frame
+    // now is
+    const unskewed = own && (skewedSpin(own) || mirrored(own)) ? Object.assign({}, layer, { rotated: false, spin: null }) : layer;
     const already = unskewed === layer ? turnOf(layer) : 0;
     // Only turned or moved, its size isn't touched, not even rounded
     let next = Math.abs(sy - 1) > 1e-6 ? grownText(unskewed, sy).next : Object.assign({}, unskewed, { params: clone(layer.params), raster: null });
@@ -11523,16 +11523,9 @@
   // A text whose own frame goes through `whole` (from its straight letters to the page, its
   // size aside), its middle landing on `to`. As Photoshop keeps a skewed text: its size is the
   // one Photoshop shows, measured along its frame's side (its transform's yx, yy), the rest is
-  // its skew, kept in `spin`. Flipped, it still reads the right way: its letters are turned
-  // back along whichever side leaves them the most upright.
+  // its skew, kept in `spin`. Flipped, it is mirrored, the mirror kept in `spin` too.
   const skewedText = (layer, whole, to, doc) => {
     let spin = whole.slice(0, 4);
-    if (spin[0] * spin[3] - spin[1] * spin[2] < 0) {
-      const alongX = [-spin[0], -spin[1], spin[2], spin[3]];
-      const alongY = [spin[0], spin[1], -spin[2], -spin[3]];
-      const tilt = (m) => Math.abs(Math.atan2(m[1], m[0]));
-      spin = tilt(alongX) <= tilt(alongY) ? alongX : alongY;
-    }
     const factor = Math.hypot(spin[2], spin[3]);
     if (!(factor > 1e-6)) return layer;
     let next = Object.assign({}, layer, { params: clone(layer.params), raster: null });
