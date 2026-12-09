@@ -19085,14 +19085,17 @@
         const bitmap = PS.newCanvas(picture.naturalWidth, picture.naturalHeight);
         bitmap.getContext("2d").drawImage(picture, 0, 0);
         const back = copiedFrom && copiedFrom.doc === doc && copiedFrom.width === bitmap.width && copiedFrom.height === bitmap.height;
-        const [x, y] = pastePoint(doc);
+        // A picture the size of the page covers it exactly, wherever the view is and whatever is
+        // selected: there is nothing to place, so no handles either
+        const whole = !back && bitmap.width === doc.width && bitmap.height === doc.height;
+        const [x, y] = whole ? [doc.width / 2, doc.height / 2] : pastePoint(doc);
         const left = back ? copiedFrom.left : Math.round(x - bitmap.width / 2);
         const top = back ? copiedFrom.top : Math.round(y - bitmap.height / 2);
         if (!ui.editor.hidden) endEdit();
         cancelTransform();
         ops.newLayer(T("Pasted layer"), undefined, { bitmap, left, top }, true);
         // The pasted layer comes with its handles, ready to be placed
-        if (!Shell.touch) beginTransform();
+        if (!Shell.touch && !whole) beginTransform();
       };
       picture.src = url;
       return;
