@@ -22350,6 +22350,12 @@
       { label: "All Layers", keys: "Alt+Cmd+A", enabled: () => hasDoc() && app.doc.state.layers.some((layer) => !layer.isBackground), action: () => selectLayers(app.doc.state.layers.filter((layer) => !layer.isBackground).map((layer) => layer.id)) },
       { label: "Similar Layers", enabled: hasLayer, action: () => selectLayers(app.doc.state.layers.filter((layer) => !layer.isBackground && kindOfLayer(layer) === kindOfLayer(activeLayer())).map((layer) => layer.id)) },
       findItem,
+      // Every page picked in Flow, to move, save or close them together. It was in View: its id
+      // stays that one
+      ...(Flow && !Shell.touch ? [
+        null,
+        { label: "Select All Pages", home: "View", keys: "Alt+Shift+Cmd+A", enabled: () => hasDoc() && flowOn(), action: () => Flow.pickAll() },
+      ] : []),
     ]],
     // After Select, as in Photoshop
     ["Filter", [
@@ -22378,8 +22384,6 @@
         { label: "Shift Pairs by One Page", keys: "Shift+O", enabled: () => hasDoc() && flowOn() && flowPairsOn(), action: shiftFlowPairs },
         // The pages moved by hand (dragged by their name) go back in line
         { label: "Tidy Up Pages", enabled: () => hasDoc() && flowOn() && Flow.moved(), action: () => Flow.tidy() },
-        // Every page picked, to move, save or close them together
-        { label: "Select All Pages", keys: "Alt+Shift+Cmd+A", enabled: () => hasDoc() && flowOn(), action: () => Flow.pickAll() },
       ] : []),
       null,
       { label: "Smart Guides", check: () => settings.smartGuides, action: () => { settings.smartGuides = !settings.smartGuides; keepSettings(); } },
@@ -22407,20 +22411,24 @@
         { label: "TextShapeR", check: () => Workspace().isVisible("typer-shaper"), action: () => Workspace().toggle("typer-shaper") },
         { label: "Paste and Center", check: () => Workspace().isVisible("typer-buttons"), action: () => Workspace().toggle("typer-buttons") },
       ] }]),
-      { label: "Layers", check: () => Workspace().isVisible("layers"), action: () => Workspace().toggle("layers") },
-      { label: "Character", check: () => Workspace().isVisible("character"), action: () => Workspace().toggle("character") },
-      { label: "SFX", check: () => Workspace().isVisible("sfx"), action: () => Workspace().toggle("sfx") },
-      { label: "History", check: () => Workspace().isVisible("history"), action: () => Workspace().toggle("history") },
-      // Photoshop's Actions, Alt+F9 as there (actions.js)
-      { label: "Actions", keys: "Alt+F9", check: () => Workspace().isVisible("actions"), action: () => Workspace().toggle("actions") },
-      // Photoshop's Styles: layer styles kept, a click away (styles.js)
-      { label: "Styles", check: () => Workspace().isVisible("styles"), action: () => Workspace().toggle("styles") },
-      // Brushes and materials brought in from Clip Studio Paint (library.js)
-      { label: "Library", check: () => Workspace().isVisible("library"), action: () => Workspace().toggle("library") },
-      // Photoshop's Swatches: colours kept, a click away (swatches.js)
-      { label: "Swatches", check: () => Workspace().isVisible("swatches"), action: () => Workspace().toggle("swatches") },
-      { label: "Line Breaks", keys: "Alt+Cmd+L", check: () => Workspace().isVisible("breaks"), action: () => Workspace().toggle("breaks") },
-      ...(Shell.touch ? [] : [{ label: "Contextual Task Bar", check: () => settings.taskBar, action: () => setTaskBar(!settings.taskBar) }]),
+      null,
+      // The panels in alphabetical order, in the app's language, as Photoshop's
+      ...[
+        { label: "Layers", check: () => Workspace().isVisible("layers"), action: () => Workspace().toggle("layers") },
+        { label: "Character", check: () => Workspace().isVisible("character"), action: () => Workspace().toggle("character") },
+        { label: "SFX", check: () => Workspace().isVisible("sfx"), action: () => Workspace().toggle("sfx") },
+        { label: "History", check: () => Workspace().isVisible("history"), action: () => Workspace().toggle("history") },
+        // Photoshop's Actions, Alt+F9 as there (actions.js)
+        { label: "Actions", keys: "Alt+F9", check: () => Workspace().isVisible("actions"), action: () => Workspace().toggle("actions") },
+        // Photoshop's Styles: layer styles kept, a click away (styles.js)
+        { label: "Styles", check: () => Workspace().isVisible("styles"), action: () => Workspace().toggle("styles") },
+        // Brushes and materials brought in from Clip Studio Paint (library.js)
+        { label: "Library", check: () => Workspace().isVisible("library"), action: () => Workspace().toggle("library") },
+        // Photoshop's Swatches: colours kept, a click away (swatches.js)
+        { label: "Swatches", check: () => Workspace().isVisible("swatches"), action: () => Workspace().toggle("swatches") },
+        { label: "Line Breaks", keys: "Alt+Cmd+L", check: () => Workspace().isVisible("breaks"), action: () => Workspace().toggle("breaks") },
+        ...(Shell.touch ? [] : [{ label: "Contextual Task Bar", check: () => settings.taskBar, action: () => setTaskBar(!settings.taskBar) }]),
+      ].sort((a, b) => T(a.label).localeCompare(T(b.label), lang)),
       null,
       // Window > Workspace, as Photoshop's
       { label: "Workspace", submenu: [
