@@ -23158,12 +23158,16 @@
         renderMenusState();
         sub.hidden = false;
         row.setAttribute("aria-expanded", "true");
-        // Beside its row, on whichever side has room
-        sub.classList.remove("is-left");
-        const box = sub.getBoundingClientRect();
-        if ((lang === "ar") !== (box.right > window.innerWidth - 4)) sub.classList.add("is-left");
-        const fit = sub.getBoundingClientRect();
-        sub.style.marginTop = fit.bottom > window.innerHeight - 4 ? `${window.innerHeight - 4 - fit.bottom}px` : "";
+        // Beside its row, on whichever side has room, and within the window, where it scrolls
+        // if it is taller
+        sub.style.maxHeight = `${window.innerHeight - 8}px`;
+        const beside = wrap.getBoundingClientRect();
+        const width = sub.offsetWidth;
+        const fitsRight = beside.right + width <= window.innerWidth - 4;
+        const fitsLeft = beside.left - width >= 4;
+        const left = lang === "ar" ? fitsLeft || !fitsRight : !fitsRight;
+        sub.style.left = `${Math.max(4, left ? beside.left - width : beside.right)}px`;
+        sub.style.top = `${Math.max(4, Math.min(beside.top - 5, window.innerHeight - 4 - sub.offsetHeight))}px`;
         if (focus) {
           const first = sub.querySelector(".menu__item:not(:disabled)");
           if (first) first.focus();
@@ -23259,9 +23263,17 @@
         renderMenusState(true);
         menu.classList.add("is-open");
         list.hidden = false;
+        // No lower than the window's bottom: a longer menu scrolls
+        list.style.maxHeight = `${Math.max(120, window.innerHeight - list.getBoundingClientRect().top - 4)}px`;
+        list.scrollTop = 0;
         button.setAttribute("aria-expanded", "true");
         openMenu = menu;
       };
+      // A submenu stays where its row was: scrolling closes it
+      list.addEventListener("scroll", () => {
+        list.querySelectorAll(":scope > .menu__subwrap > .menu__list--sub").forEach((sub) => { sub.hidden = true; });
+        list.querySelectorAll(":scope > .menu__subwrap > .menu__item--sub").forEach((row) => row.setAttribute("aria-expanded", "false"));
+      });
       button.addEventListener("click", () => {
         if (openMenu === menu) closeMenus();
         else open();
