@@ -1,4 +1,5 @@
 {"notes": [
+  {"id":"60b2cdc16038","at":"2026-12-09T09:25:57+01:00","kind":"feat","text":"Flow saves each page worked on when you move to the next, and closes its tab","lang":{"fr":"En Flow, une page modifiée est enregistrée quand on passe à la suivante, et son onglet se ferme"}},
   {"id":"62cf9912c727","at":"2026-12-08T10:23:51+01:00","kind":"feat","text":"Smoothing for the Brush and Eraser, for steadier strokes","lang":{"fr":"Lissage pour le Pinceau et la Gomme, pour des traits plus réguliers"}},
   {"id":"0c7ed324fd33","at":"2026-12-08T10:23:39+01:00","kind":"feat","text":"Opacity for the Brush, Eraser, Clone Stamp and History Brush (number keys)","lang":{"fr":"Opacité pour le Pinceau, la Gomme, le Tampon de duplication et la Forme d’historique (touches numériques)"}},
   {"id":"8baa22150c10","at":"2026-12-08T10:14:25+01:00","kind":"feat","text":"Add Image > Brightness/Contrast… to whiten a scan's paper and deepen its blacks","lang":{"fr":"Nouvelle commande Image > Luminosité/Contraste… pour blanchir le papier d’un scan et foncer ses noirs"}},
@@ -147,6 +148,5 @@
   {"id":"d5a01bab9c5a","at":"2026-11-18T12:38:41+01:00","kind":"feat","text":"On a tablet, the script reads as a list and a page is saved as you turn to the next","lang":{"fr":"Sur tablette, le script s’affiche en liste et une page s’enregistre quand on passe à la suivante"}},
   {"id":"5fece4e8fdb0","at":"2026-11-18T12:38:40+01:00","kind":"feat","text":"Show Bubble Distances: dragging a text shows how far it is from each side of its bubble","lang":{"fr":"Distances à la bulle : en déplaçant un texte, sa distance à chaque bord de la bulle s’affiche"}},
   {"id":"19c0f83e437f","at":"2026-11-18T12:38:39+01:00","kind":"feat","text":"Bring in Clip Studio Paint brushes and materials, in the new Library panel","lang":{"fr":"Importez les pinceaux et matériaux de Clip Studio Paint, dans le nouveau panneau Bibliothèque"}},
-  {"id":"f8f52f19e1e5","at":"2026-11-18T12:38:39+01:00","kind":"feat","text":"Auto Perspective (P) lays texts on a board, a wall or a sign drawn on the page","lang":{"fr":"Perspective automatique (P) : les textes épousent un tableau, un mur ou une enseigne dessinés sur la page"}},
-  {"id":"0fe800213618","at":"2026-11-18T12:38:38+01:00","kind":"feat","text":"Flow mode, every page of the chapter on one surface (Settings → Page display)","lang":{"fr":"Mode Flow : toutes les pages du chapitre sur une même surface (Paramètres → Affichage des pages)"}}
+  {"id":"f8f52f19e1e5","at":"2026-11-18T12:38:39+01:00","kind":"feat","text":"Auto Perspective (P) lays texts on a board, a wall or a sign drawn on the page","lang":{"fr":"Perspective automatique (P) : les textes épousent un tableau, un mur ou une enseigne dessinés sur la page"}}
 ]}
