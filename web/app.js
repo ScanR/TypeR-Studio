@@ -17042,29 +17042,28 @@
   // Only where Save asks nothing, a PSD over its own file: a page that needs a place to be
   // saved (a PNG, a JPEG) stays open with its changes, as before. Saved, it leaves its place
   // like a page left without changes (goToPage).
-  // In Flow too, where every page of the chapter is passed through: each page worked on would
-  // otherwise stay in its tab. There, where Batch Save would write it (its own PSD, or a PSD
-  // beside the picture in the folder of the chapter), never with a dialog: the page may have
-  // come in front only because the view rested on it.
+  // On a computer too, in Solo as in Flow: each page worked on would otherwise stay in its tab,
+  // one more for every page of the chapter. There, where Batch Save would write it (its own
+  // PSD, or a PSD beside the picture in the folder of the chapter), never with a dialog: in
+  // Flow, the page may have come in front only because the view rested on it.
   let pageInFront = null;
   // The folders the browser was asked once for the right to write in, and the pages already
   // said to stay open
-  const flowAsked = new Set();
-  const flowKeptTold = new WeakSet();
+  const leftAsked = new Set();
+  const leftKeptTold = new WeakSet();
   const savePageLeft = (doc) => {
     const left = pageInFront;
     pageInFront = doc || null;
-    const flow = flowOn();
-    if (!(Shell.touch || flow) || !left || !doc || left === doc || pageOf(left) < 0 || pageOf(doc) < 0) return;
+    if (!left || !doc || left === doc || pageOf(left) < 0 || pageOf(doc) < 0) return;
     if (!app.docs.includes(left) || !PS.isDirty(left) || savingDocs.has(left)) return;
-    if (flow) {
+    if (!Shell.touch) {
       if (left.idml || left.home) return;
       const ref = chapter.pages[pageOf(left)];
-      saveBatchPage({ doc: left, ref }, { asked: flowAsked, quiet: true }).then((saved) => {
+      saveBatchPage({ doc: left, ref }, { asked: leftAsked, quiet: true }).then((saved) => {
         if (!app.docs.includes(left)) return;
         if (!saved) {
-          if (!flowKeptTold.has(left)) toast(fill(T("{name} stays open: it couldn't be saved in its folder."), { name: left.name }), true);
-          flowKeptTold.add(left);
+          if (!leftKeptTold.has(left)) toast(fill(T("{name} stays open: it couldn't be saved in its folder."), { name: left.name }), true);
+          leftKeptTold.add(left);
           return;
         }
         toast(fill(T("Saved {name}."), { name: left.name }));
