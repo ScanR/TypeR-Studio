@@ -8418,14 +8418,22 @@
       await writable(handle, true);
     }
   };
-  const saveBatchPage = async (page) => {
+  // A page of the chapter saved where it belongs (batchSaveTarget), without a dialog: false when
+  // it couldn't be, and it then keeps its changes. `asked`: the folders and files the browser
+  // was asked about once for the right to write in them (it asks only after a key or a click);
+  // without it, it isn't asked. `quiet`: nothing said when it fails.
+  const saveBatchPage = async (page, { asked = null, quiet = false } = {}) => {
     const { doc, ref } = page;
     if (savingDocs.has(doc)) return false;
     let handle = null;
     let built = null;
     const going = (async () => {
       const target = await batchSaveTarget(ref);
-      if (!target || !(await writable(target.folder || target.handle, false))) return false;
+      if (!target) return false;
+      const place = target.folder || target.handle;
+      const ask = Boolean(asked) && !asked.has(place);
+      if (ask) asked.add(place);
+      if (!(await writable(place, ask))) return false;
       if (target.handle) {
         // Changed on disk meanwhile (Photoshop): not replaced
         if (await changedOnDisk(doc)) return false;
@@ -8452,7 +8460,7 @@
       savingDocs.delete(doc);
     }
     if (!saved || !app.docs.includes(doc)) {
-      toast(fill(T("{name} stays open: it couldn't be saved in its folder."), { name: doc.name }), true);
+      if (!quiet) toast(fill(T("{name} stays open: it couldn't be saved in its folder."), { name: doc.name }), true);
       return false;
     }
     const file = await handle.getFile();
@@ -9357,7 +9365,7 @@
     });
   };
 
-  // A right click with a brush, as in Photoshop: its size and hardness, beside the pointer, and
+  // A right click with a brush, as in Photoshop: its size, hardness and smoothing, beside the pointer, and
   // the brush drawn where the click was. Shift + right click keeps the usual menu.
   const sizesBrush = (tool) => tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "historyBrush" || tool === "heal" || RETOUCH_BRUSHES.has(tool);
   let brushPicker = null;
@@ -9379,37 +9387,43 @@
       showBrushAdjust({ x, y }, { clientX: x, clientY: y, pointerType: "mouse" });
       hud(null);
     };
-    const row = (text, key, min, max, sliderMax, unit) => {
+    // `store` and `key`: where the value is kept; `after` runs once it changed
+    const row = (text, store, key, min, max, sliderMax, unit, after = show) => {
       const slider = document.createElement("input");
       slider.type = "range";
       slider.min = min;
       slider.max = sliderMax;
-      slider.value = app.brush[key];
+      slider.value = store[key];
       showSliderFill(slider);
       const set = (value, from) => {
-        app.brush[key] = Math.max(min, Math.min(max, Math.round(value) || min));
+        store[key] = Math.max(min, Math.min(max, Math.round(value) || min));
         if (from !== slider) {
-          slider.value = app.brush[key];
+          slider.value = store[key];
           showSliderFill(slider);
         }
-        if (from !== number) number.value = app.brush[key];
-        show();
+        if (from !== number) number.value = store[key];
+        after();
       };
-      const number = numberInput(app.brush[key], min, max, (value) => set(value, null));
+      const number = numberInput(store[key], min, max, (value) => set(value, null));
       number.addEventListener("input", () => {
         if (number.value !== "") set(Number(number.value), number);
       });
       slider.addEventListener("input", () => set(Number(slider.value), slider));
       const name = document.createElement("span");
       name.textContent = text;
-      const after = document.createElement("span");
-      after.textContent = unit;
-      box.append(name, slider, number, after);
+      const units = document.createElement("span");
+      units.textContent = unit;
+      box.append(name, slider, number, units);
       return number;
     };
-    const first = row(T("Size"), "size", 1, 2000, 400, "px");
+    const first = row(T("Size"), app.brush, "size", 1, 2000, 400, "px");
     // The Spot Healing Brush blends its edge by itself
-    if (app.tool !== "heal") row(T("Hardness"), "hardness", 0, 100, 100, "%");
+    if (app.tool !== "heal") row(T("Hardness"), app.brush, "hardness", 0, 100, 100, "%");
+    // Smoothing too, each tool its own, as in the options bar
+    if (SMOOTHING_TOOLS.has(app.tool)) {
+      paintPrefs.smoothing[app.tool] = smoothingOf(app.tool);
+      row(T("Smoothing"), paintPrefs.smoothing, app.tool, 0, 100, 100, "%", keepPaint);
+    }
     box.addEventListener("keydown", (event) => {
       if (event.key !== "Escape" && event.key !== "Enter") return;
       event.preventDefault();
@@ -17000,12 +17014,37 @@
   // Only where Save asks nothing, a PSD over its own file: a page that needs a place to be
   // saved (a PNG, a JPEG) stays open with its changes, as before. Saved, it leaves its place
   // like a page left without changes (goToPage).
+  // In Flow too, where every page of the chapter is passed through: each page worked on would
+  // otherwise stay in its tab. There, where Batch Save would write it (its own PSD, or a PSD
+  // beside the picture in the folder of the chapter), never with a dialog: the page may have
+  // come in front only because the view rested on it.
   let pageInFront = null;
+  // The folders the browser was asked once for the right to write in, and the pages already
+  // said to stay open
+  const flowAsked = new Set();
+  const flowKeptTold = new WeakSet();
   const savePageLeft = (doc) => {
     const left = pageInFront;
     pageInFront = doc || null;
-    if (!Shell.touch || !left || !doc || left === doc || pageOf(left) < 0 || pageOf(doc) < 0) return;
+    const flow = flowOn();
+    if (!(Shell.touch || flow) || !left || !doc || left === doc || pageOf(left) < 0 || pageOf(doc) < 0) return;
     if (!app.docs.includes(left) || !PS.isDirty(left) || savingDocs.has(left)) return;
+    if (flow) {
+      if (left.idml || left.home) return;
+      const ref = chapter.pages[pageOf(left)];
+      saveBatchPage({ doc: left, ref }, { asked: flowAsked, quiet: true }).then((saved) => {
+        if (!app.docs.includes(left)) return;
+        if (!saved) {
+          if (!flowKeptTold.has(left)) toast(fill(T("{name} stays open: it couldn't be saved in its folder."), { name: left.name }), true);
+          flowKeptTold.add(left);
+          return;
+        }
+        toast(fill(T("Saved {name}."), { name: left.name }));
+        if (Flow) Flow.pagesChanged();
+        if (app.doc !== left && pageOf(left) >= 0 && !PS.isDirty(left) && !savingDocs.has(left)) ops.closeDoc(left);
+      });
+      return;
+    }
     if (!left.handle || !/\.ps[db]$/i.test(left.name)) return;
     save(left).then((saved) => {
       const at = pageOf(left);
