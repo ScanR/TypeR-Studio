@@ -1,4 +1,5 @@
 {"notes": [
+  {"id":"cf3466e38627","at":"2026-12-09T10:12:18+01:00","kind":"fix","text":"Menus taller than the window scroll instead of running off the screen","lang":{"fr":"Les menus plus hauts que la fenêtre défilent au lieu de sortir de l'écran"}},
   {"id":"e7dc1c8958a8","at":"2026-12-09T10:11:50+01:00","kind":"fix","text":"A rotated text box can be resized again, by its corners and sides","lang":{"fr":"Une zone de texte pivotée se redimensionne à nouveau, par ses coins et ses côtés"}},
   {"id":"60f63c237d10","at":"2026-12-09T09:50:38+01:00","kind":"fix","text":"Flip Horizontal and Flip Vertical mirror a text layer","lang":{"fr":"Symétrie axe horizontal et Symétrie axe vertical retournent un calque de texte en miroir"}},
   {"id":"c01e915eac27","at":"2026-12-09T09:28:12+01:00","kind":"fix","text":"Text pasted into a rectangle, ellipse or lasso selection keeps its style size: only Magic Wand bubbles shrink it to the Minimum text size","lang":{"fr":"Le texte inséré dans une sélection rectangulaire, elliptique ou au lasso garde la taille du style : seules les bulles prises à la Baguette magique le réduisent jusqu'à la Taille minimale du texte"}},
@@ -147,6 +148,5 @@
   {"id":"dfb0bf383cd0","at":"2026-11-24T05:14:49+01:00","kind":"fix","text":"Pasted text follows the Paragraph text setting instead of always being point text","lang":{"fr":"Le texte inséré suit le réglage Texte de paragraphe au lieu d'être toujours du texte ponctuel"}},
   {"id":"18a52c3ca810","at":"2026-11-21T14:20:01+01:00","kind":"feat","text":"TypeR Studio says when a newer version is out, and helps you install it","lang":{"fr":"TypeR Studio signale quand une nouvelle version est sortie, et aide à l'installer"}},
   {"id":"873e2857a1f1","at":"2026-11-19T07:51:43+01:00","kind":"feat","text":"Save your own gradients from Layer Style's Gradient Overlay","lang":{"fr":"L'Incrustation en dégradé du Style de calque permet d'enregistrer ses propres dégradés et de les supprimer"}},
-  {"id":"3353cddaa8a2","at":"2026-11-18T12:38:41+01:00","kind":"feat","text":"Drop a Word (.docx) or text file on TypeR to make it the script","lang":{"fr":"Déposez un fichier Word (.docx) ou texte sur TypeR pour en faire le script"}},
-  {"id":"6cdd9114a240","at":"2026-11-18T12:38:41+01:00","kind":"fix","text":"The script in front is always linked to the chapter opened, in any script tab","lang":{"fr":"Le script affiché est toujours lié au chapitre ouvert, quel que soit l’onglet de script"}}
+  {"id":"3353cddaa8a2","at":"2026-11-18T12:38:41+01:00","kind":"feat","text":"Drop a Word (.docx) or text file on TypeR to make it the script","lang":{"fr":"Déposez un fichier Word (.docx) ou texte sur TypeR pour en faire le script"}}
 ]}
