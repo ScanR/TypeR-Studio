@@ -360,6 +360,15 @@
       "lang": {
         "fr": "Rechercher du texte dans le script du panneau TypeR avec Cmd+F (Ctrl+F) ou son bouton de recherche"
       }
+    },
+    {
+      "id": "x-right-click-smoothing",
+      "at": "2026-12-09T09:26:00+01:00",
+      "kind": "feat",
+      "text": "Change Smoothing from the Brush and Eraser right-click panel",
+      "lang": {
+        "fr": "Le Lissage se règle aussi dans le panneau du clic droit du Pinceau et de la Gomme"
+      }
     }
   ]
 }
