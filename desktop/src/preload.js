@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
   alive: () => ipcRenderer.send("page-alive"),
   ready: () => ipcRenderer.send("page-ready"),
   setMenu: (model) => ipcRenderer.send("set-menu", model),
+  // The menu bar takes submenus (main.js)
+  menuSubmenus: true,
   setStrings: (strings) => ipcRenderer.send("set-strings", strings),
   // The theme's colors for the window's own buttons on Windows and Linux (web/theme.js)
   setTitleBar: (color, symbolColor) => ipcRenderer.send("set-title-bar", color, symbolColor),
