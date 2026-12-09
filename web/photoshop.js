@@ -2759,13 +2759,39 @@
     if (bottom === H && H > 1) box(Math.max(left, 1), Math.min(right, W - 1), H - 1, H);
     ctx.restore();
   };
-  // `source` made `width` × `height` (smaller): halved while the half stays at least ¾ as
-  // large, then drawn (as the page on screen is, see pageAt in app.js)
+  // `from` drawn at `x`, `y`, `w` × `h`, smaller than it is but not by half: `r` screen pixels
+  // to one of its own, `unit` the size of a screen pixel where it is drawn. The browser reads
+  // the four pixels around each point, and a screentone still beats a little: read four times,
+  // a little apart (up to ⅜ of a screen pixel, less as it nears its own size) and averaged, it
+  // is flat, and the letters as sharp as drawn once.
+  // `src`, if given, is the part of `from` drawn ({ x, y, w, h } in its pixels).
+  const drawReduced = (ctx, from, x, y, w, h, r, unit = 1, src = null) => {
+    const d = r < 1 ? 0.75 * (1 - Math.max(0.5, r)) * unit : 0;
+    const draw = (dx, dy) => {
+      if (src) ctx.drawImage(from, src.x, src.y, src.w, src.h, x + dx, y + dy, w, h);
+      else ctx.drawImage(from, x + dx, y + dy, w, h);
+    };
+    if (!d) {
+      draw(0, 0);
+      return;
+    }
+    const alpha = ctx.globalAlpha;
+    let n = 0;
+    for (const dy of [-d, d]) {
+      for (const dx of [-d, d]) {
+        ctx.globalAlpha = alpha / ++n;
+        draw(dx, dy);
+      }
+    }
+    ctx.globalAlpha = alpha;
+  };
+  // `source` made `width` × `height` (smaller): halved while it stays as large, then drawn
+  // (as the page on screen is, see pageAt in app.js)
   const smaller = (source, width, height) => {
     width = Math.max(1, Math.round(width));
     height = Math.max(1, Math.round(height));
     let from = source;
-    while (from.width / 2 >= width * 0.75 && from.height / 2 >= height * 0.75) {
+    while (from.width >= width * 2 && from.height >= height * 2) {
       const to = newCanvas(from.width / 2, from.height / 2);
       halve(from, to);
       if (from !== source) from.width = from.height = 0;
@@ -2775,7 +2801,7 @@
     const canvas = newCanvas(width, height);
     const ctx = canvas.getContext("2d");
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(from, 0, 0, width, height);
+    drawReduced(ctx, from, 0, 0, width, height, width / from.width);
     if (from !== source) from.width = from.height = 0;
     return canvas;
   };
@@ -20153,6 +20179,7 @@
     offCard,
     touchedSince,
     halve,
+    drawReduced,
     smaller,
     canvasFits,
     visualOf,

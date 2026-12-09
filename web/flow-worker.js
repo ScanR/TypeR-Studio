@@ -302,10 +302,10 @@ const imagePicture = async (file, longest) => {
   const outH = Math.max(1, Math.round(height * scale));
   let bitmap;
   if (typeof OffscreenCanvas === "function") {
-    // Halved first while the half stays at least ¾ as large (see halve): drawn small at once,
-    // a screentone beats into a moiré
+    // Halved first while it stays as large (see halve): drawn small at once, a screentone
+    // beats into a moiré
     let from = full;
-    while (from.width / 2 >= outW * 0.75 && from.height / 2 >= outH * 0.75) {
+    while (from.width >= outW * 2 && from.height >= outH * 2) {
       const half = new OffscreenCanvas(Math.ceil(from.width / 2), Math.ceil(from.height / 2));
       halve(from, half);
       if (from !== full) from.width = from.height = 0;
@@ -314,7 +314,19 @@ const imagePicture = async (file, longest) => {
     const canvas = new OffscreenCanvas(outW, outH);
     const ctx = canvas.getContext("2d");
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(from, 0, 0, outW, outH);
+    // Then read four times a little apart and averaged, as PS.drawReduced does
+    const r = outW / from.width;
+    const d = r < 1 ? 0.75 * (1 - Math.max(0.5, r)) : 0;
+    if (!d) ctx.drawImage(from, 0, 0, outW, outH);
+    else {
+      let n = 0;
+      for (const dy of [-d, d]) {
+        for (const dx of [-d, d]) {
+          ctx.globalAlpha = 1 / ++n;
+          ctx.drawImage(from, dx, dy, outW, outH);
+        }
+      }
+    }
     if (from !== full) from.width = from.height = 0;
     bitmap = canvas.transferToImageBitmap();
   } else bitmap = await createImageBitmap(full, { resizeWidth: outW, resizeHeight: outH, resizeQuality: "high" });

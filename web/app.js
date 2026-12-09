@@ -930,7 +930,7 @@
     }
     return { canvas: onScreen, left, top, width, height };
   };
-  // The page shown below 75% (in the screen's pixels) comes from a copy of it made smaller in
+  // The page shown below 50% (in the screen's pixels) comes from a copy of it made smaller in
   // halves (see PS.halve: the screentones do not beat into a moiré): each copy half the one
   // before, kept while the page stays as it is, and drawn again only where it changed. `dirty`
   // is what changed since, in the page's pixels: true for all of it.
@@ -941,13 +941,11 @@
     else half.dirty = { left: Math.min(half.dirty.left, rect.left), top: Math.min(half.dirty.top, rect.top), right: Math.max(half.dirty.right, rect.right), bottom: Math.max(half.dirty.bottom, rect.bottom) };
   });
   // What to draw the page from at `scale` screen pixels to one of the page's: the copy that
-  // leaves between ¾ and 4/3 to the last drawing. Drawn smaller than ¾ by the browser, which
-  // reads four pixels for each, a screentone still beats; drawn from the copy below, a little
-  // larger than it is, it reads as a grey, the letters a touch softer.
-  const SMALL = 3 / 4;
+  // leaves between one half and one to the last drawing (PS.drawReduced). Never one smaller
+  // than the screen, drawn larger: the letters would blur.
   const pageAt = (scale) => {
     let from = docCanvas;
-    for (let k = 1; scale * 2 ** k <= 1 / SMALL && from.width > 1 && from.height > 1; k++) {
+    for (let k = 1; scale * 2 ** k <= 1 && from.width > 1 && from.height > 1; k++) {
       const w = Math.ceil(from.width / 2);
       const h = Math.ceil(from.height / 2);
       if (!pageHalves[k - 1]) pageHalves[k - 1] = { canvas: document.createElement("canvas"), dirty: true };
@@ -1108,20 +1106,20 @@
     ctx.imageSmoothingEnabled = v.zoom < 2;
     // While something moves, speed: the sharp picture comes when it stops
     ctx.imageSmoothingQuality = quality;
-    const small = v.zoom * ratio * 2 <= 1 / SMALL ? pageAt(v.zoom * ratio) : null;
+    const small = v.zoom * ratio <= 0.5 ? pageAt(v.zoom * ratio) : null;
     const part = !small && PS.offCard(docCanvas) ? partOnScreen(doc, x, y, v.zoom, partial ? dirty : null) : null;
     if (!part) {
       onScreen = null;
       onScreenMeta = null;
     }
-    if (small) ctx.drawImage(small, x, y, dw, dh);
+    if (small) PS.drawReduced(ctx, small, x, y, dw, dh, (dw * ratio) / small.width, 1 / ratio);
     else if (!part) {
       const pad = Math.ceil(4 / Math.min(1, v.zoom));
       const sx = Math.max(0, Math.floor((visL - x) / v.zoom) - pad);
       const sy = Math.max(0, Math.floor((visT - y) / v.zoom) - pad);
       const sr = Math.min(doc.width, Math.ceil((visR - x) / v.zoom) + pad);
       const sb = Math.min(doc.height, Math.ceil((visB - y) / v.zoom) + pad);
-      if (sr > sx && sb > sy) ctx.drawImage(docCanvas, sx, sy, sr - sx, sb - sy, x + sx * v.zoom, y + sy * v.zoom, (sr - sx) * v.zoom, (sb - sy) * v.zoom);
+      if (sr > sx && sb > sy) PS.drawReduced(ctx, docCanvas, x + sx * v.zoom, y + sy * v.zoom, (sr - sx) * v.zoom, (sb - sy) * v.zoom, v.zoom * ratio, 1 / ratio, { x: sx, y: sy, w: sr - sx, h: sb - sy });
     } else if (part.width && part.height) {
       const pad = Math.ceil(4 / Math.min(1, v.zoom));
       const sx = Math.max(0, Math.floor((visL - x) / v.zoom) - part.left - pad);
