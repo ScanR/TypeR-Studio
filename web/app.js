@@ -6888,41 +6888,102 @@
           ? fill(T("{model} edits the image from your prompt; TypeR keeps the result inside your selection. With no prompt, it removes lettering. Uses Adobe premium generative credits. Photoshop can stay closed."), { model: modelName({ service, custom }, model) })
           : T("Uses your Adobe plan's generative credits. Photoshop can stay closed. Experimental connection to Firefly web.");
       } else if (one && one.free && Gen.isFlux(model)) {
-        // FLUX on this computer: what it is, then a way to free its room once it's here (its size,
-        // and whether it's downloaded, are in the list of models)
-        const named = modelName({ custom, service }, model);
-        price.textContent = fill(T("Free, on this computer: {model} redraws the selection from what surrounds it, and follows your prompt if you write one. About a minute per fill on a recent Mac, less with a good graphics card."), { model: named });
-        Gen.localStatus().then((now) => {
-          const here = now && now.models && now.models[model];
-          if (!here || !price.isConnected || modelSelect.value !== model) return;
-          const line = document.createElement("span");
-          line.className = "gensettings__local";
-          if (!now.available) line.textContent = cantRunText(now, named);
-          else if (here.installed) {
-            line.textContent = `${fill(T("On this computer: {size}."), { size: sizeText(here.size) })} `;
-            const drop = document.createElement("button");
-            drop.type = "button";
-            drop.className = "btn btn--small";
-            drop.textContent = T("Remove");
-            drop.addEventListener("click", async () => {
-              drop.disabled = true;
-              await Gen.localRemove(model).catch(() => null);
-              if (price.isConnected) showModels();
-            });
-            line.appendChild(drop);
-          } else return;
-          price.append(" ", line);
-        });
+        // FLUX on this computer: what it is (whether it's downloaded is told below, by its button)
+        price.textContent = T("Free, offline · follows prompts (~1 min/fill on a recent Mac or fast GPU).");
       } else if (one && one.free) {
-        // Free, after a download: says whether it's done
-        price.textContent = IN_APP ? T("Free, without a key: the model runs on this device and takes no prompt, it redraws the selection from what surrounds it. It downloads once (234 MB), then works offline.") : T("Free, without a key: the model runs in this browser and takes no prompt, it redraws the selection from what surrounds it. It downloads once (234 MB), then works offline.");
-        Gen.localReady().then((here) => {
-          if (here && price.isConnected && Gen.isLocal(service)) price.textContent += ` ${T("Already downloaded on this device.")}`;
-        });
+        price.textContent = T("Free, offline · no prompt.");
       } else if (!one) price.textContent = T("Price unknown for this model: see its page at the service.");
       else if (one.unit !== "image") price.textContent = fill(T("{price} per {unit}."), { price: money(one.usd), unit: one.unit });
       else if (Math.abs(one.large - one.usd) > 1e-9) price.textContent = fill(T("{price} per picture, {large} for a large selection (sent at 2K)."), { price: money(one.usd), large: money(one.large) });
       else price.textContent = fill(T("{price} per picture."), { price: money(one.usd) });
+      showLocal();
+    };
+    // A model on this device: whether it's downloaded, with a button to download it ahead of the
+    // first fill or to free its room, and the download's progress while it runs
+    const localLine = document.createElement("div");
+    localLine.className = "gensettings__local";
+    localLine.hidden = true;
+    const failed = {};
+    let localTurn = 0;
+    const showLocal = () => {
+      const model = modelSelect.value;
+      const turn = ++localTurn;
+      // Built before the pane is shown: the dialog's end, not the page, says when it's gone
+      const current = () => turn === localTurn && !listeners.signal.aborted;
+      localLine.textContent = "";
+      localLine.classList.remove("is-ready");
+      localLine.hidden = !Gen.isLocal(service);
+      if (localLine.hidden) return;
+      const text = document.createElement("span");
+      localLine.appendChild(text);
+      const button = (label, run) => {
+        const one = document.createElement("button");
+        one.type = "button";
+        one.className = "btn btn--small";
+        one.textContent = label;
+        one.addEventListener("click", () => {
+          localLine.querySelectorAll("button").forEach((each) => { each.disabled = true; });
+          run();
+        });
+        localLine.appendChild(one);
+        return one;
+      };
+      const job = Gen.localDownloading(model);
+      if (job) {
+        const bar = document.createElement("progress");
+        bar.max = 1;
+        const tellJob = () => {
+          if (!current()) {
+            job.listeners.delete(tellJob);
+            return;
+          }
+          const part = job.total ? job.loaded / job.total : 0;
+          text.textContent = job.total ? fill(T("Downloading… {percent} % of {size}"), { percent: Math.floor(part * 100), size: sizeText(job.total) }) : T("Downloading…");
+          bar.value = part;
+        };
+        job.listeners.add(tellJob);
+        tellJob();
+        localLine.insertBefore(bar, text.nextSibling);
+        if (job.cancellable) button(T("Cancel"), () => job.stop());
+        job.promise.then(() => {
+          delete failed[model];
+        }, (error) => {
+          if (error && error.name === "AbortError") delete failed[model];
+          else failed[model] = true;
+        }).then(() => {
+          job.listeners.delete(tellJob);
+          // The list says "Downloaded" beside it now
+          if (current()) showModels();
+        });
+        return;
+      }
+      const named = modelName({ custom, service }, model);
+      Gen.localModelStatus(model).catch(() => null).then((here) => {
+        if (!current()) return;
+        if (!here) {
+          localLine.hidden = true;
+          return;
+        }
+        if (!here.available) {
+          text.textContent = cantRunText(here, named);
+          return;
+        }
+        if (here.installed) {
+          localLine.classList.add("is-ready");
+          text.textContent = `✓ ${fill(T("Downloaded on this device · {size}"), { size: sizeText(here.size) })}`;
+          button(T("Remove"), async () => {
+            await Gen.localRemove(model).catch(() => null);
+            if (!listeners.signal.aborted) showModels();
+          });
+          return;
+        }
+        text.textContent = failed[model] ? T("The download failed: check the connection and try again.") : fill(T("Not downloaded yet · {size}"), { size: sizeText(here.download || here.size) });
+        button(T("Download"), () => {
+          delete failed[model];
+          Gen.localInstall(model);
+          showLocal();
+        });
+      });
     };
     // A list built again while the models' state is read: only the last one gets it
     let modelsTurn = 0;
@@ -6933,16 +6994,13 @@
       }));
       modelSelect.value = Gen.modelOf({ models, custom }, service);
       showPrice();
-      // FLUX on this computer: its size beside it, and whether it's already downloaded
+      // The models on this device: their size beside them, and whether they're already downloaded
       const turn = ++modelsTurn;
       if (!Gen.isLocal(service)) return;
-      Gen.localStatus().then((now) => {
-        if (!now || !now.models || !modelSelect.isConnected || turn !== modelsTurn) return;
-        Array.from(modelSelect.options).forEach((option) => {
-          const here = now.models[option.value];
-          const bytes = here && (here.installed ? here.size : here.download);
-          if (!bytes || !Gen.isFlux(option.value)) return;
-          option.textContent += ` · ${sizeText(bytes)}${here.installed ? ` · ${T("Downloaded")}` : ""}`;
+      Array.from(modelSelect.options).forEach((option) => {
+        Gen.localModelStatus(option.value).catch(() => null).then((here) => {
+          if (!here || !here.size || !modelSelect.isConnected || turn !== modelsTurn) return;
+          option.textContent += ` · ${sizeText(here.size)}${here.installed ? ` · ${T("Downloaded")}` : ""}`;
         });
       });
     };
@@ -6985,8 +7043,8 @@
     // fal.ai's prices, read again when they're a day old
     Gen.refreshPrices(saved).then((changed) => { if (changed && pane.isConnected) showModels(); });
     const used = card();
-    used.append(field(T("Service"), serviceSelect), field(T("Model"), modelSelect), price, qualityField, total);
-    pane.append(hint(T("Generative Fill sends the selection and its surroundings to the service you choose. Connect your account or enter that service's API key below.")), used);
+    used.append(field(T("Service"), serviceSelect), field(T("Model"), modelSelect), price, localLine, qualityField, total);
+    pane.append(used);
     let adobeButton = null;
     if (Gen.SERVICES.adobe) {
       const account = card();

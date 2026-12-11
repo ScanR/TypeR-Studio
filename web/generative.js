@@ -801,7 +801,60 @@
     return now && now.models[model] && !now.models[model].installed ? now.models[model].download : 0;
   };
   const localStatus = () => (desktopAI ? desktopAI.status() : Promise.resolve(null));
-  const localRemove = (model) => (desktopAI ? desktopAI.remove(model) : Promise.resolve(null));
+
+  /* ------------- on this device: a model downloaded or let go from the settings ------------- */
+
+  // A task for LaMa Manga's worker other than a fill: { task: "download" } or { task: "remove" }
+  const askWorker = async (message, onProgress) => {
+    const thread = startWorker();
+    workerJobs += 1;
+    try {
+      const id = ++nextId;
+      return await new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject, onProgress: onProgress || (() => {}) });
+        thread.postMessage(Object.assign({ id }, message));
+      });
+    } finally {
+      releaseWorker();
+    }
+  };
+  // A model on this device as the settings show it: whether it runs here (`memory` false when the
+  // computer has too little), whether it's downloaded, the room it takes and what is left to fetch
+  const localModelStatus = async (model) => {
+    if (!isFlux(model)) {
+      const installed = await localReady();
+      return { available: true, memory: true, installed, size: LAMA_SIZE, download: installed ? 0 : LAMA_SIZE };
+    }
+    const now = await localStatus();
+    const here = now && now.models && now.models[model];
+    return here ? { available: now.available, memory: now.memory, installed: here.installed, size: here.size, download: here.download } : null;
+  };
+  // The downloads under way, one per model, kept while the settings are closed and opened again:
+  // { loaded, total, cancellable, stop(), promise, listeners }
+  const downloads = new Map();
+  const localDownloading = (model) => downloads.get(model) || null;
+  const localInstall = (model) => {
+    const under = downloads.get(model);
+    if (under) return under;
+    const stop = new AbortController();
+    const job = { loaded: 0, total: 0, cancellable: isFlux(model), stop: () => stop.abort(), listeners: new Set() };
+    const tell = (step) => {
+      if (!step || step.phase !== "download") return;
+      job.loaded = step.loaded;
+      job.total = step.total;
+      job.listeners.forEach((listener) => listener(job));
+    };
+    // LaMa Manga's download can't be stopped halfway: it's short, and its worker keeps it whole
+    const run = isFlux(model)
+      ? (desktopAI ? askApp((id) => desktopAI.install(id, model), stop.signal, tell) : Promise.reject(new GenerativeError("local", "FLUX runs only in the desktop app.")))
+      : askWorker({ task: "download" }, tell);
+    job.promise = run.finally(() => downloads.delete(model));
+    // Nobody may be left to hear how it ended (the settings closed): that's no error to report
+    job.promise.catch(() => {});
+    downloads.set(model, job);
+    return job;
+  };
+  const localRemove = (model) => (isFlux(model) ? (desktopAI ? desktopAI.remove(model) : Promise.resolve(null)) : askWorker({ task: "remove" }));
   const viaFlux = async ({ model, canvas, mask, prompt, signal, onProgress }) => {
     if (!desktopAI) throw new GenerativeError("local", "FLUX runs only in the desktop app.");
     // At the model's sizes, in steps of 16 pixels: pad with edge pixels instead of stretching so
@@ -920,5 +973,5 @@
     }
   };
 
-  window.TypeRGenerative = { SERVICES, DEFAULT_PROMPT, LOCAL_SIZE, LAMA_SIZE, load, save, modelOf, modelsOf, slugOf, ready, isLocal, isFlux, takesPrompt, fixedSize, drawsInPlace, longestFor, contextFor, localReady, localDownload, localStatus, localRemove, ratiosFor, generate, GenerativeError, qualitiesOf, qualityOf, priceOf, costOf, refreshPrices, spent, resetSpent, adobeStatus, adobeConnect, adobeDisconnect, adobeCredits };
+  window.TypeRGenerative = { SERVICES, DEFAULT_PROMPT, LOCAL_SIZE, LAMA_SIZE, load, save, modelOf, modelsOf, slugOf, ready, isLocal, isFlux, takesPrompt, fixedSize, drawsInPlace, longestFor, contextFor, localReady, localDownload, localStatus, localRemove, localModelStatus, localInstall, localDownloading, ratiosFor, generate, GenerativeError, qualitiesOf, qualityOf, priceOf, costOf, refreshPrices, spent, resetSpent, adobeStatus, adobeConnect, adobeDisconnect, adobeCredits };
 })();
