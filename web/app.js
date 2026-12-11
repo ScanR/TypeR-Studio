@@ -3300,37 +3300,37 @@
   // beginRetouch), with options of their own (retouch.js)
   const RETOUCH_BRUSHES = new Set(["blur", "sharpen", "smudge"]);
   // While a text is typed in: what the handles and the edges of its box do
-  const TYPING_HINT = "Handles: the text box. Cmd + handle: the text size. Just outside, or Cmd + drag around: turn. A little further: move. Esc or Cmd+Enter: done.";
-  const TRANSFORM_HINT = "Enter or a click outside: apply. Esc: cancel. Handle: scale. Outside: rotate. Inside: move. Shift: free shape, 15° steps. Alt: from the middle. Cmd + handle: skew. Cmd + corner of a text: perspective (Alt+Shift: symmetric).";
+  const TYPING_HINT = "Handles: text box · Cmd + handle: size · Outside: rotate · Esc / Cmd+Enter: done.";
+  const TRANSFORM_HINT = "Handle: scale · Outside: rotate · Shift: free / 15° · Alt: from centre · Cmd + handle: skew / perspective · Enter: apply · Esc: cancel.";
   const TOOL_HINT = {
-    move: "Drag to move, live. Arrows: 1 px, Shift: 10 px. Side points: the text box. Corners: the text size. Cmd + corner: perspective. Double-click: edit.",
-    rectangle: "Drag. Shift while dragging: a square. Alt while dragging: from the centre. Space while dragging: move it. Shift before: add, Alt before: subtract.",
-    ellipse: "Drag. Shift while dragging: a circle. Alt while dragging: from the centre. Space while dragging: move it. Shift before: add, Alt before: subtract.",
-    lasso: "Draw around an area. Shift before: add, Alt before: subtract.",
-    polygon: "Click to place each corner. Shift: 45° steps. Alt held: draw freehand. Close: click the first corner, double-click or Enter. Backspace: remove the last corner. Esc: cancel. Shift before: add, Alt before: subtract.",
-    wand: "Click a bubble: TypeR pastes the next line in it. Shift: add, Alt: subtract.",
-    quickSelect: "Paint over an area: it is selected up to the lines around it, and each stroke adds to it. Alt: subtract. [ ]: size. W again: the Magic Wand.",
-    crop: "Drag the edges, or draw a new frame. Shift: keep the proportions. Alt: from the centre. Enter: crop. Esc: cancel.",
-    brush: "Paints on the active pixel layer. [ ]: size. Alt: eyedropper. Alt + right-drag: size / hardness.",
-    eraser: "Erases on the active pixel layer. [ ]: size. Alt + right-drag: size / hardness.",
-    magicEraser: "Click: the area of that colour on the active pixel layer goes transparent, as the Magic Wand would select it. A Background becomes a normal layer.",
-    stamp: "Alt + click: where to clone from. Then paint. [ and ] change the size. Alt + right-drag: size / hardness.",
-    historyBrush: "Paint to bring back the page as it was when opened, or at the step whose left box you click in the History panel. [ ]: size. Alt + right-drag: size / hardness.",
-    heal: "Paint over a spot, a letter or a line: it is filled with what surrounds it. Shift + click: a straight line from the last stroke. [ ]: size. With no pixel layer active, it heals on TypeR Clean.",
-    patch: "Draw around an area, then drag it. Source: it is replaced with where you drop it, in the tones around it. Destination: it is laid where you drop it. Shift: 45° steps. Esc: cancel. Shift before: add, Alt before: subtract. With no pixel layer active, it patches on TypeR Clean.",
-    blur: "Paint to soften what is under the brush: each pass blurs a little more. Alt: Sharpen. Shift + click: a straight line. [ ]: size. With no pixel layer active, it works on TypeR Clean.",
-    sharpen: "Paint to sharpen what is under the brush, without halos: each pass a little more. Alt: Blur. Shift + click: a straight line. [ ]: size. With no pixel layer active, it works on TypeR Clean.",
-    smudge: "Drag to pull the colour under the brush along: the higher the Strength, the further it goes. Alt: Finger Painting. Shift + click: a straight line. [ ]: size. With no pixel layer active, it works on TypeR Clean.",
-    gradient: "Drag from where the gradient starts to where it ends. Shift: 45° steps. Alt: eyedropper. Then drag its ends to adjust it. On a text or an SFX: a new layer clipped to it.",
-    clean: "Click a bubble: its text goes, painted over in the bubble's own colours, whatever they are. Drag a box, a lasso or a polygon: only inside it, for text on a plain background. Ctrl: lasso, Alt: polygonal lasso, Shift: box, held or pressed once.",
-    reshape: "Click a bubble, then drag its handles: its line keeps its thickness and its tail keeps pointing. Drag the outline to push or pull it (Alt: a smaller part), the ● at the tail to move its tip. Just outside the frame, or the ● above it: turn it (Shift: 15° steps). Shift: keep the proportions, Alt: from the middle. Enter: apply. Esc: cancel.",
-    eyedropper: "Click to pick the foreground colour. Alt: the background colour.",
-    pen: "Click: a corner point. Drag: a curve. Shift: 45°. Click the first point: close the path. On a segment: add a point, on a point: remove it. Alt: convert a point, or move one handle. Cmd held: move points and handles. Backspace: remove the last point. Enter or Esc: end the path. Cmd+Enter: make it a selection (Shift: add, Alt: subtract).",
-    text: "Click a text to edit it, click elsewhere to add one, drag to draw a text box. Esc or Cmd+Enter to finish.",
-    sfx: "Click: an SFX there. Drag: along a line. Alt + drag: along a path you draw. Shift + click: fill a bubble. On an SFX: drag a letter, its ● turns it, its corner resizes it.",
-    perspective: "Drag over a surface drawn on the page, a board, a wall, a sign: it becomes a perspective zone, and the texts in it take its perspective, the ones typed or moved there later too. The corners of the zone set its perspective, its sides how far it goes. A selected text: drag to move it, a corner to resize it, a side to stretch it. Enter or Alt+click: a text off its zone, or back on it. Delete: remove the zone.",
-    hand: "Drag to pan. Space works with every tool.",
-    zoom: "Click to zoom in, Alt to zoom out.",
+    move: "Drag: move · Arrows: 1 px (Shift: 10 px) · Corners: size · Cmd + corner: perspective · Double-click: edit.",
+    rectangle: "Drag: select · Shift: square · Alt: from centre · Space: move · Shift/Alt before: add/subtract.",
+    ellipse: "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.",
+    lasso: "Drag around an area · Shift before: add · Alt before: subtract.",
+    polygon: "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.",
+    wand: "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.",
+    quickSelect: "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.",
+    crop: "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.",
+    brush: "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.",
+    eraser: "Erase on pixel layer · [ ]: size · Alt + right-drag: size / hardness.",
+    magicEraser: "Click a colour to erase it to transparent.",
+    stamp: "Alt + click: source · Paint to clone · [ ]: size · Alt + right-drag: size / hardness.",
+    historyBrush: "Paint to restore from the History panel source · [ ]: size · Alt + right-drag: size / hardness.",
+    heal: "Paint over a spot or line · Shift + click: straight line · [ ]: size.",
+    patch: "Draw around an area, then drag · Shift: 45° · Shift/Alt before: add/subtract · Esc: cancel.",
+    blur: "Paint to soften · Alt: Sharpen · Shift + click: straight line · [ ]: size.",
+    sharpen: "Paint to sharpen · Alt: Blur · Shift + click: straight line · [ ]: size.",
+    smudge: "Drag to smudge · Alt: Finger Painting · Shift + click: straight line · [ ]: size.",
+    gradient: "Drag start to end · Shift: 45° · Alt: eyedropper · Drag ends to adjust.",
+    clean: "Click: bubble · Drag: area · Ctrl: lasso · Alt: polygon · Shift: box.",
+    reshape: "Click a bubble · Drag outline to reshape (Alt: smaller) · ●: tail / rotate · Enter: apply · Esc: cancel.",
+    eyedropper: "Click: foreground colour · Alt: background colour.",
+    pen: "Click: corner · Drag: curve · Alt: handle / convert · Cmd: move points · Cmd+Enter: selection · Esc: finish.",
+    text: "Click text: edit · Click elsewhere: add · Drag: text box · Esc / Cmd+Enter: finish.",
+    sfx: "Click: place · Drag: line · Alt + drag: free path · Shift + click: fill bubble · ●: rotate.",
+    perspective: "Drag over a surface: create zone · Corners: perspective · Alt + click: detach text · Delete: remove zone.",
+    hand: "Drag to pan · Space works with any tool.",
+    zoom: "Click: zoom in · Alt: zoom out.",
   };
 
   // The Polygonal Lasso's outline being drawn, kept from one click to the next
@@ -5143,9 +5143,9 @@
   // the style selected in TypeR, or the Type tool's own settings
   const NEW_TEXT_STYLES = ["layer", "typer", "tool"];
   const NEW_TEXT_STYLE_HINTS = {
-    layer: "A text made with the Type tool takes the font, size, colour and alignment of the selected text, as in Photoshop. {key} + click takes the style selected in TypeR instead.",
-    typer: "A text made with the Type tool takes the style selected in TypeR, its stroke too. {key} + click takes the selected text's style instead.",
-    tool: "A text made with the Type tool takes the font, size and colour set in its options bar. {key} + click takes the style selected in TypeR instead.",
+    layer: "{key} + click: use TypeR's selected style instead.",
+    typer: "Includes stroke. {key} + click: use the selected text's style instead.",
+    tool: "{key} + click: use TypeR's selected style instead.",
   };
   // Flow's ways of laying the pages out, and the space between two pages, in the pages' pixels:
   // one for the pages side by side, one for the pages one under the other, which a manhwa's
@@ -5547,7 +5547,7 @@
       name.textContent = T("Default folder");
       const hint = document.createElement("p");
       hint.className = "modal__hint";
-      hint.textContent = T("Open, Open a Chapter and Batch Save start in this folder, and so do Save As and Export for a page that isn't a file yet. Without one, each opens where you last were.");
+      hint.textContent = T("Starting folder for Open, Save As and Export.");
       // The desktop app knows where the folder is on the disk
       const where = document.createElement("p");
       where.className = "modal__hint set__path";
@@ -5613,21 +5613,29 @@
         };
         // Solo or Flow: the two pictures of the setup assistant, in place of a list. The list
         // stays, hidden, and holds the answer.
+        const flowListeners = [];
         const workspaceRow = () => {
           const line = row("workspace");
           const input = inputs.workspace;
           const Setup = window.TypeROnboarding;
-          if (!Setup || !Setup.workspaceChoice) return line;
+          if (!Setup || !Setup.workspaceChoice) {
+            input.addEventListener("change", () => flowListeners.forEach((fn) => fn()));
+            return line;
+          }
           const box = document.createElement("div");
           box.className = "set__row set__row--choice";
           box.appendChild(line.querySelector(".set__label"));
           input.hidden = true;
           box.appendChild(input);
-          const choice = Setup.workspaceChoice(box, input.value, inputs.flowDirection.value, (id) => { input.value = id; });
+          const choice = Setup.workspaceChoice(box, input.value, inputs.flowDirection.value, (id) => {
+            input.value = id;
+            flowListeners.forEach((fn) => fn());
+          });
           choice.box.setAttribute("aria-label", T("Page display"));
           inputs.flowDirection.addEventListener("change", () => choice.show(inputs.flowDirection.value));
           return box;
         };
+        const isFlow = () => !inputs.workspace || inputs.workspace.value === "flow";
         // The space between pages is one for the pages side by side and one for the pages one
         // under the other: the field shows the one of the way chosen
         if (inputs.flowDirection && inputs.flowGap) {
@@ -5641,25 +5649,36 @@
             inputs.flowGap.value = gaps[kind];
           });
         }
-        // Two by two only side by side: a manhwa's strips go one under the other
-        const pairsRow = () => {
-          const line = row("flowPairs");
-          if (!inputs.flowDirection) return line;
+        const flowRow = (id, also) => {
+          const line = row(id);
           const show = () => {
-            line.hidden = inputs.flowDirection.value === "down";
+            line.hidden = !isFlow() || (also ? !also() : false);
           };
           show();
-          inputs.flowDirection.addEventListener("change", show);
+          flowListeners.push(show);
+          if (also && inputs.flowDirection) inputs.flowDirection.addEventListener("change", show);
           return line;
         };
+        const gapRow = () => {
+          const line = flowRow("flowGap");
+          const wrap = document.createElement("span");
+          wrap.className = "set__unit";
+          const unit = document.createElement("span");
+          unit.textContent = T("px");
+          wrap.append(inputs.flowGap, unit);
+          line.appendChild(wrap);
+          return line;
+        };
+        // Two by two only side by side: a manhwa's strips go one under the other
+        const pairsRow = () => flowRow("flowPairs", () => !inputs.flowDirection || inputs.flowDirection.value !== "down");
         // Two pages per row, two by two: one double page per row, the double pages one under the
         // other. The hint says so while the pages go two by two.
         const perRowRow = () => {
-          const line = row("flowPerRow");
+          const line = flowRow("flowPerRow");
           const hint = line.querySelector(".modal__hint");
           if (!hint || !inputs.flowPairs || !inputs.flowDirection) return line;
           const show = () => {
-            hint.textContent = inputs.flowPairs.checked && inputs.flowDirection.value !== "down" ? T("2: one double page per row, the double pages from top to bottom. 0: every page on one row.") : T("0: every page on one row.");
+            hint.textContent = inputs.flowPairs.checked && inputs.flowDirection.value !== "down" ? T("0: one row · 2: one spread per row.") : T("0: all pages on one row.");
           };
           show();
           inputs.flowPairs.addEventListener("change", show);
@@ -5669,7 +5688,7 @@
         const card = (...ids) => {
           const box = document.createElement("div");
           box.className = "set__card";
-          box.append(...ids.map((id) => (id === "workspace" ? workspaceRow() : id === "flowPairs" ? pairsRow() : id === "flowPerRow" ? perRowRow() : row(id))));
+          box.append(...ids.map((id) => (id === "workspace" ? workspaceRow() : id === "flowDirection" ? flowRow(id) : id === "flowGap" ? gapRow() : id === "flowPairs" ? pairsRow() : id === "flowPerRow" ? perRowRow() : row(id))));
           return box;
         };
         const heading = (text) => {
@@ -5687,7 +5706,7 @@
           const box = card("autoUpdates");
           const warning = document.createElement("p");
           warning.className = "modal__hint set__warning";
-          warning.textContent = T("Remember to check for updates now and then: a bug you run into may already be fixed, and a feature you miss may already be there.");
+          warning.textContent = fill(T("Updates stay manual via {menu}."), { menu: `${T("Help")} → ${T("Check for Updates…")}` }).replace(/…[.。]$/, "…");
           const show = () => { warning.hidden = inputs.autoUpdates.checked; };
           show();
           inputs.autoUpdates.addEventListener("change", show);
@@ -5766,27 +5785,27 @@
       },
       fields: [
         { id: "lang", label: T("Interface language"), value: lang, options: Object.keys(LANGUAGES).map((code) => [code, LANGUAGES[code]]) },
-        { id: "wheel", label: T("Navigation mode"), value: settings.wheel, options: [["pan", T("Like Photoshop")], ["zoom", T("Wheel zooms, wheel click moves")], ...(IS_MAC ? [] : [["auto", T("Mouse zooms, trackpad scrolls")]])], hint: (value) => (value === "zoom" ? T("The wheel zooms. Alt + wheel scrolls up and down, Shift + wheel sideways. On a trackpad, two fingers zoom too, and so does a pinch.") : T(value === "auto" ? "A mouse's wheel zooms. Alt + wheel scrolls up and down, Shift + wheel sideways. On a trackpad, two fingers scroll and a pinch zooms." : "The wheel scrolls up and down. Alt + wheel zooms, Ctrl or Cmd + wheel scrolls sideways. On a trackpad, two fingers scroll and a pinch zooms.")) },
-        { id: "wheelSpeed", label: T("Mouse wheel speed"), value: settings.wheelSpeed, options: [["verySlow", T("Very slow")], ["slow", T("Slow")], ["normal", T("Normal")], ["fast", T("Fast")]], hint: () => T("How far each notch of a mouse's wheel scrolls or zooms. A trackpad keeps following the fingers.") },
+        { id: "wheel", label: T("Navigation mode"), value: settings.wheel, options: [["pan", T("Like Photoshop")], ["zoom", T("Wheel zooms, wheel click moves")], ...(IS_MAC ? [] : [["auto", T("Mouse zooms, trackpad scrolls")]])], hint: (value) => (value === "zoom" ? T("Alt + wheel: scroll · Shift + wheel: sideways · Trackpad: 2 fingers or pinch to zoom.") : value === "auto" ? T("Alt + wheel: scroll · Shift + wheel: sideways · Trackpad: 2 fingers scroll, pinch zooms.") : T("Alt + wheel: zoom · Ctrl + wheel: sideways · Trackpad: 2 fingers scroll, pinch zooms.").replace(/\bCtrl\b/g, IS_MAC ? "Cmd" : "Ctrl")) },
+        { id: "wheelSpeed", label: T("Mouse wheel speed"), value: settings.wheelSpeed, options: [["verySlow", T("Very slow")], ["slow", T("Slow")], ["normal", T("Normal")], ["fast", T("Fast")]], hint: () => T("Mouse only.") },
         ...(Flow && !Shell.touch ? [
-          { id: "workspace", label: T("Page display"), value: settings.workspace, options: [["solo", T("Solo mode")], ["flow", T("Flow mode")]], hint: (value) => T(value === "flow" ? "Flow: every page of the chapter on one surface, to move over freely. The page in the middle of the screen is the one you work on, and the script follows it." : "Solo: one page at a time, as in Photoshop.") },
-          { id: "flowDirection", label: T("Pages in Flow"), value: settings.flowDirection, options: FLOW_DIRECTIONS.map(([id, name]) => [id, T(name)]) },
-          { id: "flowGap", label: T("Space between pages in Flow"), value: flowGapOf(settings.flowDirection), type: "number", min: 0, max: FLOW_GAP_MAX, step: 10, hint: () => T("In pixels of the pages.") },
-          { id: "flowPerRow", label: T("Pages per row in Flow"), value: settings.flowPerRow, type: "number", min: 0, max: 500, step: 1, hint: () => T("0: every page on one row.") },
-          { id: "flowPairs", label: T("Pages two by two"), type: "checkbox", checked: settings.flowPairs, hint: () => fill(T("Side by side, as in a printed manga. TypeR finds which pages face each other from their white margins; if it gets them wrong, {keys} shifts them by one page."), { keys: keyLabel(setupKeysOf("Shift Pairs by One Page")) || `${T("View")} → ${T("Shift Pairs by One Page")}` }) },
+          { id: "workspace", label: T("Page display"), value: settings.workspace, options: [["solo", T("Solo mode")], ["flow", T("Flow mode")]], hint: (value) => T(value === "flow" ? "All chapter pages on one canvas; the script follows the page in view." : "One page per tab, like Photoshop.") },
+          { id: "flowDirection", label: T("Page layout"), value: settings.flowDirection, options: FLOW_DIRECTIONS.map(([id, name]) => [id, T(name)]) },
+          { id: "flowGap", label: T("Space between pages"), value: flowGapOf(settings.flowDirection), type: "number", min: 0, max: FLOW_GAP_MAX, step: 10 },
+          { id: "flowPerRow", label: T("Pages per row"), value: settings.flowPerRow, type: "number", min: 0, max: 500, step: 1, hint: () => T("0: all pages on one row.") },
+          { id: "flowPairs", label: T("Pages two by two"), type: "checkbox", checked: settings.flowPairs, hint: () => fill(T("Facing spreads ({keys} shifts by one page)."), { keys: keyLabel(setupKeysOf("Shift Pairs by One Page")) || `${T("View")} → ${T("Shift Pairs by One Page")}` }) },
         ] : []),
-        { id: "zoomSpeed", label: T("Zoom speed"), value: settings.zoomSpeed, options: [["normal", T("Normal")], ["fast", T("Fast")], ["veryFast", T("Very fast")]], hint: () => T("When dragging sideways with Ctrl + Space or the Zoom tool.").replace(/\bCtrl\b/g, IS_MAC ? "Cmd" : "Ctrl") },
-        ...(Stats ? [{ id: "stats", label: T("Anonymous usage statistics"), type: "checkbox", checked: Stats.enabled(), hint: () => (IN_APP ? T("Once a day, TypeR Studio tells its team it was opened, so they know how many people use it and what to improve: a random number, the app and its system, the language, how often each tool and command was used and the errors the app ran into. Nothing about you or your files.") : T("Once a day, TypeR Studio tells its team it was opened, so they know how many people use it and what to improve: a random number, web or desktop app, the system, the language, how often each tool and command was used and the errors the app ran into. Nothing about you or your files.")) }] : []),
-        ...(updatesShown ? [{ id: "autoUpdates", label: T("Automatic updates"), type: "checkbox", checked: autoUpdates, hint: () => fill(T("TypeR Studio downloads its new versions by itself, then offers to restart. When off, it only updates from {menu}."), { menu: `${T("Help")} → ${T("Check for Updates…")}` }).replace(/…[.。]$/, "…") }] : []),
-        ...(discord ? [{ id: "discord", label: T("Discord activity"), value: settings.discord, options: [["page", T("With the page's name")], ["app", T("Without the page's name")], ["off", T("Off")]], hint: () => T("What your Discord friends see while you work. Discord must be open on this computer.") }] : []),
+        { id: "zoomSpeed", label: T("Zoom speed"), value: settings.zoomSpeed, options: [["normal", T("Normal")], ["fast", T("Fast")], ["veryFast", T("Very fast")]], hint: () => T("Drag with Ctrl + Space or the Zoom tool.").replace(/\bCtrl\b/g, IS_MAC ? "Cmd" : "Ctrl") },
+        ...(Stats ? [{ id: "stats", label: T("Anonymous usage statistics"), type: "checkbox", checked: Stats.enabled(), hint: () => T("Sends daily app version, OS, language, tool counts and errors. No personal data or files.") }] : []),
+        ...(updatesShown ? [{ id: "autoUpdates", label: T("Automatic updates"), type: "checkbox", checked: autoUpdates }] : []),
+        ...(discord ? [{ id: "discord", label: T("Discord activity"), value: settings.discord, options: [["page", T("With the page's name")], ["app", T("Without the page's name")], ["off", T("Off")]], hint: () => T("Requires Discord running on this computer.") }] : []),
         { id: "newTextStyle", label: T("Style of new text"), value: settings.newTextStyle, options: [["layer", T("The selected text's")], ["typer", T("The style selected in TypeR")], ["tool", T("The Type tool's settings")]], hint: (value) => fill(T(NEW_TEXT_STYLE_HINTS[value] || NEW_TEXT_STYLE_HINTS.layer), { key: SWAP_LOOK_KEY }) },
-        { id: "placeAt", label: T("Place Embedded"), value: settings.placeAt, options: [["page", T("In the middle of the page")], ["view", T("In the middle of the view")]], hint: (value) => T(value === "view" ? "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one." : "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.") },
+        { id: "placeAt", label: T("Place Embedded"), value: settings.placeAt, options: [["page", T("In the middle of the page")], ["view", T("In the middle of the view")]], hint: () => T("Or centred in the active selection.") },
         { id: "language", label: T("Language of new text"), value: d.language, options: PS.TEXT_LANGUAGES.map(([name, , own]) => [name, own]) },
         { id: "ligature", label: T("Standard ligatures in new text"), type: "checkbox", checked: d.ligature },
-        { id: "hyphenate", label: T("Hyphenate new paragraph text"), type: "checkbox", checked: Boolean(d.hyphenate), hint: () => T("Long words are cut at a syllable, with a hyphen, at the end of a line: in paragraph text, and in the text TypeR fits in a bubble.") },
-        { id: "textOnTop", label: T("Always place new text on top"), type: "checkbox", checked: Boolean(d.textOnTop), hint: () => T("When off, new text goes right above the selected layer, as in Photoshop.") },
-        { id: "typeUnit", label: T("Type units"), value: d.typeUnit === "pixels" ? "pixels" : "points", options: [["points", T("Points (pt)")], ["pixels", T("Pixels (px)")]], hint: (value) => (value === "pixels" ? T("Text sizes, leading and baseline shift are shown and typed in pixels of the page. Your texts and your styles stay as they are.") : T("Text sizes, leading and baseline shift are shown and typed in points, as in Photoshop. A point is a pixel at 72 ppi.")) },
-        { id: "sizeStep", label: T("Text size step"), value: settings.sizeStep, type: "number", min: 0.1, step: "any", hint: () => T("How much Ctrl + Shift + < and > change the size of the text. With Alt, five times as much.").replace(/\bCtrl\b/g, IS_MAC ? "Cmd" : "Ctrl") },
+        { id: "hyphenate", label: T("Hyphenate new paragraph text"), type: "checkbox", checked: Boolean(d.hyphenate) },
+        { id: "textOnTop", label: T("Always place new text on top"), type: "checkbox", checked: Boolean(d.textOnTop), hint: () => T("When off: placed above the selected layer.") },
+        { id: "typeUnit", label: T("Type units"), value: d.typeUnit === "pixels" ? "pixels" : "points", options: [["points", T("Points (pt)")], ["pixels", T("Pixels (px)")]], hint: (value) => (value === "pixels" ? T("Display unit only; texts and styles don't change.") : T("1 pt = 1 px at 72 ppi.")) },
+        { id: "sizeStep", label: T("Text size step"), value: settings.sizeStep, type: "number", min: 0.1, step: "any", hint: () => T("Ctrl + Shift + < / > (5× with Alt).").replace(/\bCtrl\b/g, IS_MAC ? "Cmd" : "Ctrl") },
       ],
     });
     if (generative) generative.dispose();
@@ -6433,8 +6452,8 @@
       const modes = document.createElement("div");
       modes.className = "layout-menu__modes";
       [
-        ["solo", "Solo mode", "One page at a time, as in Photoshop. The other pages wait in the tabs."],
-        ["flow", "Flow mode", "Every page of the chapter on one surface, side by side. Move over it freely: the page in the middle of the screen is the one you work on, and the script follows it."],
+        ["solo", "Solo mode", "One page per tab, like Photoshop."],
+        ["flow", "Flow mode", "All chapter pages on one canvas; the script follows the page in view."],
       ].forEach(([id, label, text]) => {
         const on = (id === "flow") === flow;
         const item = document.createElement("button");
@@ -6485,8 +6504,8 @@
     line();
     row("pairs", "Pages Two by Two", { checked: flowPairsOn(), keys: keysOf("Pages Two by Two"), enabled: settings.flowDirection !== "down" }, () => setFlowLayout({ pairs: !settings.flowPairs }));
     row("shift", "Shift Pairs by One Page", { keys: keysOf("Shift Pairs by One Page"), enabled: Boolean(app.doc) && flow && flowPairsOn() }, shiftFlowPairs);
-    number("gap", "Space between pages in Flow", flowGapOf(settings.flowDirection), 0, FLOW_GAP_MAX, 10, (gap) => setFlowLayout({ gap }));
-    number("perRow", "Pages per row in Flow", settings.flowPerRow, 0, 500, 1, (perRow) => setFlowLayout({ perRow }));
+    number("gap", "Space between pages", flowGapOf(settings.flowDirection), 0, FLOW_GAP_MAX, 10, (gap) => setFlowLayout({ gap }));
+    number("perRow", "Pages per row", settings.flowPerRow, 0, 500, 1, (perRow) => setFlowLayout({ perRow }));
     line();
     row("fit", "Fit All Pages", { keys: keysOf("Fit All Pages"), enabled: Boolean(app.doc) && flow, stay: false }, () => Flow.fitAll());
     row("tidy", "Tidy Up Pages", { enabled: Boolean(app.doc) && flow && Flow.moved(), stay: false }, () => Flow.tidy());
@@ -6887,8 +6906,8 @@
         price.textContent = T("Uses your Google AI image limits · experimental.");
       } else if (service === "adobe") {
         price.textContent = model !== "firefly-fill"
-          ? fill(T("{model} edits the image from your prompt; TypeR keeps the result inside your selection. With no prompt, it removes lettering. Uses Adobe premium generative credits. Photoshop can stay closed."), { model: modelName({ service, custom }, model) })
-          : T("Uses your Adobe plan's generative credits. Photoshop can stay closed. Experimental connection to Firefly web.");
+          ? T("Uses Adobe premium generative credits · Photoshop can stay closed.")
+          : T("Uses Adobe generative credits · experimental.");
       } else if (one && one.free && Gen.isFlux(model)) {
         // FLUX on this computer: what it is (whether it's downloaded is told below, by its button)
         price.textContent = T("Free, offline · follows prompts (~1 min/fill on a recent Mac or fast GPU).");
@@ -7117,7 +7136,7 @@
         finally { disconnect.disabled = false; }
       });
       Gen.adobeStatus().then(showAccount).catch(() => showAccount(null));
-      account.append(status, credits, adobeButton, disconnect, hint(T("Your Adobe session stays on this device. Images and selections go directly to Adobe. No API key is needed.")));
+      account.append(status, credits, adobeButton, disconnect, hint(T("Session stays on this device; images go directly to Adobe.")));
       const title = heading("Adobe Firefly");
       pane.append(title, account);
       // The Adobe account only shows while Firefly is the service in use
@@ -7243,7 +7262,7 @@
     const tonesName = document.createElement("span");
     tonesName.className = "set__label";
     tonesName.textContent = T("Match the page's tones");
-    tonesText.append(tonesName, hint(T("Brings what the model draws to the brightness of the page around it, so the filled areas don't show up lighter or darker.")));
+    tonesText.append(tonesName, hint(T("Adapts the generated area's brightness to the page.")));
     tonesRow.append(tonesText, tonesSwitch);
     const tonesCard = document.createElement("div");
     tonesCard.className = "set__card";
@@ -8393,7 +8412,7 @@
     const body = document.createElement("div");
     body.className = "tbatch";
     const intro = document.createElement("p");
-    intro.textContent = T("The text of each page is found, then removed: plain backgrounds are filled at once, the art is redrawn by Generative Fill. You can keep working meanwhile.");
+    intro.textContent = T("Detects and removes text in the background while you work.");
     const head = document.createElement("label");
     head.className = "tbatch__all";
     const all = document.createElement("input");
@@ -8464,7 +8483,7 @@
     // What becomes of the chapter's pages: said as soon as one is ticked
     const saving = document.createElement("p");
     saving.className = "tbatch__saving";
-    saving.textContent = T("The chapter's pages open one at a time. Once its text is removed, each is saved as a PSD in its folder, beside the original, and closed.");
+    saving.textContent = T("Chapter pages are saved as PSD beside the originals and closed.");
     body.append(intro, head, list, adding, saving);
     let inputs = null;
     let buttons = [];
@@ -14103,7 +14122,7 @@
     // Optical is the text's kerning for Photoshop, which sets each pair by the letters' shapes:
     // here it is kept, drawn with the font's own kerning, and written for Photoshop in the PSD's
     // text block (see textBlockOut in psd.js)
-    input.title = kerningShown(layer) === "optical" ? T("TypeR draws Optical with the font's own kerning, as Metrics. Saved as PSD, the text is in Optical in Photoshop, which sets it so once it is edited there.") : T("Alt + left or right arrow: kerning at the cursor, or tracking of the selection.");
+    input.title = kerningShown(layer) === "optical" ? T("Drawn as Metrics here; saved as Optical for Photoshop.") : T("Alt + left/right: kerning at cursor, or tracking of selection.");
     input.setAttribute("aria-label", T("Kerning"));
     input.value = named(kerningShown(layer));
     let last = input.value;
@@ -14349,10 +14368,10 @@
         app.textDefaults.boxFollowsSize = on;
         keepSettings();
       });
-      follows.title = T("A paragraph text's box grows or shrinks with its size, around its middle, and keeps its lines, as point text does. Off: the box stays and the text breaks again inside it, as in Photoshop.");
+      follows.title = T("Scales the text box with the font size to keep line breaks (off: rewraps like Photoshop).");
       const hyphenate = checkbox(T("Hyphenate"), hyphenates(layer), (on) => setHyphenate(on));
       const hyphenKeys = keyLabel(setupKeysOf("Hyphenate"));
-      hyphenate.title = T("Cuts long words at the end of a line, with a hyphen, by the rules of the text's language.") + (hyphenKeys ? ` (${hyphenKeys})` : "");
+      hyphenate.title = T("Hyphenates long words using the text's language.") + (hyphenKeys ? ` (${hyphenKeys})` : "");
       const centred = checkbox(T("Centre in the box"), c.parts.centred, () => c.parts.toggleCentred());
       centred.title = T(verticalText ? "Centre the text horizontally in its box" : "Centre the text vertically in its box");
       box.append(follows, hyphenate, centred);
@@ -14364,9 +14383,9 @@
       const box = boxOf(T("Vertical Text"));
       const down = style.baselineDirection || "withStream";
       const roman = checkbox(T("Standard Vertical Roman Alignment"), down !== "rotated", (on) => patchTypography({ baselineDirection: on ? "withStream" : "rotated" }));
-      roman.title = T("Latin letters and digits stand upright, one under the other. Off: they lie on their side.");
+      roman.title = T("Keeps Latin letters and digits upright (off: rotated sideways).");
       const across = checkbox(T("Tate-Chu-Yoko"), down === "cross", (on) => patchTypography({ baselineDirection: on ? "cross" : "withStream" }));
-      across.title = T("The selected characters are set side by side in the line, as a number of two digits. TypeR already does it for two digits, or two of ! and ?, on their own.");
+      across.title = T("Sets selected characters side by side (automatic for 2 digits or !?).");
       box.append(roman, across);
     }
     const stroke = layer.stroke && layer.stroke.enabled ? layer.stroke : null;
@@ -16248,7 +16267,7 @@
     };
     const hint = document.createElement("p");
     hint.className = "themes__hint";
-    hint.textContent = T("For the whole app, the TypeR panel included. A theme of your own is made in TypeR, then chosen here.");
+    hint.textContent = T("Applies to the whole app, including the TypeR panel.");
     render();
     pane.append(grid, actions, hint);
     // Without the panel there are no themes to take colours from
@@ -18011,7 +18030,7 @@
       const pick = () => Object.assign(settings.action, actionChoices[Number(select.value)] || actionChoices[0]);
       pick();
       select.addEventListener("change", pick);
-      make("p", "bsave__note", four, T("Each image is opened, the action is played on it, then it is saved. Open documents keep the action's steps in their history."));
+      make("p", "bsave__note", four, T("Runs on each image before saving."));
       syncAction = () => {
         runIt.sync();
         select.disabled = !settings.action.on;
@@ -18405,12 +18424,12 @@
         options: apps.map((one) => [one.id, one.version ? `${one.name} (${one.version})` : one.name]).concat(canLocate ? [[LOCATE, T("Locate Photoshop…")]] : []),
       });
     }
-    if (script) fields.push({ id: "script", label: T("Import the script"), type: "checkbox", checked: kept.script === true, hint: () => T("TypeR in Photoshop opens it in a new tab, or in the tab that already holds it.") });
+    if (script) fields.push({ id: "script", label: T("Import the script"), type: "checkbox", checked: kept.script === true });
     let answer = { pages: "one", app: apps[0].id, script: false };
     if (fields.length) {
       answer = await dialog({
         title: T("Open in Photoshop"),
-        body: T("Unsaved changes are saved first. Pages without a Photoshop file yet are saved as PSD in a folder you choose."),
+        body: T("Saves changes first (new pages are saved as PSD)."),
         fields,
         ok: T("Open in Photoshop"),
         also: located && canLocate ? T("Forget the Located Photoshop") : undefined,
@@ -18981,7 +19000,7 @@
     }
     const values = await dialog({
       title: T("Content-Aware Fill"),
-      body: T("Fills the selection with what surrounds it, read from the pixel layers and never from the text."),
+      body: T("Fills from surrounding pixels (ignores text layers)."),
       ok: T("Fill"),
       fields: [
         { id: "area", label: T("Sampling area"), options: [["around", T("Around the selection")], ["page", T("Whole page")]], value: fillPrefs.area },
@@ -20254,8 +20273,8 @@
       partNote.hidden = !partial;
       if (!modeNote) return;
       if (refused) modeNote.textContent = textBlurWhy(refused);
-      else if (editable()) modeNote.textContent = `${T("Photoshop shows the same blur: the letters at Fill 0% and a Drop Shadow in their colour (Layer Style).")} ${fill(T("Up to {max} px."), { max: ops.textBlurMax })}`;
-      else modeNote.textContent = T("The text becomes pixels: its words can't be edited any more.");
+      else if (editable()) modeNote.textContent = fill(T("Keeps text editable in Photoshop (up to {max} px)."), { max: ops.textBlurMax });
+      else modeNote.textContent = T("Converts text to pixels (no longer editable).");
     };
     let frame = 0;
     let timer = 0;
@@ -20536,7 +20555,7 @@
     number.step = "1";
     number.setAttribute("aria-label", T("Distance"));
     make("span", "mask-props__unit", line, "px");
-    if (texts.length) make("p", "modal__hint", body, smart ? T("The text stays a text: Photoshop opens it as a smart object with this Smart Filter.") : T("The text becomes pixels: its words can't be edited any more."));
+    if (texts.length) make("p", "modal__hint", body, smart ? T("Keeps text editable as a Smart Object in Photoshop.") : T("Converts text to pixels (no longer editable)."));
     const partNote = make("p", "modal__hint", body, T("The preview blurs the part of the page on screen; OK blurs it all."));
     partNote.hidden = true;
     const previewRow = make("label", "levels__preview", body);
@@ -20811,10 +20830,10 @@
   // Edit > Auto-Align Layers, with Photoshop's projections. The last one chosen is kept.
   const ALIGN_STORE = "typer.web.autoAlign";
   const PROJECTIONS = [
-    ["auto", "Auto", "Moves, turns, resizes or puts in perspective, whichever fits the pages best."],
-    ["perspective", "Perspective", "Puts each layer in perspective onto the reference: for a photographed page."],
-    ["collage", "Collage", "Moves, turns and resizes, without distorting."],
-    ["reposition", "Reposition", "Only moves, by whole pixels: the pixels stay exactly as they are."],
+    ["auto", "Auto", "Picks the best fit automatically."],
+    ["perspective", "Perspective", "Corrects perspective (for photographed pages)."],
+    ["collage", "Collage", "Moves, rotates and scales without distorting."],
+    ["reposition", "Reposition", "Moves by whole pixels only."],
   ];
   const canAutoAlign = () => ops.alignableIds().length > 1;
   let aligning = false;
@@ -20833,7 +20852,7 @@
     if (!PROJECTIONS.some(([id]) => id === kept)) kept = "auto";
     const values = await dialog({
       title: T("Auto-Align Layers"),
-      body: T("The locked layer, or the Background, stays in place and the others go onto it. Without one, the layer that shares the most with the others stays."),
+      body: T("Reference: locked layer, Background, or closest match."),
       fields: [{ id: "projection", label: T("Projection"), options: PROJECTIONS.map(([id, label]) => [id, T(label)]), value: kept, hint: (value) => T((PROJECTIONS.find(([id]) => id === value) || PROJECTIONS[0])[2]) }],
       ok: "OK",
     });
@@ -21008,10 +21027,6 @@
       return wrap;
     };
     body.append(slider(T("Density"), "density", 100, 1, "%"), slider(T("Feather"), "feather", 250, 0.1, "px"));
-    const hint = document.createElement("p");
-    hint.className = "modal__hint";
-    hint.textContent = T("Density lets the hidden part show through; Feather softens the mask's edges. The mask's pixels don't change.");
-    body.appendChild(hint);
     const answer = await dialog({ title: T("Mask Properties"), body });
     if (app.doc !== doc) return;
     // Cancelled: back to how it was; OK: kept, as one step
@@ -22995,8 +23010,8 @@
         const host = placeOf(featured);
         make("div", "sk__group", host, T(group));
         // The keys the marquees and the lassos share: what each one does
-        if (group === "Tools" && featured && TOOL_PAIRS.every((pair) => !pair.last || pairOf(pair.tools[0]))) make("p", "sk__hint", host, fill(T("{m} and {l} bring back the marquee and the lasso used last, {shiftM} and {shiftL} the other one, unless you give these tools other keys."), { m: "M", l: "L", shiftM: keyLabel("Shift+M"), shiftL: keyLabel("Shift+L") }));
-        if (group === "Mouse") make("p", "sk__hint", host, T("Hold the key as you would hold the button, to drag or paint. With Shift, Alt or Ctrl it clicks with them. Pick a key you don't type: in a text field, a letter stays a letter.").replace(/\bCtrl\b/g, IS_MAC ? "Cmd" : "Ctrl"));
+        if (group === "Tools" && featured && TOOL_PAIRS.every((pair) => !pair.last || pairOf(pair.tools[0]))) make("p", "sk__hint", host, fill(T("{m} / {l}: last used · {shiftM} / {shiftL}: the other."), { m: "M", l: "L", shiftM: keyLabel("Shift+M"), shiftL: keyLabel("Shift+L") }));
+        if (group === "Mouse") make("p", "sk__hint", host, T("Hold the key to drag or paint. Avoid plain letters (they still type in text fields)."));
         rows.forEach((one) => {
           shown++;
           const row = make("div", "sk__row", host);
@@ -23046,7 +23061,7 @@
       const typerRows = Shell.touch ? [] : typerShortcuts().filter((one) => one.keys.length).map((one) => ({ one, name: typerShortcutName(one.id) })).filter(({ one, name }) => !words || name.toLowerCase().includes(words) || typerCaps(one.keys).join("+").toLowerCase().includes(words));
       if (typerRows.length) {
         make("div", "sk__group", list, "TypeR");
-        const lead = make("p", "sk__hint sk__typer", list, T("Set in TypeR's own settings. When the app and TypeR have the same keys, TypeR's command runs."));
+        const lead = make("p", "sk__hint sk__typer", list, T("Set in TypeR's settings; takes priority over app shortcuts."));
         const edit = make("button", "btn btn--small", lead, `${T("Change in TypeR…")}`);
         edit.type = "button";
         edit.addEventListener("click", () => {
