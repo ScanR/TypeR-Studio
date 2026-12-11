@@ -110,6 +110,20 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
       return () => ipcRenderer.removeListener("firefly-state", receive);
     },
   },
+  // The Gemini app's account (Google AI Pro or Ultra), also in its own session in the main process
+  gemini: {
+    status: () => ipcRenderer.invoke("gemini-status"),
+    connect: () => ipcRenderer.invoke("gemini-connect"),
+    usage: () => ipcRenderer.invoke("gemini-usage"),
+    disconnect: () => ipcRenderer.invoke("gemini-disconnect"),
+    generate: (id, request) => ipcRenderer.invoke("gemini-generate", id, request),
+    cancel: (id) => ipcRenderer.send("gemini-cancel", id),
+    onState: (listener) => {
+      const receive = (_event, state) => listener(state);
+      ipcRenderer.on("gemini-state", receive);
+      return () => ipcRenderer.removeListener("gemini-state", receive);
+    },
+  },
   // Generative Fill with FLUX on this computer: nothing is downloaded until a model is installed
   localAI: {
     status: () => ipcRenderer.invoke("local-ai-status"),

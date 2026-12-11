@@ -6786,7 +6786,7 @@
     }
   };
   // A service as people read it: the local one in their language
-  const serviceName = (name) => (Gen.isLocal(name) ? T("On this device") : Gen.SERVICES[name].name);
+  const serviceName = (name) => (Gen.isLocal(name) ? T("On this device") : name === "gemini" ? T("Gemini app") : Gen.SERVICES[name].name);
   const modelName = (settings, model = Gen.modelOf(settings)) => (Gen.modelsOf(settings).find(([id]) => id === model) || [model, model])[1];
   // A download's size, as the system shows it
   const sizeText = (bytes) => {
@@ -6883,7 +6883,9 @@
         options(qualitySelect, qualities.map(([value, usd]) => [value, `${QUALITY_NAMES[value] || value} · ${money(usd)}`]));
         qualitySelect.value = Gen.qualityOf({ quality }, service, model);
       }
-      if (service === "adobe") {
+      if (service === "gemini") {
+        price.textContent = T("Uses your Google AI image limits · experimental.");
+      } else if (service === "adobe") {
         price.textContent = model !== "firefly-fill"
           ? fill(T("{model} edits the image from your prompt; TypeR keeps the result inside your selection. With no prompt, it removes lettering. Uses Adobe premium generative credits. Photoshop can stay closed."), { model: modelName({ service, custom }, model) })
           : T("Uses your Adobe plan's generative credits. Photoshop can stay closed. Experimental connection to Firefly web.");
@@ -7020,9 +7022,11 @@
     // What it has cost so far, on this device
     const total = hint("");
     total.className = "modal__hint gensettings__spent";
+    const isApiService = (name) => !Gen.isLocal(name) && !(Gen.SERVICES[name] && Gen.SERVICES[name].account);
     const showSpent = () => {
       const so = Gen.spent();
       total.textContent = "";
+      total.hidden = !so.count && !isApiService(service);
       if (!so.count) {
         total.textContent = T("Nothing spent on this device yet.");
         return;
@@ -7040,6 +7044,7 @@
       total.append(text, zero);
     };
     showSpent();
+    serviceSelect.addEventListener("change", showSpent);
     // fal.ai's prices, read again when they're a day old
     Gen.refreshPrices(saved).then((changed) => { if (changed && pane.isConnected) showModels(); });
     const used = card();
@@ -7120,6 +7125,112 @@
       serviceSelect.addEventListener("change", showAdobe);
       showAdobe();
     }
+    let googleButton = null;
+    if (Gen.SERVICES.gemini) {
+      const account = card();
+      const status = hint(T("Checking Google connection…"));
+      status.setAttribute("role", "status");
+      googleButton = document.createElement("button");
+      googleButton.type = "button";
+      googleButton.className = "btn btn--small";
+      googleButton.textContent = T("Connect to Google");
+      const disconnect = document.createElement("button");
+      disconnect.type = "button";
+      disconnect.className = "btn btn--small";
+      disconnect.textContent = T("Disconnect Google");
+      disconnect.hidden = true;
+      // What is left of the plan's limits: the 5-hour window, with about how many pictures it
+      // still makes with the model chosen, and the week
+      const usage = document.createElement("div");
+      usage.className = "gensettings__credits";
+      usage.hidden = true;
+      const meter = () => {
+        const label = document.createElement("strong");
+        const bar = document.createElement("progress");
+        bar.setAttribute("aria-label", T("Gemini app credits remaining"));
+        const reset = hint("");
+        usage.append(label, bar, reset);
+        return { label, bar, reset };
+      };
+      const hours = meter();
+      const week = meter();
+      const refreshUsage = document.createElement("button");
+      refreshUsage.type = "button";
+      refreshUsage.className = "btn btn--small";
+      refreshUsage.textContent = T("Refresh credits");
+      usage.append(refreshUsage);
+      let lastUsage = { status: "signedout" };
+      const showUsage = (balance) => {
+        lastUsage = balance || { status: "unavailable" };
+        const lang = window.TYPER_I18N?.lang || undefined;
+        const number = (value) => value.toLocaleString(lang);
+        const ready = lastUsage.status === "ready";
+        const model = service === "gemini" ? modelSelect.value : Gen.modelOf(Gen.load(), "gemini");
+        const fillMeter = (one, limit, text, when) => {
+          one.bar.hidden = one.reset.hidden = !ready || !limit;
+          if (!ready || !limit) return;
+          one.label.textContent = text;
+          one.bar.max = limit.total;
+          one.bar.value = limit.remaining;
+          one.reset.hidden = !limit.resetAt;
+          if (limit.resetAt) one.reset.textContent = fill(T("Next reset: {date}"), { date: new Date(limit.resetAt).toLocaleString(lang, when) });
+        };
+        hours.label.textContent = T(lastUsage.status === "loading" ? "Checking Gemini app limits…" : "Gemini app limits are unavailable.");
+        week.label.hidden = !ready || !lastUsage.week;
+        const cost = Gen.geminiCost(model);
+        if (ready && lastUsage.hours) {
+          fillMeter(hours, lastUsage.hours, fill(T("Next 5 hours: {remaining}/{total} credits, about {images} images with {model}"), {
+            remaining: number(lastUsage.hours.remaining), total: number(lastUsage.hours.total),
+            images: number(cost ? Math.floor(lastUsage.hours.remaining / cost) : 0), model: modelName({ service: "gemini", custom }, model),
+          }), { hour: "2-digit", minute: "2-digit" });
+        } else fillMeter(hours, null);
+        fillMeter(week, lastUsage.week, ready && lastUsage.week ? fill(T("This week: {remaining}/{total} credits"), { remaining: number(lastUsage.week.remaining), total: number(lastUsage.week.total) }) : "", { weekday: "long", hour: "2-digit", minute: "2-digit" });
+        refreshUsage.disabled = lastUsage.status === "loading";
+      };
+      refreshUsage.addEventListener("click", () => {
+        showUsage({ status: "loading" });
+        void Gen.geminiUsage(true);
+      });
+      window.addEventListener("typer-gemini-usage", (event) => showUsage(event.detail), { signal: listeners.signal });
+      modelSelect.addEventListener("change", () => showUsage(lastUsage));
+      const showAccount = (now) => {
+        status.textContent = T(now?.connected ? "Connected to the Gemini app" : now?.connecting ? "Finish signing in in the Google window. If the page keeps loading, press F5 in that window." : "Connect your Google account to use the Gemini app.");
+        googleButton.hidden = Boolean(now?.connected);
+        disconnect.hidden = !now?.connected;
+        usage.hidden = !now?.connected;
+        if (now?.connected) {
+          if (lastUsage.status !== "ready") showUsage({ status: "loading" });
+          Gen.geminiUsage().then(showUsage);
+        }
+      };
+      window.addEventListener("typer-gemini-state", (event) => showAccount(event.detail), { signal: listeners.signal });
+      googleButton.addEventListener("click", async () => {
+        googleButton.disabled = true;
+        status.textContent = T("Finish signing in in the Google window. If the page keeps loading, press F5 in that window.");
+        try {
+          const result = await Gen.geminiConnect();
+          showAccount(await Gen.geminiStatus());
+          if (!result?.ok && result?.kind !== "cancelled") status.textContent = T("Google connection could not be completed. Try again.");
+        } catch { status.textContent = T("Google connection could not be completed. Try again."); }
+        finally { googleButton.disabled = false; }
+      });
+      disconnect.addEventListener("click", async () => {
+        disconnect.disabled = true;
+        try { showAccount(await Gen.geminiDisconnect()); }
+        catch { status.textContent = T("Google connection could not be completed. Try again."); }
+        finally { disconnect.disabled = false; }
+      });
+      Gen.geminiStatus().then(showAccount).catch(() => showAccount(null));
+      account.append(status, usage, googleButton, disconnect,
+        hint(T("Session stays on this device (temporary chats). Turn off Media Watermark in Gemini's settings.")),
+        hint(T("Unofficial web connection: Google may limit access or break it when the site changes.")));
+      const title = heading(T("Gemini app"));
+      pane.append(title, account);
+      // The Google account only shows while the Gemini app is the service in use
+      const showGoogle = () => { title.hidden = account.hidden = service !== "gemini"; };
+      serviceSelect.addEventListener("change", showGoogle);
+      showGoogle();
+    }
     // What comes back brought to the brightness of the page around it
     const tonesSwitch = document.createElement("input");
     tonesSwitch.type = "checkbox";
@@ -7139,8 +7250,9 @@
     tonesCard.appendChild(tonesRow);
     pane.appendChild(tonesCard);
     // The keys, one per service
+    const keysTitle = heading(T("API keys"));
     const keysCard = card();
-    pane.append(heading(T("API keys")), keysCard);
+    pane.append(keysTitle, keysCard);
     const keyInputs = {};
     Object.keys(Gen.SERVICES).filter((name) => !Gen.isLocal(name) && !Gen.SERVICES[name].account).forEach((name) => {
       const one = Gen.SERVICES[name];
@@ -7168,8 +7280,9 @@
       keysCard.appendChild(field(one.name, box));
     });
     // Other models, by their slug
+    const otherTitle = heading(T("Other models"));
     const otherCard = card();
-    pane.append(heading(T("Other models")), otherCard);
+    pane.append(otherTitle, otherCard);
     const list = document.createElement("ul");
     list.className = "gensettings__models";
     const showCustom = () => {
@@ -7242,12 +7355,20 @@
     });
     adder.append(addService, slugInput, addButton);
     showCustom();
-    otherCard.append(list, adder, problem, hint(T("An image-editing model, by its slug: on fal.ai, the end of its page's address (fal-ai/flux-pro/kontext); at Google, its model id (gemini-3-pro-image).")));
+    otherCard.append(list, adder, problem, hint(T("Enter a fal.ai slug or a Google model ID.")));
+    // API keys and custom model slugs only apply to API-key services
+    const showApiSections = () => {
+      const hidden = !isApiService(service);
+      keysTitle.hidden = keysCard.hidden = otherTitle.hidden = otherCard.hidden = hidden;
+    };
+    serviceSelect.addEventListener("change", showApiSections);
+    showApiSections();
     return {
       pane,
       dispose: () => listeners.abort(),
       focusKey: () => {
         if (service === "adobe" && adobeButton && !adobeButton.hidden) adobeButton.focus();
+        if (service === "gemini" && googleButton && !googleButton.hidden) googleButton.focus();
         const input = keyInputs[service];
         if (input && !input.value) input.focus();
       },
@@ -7268,6 +7389,7 @@
     const detail = error && error.detail ? ` (${error.detail})` : "";
     switch (error && error.kind) {
       case "adobeauth": return T("Reconnect to Adobe in Generative Fill settings.");
+      case "googleauth": return T("Reconnect to Google in Generative Fill settings.");
       case "adobeaccess": return T("Adobe refused access to Firefly. Check your plan and account on the Firefly website.") + detail;
       case "adobejob": return T("Adobe lost this generation on its side, often for a moment. Try again, or choose fal.ai or Google in Generative Fill's settings.");
       case "download": return fill(T("{model} couldn't be downloaded. Check the connection and try again."), { model: modelName(settings) }) + detail;
@@ -7350,11 +7472,12 @@
         activeIds: job.activeIds,
         hide: job.hide,
         name: job.name || (job.prompt ? job.prompt.replace(/\s+/g, " ").slice(0, 60) : T("Generative Fill")),
-        ratios: Gen.ratiosFor(model),
+        ratios: Gen.shapesFor(job.account),
         fixed: Gen.fixedSize(job.account),
         inPlace: Gen.drawsInPlace(job.account),
         matchTones: job.account.matchTones !== false,
         longest: Gen.longestFor(job.account),
+        pixels: Gen.pixelsFor(job.account),
         context: Gen.contextFor(job.account),
         folder: job.folder,
         settle: settleFor(job),
@@ -7972,7 +8095,7 @@
         const actions = document.createElement("span");
         actions.className = "gentray__actions";
         if (job.state === "failed") {
-          if (job.kind === "key" || job.kind === "nokey" || job.kind === "adobeauth") actions.appendChild(iconButton("key", T("Generative Fill settings"), false, () => generativeSettings()));
+          if (job.kind === "key" || job.kind === "nokey" || job.kind === "adobeauth" || job.kind === "googleauth") actions.appendChild(iconButton("key", T("Generative Fill settings"), false, () => generativeSettings()));
           if (app.docs.includes(job.doc)) {
             actions.appendChild(iconButton("redo", T("Try again"), false, () => {
               Object.assign(job, { state: "waiting", message: "", kind: "", cost: null, started: 0, ended: 0, percent: 0, download: null, controller: new AbortController(), account: Gen.load() });
@@ -8234,6 +8357,7 @@
   };
   const removalPrice = (account) => {
     if (account.service === "adobe") return T("Uses your Adobe plan's generative credits. Photoshop can stay closed. Experimental connection to Firefly web.");
+    if (account.service === "gemini") return T("Uses your Google AI plan's image limits in the Gemini app, no API key. Experimental connection to the Gemini app.");
     if (Gen.isLocal(account.service)) return fill(T("{model} runs on this device: nothing to pay."), { model: modelName(account) });
     if (!Gen.ready(account)) return fill(T("{service} needs its key: Generative Fill's settings open before it starts."), { service: serviceName(account.service) });
     const price = Gen.priceOf(account, account.service, Gen.modelOf(account));

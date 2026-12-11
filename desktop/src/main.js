@@ -8,6 +8,7 @@ const content = require("./content");
 const localAI = require("./local-ai");
 const discord = require("./discord");
 const { createFirefly } = require("./firefly");
+const { createGeminiWeb } = require("./gemini-web");
 
 const SCHEME = "typer";
 const HOST = "app";
@@ -435,6 +436,7 @@ const createWindow = () => {
   });
   win.on("closed", () => {
     firefly.close();
+    geminiWeb.close();
     win = null;
     pageAlive = false;
     pageReady = false;
@@ -759,6 +761,18 @@ ipcMain.handle("firefly-disconnect", (event) => fromEditor(event) ? firefly.disc
 ipcMain.handle("firefly-generate", (event, id, request) => fromEditor(event) ? firefly.generate(id, request) : null);
 ipcMain.on("firefly-cancel", (event, id) => { if (fromEditor(event)) firefly.cancel(id); });
 app.on("before-quit", () => firefly.close());
+// The Gemini app with the person's Google account (gemini-web.js), the same way
+const geminiWeb = createGeminiWeb({
+  parent: () => win,
+  changed: (state) => { if (win && !win.isDestroyed()) win.webContents.send("gemini-state", state); },
+});
+ipcMain.handle("gemini-status", (event) => fromEditor(event) ? geminiWeb.status() : null);
+ipcMain.handle("gemini-connect", (event) => fromEditor(event) ? geminiWeb.connect() : null);
+ipcMain.handle("gemini-usage", (event) => fromEditor(event) ? geminiWeb.usage() : null);
+ipcMain.handle("gemini-disconnect", (event) => fromEditor(event) ? geminiWeb.disconnect() : null);
+ipcMain.handle("gemini-generate", (event, id, request) => fromEditor(event) ? geminiWeb.generate(id, request) : null);
+ipcMain.on("gemini-cancel", (event, id) => { if (fromEditor(event)) geminiWeb.cancel(id); });
+app.on("before-quit", () => geminiWeb.close());
 
 // The other processes (the one that draws, the network…): stopped by the system or as the app
 // quits, nothing went wrong

@@ -936,8 +936,36 @@
             finally { button.disabled = false; }
           });
         };
-        const list = services.map((service) => (Gen.SERVICES[service].account
-          ? { id: service, title: Gen.SERVICES[service].name, text: T("Uses your Adobe plan's generative credits. Photoshop can stay closed. Experimental connection to Firefly web."), extra: adobeAccount }
+        // The Gemini app's account, signed in the same way
+        const googleAccount = (words) => {
+          const status = el("p", "onboard__meta", words, T("Connect your Google account to use the Gemini app."));
+          const button = el("button", "btn btn--small", words, T("Connect to Google"));
+          button.type = "button";
+          if (Gen.geminiStatus) {
+            Gen.geminiStatus().then((info) => {
+              if (info && info.connected) {
+                status.textContent = T("Connected to the Gemini app");
+                button.hidden = true;
+              }
+            }).catch(() => {});
+          }
+          button.addEventListener("click", async (event) => {
+            event.preventDefault();
+            button.disabled = true;
+            try {
+              const result = await Gen.geminiConnect();
+              if (result?.ok) {
+                status.textContent = T("Connected to the Gemini app");
+                button.hidden = true;
+              } else status.textContent = T("Google connection could not be completed. Try again.");
+            } catch { status.textContent = T("Google connection could not be completed. Try again."); }
+            finally { button.disabled = false; }
+          });
+        };
+        const list = services.map((service) => (service === "gemini"
+          ? { id: service, title: T("Gemini app"), text: T("Uses your Google AI image limits · experimental."), extra: googleAccount }
+          : Gen.SERVICES[service].account
+          ? { id: service, title: Gen.SERVICES[service].name, text: T("Uses Adobe generative credits · experimental."), extra: adobeAccount }
           : Gen.isLocal(service)
           ? { id: service, title: `${setup.serviceName(service)} · ${T("Free of charge")}`, extra: localModel(service) }
           : { id: service, title: Gen.SERVICES[service].name, text: fill(T("Follows a prompt. Your key stays on this device and goes only to {service}, which bills you."), { service: Gen.SERVICES[service].name }), extra: keyed(service) }));
