@@ -3,10 +3,10 @@ const assert = require("node:assert/strict");
 const { boot } = require("./whats-new-demos/harness");
 
 // A WhiteIsZero, 3 × 2 strip, turned clockwise. No TIFF encoder needed.
-function fixture(compression = 1, strip = [0, 1, 2, 3, 4, 5]) {
+function fixture(compression = 1, strip = [0, 1, 2, 3, 4, 5], photo = 0, samples = 1) {
   const tags = [
-    [256, 3], [257, 2], [258, compression === 4 ? 1 : 8], [259, compression], [262, 0], [273, 0, 4], [274, 6],
-    [277, 1], [278, 2], [279, strip.length], [282, 0, 5], [296, 2],
+    [256, 3], [257, 2], [258, compression === 4 ? 1 : 8], [259, compression], [262, photo], [273, 0, 4], [274, 6],
+    [277, samples], [278, 2], [279, strip.length], [282, 0, 5], [296, 2],
   ];
   const end = 8 + 2 + tags.length * 12 + 4;
   const bytes = Buffer.alloc(end + 8 + strip.length);
@@ -36,6 +36,8 @@ async function run() {
       fixture(32773, [2, 0, 1, 2, 2, 3, 4, 5]),
       fixture(8, [120, 156, 99, 96, 100, 98, 102, 97, 5, 0, 0, 41, 0, 16]),
       fixture(4, [10, 130, 80, 1, 0, 16]),
+      // RGB and a channel saved beside it, which is no transparency
+      fixture(1, [0, 1, 2, 3, 4, 5].flatMap((red) => [red, 9, 9, 0]), 2, 4),
     ];
     const result = await page.evaluate(async ([source, ...strips]) => {
       const file = (name, bytes = source) => new File([new Uint8Array(bytes)], name);
@@ -73,7 +75,7 @@ async function run() {
       return { batch, refused, size, picture, chapter, opened: describe(app.doc) };
     }, fixtures);
     const pixels = [2, 3, 600, 252, 255, 251, 254, 250, 253];
-    assert.deepEqual(result, { batch: [pixels, pixels, pixels, [2, 3, 600, 0, 255, 255, 0, 0, 0]], refused: true, size: [2, 3], picture: [2, 3], chapter: ["01.TIF", "02.tiff"], opened: pixels });
+    assert.deepEqual(result, { batch: [pixels, pixels, pixels, [2, 3, 600, 0, 255, 255, 0, 0, 0], [2, 3, 600, 3, 0, 4, 1, 5, 2]], refused: true, size: [2, 3], picture: [2, 3], chapter: ["01.TIF", "02.tiff"], opened: pixels });
     await page.waitForFunction(() => TypeRSession.isKept(TypeRPhotoshop.app.doc));
     await page.reload();
     await page.waitForFunction(() => window.TypeRApp?.booted && !TypeRSession.restoring());

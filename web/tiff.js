@@ -107,22 +107,28 @@ self.TypeRTiff = (() => {
     const photo = get(262), depth = get(258, 1), samples = get(277, 1);
     const colors = [1, 1, 3, 1, 0, 4, 3][photo];
     const palette = photo === 3 ? values(320) : null;
-    const alpha = get(338, 0);
+    // Transparency is the first extra channel, when the file says so. The others (a selection
+    // saved as a channel in Photoshop, a spot colour) aren't part of the picture.
+    const alpha = [1, 2].includes(get(338)) ? get(338) : 0;
     const compression = get(259, 1), predictor = get(317, 1), fill = get(266, 1);
     const isJpeg = compression === 7;
+    // Each channel apart, Photoshop's Per Channel, instead of pixel after pixel
+    const planar = samples > 1 && get(284, 1) === 2;
     check(!palette || (depth === 8 && palette.length === 768 && !alpha));
-    check(w <= 65535 && h <= 65535 && w * h <= 268435456 && colors && get(284, 1) === 1 && values(339).every((v) => v === 1));
+    check(w <= 65535 && h <= 65535 && w * h <= 268435456 && colors && [1, 2].includes(get(284, 1)) && values(339).every((v) => v === 1));
     check([1, 8, 16].includes(depth) && values(258).every((v) => v === depth));
-    check(samples === colors + (alpha ? 1 : 0) && [0, 1, 2].includes(alpha));
+    check(samples >= colors + (alpha ? 1 : 0));
     check((depth !== 1 || samples === 1) && (compression !== 4 || depth === 1));
     check(fill === 1 || (compression === 4 && fill === 2));
     check(predictor === 1 || (predictor === 2 && depth !== 1 && !isJpeg));
     check((photo !== 5 || (get(332, 1) === 1 && !alpha)) && (photo !== 6 || isJpeg));
-    check(!isJpeg || (depth === 8 && !alpha && [1, 2, 6].includes(photo)));
+    check(!isJpeg || (depth === 8 && samples === colors && !planar && [1, 2, 6].includes(photo)));
     const tiled = get(322) !== undefined;
     const tw = tiled ? get(322) : w, th = tiled ? get(323) : Math.min(h, get(278, h));
     const offsets = values(tiled ? 324 : 273), lengths = values(tiled ? 325 : 279);
-    check(tw > 0 && th > 0 && tw <= 65535 && th <= 65535 && tw * th <= 268435456 && offsets.length === Math.ceil(w / tw) * Math.ceil(h / th) && offsets.length === lengths.length);
+    check(tw > 0 && th > 0 && tw <= 65535 && th <= 65535 && tw * th <= 268435456);
+    const blocks = Math.ceil(w / tw) * Math.ceil(h / th);
+    check(offsets.length === blocks * (planar ? samples : 1) && offsets.length === lengths.length);
     check([1, 4, 5, 7, 8, 32946, 32773].includes(compression));
     for (let i = 0; i < offsets.length; i++) check(offsets[i] && lengths[i] && offsets[i] + lengths[i] <= file.size);
     const tables = isJpeg ? values(347) : null;
@@ -134,25 +140,45 @@ self.TypeRTiff = (() => {
       null, [0, 1, width], [width - 1, -1, width], [last, -1, -width], [last - width + 1, 1, -width],
       [0, width, 1], [width - 1, width, -1], [last, -width, -1], [last - width + 1, -width, 1],
     ][orientation];
+    // A strip's or a tile's samples, `per` of them a pixel
+    const samplesOf = (at, rows, per) => {
+      const stride = Math.ceil(tw * per * depth / 8);
+      const raw = unpack(data.subarray(offsets[at], offsets[at] + lengths[at]), rows * stride, compression, tw, fill);
+      if (predictor !== 2) return raw;
+      const words = depth === 16 && new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+      for (let row = 0; row < rows * stride; row += stride) {
+        for (let j = per; j < tw * per; j++) {
+          if (words) {
+            const pos = row + j * 2;
+            words.setUint16(pos, words.getUint16(pos, little) + words.getUint16(pos - per * 2, little), little);
+          } else raw[row + j] += raw[row + j - per];
+        }
+      }
+      return raw;
+    };
+    const interleaved = (at, rows) => {
+      const bytes = depth / 8;
+      const out = new Uint8Array(rows * tw * samples * bytes);
+      // Only the channels that are shown
+      for (let c = 0; c < colors + (alpha ? 1 : 0); c++) {
+        const plane = samplesOf(at + c * blocks, rows, 1);
+        for (let i = 0, p = c * bytes; i < rows * tw * bytes; i += bytes, p += samples * bytes) {
+          out[p] = plane[i];
+          if (bytes === 2) out[p + 1] = plane[i + 1];
+        }
+      }
+      return out;
+    };
     let index = 0;
     for (let top = 0; top < h; top += th) {
       for (let left = 0; left < w; left += tw) {
-        const start = offsets[index], size = lengths[index++];
-        const block = data.subarray(start, start + size);
+        const at = index++;
         const rows = tiled ? th : Math.min(th, h - top);
         const stride = Math.ceil(tw * samples * depth / 8);
-        const raw = isJpeg ? await jpeg(block, tables, tw, rows) : unpack(block, rows * stride, compression, tw, fill);
+        const raw = isJpeg ? await jpeg(data.subarray(offsets[at], offsets[at] + lengths[at]), tables, tw, rows) : planar ? interleaved(at, rows) : samplesOf(at, rows, samples);
         const words = depth === 16 && new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
         for (let y = 0; y < Math.min(rows, h - top); y++) {
           const row = y * stride;
-          if (predictor === 2) {
-            for (let j = samples; j < tw * samples; j++) {
-              if (words) {
-                const pos = row + j * 2;
-                words.setUint16(pos, words.getUint16(pos, little) + words.getUint16(pos - samples * 2, little), little);
-              } else raw[row + j] += raw[row + j - samples];
-            }
-          }
           let p = (origin + (top + y) * dy + left * dx) * 4;
           for (let x = 0; x < Math.min(tw, w - left); x++, p += dx * 4) {
             if (isJpeg) {
