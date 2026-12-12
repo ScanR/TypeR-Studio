@@ -25,7 +25,7 @@ les téléphones ni les tablettes.
 
 ## Votre premier plugin, en deux minutes
 
-1. Dans TypeR Studio, choisissez **Plugins > Nouveau plugin…**
+1. Activez **Plugins > Mode développeur**, puis choisissez **Plugins > Nouveau plugin…**
 2. Donnez-lui un nom et choisissez l'emplacement de son dossier.
 
 C'est tout. TypeR Studio a créé un dossier avec ces fichiers, et l'a chargé :
@@ -157,7 +157,8 @@ prévient que personne ne l'a relu : un plugin peut faire tout ce que fait TypeR
 ### Avec tout le monde : le hub
 
 Le hub est la liste de **Plugins > Parcourir les plugins…**. Un plugin qui s'y trouve
-s'installe en un clic, et ses utilisateurs reçoivent vos nouvelles versions automatiquement.
+présente les sites déclarés avant l’installation. Une mise à jour qui ajoute un site ou
+commence à utiliser les fonctions internes de Studio demande un nouvel accord.
 
 1. Dans `manifest.json`, renseignez `author`, `description` et `category`, et gardez
    `"license": "MIT"`.

@@ -37,9 +37,14 @@ const first = async () => {
   };
   await Plugins.ready;
 
-  ok("the Plugins menu is there before any plugin", JSON.stringify(rows("Plugins")) === JSON.stringify(["Browse Plugins…", "Installed Plugins…", "Install Plugin from File…", "New Plugin…", "Load Plugin Folder…", "Reload Plugins", "Plugin Guide"]), JSON.stringify(rows("Plugins")));
+  ok("the Plugins menu is there before any plugin", JSON.stringify(rows("Plugins")) === JSON.stringify(["Browse Plugins…", "Installed Plugins…", "Install Plugin from File…", "Developer Mode", "New Plugin…", "Load Plugin Folder…", "Reload Plugins", "Plugin Guide"]), JSON.stringify(rows("Plugins")));
   ok("its commands can be given keys", App.plugins.commandIds().includes("Plugins:Installed Plugins…"));
 
+  const developer = App.plugins.commandById("Plugins:Developer Mode");
+  const folderItem = App.plugins.commandById("Plugins:Load Plugin Folder…");
+  ok("folders are off by default", !folderItem.enabled() && await Plugins.loadFiles({}).then(() => false, () => true));
+  await developer.action();
+  ok("developer mode unlocks folders", folderItem.enabled());
   const main = `
     window.testPlugin = { ran: 0, events: [] };
     typer.commands.add({ id: "hello", label: typer.t("Say Hello"), keys: "ctrl+shift+alt+y", run() { window.testPlugin.ran++; } });
@@ -385,6 +390,11 @@ const first = async () => {
   await save("main.js", "typer.commands.add({ id: \"saved\", label: \"Mended\", run() {} });");
   await wait(3500);
   ok("and the next save mends it", rows("Plugins").includes("Mended") && Plugins.list().find((one) => one.id === "my-plugin").failed === "");
+  await save("manifest.json", manifest({ id: "my-plugin", name: "My Plugin", network: ["new.example.com"] }));
+  await save("main.js", "window.unapproved = true;");
+  window.dispatchEvent(new Event("focus"));
+  await wait(300);
+  ok("folder reload keeps the approved code when a site is added", !window.unapproved && rows("Plugins").includes("Mended") && /new.example.com/.test(document.getElementById("toast").textContent));
   await Plugins.remove("my-plugin");
   await parent.removeEntry("my-plugin", { recursive: true }).catch(() => {});
   ok("removed, it is gone", !rows("Plugins").includes("Mended") && Plugins.list().length === 2);
@@ -559,7 +569,7 @@ const hubPlugin = (id, version, more) => {
     "locales/fr.json": JSON.stringify({ "Hub Plugin": "Plugin du hub" }),
   });
   const file = `packages/${id}-${version}.typerplugin`;
-  return { file, archive, entry: { id, name: manifest.name, version, author: manifest.author, description: manifest.description, category: "other", api: manifest.api, network: [], internals: false, locales: { fr: { name: "Plugin du hub" } }, icon: "", pictures: [], video: "", package: file, size: archive.length, sha256: crypto.createHash("sha256").update(archive).digest("hex"), added: "2026-12-01", updated: "2026-12-02" } };
+  return { file, archive, entry: { id, name: manifest.name, version, author: manifest.author, description: manifest.description, category: "other", api: manifest.api, network: manifest.network || [], internals: Boolean(manifest.internals), locales: { fr: { name: "Plugin du hub" } }, icon: "", pictures: [], video: "", package: file, size: archive.length, sha256: crypto.createHash("sha256").update(archive).digest("hex"), added: "2026-12-01", updated: "2026-12-02" } };
 };
 // The hub as it is from now on: these plugins, these ids taken down, signed by `key`
 const setHub = (builtAt, plugins, removed = [], key = keys.privateKey) => {
@@ -574,16 +584,27 @@ const hubFirst = async () => {
   const ok = (name, cond, extra) => log.push(`${cond ? "ok  " : "FAIL"} ${name}${extra ? "  " + extra : ""}`);
   const wait = (ms) => new Promise((done) => setTimeout(done, ms));
   await Plugins.ready;
+  const developer = window.TypeRApp.plugins.commandById("Plugins:Developer Mode");
+  await developer.action();
+  ok("leaving developer mode stops every folder", Plugins.list().some((row) => row.source === "folder") && Plugins.list().every((row) => row.source !== "folder" || (!row.enabled && !row.running)));
+  await developer.action();
   for (const plugin of Plugins.list()) await Plugins.remove(plugin.id);
   const index = await Plugins.hub.list().catch((error) => ({ error: error.message }));
   ok("the hub's list is read once its signature is checked", index.plugins && index.plugins.length === 2, index.error);
-  const record = await Plugins.hub.install("hub-plugin").catch((error) => ({ failed: error.message }));
-  ok("a plugin is installed from the hub and runs", record && !record.failed && window.hubPlugin === "1.0.0" && Plugins.list().some((one) => one.id === "hub-plugin" && one.source === "hub" && one.running), record && record.failed);
-  const bad = await Plugins.hub.install("other-plugin").then(() => "installed", (error) => error.message);
-  ok("an archive that isn't the one the list names is refused", /isn't the file the hub's list names/.test(bad) && !Plugins.list().some((one) => one.id === "other-plugin"), bad);
-
   Plugins.showHub();
   await wait(300);
+  document.querySelector(".hub__card .hub__act").click();
+  ok("the card shows access before installation", !Plugins.list().length && /API keys/.test(document.querySelector(".hub__facts").textContent));
+  document.querySelector(".hub__act").click();
+  await wait(250);
+  ok("a plugin is installed from the hub and runs", window.hubPlugin === "1.0.0" && Plugins.list().some((one) => one.id === "hub-plugin" && one.source === "hub" && one.running));
+  document.querySelector(".hub__back").click();
+  document.querySelectorAll(".hub__card")[1].click();
+  document.querySelector(".hub__act").click();
+  await wait(200);
+  const bad = document.getElementById("toast").textContent;
+  ok("an archive that isn't the one the list names is refused", /isn't the file the hub's list names/.test(bad) && !Plugins.list().some((one) => one.id === "other-plugin"), bad);
+  document.querySelector(".hub__back").click();
   const cards = Array.from(document.querySelectorAll(".hub__card"));
   ok("Browse Plugins shows the hub's plugins", cards.length === 2 && document.querySelector("dialog[open].modal--hub"), String(cards.length));
   const mine = cards.find((card) => /Hub Plugin/.test(card.textContent));
@@ -597,7 +618,7 @@ const hubFirst = async () => {
   Array.from(document.querySelectorAll(".hub__card")).find((card) => /Hub Plugin/.test(card.textContent)).click();
   await wait(50);
   const sheet = document.querySelector(".hub");
-  ok("a plugin's page says what it connects to and who read it", /It connects to no site\./.test(sheet.textContent) && /Read by TypeR Studio's team/.test(sheet.textContent) && /Version 1\.0\.0/.test(sheet.textContent), sheet.textContent.slice(0, 200));
+  ok("a plugin's page says what it connects to and who read it", /No sites declared\./.test(sheet.textContent) && /Read by TypeR Studio's team/.test(sheet.textContent) && /Version 1\.0\.0/.test(sheet.textContent), sheet.textContent.slice(0, 200));
   document.querySelector("dialog[open] .modal__foot .btn--main").click();
   return log;
 };
@@ -623,6 +644,22 @@ const hubUpdated = async () => {
   ok("a newer version on the hub is installed at the start", now && now.version === "1.1.0" && now.running && window.hubPlugin === "1.1.0", JSON.stringify(now));
   return log;
 };
+const hubExpanded = async () => {
+  const plugins = window.TypeRPlugins;
+  await plugins.ready;
+  await plugins.hub.followed();
+  const log = [];
+  const check = (name, value) => log.push((value ? "ok   " : "FAIL ") + name);
+  check("expanded access suspends automatic updates", window.hubPlugin === "1.1.0");
+  plugins.showHub("hub-plugin");
+  await new Promise((done) => setTimeout(done, 300));
+  const consent = document.querySelector(".hub__act");
+  check("new sites need explicit consent", consent.textContent === "Allow and Update" && /api.example.com/.test(document.querySelector(".hub__facts").textContent));
+  consent.click();
+  await new Promise((done) => setTimeout(done, 250));
+  check("approval installs the new version", window.hubPlugin === "1.2.0");
+  return log;
+};
 const hubRemoved = async () => {
   const Plugins = window.TypeRPlugins;
   const log = [];
@@ -631,6 +668,7 @@ const hubRemoved = async () => {
   await Plugins.hub.followed();
   await new Promise((done) => setTimeout(done, 100));
   const now = Plugins.list().find((one) => one.id === "hub-plugin");
+  ok("withdrawn code never ran during this boot", window.hubPlugin === undefined);
   ok("a plugin the hub took down is turned off", now && !now.enabled && !now.running && /taken down/.test(now.failed), JSON.stringify(now));
   Plugins.showInstalled();
   await new Promise((done) => setTimeout(done, 50));
@@ -720,8 +758,18 @@ const hubRefused = async () => {
   await run(hubLinked, `${hub}&plugin=hub-plugin`);
   setHub(2000, [hubPlugin("hub-plugin", "1.1.0")]);
   await run(hubUpdated, hub);
+  setHub(2500, [hubPlugin("hub-plugin", "1.2.0", { network: ["api.example.com"] })]);
+  await run(hubExpanded, hub);
   setHub(3000, [], ["hub-plugin"]);
   await run(hubRemoved, hub);
+  hubFiles = {};
+  await run(async () => {
+    const plugins = window.TypeRPlugins;
+    await plugins.ready;
+    await plugins.remove("hub-plugin");
+    const denied = await plugins.loadFiles({ "manifest.json": JSON.stringify({ id: "hub-plugin", name: "Blocked", version: "1.0.0" }), "main.js": "window.hubPlugin = true;" }).then(() => false, (error) => /taken down/.test(error.message));
+    return [(denied && !window.hubPlugin ? "ok   " : "FAIL ") + "offline withdrawals survive uninstall and block reinstallation"];
+  }, hub);
   const said = (name, cond, extra) => log.push(`${cond ? "ok  " : "FAIL"} ${name}${extra ? "  " + extra : ""}`);
   setHub(4000, [hubPlugin("hub-plugin", "2.0.0")], [], others.privateKey);
   await page.goto(address + hub);

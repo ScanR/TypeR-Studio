@@ -22,7 +22,7 @@ Plugins are for the desktop app and for browsers on a computer, not for phones a
 
 ## Your first plugin, in two minutes
 
-1. In TypeR Studio, choose **Plugins > New Plugin…**
+1. Turn on **Plugins > Developer Mode**, then choose **Plugins > New Plugin…**.
 2. Give it a name and choose where its folder goes.
 
 That is all. TypeR Studio created a folder with these files, and loaded it:
@@ -146,8 +146,8 @@ it: a plugin can do anything TypeR Studio can.
 
 ### With everyone: the hub
 
-The hub is the list in **Plugins > Browse Plugins…**. A plugin there is installed in one
-click, and its users get your new versions by themselves.
+The hub is the list in **Plugins > Browse Plugins…**. It shows the declared sites before
+installation. Updates that add a site or start using Studio internals need fresh consent.
 
 1. In `manifest.json`, fill in `author`, `description` and `category`, and keep
    `"license": "MIT"`.

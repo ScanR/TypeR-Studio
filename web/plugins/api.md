@@ -76,6 +76,10 @@ That is the whole plugin: Plugins > Say Hello appears in the menus, with its sho
 
 ## Trying a plugin
 
+- Turn on **Plugins > Developer Mode**. Turning it off stops all folder plugins.
+  To approve a new site in `network`, choose **Load Plugin Folder…** again.
+  This declaration is informational. Plugins can contact other sites and read
+  Studio data, including API keys.
 - **Plugins > New Plugin…** creates the folder with a first command, and loads it.
 - **Plugins > Load Plugin Folder…** loads a folder that already exists.
 - In the desktop app, Chrome and Edge, the plugin is loaded again each time one of its files
@@ -626,8 +630,10 @@ Studio warns them that nobody reviewed it.
 ### On the hub
 
 The hub is where everyone finds plugins: Plugins > Browse Plugins…. Each plugin there was
-read by TypeR Studio's team first, is free, and is under the MIT licence. Its users get new
-versions by themselves.
+read by TypeR Studio's team first, is free, and is under the MIT licence. Updates install automatically
+unless they add a site or start using internals, in which case users must approve them.
+Studio checks withdrawals before running plugins at startup. If the hub fails to respond
+within four seconds, Studio uses the withdrawals already known on this device.
 
 To publish, or to update: Plugins > Installed Plugins… > Send to the Hub…. TypeR Studio
 saves a `.zip` and opens the hub's form, where the `.zip` is dropped. The hub checks the

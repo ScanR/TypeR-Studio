@@ -7,7 +7,7 @@
 //
 // Where a plugin comes from:
 //   - the hub (Plugins > Browse Plugins…), where each one is read by a person before it is
-//     listed: installed in one click, kept up to date at each start, and turned off
+//     listed: installed after review, kept up to date at each start, and turned off
 //     everywhere if the hub takes it down (see "the hub" below);
 //   - a .typerplugin file, the folder zipped, that someone shared: asked about first, as
 //     nobody reviewed it;
@@ -54,6 +54,8 @@
   // The plugin whose first lines are running: still there at the next start, it never came
   // back from them, and stays off
   const STARTING = "typer.plugins.starting";
+  const DEVELOPER = "typer.plugins.developer";
+  const developer = () => read(DEVELOPER) === "1";
   const MAX_FILES = 400;
   const MAX_BYTES = 64 * 1024 * 1024;
   const WATCH_EVERY = 1500;
@@ -137,7 +139,7 @@
       license: typeof given.license === "string" ? given.license.trim().slice(0, 40) : "",
       api: Number.isInteger(given.api) && given.api > 0 ? given.api : 1,
       main: typeof given.main === "string" && given.main.trim() ? given.main.trim().replace(/^\.?\//, "") : "main.js",
-      network: Array.isArray(given.network) ? given.network.filter((site) => typeof site === "string" && site.trim()).map((site) => site.trim().slice(0, 100)).slice(0, 20) : [],
+      network: Array.isArray(given.network) ? given.network.filter((site) => typeof site === "string" && site.trim()).map((site) => site.trim()) : [],
     };
     if (manifest.api > API) throw problem(T("It was written for a newer TypeR Studio. Update TypeR Studio first."));
     return manifest;
@@ -155,6 +157,7 @@
   const readArchive = async (file) => {
     const zip = Kit.zipEntries(await file.arrayBuffer());
     const entries = zip.entries.filter((entry) => !SKIPPED.test(entry.name));
+    if (entries.length > MAX_FILES || entries.reduce((sum, entry) => sum + entry.size, 0) > MAX_BYTES) throw problem(T("This folder is too large for a plugin."));
     const manifest = entries.map((entry) => entry.name).filter((name) => /(^|\/)manifest\.json$/.test(name)).sort((a, b) => a.length - b.length)[0];
     if (manifest === undefined) throw problem(T("It has no manifest.json."));
     const root = manifest.slice(0, manifest.length - "manifest.json".length);
@@ -163,7 +166,7 @@
       if (!entry.name.startsWith(root)) continue;
       files[entry.name.slice(root.length)] = new Blob([await zip.read(entry)], { type: typeOf(entry.name) });
     }
-    return asPlugin(files);
+    return asPlugin(sized(files));
   };
   const TYPES = { js: "text/javascript", json: "application/json", css: "text/css", html: "text/html", md: "text/markdown", txt: "text/plain", svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", woff2: "font/woff2", woff: "font/woff", ttf: "font/ttf", otf: "font/otf", wasm: "application/wasm", mp4: "video/mp4" };
   const typeOf = (name) => TYPES[name.slice(name.lastIndexOf(".") + 1).toLowerCase()] || "application/octet-stream";
@@ -647,6 +650,10 @@
         settle();
         const run = pending.get(key);
         pending.delete(key);
+        if (live.get(plugin.manifest.id) !== plugin || !runnable(plugin.record)) {
+          done();
+          return;
+        }
         if (!run) {
           const error = new Error(unread ? String(unread.message).replace(/^Uncaught /, "") : "it can't be read as JavaScript");
           error.place = unread && unread.lineno ? `${path}:${unread.lineno}` : path;
@@ -1132,13 +1139,17 @@
     syncSoon();
   };
   // A plugin started: true when its first script ran to its end
+  const runnable = (record) => !off && records.get(record.id) === record && record.enabled && !record.revoked &&
+    !removed.has(record.id) && (record.source !== "folder" || developer());
   const start = async (record) => {
+    if (!runnable(record)) return false;
     stop(record.id);
     const plugin = { record, manifest: record.manifest, strings: await stringsOf(record), cleanups: [], commands: [], panels: new Set(), urls: new Map(), settings: null, error: "" };
+    if (!runnable(record)) return false;
     live.set(record.id, plugin);
     try {
       await runFile(plugin, apiFor(plugin), record.manifest.main, true);
-      return true;
+      return live.get(record.id) === plugin;
     } catch (error) {
       const message = report(plugin, error);
       // Not there by halves. One being written stays on: its next save is read again.
@@ -1181,6 +1192,9 @@
   /* ------------------------------- installing ------------------------------ */
 
   const install = async ({ manifest, files }, source, more) => {
+    if (off) throw problem(T("Plugins are off for now: reload the page to get them back."));
+    if (removed.has(manifest.id) || records.get(manifest.id)?.revoked) throw problem(T("It was taken down from the hub."));
+    if (source === "folder" && !developer()) throw problem(T("Developer Mode"));
     const before = records.get(manifest.id);
     const record = Object.assign({ id: manifest.id, manifest, files, source, enabled: true, failed: "", handle: null, stamp: "" }, more);
     records.set(record.id, record);
@@ -1211,6 +1225,30 @@
     });
     return box;
   };
+  const sitesOf = (manifest) => manifest.network.length
+    ? fill(T("It says it connects to: {sites}."), { sites: manifest.network.join(", ") })
+    : T("No sites declared.");
+  const confirmExternal = async (manifest, ok) => {
+    // The first installation on this device had no records to check at startup.
+    if (!removed.has(manifest.id)) await checkHub();
+    const before = records.get(manifest.id);
+    if (removed.has(manifest.id) || before?.revoked) {
+      App.toast(T("It was taken down from the hub."), true);
+      return false;
+    }
+    return App.dialog({
+      title: fill(T("Install {name}?"), { name: manifest.name }),
+      body: paragraphs(
+        manifest.author ? fill(T("{name} {version}, by {author}."), manifest) : fill(T("{name} {version}."), manifest),
+        manifest.description,
+        T("Nobody has reviewed this plugin. A plugin can do anything TypeR Studio can: read your open pages and what is kept on this device, such as your API keys. Install it only if you trust who made it."),
+        sitesOf(manifest),
+        before && moreAccess(before, manifest) ? fill(T("Previously declared: {sites}"), { sites: before.manifest.network.join(", ") || T("No sites declared.") }) : "",
+        before ? fill(T("It replaces version {version}."), { version: before.manifest.version }) : "",
+      ),
+      ok,
+    });
+  };
   // A plugin someone shared: nobody reviewed it, and it can do what TypeR Studio can
   const installFile = async (file) => {
     let pack;
@@ -1221,20 +1259,14 @@
       return false;
     }
     const { manifest } = pack;
-    const before = records.get(manifest.id);
-    const sure = await App.dialog({
-      title: fill(T("Install {name}?"), { name: manifest.name }),
-      body: paragraphs(
-        manifest.author ? fill(T("{name} {version}, by {author}."), manifest) : fill(T("{name} {version}."), manifest),
-        manifest.description,
-        T("Nobody has reviewed this plugin. A plugin can do anything TypeR Studio can: read your open pages and what is kept on this device, such as your API keys. Install it only if you trust who made it."),
-        manifest.network.length ? fill(T("It says it connects to: {sites}."), { sites: manifest.network.join(", ") }) : "",
-        before ? fill(T("It replaces version {version}."), { version: before.manifest.version }) : "",
-      ),
-      ok: T("Install"),
-    });
-    if (!sure) return false;
-    const record = await install(pack, "file");
+    if (!await confirmExternal(manifest, T("Install"))) return false;
+    let record;
+    try {
+      record = await install(pack, "file");
+    } catch (error) {
+      App.toast(error.message, true);
+      return false;
+    }
     if (!record.failed) App.toast(fill(T("{name} is installed."), { name: manifest.name }));
     return !record.failed;
   };
@@ -1281,6 +1313,15 @@
       App.toast(fill(T("{plugin}: {error}"), { plugin: record.manifest.name, error: error.message }), true);
       return false;
     }
+    if (!runnable(record)) return false;
+    // A watcher cannot ask for consent over an editor dialog. Keep the approved
+    // copy until the developer explicitly loads the changed folder.
+    if (moreAccess(record, pack.manifest)) {
+      const message = sitesOf(pack.manifest) + " " + T("Load Plugin Folder…");
+      App.toast(fill(T("{plugin}: {error}"), { plugin: record.manifest.name, error: message }), true);
+      if (!live.has(record.id)) await start(record);
+      return false;
+    }
     Object.assign(record, { manifest: pack.manifest, files: pack.files, failed: "" });
     await keep(record);
     const ran = record.enabled ? await start(record) : false;
@@ -1293,7 +1334,7 @@
     looking = true;
     try {
       for (const record of Array.from(records.values())) {
-        if (record.source !== "folder" || !record.handle || !record.enabled) continue;
+        if (record.source !== "folder" || !record.handle || !runnable(record)) continue;
         if (!(await allowed(record.handle, false))) continue;
         const stamp = await stampOf(record.handle).catch(() => null);
         if (stamp !== null && stamp !== undefined && stamp !== record.stamp && records.get(record.id) === record) await reread(record);
@@ -1307,9 +1348,10 @@
   };
   window.addEventListener("focus", () => { if (watching) look(); });
 
-  const linkFolder = async (handle) => {
+  const linkFolder = async (handle, created = false) => {
     const { files, stamp } = await readHandle(handle);
     const pack = await asPlugin(files);
+    if (!created && !await confirmExternal(pack.manifest, T("Load Plugin Folder…"))) return null;
     const record = await install(pack, "folder", { handle, stamp });
     watch();
     return record;
@@ -1320,7 +1362,7 @@
       if (canPickFolders()) {
         const handle = await window.showDirectoryPicker({ id: "typer-plugin", mode: "read" });
         const record = await linkFolder(handle);
-        if (!record.failed) App.toast(fill(T("{name} is loaded. It loads again each time you save one of its files."), { name: record.manifest.name }), true);
+        if (record && !record.failed) App.toast(fill(T("{name} is loaded. It loads again each time you save one of its files."), { name: record.manifest.name }), true);
         return;
       }
       // A browser that only hands the files over once: loaded again by choosing the folder again
@@ -1331,7 +1373,9 @@
         const path = (file.webkitRelativePath || file.name).split("/").slice(1).join("/") || file.name;
         if (!SKIPPED.test(path)) files[path] = new Blob([file], { type: typeOf(path) });
       });
-      const record = await install(await asPlugin(sized(files)), "folder");
+      const pack = await asPlugin(sized(files));
+      if (!await confirmExternal(pack.manifest, T("Load Plugin Folder…"))) return;
+      const record = await install(pack, "folder");
       if (!record.failed) App.toast(fill(T("{name} is loaded. Choose its folder again to load your changes."), { name: record.manifest.name }), true);
     } catch (error) {
       if (error && error.name === "AbortError") return;
@@ -1341,7 +1385,7 @@
   // Every plugin started again, the folders read again first
   const reloadAll = async () => {
     for (const record of sorted()) {
-      if (!record.enabled) continue;
+      if (!runnable(record)) continue;
       if (record.source === "folder" && record.handle && await allowed(record.handle, true)) await reread(record, true);
       else await start(record);
     }
@@ -1402,6 +1446,7 @@
   };
   // The new plugin's folder, made in the folder chosen, and loaded from there
   const createIn = async (parent, id, files) => {
+    if (!developer()) throw problem(T("Developer Mode"));
     const taken = await parent.getDirectoryHandle(id).then(() => true, () => false);
     if (taken) {
       App.toast(fill(T("There is already a folder named {name} there."), { name: id }), true);
@@ -1416,7 +1461,7 @@
       await writable.write(files[path]);
       await writable.close();
     }
-    return linkFolder(folder);
+    return linkFolder(folder, true);
   };
   const newPlugin = async () => {
     const values = await App.dialog({
@@ -1503,12 +1548,14 @@
         on.type = "checkbox";
         on.checked = record.enabled;
         // Taken down from the hub: it can be removed, not turned back on
-        on.disabled = Boolean(record.revoked);
+        on.disabled = Boolean(record.revoked) || (record.source === "folder" && !developer());
         on.setAttribute("aria-label", fill(T("Turn {name} on or off"), { name: manifest.name }));
         make("span", "plugins__name", head, plugin ? nameOf(plugin) : manifest.name);
         make("span", "plugins__version", head, manifest.version);
         const about = [manifest.author ? fill(T("by {author}"), { author: manifest.author }) : "", record.source === "folder" ? T("From a folder on this computer") : record.source === "hub" ? T("From the hub") : T("Installed from a file, not reviewed")].filter(Boolean).join(" · ");
         make("p", "plugins__about", row, about);
+        make("p", record.source === "hub" ? "plugins__verified" : "plugins__external", row,
+          (record.source === "hub" ? T("Reviewed") : T("Not reviewed")) + " · " + sitesOf(manifest));
         if (manifest.description) make("p", "plugins__text", row, (plugin && plugin.strings && plugin.strings[manifest.description]) || manifest.description);
         const error = record.failed || (plugin && plugin.error);
         if (error) make("p", "plugins__error", row, record.failed && !record.enabled ? fill(T("Turned off after an error: {error}"), { error }) : fill(T("Last error: {error}"), { error }));
@@ -1594,11 +1641,29 @@
   // What the hub may name: its own files, by their path
   const hubPath = (path) => (typeof path === "string" && /^(plugins|packages)\/[A-Za-z0-9._/-]+$/.test(path) && !path.includes("..") ? hub.base + path : "");
 
+  // Keep the last signed list of withdrawals even after uninstalling a plugin.
+  const lastHub = () => {
+    try {
+      return JSON.parse(read(HUB_SEEN)) || {};
+    } catch {
+      return {};
+    }
+  };
+  const cachedRemoved = lastHub().removed;
+  const removed = new Set(Array.isArray(cachedRemoved) ? cachedRemoved : []);
+  const revoke = async (record) => {
+    if (record.revoked) return;
+    stop(record.id);
+    Object.assign(record, { enabled: false, revoked: true, failed: T("It was taken down from the hub.") });
+    await keep(record);
+    syncSoon();
+    App.toast(fill(T("{plugin} is turned off: it was taken down from the hub."), { plugin: record.manifest.name }), true);
+  };
   // The hub's list, its signature checked: { plugins: [...], removed: [ids] }
-  const fetchIndex = async () => {
+  const fetchIndex = async (signal) => {
     let signed;
     try {
-      const response = await fetch(`${hub.base}index.json`, { cache: "no-cache" });
+      const response = await fetch(`${hub.base}index.json`, { cache: "no-cache", signal });
       if (!response.ok) throw new Error(String(response.status));
       signed = await response.json();
     } catch (error) {
@@ -1615,17 +1680,15 @@
     if (!signedByTypeR) throw problem(T("The hub's list isn't signed by TypeR Studio: nothing was taken from it."));
     const index = JSON.parse(signed.payload);
     if (index.hub !== 1 || !Array.isArray(index.plugins) || !Array.isArray(index.removed)) throw problem(T("The hub's list was made for a newer TypeR Studio. Update TypeR Studio first."));
-    let seen = 0;
-    try {
-      seen = Number((JSON.parse(read(HUB_SEEN)) || {}).builtAt) || 0;
-    } catch (error) {
-      // Nothing kept yet
-    }
+    if (!Number.isFinite(index.builtAt) || !index.removed.every((id) => typeof id === "string" && ID.test(id))) throw problem(T("The hub can't be reached. Check your connection and try again."));
+    const seen = Number(lastHub().builtAt) || 0;
     // An older list than the last: what serves the hub hasn't caught up, or someone plays
     // back a list from before a plugin was taken down
     if (index.builtAt < seen) throw problem(T("The hub is being updated. Try again in a few minutes."));
-    write(HUB_SEEN, JSON.stringify({ builtAt: index.builtAt }));
-    index.plugins = index.plugins.filter((entry) => entry && ID.test(entry.id) && VERSION.test(entry.version) && typeof entry.name === "string" && typeof entry.sha256 === "string" && hubPath(entry.package));
+    for (const id of index.removed) removed.add(id);
+    write(HUB_SEEN, JSON.stringify({ builtAt: index.builtAt, removed: [...removed] }));
+    await Promise.all([...records.values()].filter((record) => removed.has(record.id)).map(revoke));
+    index.plugins = index.plugins.filter((entry) => entry && ID.test(entry.id) && !removed.has(entry.id) && VERSION.test(entry.version) && Array.isArray(entry.network) && entry.network.every((site) => typeof site === "string") && typeof entry.name === "string" && typeof entry.sha256 === "string" && hubPath(entry.package));
     return index;
   };
   // A plugin's archive from the hub, only if it is the one the list names
@@ -1642,7 +1705,7 @@
     const digest = Array.from(new Uint8Array(await window.crypto.subtle.digest("SHA-256", buffer)), (byte) => byte.toString(16).padStart(2, "0")).join("");
     if (digest !== entry.sha256) throw problem(T("{name} isn't the file the hub's list names: it wasn't installed."), { name });
     const pack = await readArchive(new Blob([buffer]));
-    if (pack.manifest.id !== entry.id || pack.manifest.version !== entry.version) throw problem(T("{name} isn't the file the hub's list names: it wasn't installed."), { name });
+    if (pack.manifest.id !== entry.id || pack.manifest.version !== entry.version || JSON.stringify(pack.manifest.network) !== JSON.stringify(entry.network)) throw problem(T("{name} isn't the file the hub's list names: it wasn't installed."), { name });
     return pack;
   };
   // How many times each plugin was installed, when the counter answers
@@ -1656,45 +1719,45 @@
     }
   };
 
-  const installFromHub = async (entry) => {
+  const moreAccess = (record, entry) => (entry.internals && !record.internals) ||
+    entry.network.some((site) => !record.manifest.network.includes(site));
+  const installFromHub = async (entry, approved) => {
     const before = records.get(entry.id);
+    if (!approved && (before?.source !== "hub" || moreAccess(before, entry))) return null;
     const pack = await fetchPackage(entry);
-    const record = await install(pack, "hub", before && before.source === "hub" ? { enabled: before.enabled || Boolean(before.failed) } : {});
-    // Counted once per person, and never for who turned the statistics off (stats.js)
+    if (records.get(entry.id) !== before) return null;
+    const enabled = before?.source !== "hub" || before.enabled || Boolean(before.failed);
+    const record = await install(pack, "hub", { enabled, internals: Boolean(entry.internals) });
     if (!before && window.TypeRStats && window.TypeRStats.plugin) window.TypeRStats.plugin(entry.id);
     return record;
   };
 
-  // At each start: the plugins from the hub brought to their latest version, and those the
-  // hub took down turned off, wherever they came from
-  const followHub = async () => {
-    const mine = Array.from(records.values()).filter((record) => record.source !== "folder");
-    if (!mine.length) return;
-    let index;
+  const checkHub = async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4000);
     try {
-      index = await fetchIndex();
+      return await fetchIndex(controller.signal);
     } catch (error) {
       console.warn("TypeR plugins: the hub wasn't read,", error.message);
-      return;
+      return null;
+    } finally {
+      clearTimeout(timeout);
     }
-    for (const record of mine) {
-      if (records.get(record.id) !== record) continue;
-      if (index.removed.includes(record.id)) {
-        if (record.revoked) continue;
-        stop(record.id);
-        Object.assign(record, { enabled: false, revoked: true, failed: T("It was taken down from the hub.") });
-        await keep(record);
-        syncSoon();
-        App.toast(fill(T("{plugin} is turned off: it was taken down from the hub."), { plugin: record.manifest.name }), true);
-        continue;
-      }
-      if (record.source !== "hub") continue;
+  };
+  // Only downloads happen in the background. Revocations have already been applied.
+  const followHub = async (index) => {
+    if (!index) return;
+    for (const record of [...records.values()]) {
+      if (record.source !== "hub" || record.revoked || records.get(record.id) !== record) continue;
       const entry = index.plugins.find((one) => one.id === record.id);
       if (!entry || entry.api > API || !newer(entry.version, record.manifest.version)) continue;
+      if (moreAccess(record, entry)) {
+        App.toast(fill(T("Review new access for {name} in Browse Plugins…"), { name: entry.name }), true);
+        continue;
+      }
       try {
-        // One that an error turned off gets its chance again; one turned off by hand stays off
-        const updated = await install(await fetchPackage(entry), "hub", { enabled: record.enabled || Boolean(record.failed) });
-        if (!updated.failed) App.toast(fill(T("{name} was updated to version {version}."), { name: entry.name, version: entry.version }));
+        const updated = await installFromHub(entry, false);
+        if (updated && !updated.failed) App.toast(fill(T("{name} was updated to version {version}."), { name: entry.name, version: entry.version }));
       } catch (error) {
         console.warn(`TypeR plugins: ${record.id} wasn't updated,`, error.message);
       }
@@ -1739,11 +1802,16 @@
     };
     const act = async (entry) => {
       if (state.busy) return;
+      if (state.open !== entry.id) {
+        state.open = entry.id;
+        render();
+        return;
+      }
       state.busy = entry.id;
       render();
       try {
-        const record = await installFromHub(entry);
-        if (!record.failed) App.toast(fill(T("{name} is installed."), { name: said(entry, "name") }));
+        const record = await installFromHub(entry, true);
+        if (record && !record.failed) App.toast(fill(T("{name} is installed."), { name: said(entry, "name") }));
       } catch (error) {
         App.toast(error.message, true);
       }
@@ -1753,7 +1821,7 @@
     const button = (entry, parent) => {
       const now = stateOf(entry);
       const busy = state.busy === entry.id;
-      const node = make("button", now.act ? "btn btn--main hub__act" : "btn hub__act", parent, busy ? T("Installing…") : now.text);
+      const node = make("button", now.act ? "btn btn--main hub__act" : "btn hub__act", parent, busy ? T("Installing…") : now.act && state.open !== entry.id ? T("Review…") : now.text);
       node.type = "button";
       node.disabled = Boolean(now.off) || Boolean(state.busy);
       node.addEventListener("click", (event) => {
@@ -1775,7 +1843,7 @@
       const names = make("div", "hub__names", head);
       make("div", "hub__name", names, said(entry, "name"));
       make("div", "hub__by", names, [fill(T("by {author}"), { author: entry.author }), categoryName(entry.category), state.counts[entry.id] ? countText(state.counts[entry.id]) : ""].filter(Boolean).join(" · "));
-      button(entry, head);
+
       const media = [hubPath(entry.video), ...(Array.isArray(entry.pictures) ? entry.pictures.map(hubPath) : [])].filter(Boolean);
       if (media.length) {
         const strip = make("div", "hub__media", body);
@@ -1799,9 +1867,14 @@
       const record = records.get(entry.id);
       make("li", "", facts, fill(T("Version {version}, updated on {date}"), { version: entry.version, date: new Date(entry.updated).toLocaleDateString(lang, { year: "numeric", month: "long", day: "numeric" }) }));
       if (record && record.source === "hub" && record.manifest.version !== entry.version) make("li", "", facts, fill(T("You have version {version}."), { version: record.manifest.version }));
-      make("li", "", facts, Array.isArray(entry.network) && entry.network.length ? fill(T("It connects to: {sites}."), { sites: entry.network.join(", ") }) : T("It connects to no site."));
+      const expanded = record && moreAccess(record, entry);
+      make("li", expanded ? "hub__warn" : "", facts, sitesOf(entry));
+      make("li", "", facts, T("Plugins can read your pages and API keys. Site declarations are not enforced."));
       if (entry.internals) make("li", "hub__warn", facts, T("It uses parts of TypeR Studio that can change: an update of TypeR Studio may break it until its author follows."));
       make("li", "", facts, T("Read by TypeR Studio's team before it was listed. Free, under the MIT licence."));
+      if (expanded) make("li", "hub__warn", facts, fill(T("Previously declared: {sites}"), { sites: record.manifest.network.join(", ") || T("No sites declared.") }));
+      const consent = button(entry, body);
+      if (expanded && stateOf(entry).act && !state.busy) consent.textContent = T("Allow and Update");
       const links = make("div", "hub__links", body);
       const share = make("button", "btn btn--small", links, T("Copy Its Link"));
       share.type = "button";
@@ -1955,13 +2028,28 @@
     });
   };
 
+  const toggleDeveloper = async () => {
+    const enable = !developer();
+    if (!write(DEVELOPER, enable ? "1" : null)) return;
+    if (!enable) {
+      for (const record of records.values()) {
+        if (record.source !== "folder" || !record.enabled) continue;
+        record.enabled = false;
+        stop(record.id);
+        await keep(record);
+      }
+      unwatch();
+    }
+    syncSoon();
+  };
   const FIXED = [
     { label: "Browse Plugins…", action: () => { showHub(); } },
     { label: "Installed Plugins…", action: () => { showInstalled(); } },
     { label: "Install Plugin from File…", action: () => { pickFile(); } },
     null,
-    { label: "New Plugin…", action: () => { newPlugin(); } },
-    { label: "Load Plugin Folder…", action: () => { pickFolder(); } },
+    { label: "Developer Mode", check: developer, action: toggleDeveloper },
+    { label: "New Plugin…", enabled: developer, action: () => { newPlugin(); } },
+    { label: "Load Plugin Folder…", enabled: developer, action: () => { pickFolder(); } },
     { label: "Reload Plugins", enabled: () => Array.from(records.values()).some((record) => record.enabled), action: () => { reloadAll(); } },
     // The guide and the reference (web/plugins/index.html), in French or in English
     { label: "Plugin Guide", action: () => { window.open(`${DOCS}?lang=${lang === "fr" ? "fr" : "en"}`, "_blank", "noopener"); } },
@@ -1996,8 +2084,17 @@
       if (records.size) App.toast(T("Plugins are off for now: reload the page to get them back."), true);
       return;
     }
+    for (const record of records.values()) {
+      if (record.revoked) removed.add(record.id);
+      if (removed.has(record.id)) await revoke(record);
+      if (record.source === "folder" && !developer() && record.enabled) {
+        record.enabled = false;
+        await keep(record);
+      }
+    }
+    const index = records.size ? await checkHub() : null;
     for (const record of sorted()) {
-      if (!record.enabled) continue;
+      if (!runnable(record) || live.has(record.id)) continue;
       // What a folder holds now, when the browser still lets it be read; else as it was last
       if (record.source === "folder" && record.handle && await allowed(record.handle, false)) {
         await reread(record, true);
@@ -2005,8 +2102,7 @@
       } else await start(record);
     }
     sync();
-    // Not waited for: the page is ready, the hub is asked in its own time
-    followed = followHub();
+    followed = followHub(index);
     // A plugin's link (the hub's Copy Its Link): its page, once, and the address left clean
     const wanted = asked.get("plugin");
     if (wanted && ID.test(wanted)) {
@@ -2033,6 +2129,7 @@
     // For tests and scripts: a plugin from its files ({ path: text or Blob }), as if its folder
     // had been loaded
     async loadFiles(given) {
+      if (!developer()) throw problem(T("Developer Mode"));
       const files = {};
       Object.keys(given).forEach((path) => { files[path] = given[path] instanceof Blob ? given[path] : new Blob([given[path]], { type: typeOf(path) }); });
       return install(await asPlugin(files), "folder");
@@ -2048,8 +2145,7 @@
     // start's look at the hub (updates, plugins taken down) once it is over
     hub: {
       list: fetchIndex,
-      install: async (id) => installFromHub((await fetchIndex()).plugins.find((entry) => entry.id === id)),
-      follow: followHub,
+      follow: async () => followHub(await checkHub()),
       followed: () => followed,
     },
     ready: boot(),

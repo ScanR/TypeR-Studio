@@ -1811,6 +1811,9 @@ html.touch .levels__values input { width: 72px; height: 40px; }
 .modal__body .plugins__about { font-size: 12px; }
 .modal__body .plugins__text, .modal__body .plugins__error, .plugins__ask p { line-height: 1.4; overflow-wrap: anywhere; }
 .modal__body .plugins__error { color: var(--warn); }
+.modal__body .plugins__verified, .modal__body .plugins__external { font-size: 12px; overflow-wrap: anywhere; }
+.modal__body .plugins__verified { color: var(--blue-text); }
+.modal__body .plugins__external { color: var(--warn); }
 .plugins__buttons { display: flex; gap: 8px; margin-top: 4px; }
 .plugins__ask { display: grid; gap: 8px; width: min(420px, calc(100vw - 64px)); }
 /* Plugins > Browse Plugins…: the hub's shelves and a plugin's page (plugins.js) */
@@ -1836,7 +1839,7 @@ html.touch .levels__values input { width: 72px; height: 40px; }
 .hub__media { display: flex; gap: 8px; padding-bottom: 4px; overflow-x: auto; }
 .hub__media img, .hub__media video { flex: none; height: 240px; max-width: 100%; background: var(--ui-dark); border: 1px solid var(--line); border-radius: 6px; }
 .modal__body .hub__text { line-height: 1.5; overflow-wrap: anywhere; }
-.hub__facts { display: grid; gap: 4px; margin: 0; padding-left: 18px; color: var(--muted); line-height: 1.4; }
+.hub__facts { overflow-wrap: anywhere; display: grid; gap: 4px; margin: 0; padding-left: 18px; color: var(--muted); line-height: 1.4; }
 .hub__facts .hub__warn { color: var(--warn); }
 .hub__links { display: flex; flex-wrap: wrap; gap: 8px; }
 .modal__body .hub__none { color: var(--muted); line-height: 1.4; }

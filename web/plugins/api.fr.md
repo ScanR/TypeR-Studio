@@ -77,6 +77,10 @@ C'est tout le plugin : Plugins > Say Hello apparaît dans les menus, avec son ra
 
 ## Essayer un plugin
 
+- Activez **Plugins > Mode développeur**. Le désactiver arrête tous les plugins chargés
+  depuis un dossier. Pour accepter un nouveau site dans `network`, rechargez le dossier
+  avec **Charger un dossier de plugin…**. Cette liste est déclarative. Le plugin peut
+  contacter d’autres sites et lire les données de Studio, y compris les clés d’API.
 - **Plugins > Nouveau plugin…** crée le dossier avec une première commande, et le charge.
 - **Plugins > Charger un dossier de plugin…** charge un dossier qui existe déjà.
 - Dans l'app de bureau, Chrome et Edge, le plugin est rechargé chaque fois qu'un de ses
@@ -643,7 +647,10 @@ Installer un plugin depuis un fichier…. TypeR Studio la prévient que personne
 
 Le hub est l'endroit où tout le monde trouve des plugins : Plugins > Parcourir les plugins….
 Chaque plugin qui s'y trouve a d'abord été relu par l'équipe de TypeR Studio, est gratuit,
-et est sous licence MIT. Ses utilisateurs reçoivent les nouvelles versions automatiquement.
+et est sous licence MIT. Les mises à jour sont automatiques sauf si elles ajoutent un site
+ou commencent à utiliser les fonctions internes. L’utilisateur doit alors les autoriser.
+Au démarrage, Studio vérifie les retraits avant toute exécution. Si le hub ne répond pas
+sous quatre secondes, Studio utilise les retraits déjà connus sur cet appareil.
 
 Pour publier, ou pour mettre à jour : Plugins > Plugins installés… > Envoyer au hub…. TypeR
 Studio enregistre un `.zip` et ouvre le formulaire du hub, où l'on dépose le `.zip`. Le hub
