@@ -128,6 +128,7 @@
     hand: SVG('<path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"/> <path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"/> <path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"/> <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>'),
     zoom: SVG('<circle cx="11" cy="11" r="8"/> <line x1="21" x2="16.65" y1="21" y2="16.65"/> <line x1="11" x2="11" y1="8" y2="14"/> <line x1="8" x2="14" y1="11" y2="11"/>'),
     undo: SVG('<path d="M9 14 4 9l5-5"/> <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>'),
+    rotate: SVG('<path d="M21 12a9 9 0 1 1-3-6.7L21 8m0-6v6h-6"/>'),
     redo: SVG('<path d="m15 14 5-5-5-5"/> <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/>'),
     eye: SVG('<path d="M2 12s3.600-7 10-7 10 7 10 7-3.600 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>'),
     folder: SVG('<path d="M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/>'),
@@ -2378,7 +2379,10 @@
   const beginTransform = (square) => {
     if (transformOf()) return true;
     if (warpedLayer()) leaveSurface();
-    setTool("move");
+    // Keep the tap that pastes the next line, or starts the next text, after a touch transform.
+    if (Shell.touch && (app.tool === "wand" || app.tool === "text")) {
+      if (!ui.editor.hidden) endEdit();
+    } else setTool("move");
     const doc = app.doc;
     const ids = ops.transformableIds();
     const boxes = ids.map((id) => ops.pixelBox(doc.state.layers.find((layer) => layer.id === id))).filter(Boolean);
@@ -2602,7 +2606,14 @@
     svgEl("path", { class: "transform-frame", d: `M${screen.map(([x, y]) => `${Math.round(x) + 0.5} ${Math.round(y) + 0.5}`).join("L")}Z` }, ui.handles);
     const HANDLE = handleSize();
     handleArea = 200;
+    if (Shell.touch) {
+      const side = ([x, y]) => Math.hypot(x - screen[0][0], y - screen[0][1]);
+      handleArea = Math.min(side(screen[1]), side(screen[3]));
+      // Leave the letters visible and the middle free to move even on a tiny text.
+      if (handleArea < 2 * HANDLE) return;
+    }
     HANDLES.forEach(([kind]) => {
+      if (handleArea <= 64 && kind.length === 1) return;
       const [fx, fy] = HANDLE_SIDES[kind];
       const [x, y] = toScreen(...transformPoint(t, fx, fy));
       svgEl("rect", { class: "handle", x: Math.round(x - HANDLE / 2) + 0.5, y: Math.round(y - HANDLE / 2) + 0.5, width: HANDLE, height: HANDLE }, ui.handles);
@@ -2980,6 +2991,44 @@
       set(now, value);
       showTransform();
     };
+    const press = (text, title, className, action) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = className;
+      button.textContent = text;
+      button.title = title;
+      button.setAttribute("aria-label", title);
+      button.addEventListener("click", () => {
+        action();
+        button.blur();
+      });
+      bar.appendChild(button);
+    };
+    // A slider stays within reach even if the frame fills the page or its handles overlap.
+    if (Shell.touch) {
+      if (!t.quad) {
+        const angle = Number.parseFloat(shownAngle(t.angle * 180 / Math.PI));
+        const slider = document.createElement("input");
+        Object.assign(slider, { type: "range", min: -180, max: 180, value: angle });
+        slider.setAttribute("aria-label", T("Rotate"));
+        showSliderFill(slider);
+        const turn = live((now, value) => { now.angle = value * Math.PI / 180; });
+        const field = numberInput(angle, undefined, undefined, (value) => {
+          slider.value = Number.parseFloat(shownAngle(value));
+          showSliderFill(slider);
+          turn(value);
+        }, "any");
+        field.setAttribute("aria-label", T("Angle"));
+        slider.addEventListener("input", () => {
+          field.value = slider.value;
+          turn(slider.valueAsNumber);
+        });
+        bar.append(slider, field, "°");
+      }
+      press("×", T("Cancel"), "btn ttransform", cancelTransform);
+      press("✓", T("Apply"), "btn ttransform btn--main", commitTransform);
+      return;
+    }
     const field = (name, value, set) => bar.appendChild(scrubbed(name, numberInput(Math.round(value * 100) / 100, undefined, undefined, live(set))));
     // In perspective, X and Y are its middle's, and the rest is the frame's corners
     const [mx, my] = frameMiddle(t);
@@ -3018,19 +3067,6 @@
       skewField(T("H Skew"), "kh");
       skewField(T("V Skew"), "kv");
     }
-    const press = (text, title, className, action) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = className;
-      button.textContent = text;
-      button.title = title;
-      button.setAttribute("aria-label", title);
-      button.addEventListener("click", () => {
-        action();
-        button.blur();
-      });
-      bar.appendChild(button);
-    };
     press("↔", T("Flip Horizontal"), "btn btn--small", () => flipH(t));
     press("↕", T("Flip Vertical"), "btn btn--small", () => flipV(t));
     press("↻", T("Rotate 90° Clockwise"), "btn btn--small", () => { turnBy(90)(t); renderOptions(); });
@@ -10210,6 +10246,12 @@
       ui.stage.classList.add("is-pinching");
       if (gesture && gesture.kind === "stroke") ops.endStroke();
       if (gesture && gesture.kind === "move") ops.endLiveMove(false);
+      if (Shell.touch && gesture && gesture.kind === "transform" && transformOf()) {
+        Object.assign(transform, gesture.from);
+        smartLines = [];
+        showTransform();
+        renderOptions();
+      }
       if (gesture && gesture.kind === "retouch") window.TypeRRetouch.cancel(gesture);
       if (gesture && gesture.kind === "patch") window.TypeRPatchTool.cancel(gesture);
       if (gesture && gesture.kind === "quickSelect") window.TypeRQuickSelect.cancel(gesture);
@@ -22493,7 +22535,7 @@
       searchItem,
       null,
       // A browser tab keeps Ctrl+T for itself: Photoshop's shortcut only arrives in the installed app or full screen
-      { label: "Free Transform", keys: DESKTOP ? "Cmd+T" : "Alt+Cmd+T", alias: DESKTOP ? undefined : "Cmd+T", keepsTransform: true, enabled: () => !Shell.touch && canTransform(), action: beginTransform },
+      { label: "Free Transform", keys: DESKTOP ? "Cmd+T" : "Alt+Cmd+T", alias: DESKTOP ? undefined : "Cmd+T", keepsTransform: true, enabled: canTransform, action: beginTransform },
       // Edit > Transform, as Photoshop's
       { label: "Transform", submenu: [
         { label: "Rotate 180°", keepsTransform: true, enabled: canTransform, action: () => transformStep(turnBy(180)) },
