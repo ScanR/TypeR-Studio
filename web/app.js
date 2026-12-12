@@ -15279,7 +15279,7 @@
     showOpenNotices();
     if (opened.length) offerFlow();
   };
-  const nextPaint = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+  const nextPaint = PS.nextPaint;
 
   /* ------------------------------- InDesign ------------------------------- */
 
@@ -15424,6 +15424,7 @@
         ctx.fillRect(0, 0, doc.width, doc.height);
         PS.paintDoc(art, ctx, { keep: true });
         const png = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+        canvas.width = canvas.height = 0;
         entries.push({ doc, picture: new Uint8Array(await png.arrayBuffer()) });
         await nextPaint();
       }
@@ -17677,9 +17678,14 @@
     }
     return quality;
   };
-  const imageBlob = async (doc, type, quality) => {
-    const canvas = flattened(doc, type === "image/jpeg" ? "#fff" : null);
-    return PS.withResolution(await new Promise((resolve) => canvas.toBlob(resolve, type, quality / 100)), doc.resolution);
+  const imageBlob = async (doc, type, quality, fit) => {
+    let canvas = flattened(doc, type === "image/jpeg" ? "#fff" : null);
+    try {
+      if (fit) canvas = fittedCanvas(canvas, fit);
+      return PS.withResolution(await new Promise((resolve) => canvas.toBlob(resolve, type, quality / 100)), doc.resolution);
+    } finally {
+      canvas.width = canvas.height = 0;
+    }
   };
 
   const exportImage = async (type) => {
@@ -17694,12 +17700,15 @@
     if (quality === null) return;
     const extension = IMAGE_EXTENSIONS[type];
     const name = doc.name.replace(/\.[^.]+$/, "") + extension;
-    const blob = await imageBlob(doc, type, quality);
     try {
+      // A large image can take longer to encode than the click that opens the picker lasts.
+      let handle = null;
       if (window.showSaveFilePicker) {
-        const handle = await pickIn("showSaveFilePicker", { id: "typer-export", suggestedName: name, types: [{ description: IMAGE_LABELS[type], accept: { [type]: [extension] } }] }, doc.handle && doc.handle.kind === "file" ? doc.handle : null);
-        await writeTo(handle, blob);
-      } else await shareOrDownload([{ blob, name }]);
+        handle = await pickIn("showSaveFilePicker", { id: "typer-export", suggestedName: name, types: [{ description: IMAGE_LABELS[type], accept: { [type]: [extension] } }] }, doc.handle && doc.handle.kind === "file" ? doc.handle : null);
+      }
+      const blob = await imageBlob(doc, type, quality);
+      if (handle) await writeTo(handle, blob);
+      else await shareOrDownload([{ blob, name }]);
       toast(fill(T(window.showSaveFilePicker ? "Saved {name}." : "Downloaded {name}."), { name }));
     } catch (error) {
       if (error.name !== "AbortError") {
@@ -17721,8 +17730,7 @@
     working(T("Exporting…"));
     await nextPaint();
     for (const doc of app.docs) {
-      const canvas = flattened(doc, type === "image/jpeg" ? "#fff" : null);
-      entries.push({ blob: await PS.withResolution(await new Promise((resolve) => canvas.toBlob(resolve, type, keptQuality(type) / 100)), doc.resolution), name: doc.name.replace(/\.[^.]+$/, "") + extension });
+      entries.push({ blob: await imageBlob(doc, type, keptQuality(type)), name: doc.name.replace(/\.[^.]+$/, "") + extension });
     }
     working(null);
     try {
@@ -17823,6 +17831,7 @@
       const ctx = next.getContext("2d");
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(from, 0, 0, w, h);
+      from.width = from.height = 0;
       from = next;
     };
     while (from.width / 2 > goal[0] && from.height / 2 > goal[1]) draw(Math.round(from.width / 2), Math.round(from.height / 2));
@@ -18346,8 +18355,7 @@
             if (shown) written.push({ doc, name: output.name, handle, savedId, onDisk: handle ? await handle.getFile() : null });
             continue;
           }
-          const canvas = fittedCanvas(flattened(doc, format.id === "jpeg" ? "#fff" : null), settings.fit[format.id]);
-          const blob = await PS.withResolution(await new Promise((done) => canvas.toBlob(done, format.type, settings[QUALITY_KEYS[format.id] || "quality"] / 100)), doc.resolution);
+          const blob = await imageBlob(doc, format.type, settings[QUALITY_KEYS[format.id] || "quality"], settings.fit[format.id]);
           if (!blob) throw new Error(`the browser could not make the ${format.label}`);
           await keep(blob, output);
         }

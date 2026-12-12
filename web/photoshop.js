@@ -2662,6 +2662,24 @@
 
   /* ============================== painting ============================= */
 
+  // Let the progress note paint before work resumes. A covered window can stop
+  // getting frames even after we asked for one, sometimes without a visibility change.
+  const nextPaint = () => new Promise((resolve) => {
+    if (document.hidden) return resolve();
+    const resume = () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", resume);
+      resolve();
+    };
+    const frame = requestAnimationFrame(() => {
+      clearTimeout(timer);
+      timer = setTimeout(resume, 0);
+    });
+    let timer = setTimeout(resume, 250);
+    document.addEventListener("visibilitychange", resume);
+  });
+
   const NONE = [];
   const newCanvas = (width, height) => {
     const canvas = document.createElement("canvas");
@@ -20423,6 +20441,7 @@
     isDirty,
     newRaster,
     newId,
+    nextPaint,
     newCanvas,
     clipOf,
     tracePaths,
