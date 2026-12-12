@@ -2482,6 +2482,11 @@
     if (!unchanged) ops.transformLayers(t.ids, matrix, "Place Embedded");
     ops.groupHistory(doc, place.from, "Place Embedded");
     const [a, b, c, d, e, f] = matrix;
+    if (place.library) {
+      place.library.remember((a * place.xMid + c * place.yMid + e) / doc.width,
+        (b * place.xMid + d * place.yMid + f) / doc.height, Math.abs(t.sx), Math.abs(t.sy));
+      return;
+    }
     recordStep("place", {
       source: place.source,
       sx: t.sx,
@@ -2493,7 +2498,7 @@
       dy: b * place.xMid + d * place.yMid + f - doc.height / 2,
     });
   };
-  const beginPlace = (bitmap, name, source, at) => {
+  const beginPlace = (bitmap, name, source, at, library) => {
     const doc = app.doc;
     // In the middle of the page, as in Photoshop, wherever the view is, or of the part of it in
     // view (settings.placeAt), which a long webtoon strip wants; of the selection when there is
@@ -2501,6 +2506,14 @@
     const t = placeLayer(bitmap, name, source, at || (doc.state.selection || settings.placeAt === "view" ? pastePoint(doc) : [doc.width / 2, doc.height / 2]));
     if (!t) return false;
     t.sx = t.sy = placeFit(doc, bitmap);
+    if (library) {
+      t.place.library = library;
+      t.sx = library.sx;
+      t.sy = library.sy;
+      // The transform frame excludes transparent margins.
+      t.cx += (t.base.xMid - t.place.xMid) * (t.sx - 1);
+      t.cy += (t.base.yMid - t.place.yMid) * (t.sy - 1);
+    }
     showTransform();
     renderOptions();
     renderStatus();
@@ -25647,6 +25660,8 @@
   };
 
   window.TypeRApp = {
+    beginPlace,
+    pictureOfFile,
     // For the setup assistant (onboarding.js), and the tutorial (guide.js)
     setup: {
       lang,

@@ -2008,5 +2008,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Free, offline, no prompt. Downloads once (234 MB).": "免费、离线、无需提示词。只需下载一次（234 MB）。",
     "Free, offline, follows prompts ({size}). Needs 16 GB RAM and a fast GPU or recent Mac.": "免费、离线、支持提示词（{size}）。需要 16 GB 内存及高性能显卡或新款 Mac。",
     "Follows prompts. Key stays on this device; billed by {service}.": "支持提示词。密钥保留在此设备上，由 {service} 计费。",
+    "Add Layers or Selection to Library": "将图层或选区添加到库",
   },
 });

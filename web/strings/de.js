@@ -2008,5 +2008,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Free, offline, no prompt. Downloads once (234 MB).": "Kostenlos, offline, ohne Prompt. Einmaliger Download (234 MB).",
     "Free, offline, follows prompts ({size}). Needs 16 GB RAM and a fast GPU or recent Mac.": "Kostenlos, offline, folgt Prompts ({size}). Benötigt 16 GB RAM und eine schnelle GPU oder einen aktuellen Mac.",
     "Follows prompts. Key stays on this device; billed by {service}.": "Folgt Prompts. Der Schlüssel bleibt auf diesem Gerät; Abrechnung über {service}.",
+    "Add Layers or Selection to Library": "Ebenen oder Auswahl zur Bibliothek hinzufügen",
   },
 });

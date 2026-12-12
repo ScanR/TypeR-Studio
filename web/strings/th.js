@@ -2008,5 +2008,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Free, offline, no prompt. Downloads once (234 MB).": "ฟรี ออฟไลน์ ไม่ต้องใส่คำสั่ง ดาวน์โหลดครั้งเดียว (234 MB)",
     "Free, offline, follows prompts ({size}). Needs 16 GB RAM and a fast GPU or recent Mac.": "ฟรี ออฟไลน์ ทำตามคำสั่ง ({size}) ต้องมี RAM 16 GB และ GPU แรงหรือ Mac รุ่นใหม่",
     "Follows prompts. Key stays on this device; billed by {service}.": "ทำตามคำสั่ง คีย์อยู่บนเครื่องนี้ คิดค่าใช้จ่ายโดย {service}",
+    "Add Layers or Selection to Library": "เพิ่มเลเยอร์หรือส่วนที่เลือกลงในไลบรารี",
   },
 });

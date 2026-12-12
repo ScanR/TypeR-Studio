@@ -20412,6 +20412,7 @@
   };
 
   window.TypeRPhotoshop = {
+    alphaBounds,
     app,
     ops,
     FX_ORDER,
