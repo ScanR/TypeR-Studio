@@ -5570,6 +5570,7 @@
     schedule(false);
   };
   const openFontFixer = () => window.TypeRFontFixer({ Fonts, T, keyLabel, download, ICON });
+  const openUpscaler = () => window.TypeRUpscale(T, keyLabel(setupKeysOf("UpscaleR")));
   const showSettings = async (tab = "general") => {
     const d = app.textDefaults;
     const shortcuts = Shell.touch ? null : shortcutEditor();
@@ -5812,6 +5813,7 @@
           nav.appendChild(button);
         };
         toolLink("Font FixeR", ICON.text, openFontFixer);
+        if (window.TypeRDesktop?.upscale) toolLink("UpscaleR", ICON.image, openUpscaler);
         // TypeR's own settings stay in its panel: their tabs are one click away from here
         if (!Shell.touch && tourButton("settings")) {
           const group = document.createElement("p");
@@ -15940,6 +15942,7 @@
   });
   // Each menu owns its row, but the shortcut follows the original command.
   const fontFixerItem = { label: "Font FixeR", keys: "Shift+Cmd+F", action: openFontFixer };
+  const upscalerItem = { id: "Upscale pages…", label: "UpscaleR", title: () => T("Upscale pages…"), keys: "Shift+Cmd+U", action: openUpscaler };
   const typerTool = (item, title = item.label) => ({
     label: `TypeR: ${item.label}`,
     title: () => title,
@@ -15966,6 +15969,7 @@
     { label: "TypeR: FontScanR", title: () => `${panelText("fontScanTitle", "FontScanR")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("data", "font-scan-open") },
     { label: "TypeR: Font FindeR", title: () => `${panelText("settingsTabFontViewer", "Font FindeR")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("fontViewer") },
     typerTool(fontFixerItem, "Font FixeR…"),
+    ...(window.TypeRDesktop?.upscale ? [typerTool(upscalerItem)] : []),
     { label: "TypeR: Export", title: () => `${panelText("settingsExport", "Export styles or settings")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("data", "export-settings") },
     null,
     { label: "TypeR Settings…", title: () => `${T("TypeR Settings")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("insertion") },
@@ -22545,6 +22549,7 @@
       ] },
       // Photoshop has no key for it: its Save for Web's, a save of another kind too
       { label: "Batch Save…", keys: "Alt+Shift+Cmd+S", action: batchSave },
+      ...(window.TypeRDesktop?.upscale ? [upscalerItem] : []),
       // The desktop app only, once its own part knows how
       ...(Studio ? [{ label: "Open in Photoshop…", enabled: hasDoc, action: openInPhotoshop }] : []),
       null,

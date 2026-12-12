@@ -125,6 +125,34 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
       return () => ipcRenderer.removeListener("gemini-state", receive);
     },
   },
+  upscale: {
+    status: () => ipcRenderer.invoke("upscale", "status"),
+    choose: () => ipcRenderer.invoke("upscale", "choose"),
+    install: () => ipcRenderer.invoke("upscale", "install"),
+    remove: () => ipcRenderer.invoke("upscale", "remove"),
+    read: (key) => ipcRenderer.invoke("upscale", "read", key),
+    installTorch: gpu => ipcRenderer.invoke("upscale", "torch-install", gpu),
+    removeTorch: gpu => ipcRenderer.invoke("upscale", "torch-remove", gpu),
+    loadTorch: (key, gpu) => ipcRenderer.invoke("upscale", gpu ? "torch-gpu-load" : "torch-load", key),
+    addModels: () => ipcRenderer.invoke("upscale", "model-add"),
+    removeModel: key => ipcRenderer.invoke("upscale", "model-remove", key),
+    readModel: key => ipcRenderer.invoke("upscale", "model-read", key),
+    installRuntime: () => ipcRenderer.invoke("upscale", "runtime"),
+    installTrt: () => ipcRenderer.invoke("upscale", "trt-install"),
+    removeTrt: () => ipcRenderer.invoke("upscale", "trt-remove"),
+    loadTrt: key => ipcRenderer.invoke("upscale", "trt-load", key),
+    installCuda: () => ipcRenderer.invoke("upscale", "cuda-install"),
+    removeCuda: () => ipcRenderer.invoke("upscale", "cuda-remove"),
+    loadCuda: key => ipcRenderer.invoke("upscale", "cuda-load", key),
+    cudaTile: tile => ipcRenderer.invoke("upscale", "cuda-tile", tile),
+    stopCuda: () => ipcRenderer.send("upscale-stop"),
+    cancel: () => ipcRenderer.send("upscale-cancel"),
+    onProgress: (listen) => {
+      const receive = (_, data) => listen(data);
+      ipcRenderer.on("upscale-progress", receive);
+      return () => ipcRenderer.removeListener("upscale-progress", receive);
+    },
+  },
   // Generative Fill with FLUX on this computer: nothing is downloaded until a model is installed
   localAI: {
     status: () => ipcRenderer.invoke("local-ai-status"),

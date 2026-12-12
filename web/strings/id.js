@@ -1,6 +1,22 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   id: {
+    "After the first tile": "Setelah blok pertama",
+    "Cannot load this model. Check the file and its format.": "Model tidak dapat dimuat. Periksa file dan formatnya.",
+    "Unavailable on this computer": "Tidak tersedia di komputer ini",
+    "Use CUDA": "Gunakan CUDA",
+    "Use TensorRT": "Gunakan TensorRT",
+    "Engine cache": "Cache mesin",
+    "Compiling {model}…": "Mengompilasi {model}…",
+    "First use of each model takes about a minute to compile. The engine is saved for later.": "Kompilasi pertama setiap model memerlukan waktu sekitar satu menit. Mesin disimpan untuk digunakan kembali.",
+    "Upscale pages…": "Tingkatkan resolusi halaman…",
+    "Upscale": "Perbesar",
+    "On disk": "Di disk",
+    "During installation": "Selama instalasi",
+    "Available space": "Ruang tersedia",
+    "No images found.": "Gambar tidak ditemukan.",
+    "Estimated time": "Perkiraan waktu",
+    "Time remaining": "Sisa waktu",
     "Save as a new font": "Simpan sebagai fon baru",
     "Choose a different PostScript name.": "Pilih nama PostScript lain.",
     "Saved and installed.": "Fon disimpan dan dipasang.",

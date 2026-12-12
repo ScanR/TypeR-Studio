@@ -1,6 +1,22 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ko: {
+    "After the first tile": "첫 타일 처리 후",
+    "Cannot load this model. Check the file and its format.": "모델을 불러올 수 없습니다. 파일과 형식을 확인하세요.",
+    "Unavailable on this computer": "이 컴퓨터에서 사용할 수 없음",
+    "Use CUDA": "CUDA 사용",
+    "Use TensorRT": "TensorRT 사용",
+    "Engine cache": "엔진 캐시",
+    "Compiling {model}…": "{model} 컴파일 중…",
+    "First use of each model takes about a minute to compile. The engine is saved for later.": "각 모델을 처음 사용할 때 컴파일에 약 1분이 걸립니다. 엔진은 다음 사용을 위해 저장됩니다.",
+    "Upscale pages…": "페이지 업스케일…",
+    "Upscale": "업스케일",
+    "On disk": "디스크 사용량",
+    "During installation": "설치 중",
+    "Available space": "사용 가능한 공간",
+    "No images found.": "이미지를 찾을 수 없습니다.",
+    "Estimated time": "예상 시간",
+    "Time remaining": "남은 시간",
     "Save as a new font": "새 글꼴로 저장",
     "Choose a different PostScript name.": "다른 PostScript 이름을 선택하세요.",
     "Saved and installed.": "글꼴을 저장하고 설치했습니다.",

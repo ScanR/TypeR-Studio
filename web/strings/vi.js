@@ -1,6 +1,22 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   vi: {
+    "After the first tile": "Sau khối đầu tiên",
+    "Cannot load this model. Check the file and its format.": "Không thể tải mô hình này. Hãy kiểm tra tệp và định dạng.",
+    "Unavailable on this computer": "Không khả dụng trên máy tính này",
+    "Use CUDA": "Dùng CUDA",
+    "Use TensorRT": "Dùng TensorRT",
+    "Engine cache": "Bộ nhớ đệm của bộ máy",
+    "Compiling {model}…": "Đang biên dịch {model}…",
+    "First use of each model takes about a minute to compile. The engine is saved for later.": "Lần biên dịch đầu tiên của mỗi mô hình mất khoảng một phút. Bộ máy được lưu lại để dùng lần sau.",
+    "Upscale pages…": "Tăng độ phân giải trang…",
+    "Upscale": "Phóng to",
+    "On disk": "Trên đĩa",
+    "During installation": "Khi cài đặt",
+    "Available space": "Dung lượng trống",
+    "No images found.": "Không tìm thấy ảnh.",
+    "Estimated time": "Thời gian dự kiến",
+    "Time remaining": "Thời gian còn lại",
     "Save as a new font": "Lưu thành phông chữ mới",
     "Choose a different PostScript name.": "Chọn tên PostScript khác.",
     "Saved and installed.": "Đã lưu và cài đặt phông chữ.",

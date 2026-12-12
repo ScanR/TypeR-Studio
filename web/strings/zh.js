@@ -1,6 +1,22 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   zh: {
+    "After the first tile": "首个分块处理后",
+    "Cannot load this model. Check the file and its format.": "无法加载此模型。请检查文件及其格式。",
+    "Unavailable on this computer": "此电脑不支持",
+    "Use CUDA": "使用 CUDA",
+    "Use TensorRT": "使用 TensorRT",
+    "Engine cache": "引擎缓存",
+    "Compiling {model}…": "正在编译 {model}…",
+    "First use of each model takes about a minute to compile. The engine is saved for later.": "首次使用每个模型时，编译大约需要一分钟。引擎会保存供以后使用。",
+    "Upscale pages…": "提升页面分辨率…",
+    "Upscale": "放大",
+    "On disk": "磁盘占用",
+    "During installation": "安装期间",
+    "Available space": "可用空间",
+    "No images found.": "未找到图片。",
+    "Estimated time": "预计时间",
+    "Time remaining": "剩余时间",
     "Save as a new font": "另存为新字体",
     "Choose a different PostScript name.": "请选择其他 PostScript 名称。",
     "Saved and installed.": "字体已保存并安装。",

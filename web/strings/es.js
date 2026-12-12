@@ -1,6 +1,22 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   es: {
+    "After the first tile": "Tras el primer bloque",
+    "Cannot load this model. Check the file and its format.": "No se pudo cargar el modelo. Comprueba el archivo y su formato.",
+    "Unavailable on this computer": "No disponible en este equipo",
+    "Use CUDA": "Usar CUDA",
+    "Use TensorRT": "Usar TensorRT",
+    "Engine cache": "Caché de motores",
+    "Compiling {model}…": "Compilando {model}…",
+    "First use of each model takes about a minute to compile. The engine is saved for later.": "Cada modelo tarda alrededor de un minuto en compilarse la primera vez. El motor se guarda para usos posteriores.",
+    "Upscale pages…": "Ampliar páginas…",
+    "Upscale": "Ampliar",
+    "On disk": "En disco",
+    "During installation": "Durante la instalación",
+    "Available space": "Espacio disponible",
+    "No images found.": "No se encontraron imágenes.",
+    "Estimated time": "Tiempo estimado",
+    "Time remaining": "Tiempo restante",
     "Save as a new font": "Guardar como fuente nueva",
     "Choose a different PostScript name.": "Elige otro nombre PostScript.",
     "Saved and installed.": "Fuente guardada e instalada.",

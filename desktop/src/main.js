@@ -752,6 +752,8 @@ ipcMain.handle("photoshop-settings", () => findPhotoshopSettings().catch((error)
 // model the app knows; downloads and fills can be stopped by the id the page gave them.
 const fromPage = (event) => Boolean(win) && event.sender === win.webContents;
 const fromEditor = (event) => fromPage(event) && event.senderFrame === win.webContents.mainFrame && event.senderFrame.url.startsWith(START_URL);
+require("./upscale").register({ fromEditor, window: () => win });
+
 const firefly = createFirefly({
   parent: () => win,
   changed: (state) => { if (win && !win.isDestroyed()) win.webContents.send("firefly-state", state); },
