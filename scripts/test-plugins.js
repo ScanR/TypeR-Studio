@@ -624,6 +624,13 @@ const hubFirst = async () => {
   ok("Browse Plugins shows the hub's plugins", cards.length === 2 && document.querySelector("dialog[open].modal--hub"), String(cards.length));
   const mine = cards.find((card) => /Hub Plugin/.test(card.textContent));
   ok("one already installed says so", mine && mine.querySelector(".hub__act").textContent === "Installed" && mine.querySelector(".hub__act").disabled, mine && mine.querySelector(".hub__act").textContent);
+  ok("the editorial pick comes first", cards[0].querySelector(".hub__pick") && cards[0] === mine);
+  document.querySelector('[data-sort="popular"]').click();
+  ok("popularity follows install counts", /100 installs/.test(document.querySelector(".hub__card").textContent));
+  document.querySelector('[data-sort="recommended"]').click();
+  document.querySelector(".hub__star").click();
+  document.querySelector(".hub__only").click();
+  ok("star filters the list", document.querySelectorAll(".hub__card").length === 1);
   const find = document.querySelector(".hub__find");
   find.value = "zzz";
   find.dispatchEvent(new Event("input"));
@@ -633,6 +640,8 @@ const hubFirst = async () => {
   Array.from(document.querySelectorAll(".hub__card")).find((card) => /Hub Plugin/.test(card.textContent)).click();
   await wait(50);
   const sheet = document.querySelector(".hub");
+  ok("signed version history includes release notes", /Adds lettering/.test(sheet.querySelector(".hub__history").textContent) && sheet.querySelectorAll(".hub__release").length === 2);
+  ok("report opens a draft for this version", new URL(sheet.querySelector(".hub__report").href).searchParams.get("title").includes("[hub-plugin] 1.0.0"));
   ok("a plugin's page says what it connects to and who read it", /No sites declared\./.test(sheet.textContent) && /Read by TypeR Studio's team/.test(sheet.textContent) && /Version 1\.0\.0/.test(sheet.textContent), sheet.textContent.slice(0, 200));
   document.querySelector("dialog[open] .modal__foot .btn--main").click();
   return log;
@@ -643,6 +652,7 @@ const hubLinked = async () => {
   await window.TypeRPlugins.ready;
   await new Promise((done) => setTimeout(done, 400));
   const name = document.querySelector("dialog[open].modal--hub .hub__head .hub__name");
+  ok("favourites persist", document.querySelector(".hub__star").getAttribute("aria-pressed") === "true");
   ok("a plugin's link opens its page", name && name.textContent === "Hub Plugin", name && name.textContent);
   ok("and is taken out of the address", !/plugin=/.test(window.location.search) && /hubkey=/.test(window.location.search), window.location.search);
   document.querySelector("dialog[open] .modal__foot .btn--main").click();
@@ -736,6 +746,7 @@ const hubRefused = async () => {
   });
   // Nothing but this repository's own files
   await context.route((url) => !/^(http:\/\/127\.0\.0\.1|data:|blob:|about:)/.test(url.href), (route) => route.abort());
+  await context.route("https://stats.teamscanr.fr/plugins", (route) => route.fulfill({ json: { "other-plugin": 100, "hub-plugin": 5 }, headers: { "Access-Control-Allow-Origin": "*" } }));
   const page = await context.newPage();
   const errors = [];
   // The errors the test plugins throw on purpose are theirs
@@ -784,7 +795,10 @@ const hubRefused = async () => {
   const hub = `?hub=${encodeURIComponent(`http://127.0.0.1:${server.address().port}/__hub/`)}&hubkey=${encodeURIComponent(HUB_KEY)}`;
   const other = hubPlugin("other-plugin", "1.0.0");
   other.entry.sha256 = "0".repeat(64);
-  setHub(1000, [hubPlugin("hub-plugin", "1.0.0"), other]);
+  const featured = hubPlugin("hub-plugin", "1.0.0");
+  featured.entry.recommended = true;
+  featured.entry.history = [{ version: "1.0.0", date: "2026-12-02", notes: { en: "Adds lettering." } }, { version: "0.9.0", date: "2026-12-01" }];
+  setHub(1000, [featured, other]);
   await run(hubFirst, hub);
   await run(hubLinked, `${hub}&plugin=hub-plugin`);
   await page.evaluate(async () => {

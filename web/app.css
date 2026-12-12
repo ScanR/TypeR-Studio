@@ -1830,7 +1830,17 @@ html.touch .levels__values input { width: 72px; height: 40px; }
 .modal__body .hub__find, .modal__body .hub__shelf { height: 28px; padding: 0 8px; background: var(--ui-dark); border: 1px solid var(--line); border-radius: 5px; }
 .hub__list { display: grid; gap: 8px; }
 .hub__card, .hub__head { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 12px; }
-.hub__card { padding: 10px 12px; background: var(--ui-dark); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.hub__filters [aria-pressed="true"], .hub__pick { color: var(--blue-text); }
+.hub__filters [aria-pressed="true"] { border-color: var(--blue); background: var(--ui-dark); }
+.hub__pick { font-size: 11px; font-weight: 600; }
+.hub .hub__star { font-size: 19px; line-height: 1; background: transparent; border-color: transparent; }
+.hub .hub__star[aria-pressed="true"] { color: var(--warn); }
+.hub__history { border-block: 1px solid var(--line); padding-block: 10px; }
+.hub__history summary { cursor: pointer; font-weight: 600; }
+.hub__release { padding-top: 10px; overflow-wrap: anywhere; }
+.hub__release strong { font-size: 12px; color: var(--muted); }
+.hub__release p { white-space: pre-wrap; line-height: 1.4; }
+.hub__card { grid-template-columns: 44px minmax(0, 1fr) auto auto; padding: 10px 12px; background: var(--ui-dark); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
 .hub__card:hover, .hub__card:focus-visible { border-color: var(--blue); outline: none; }
 .hub__icon { display: grid; place-items: center; width: 44px; height: 44px; overflow: hidden; background: var(--ui); border: 1px solid var(--line); border-radius: 10px; color: var(--muted); font-size: 20px; font-weight: 600; }
 .hub__icon img { width: 100%; height: 100%; object-fit: cover; }

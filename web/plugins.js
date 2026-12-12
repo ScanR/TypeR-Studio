@@ -1916,9 +1916,37 @@
 
   // Plugins > Browse Plugins…: the hub's shelves, and a plugin's page. `first` is the id of
   // the plugin whose page a shared link asks for.
+  const FAVOURITES = "typer.plugins.favourites";
+  const favouriteIds = () => {
+    try {
+      return new Set(JSON.parse(read(FAVOURITES)).filter((id) => ID.test(id)));
+    } catch {
+      return new Set();
+    }
+  };
   const showHub = (first) => {
+    const favourites = favouriteIds();
+    const star = (entry, parent, changed) => {
+      const button = smallButton(parent, "", (event) => {
+        event.stopPropagation();
+        if (favourites.has(entry.id)) favourites.delete(entry.id);
+        else favourites.add(entry.id);
+        write(FAVOURITES, JSON.stringify([...favourites]));
+        refresh();
+        if (changed) changed();
+      });
+      const refresh = () => {
+        const saved = favourites.has(entry.id);
+        button.textContent = saved ? "★" : "☆";
+        button.title = saved ? T("Remove from favourites") : T("Add to favourites");
+        button.setAttribute("aria-label", button.title + " · " + entry.name);
+        button.setAttribute("aria-pressed", String(saved));
+      };
+      button.classList.add("hub__star");
+      refresh();
+    };
     const body = make("div", "hub");
-    const state = { index: null, counts: {}, find: "", shelf: "", open: typeof first === "string" ? first : "", busy: "" };
+    const state = { index: null, counts: {}, find: "", shelf: "", sort: "recommended", favourites: false, open: typeof first === "string" ? first : "", busy: "" };
     const said = (entry, key) => (entry.locales && entry.locales[lang] && entry.locales[lang][key]) || entry[key] || "";
     const iconOf = (entry, parent) => {
       const box = make("span", "hub__icon", parent);
@@ -1984,6 +2012,7 @@
       make("div", "hub__name", names, said(entry, "name"));
       make("div", "hub__by", names, [fill(T("by {author}"), { author: entry.author }), categoryName(entry.category), state.counts[entry.id] ? countText(state.counts[entry.id]) : ""].filter(Boolean).join(" · "));
 
+      star(entry, head);
       const media = [hubPath(entry.video), ...(Array.isArray(entry.pictures) ? entry.pictures.map(hubPath) : [])].filter(Boolean);
       if (media.length) {
         const strip = make("div", "hub__media", body);
@@ -2015,7 +2044,23 @@
       if (expanded) make("li", "hub__warn", facts, fill(T("Previously declared: {sites}"), { sites: record.manifest.network.join(", ") || T("No sites declared.") }));
       const consent = button(entry, body);
       if (expanded && stateOf(entry).act && !state.busy) consent.textContent = T("Allow and Update");
+      const releases = Array.isArray(entry.history) && entry.history.length ? entry.history : [{ version: entry.version, date: entry.updated }];
+      const history = make("details", "hub__history", body);
+      make("summary", "", history, T("History") + " · " + T("What's New"));
+      for (const release of releases) {
+        const line = make("div", "hub__release", history);
+        make("strong", "", line, release.version + " · " + release.date);
+        const note = release.notes?.[lang] || release.notes?.en;
+        if (note) make("p", "", line, note);
+      }
       const links = make("div", "hub__links", body);
+      const report = make("a", "btn btn--small hub__report", links, T("Report plugin…"));
+      const issue = new URL(HUB_SOURCE + "/issues/new");
+      issue.searchParams.set("title", "[" + entry.id + "] " + entry.version + " · ");
+      issue.searchParams.set("body", entry.name + " " + entry.version + "\n" + SHARE + entry.id + "\n\n");
+      report.href = issue.href;
+      report.target = "_blank";
+      report.rel = "noopener";
       const share = make("button", "btn btn--small", links, T("Copy Its Link"));
       share.type = "button";
       share.title = T("A link that opens this page in TypeR Studio");
@@ -2044,14 +2089,36 @@
         option.value = id;
       });
       shelf.value = state.shelf;
+      const filters = make("div", "hub__links hub__filters", body);
+      for (const [mode, title] of [["recommended", T("Recommended by TypeR")], ["popular", T("Popular")], ["name", T("Name")]]) {
+        const button = smallButton(filters, title, () => {
+          state.sort = mode;
+          filters.querySelectorAll("[data-sort]").forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
+          fillList();
+        });
+        button.dataset.sort = mode;
+        button.setAttribute("aria-pressed", String(mode === state.sort));
+      }
+      const only = smallButton(filters, "★ " + T("Show favourites only"), () => {
+        state.favourites = !state.favourites;
+        only.setAttribute("aria-pressed", String(state.favourites));
+        fillList();
+      });
+      only.classList.add("hub__only");
+      only.setAttribute("aria-pressed", String(state.favourites));
       const list = make("div", "hub__list", body);
       const fillList = () => {
         list.textContent = "";
         const wanted = state.find.trim().toLowerCase();
         const shown = state.index.plugins
+          .filter((entry) => !state.favourites || favourites.has(entry.id))
           .filter((entry) => !state.shelf || entry.category === state.shelf)
           .filter((entry) => !wanted || [entry.name, entry.description, entry.author, said(entry, "name"), said(entry, "description")].some((text) => String(text).toLowerCase().includes(wanted)))
-          .sort((a, b) => (state.counts[b.id] || 0) - (state.counts[a.id] || 0) || said(a, "name").localeCompare(said(b, "name")));
+          .sort((a, b) => {
+            if (state.sort === "recommended" && Boolean(a.recommended) !== Boolean(b.recommended)) return a.recommended ? -1 : 1;
+            const popularity = state.sort === "name" ? 0 : (state.counts[b.id] || 0) - (state.counts[a.id] || 0);
+            return popularity || said(a, "name").localeCompare(said(b, "name"), lang);
+          });
         if (!shown.length) {
           make("p", "hub__none", list, state.index.plugins.length ? T("No plugin matches.") : T("The hub has no plugins yet."));
           return;
@@ -2065,6 +2132,8 @@
           make("div", "hub__name", names, said(entry, "name"));
           make("div", "hub__by", names, [fill(T("by {author}"), { author: entry.author }), state.counts[entry.id] ? countText(state.counts[entry.id]) : ""].filter(Boolean).join(" · "));
           make("div", "hub__about", names, said(entry, "description"));
+          if (entry.recommended) make("span", "hub__pick", names, T("Recommended by TypeR"));
+          star(entry, card, () => { if (state.favourites) fillList(); });
           button(entry, card);
           const open = () => {
             state.open = entry.id;
