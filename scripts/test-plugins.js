@@ -457,6 +457,13 @@ const fourth = async () => {
   const ok = (name, cond, extra) => log.push(`${cond ? "ok  " : "FAIL"} ${name}${extra ? "  " + extra : ""}`);
   await Plugins.ready;
   ok("?plugins=off starts without them", Plugins.list().length === 2 && Plugins.list().every((one) => !one.running), JSON.stringify(Plugins.list()));
+  Plugins.showInstalled();
+  for (const id of ["test-plugin", "shared-plugin"]) {
+    const record = Plugins.list().find((item) => item.id === id);
+    document.querySelector('input[aria-label="Turn ' + record.name + ' on or off"]').click();
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  ok("recovery changes next startup without running code", Plugins.list().every((item) => !item.running && item.enabled === (item.id === "shared-plugin")));
   return log;
 };
 
@@ -771,7 +778,7 @@ const hubRefused = async () => {
   log.push(...await page.evaluate(fourth));
   await Promise.all([page.waitForNavigation(), page.evaluate(() => window.TypeRApp.plugins.commandById("Plugins:Restart with plugins").action())]);
   await page.waitForFunction(() => window.TypeRPlugins && window.TypeRApp.booted);
-  log.push((await page.evaluate(async () => { await window.TypeRPlugins.ready; return window.TypeRPlugins.list().some((item) => item.running); }) ? "ok   " : "FAIL ") + "normal restart loads enabled plugins again");
+  log.push((await page.evaluate(async () => { await window.TypeRPlugins.ready; return window.TypeRPlugins.list().every((item) => item.running === (item.id === "shared-plugin")); }) ? "ok   " : "FAIL ") + "normal restart loads enabled plugins again");
   // A plugin's tool, with the mouse
   await page.goto(address);
   await page.waitForFunction(() => window.TypeRApp && window.TypeRPhotoshop && window.TypeRApp.booted, null, { timeout: 30000 });

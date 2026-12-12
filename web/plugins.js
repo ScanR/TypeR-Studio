@@ -1665,6 +1665,7 @@
     const render = () => {
       body.textContent = "";
       const actions = make("div", "plugins__buttons", body);
+      if (off) make("p", "plugins__about", body, T("Plugins are off for now: reload the page to get them back."));
       smallButton(actions, T("Export list…"), exportList).disabled = !records.size;
       smallButton(actions, T("Import list…"), () => importList(body, render)).disabled = off;
       if (!records.size) {
@@ -1680,7 +1681,7 @@
         on.type = "checkbox";
         on.checked = record.enabled;
         // Taken down from the hub: it can be removed, not turned back on
-        on.disabled = off || Boolean(record.revoked) || (record.source === "folder" && !developer());
+        on.disabled = removed.has(record.id) || Boolean(record.revoked) || (record.source === "folder" && !developer());
         on.setAttribute("aria-label", fill(T("Turn {name} on or off"), { name: manifest.name }));
         make("span", "plugins__name", head, plugin ? nameOf(plugin) : manifest.name);
         make("span", "plugins__version", head, manifest.version);
@@ -1728,6 +1729,7 @@
           record.enabled = on.checked;
           record.failed = "";
           await keep(record);
+          if (off) return render();
           if (!record.enabled) {
             stop(record.id);
             unwatch();
@@ -2256,11 +2258,11 @@
   const FIXED = [
     { label: "Browse Plugins…", action: () => { showHub(); } },
     { label: "Installed Plugins…", action: () => { showInstalled(); } },
-    { label: "Install Plugin from File…", action: () => { pickFile(); } },
+    { label: "Install Plugin from File…", enabled: () => !off, action: () => { pickFile(); } },
     null,
     { label: "Developer Mode", check: developer, action: toggleDeveloper },
-    { label: "New Plugin…", enabled: developer, action: () => { newPlugin(); } },
-    { label: "Load Plugin Folder…", enabled: developer, action: () => { pickFolder(); } },
+    { label: "New Plugin…", enabled: () => !off && developer(), action: () => { newPlugin(); } },
+    { label: "Load Plugin Folder…", enabled: () => !off && developer(), action: () => { pickFolder(); } },
     { label: off ? "Restart with plugins" : "Restart without plugins", action: restart },
     { label: "Reload Plugins", enabled: () => !off && Array.from(records.values()).some((record) => record.enabled), action: () => { reloadAll(); } },
     // The guide and the reference (web/plugins/index.html), in French or in English
