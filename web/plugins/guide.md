@@ -104,7 +104,25 @@ its own dialogs. The [reference](#api) lists everything, with an example each ti
 
 Each example is short and commented. Copying one and changing it is a good way to start.
 
+## Managing plugins
+
+In **Plugins > Installed Plugins…**, choose automatic updates for each hub plugin.
+Withdrawals still apply. Removing a plugin asks before deleting its data and settings.
+
+**Export list…** saves the names, versions, sources and activation and update preferences.
+**Import list…** lets you review the sites and select missing plugins before installing
+the current signed versions. Existing installations are left alone. Install local plugins
+separately. The list contains no plugin code, preferences stored by plugins or API keys.
+
+In **Browse Plugins…**, use the star to save favourites on this device. Popularity uses
+install counts. Open a plugin to see its version history. **Report plugin…** opens a
+GitHub draft. You decide what to send.
+
 ## When something goes wrong
+
+- **Plugins > Restart without plugins** skips plugins once. A normal reload restores them.
+- In **Installed Plugins…**, open **Error log** to see the last 20 errors for a plugin.
+  Review the text before sharing a copy. Plugin messages may contain private information.
 
 - **An error message appears.** It names the file and the line, such as `main.js:12`. The
   browser's console has more: F12, or Alt+Cmd+I on a Mac.

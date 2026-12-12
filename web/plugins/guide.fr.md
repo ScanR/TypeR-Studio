@@ -113,7 +113,30 @@ exemple à chaque fois.
 Chaque exemple est court et commenté. En copier un puis le modifier est une bonne façon de
 commencer.
 
+## Gérer les plugins
+
+Dans **Plugins > Plugins installés…**, choisissez les mises à jour automatiques pour chaque
+plugin du hub. Les retraits restent actifs. Studio demande confirmation avant de supprimer
+les réglages et les données d’un plugin.
+
+**Exporter la liste…** conserve les noms, versions, sources et choix d’activation et de mise
+à jour. Avec **Importer la liste…**, vérifiez les sites déclarés et choisissez les plugins
+manquants à installer dans leur dernière version signée. Les plugins déjà présents restent
+inchangés. Réinstallez les plugins locaux séparément. La liste ne contient ni code, ni
+réglages internes des plugins, ni clés d’API.
+
+Dans **Parcourir les plugins…**, cliquez sur l’étoile pour garder un favori sur cet appareil.
+Le classement par popularité suit le nombre d’installations. Ouvrez la fiche pour lire
+l’historique des versions. **Signaler le plugin…** ouvre un brouillon sur GitHub que vous
+pouvez compléter avant de l’envoyer.
+
 ## Quand quelque chose ne va pas
+
+- **Plugins > Redémarrer sans plugins** suspend les plugins pour une session. Un
+  redémarrage normal les rétablit.
+- Dans **Plugins installés…**, le **Journal des erreurs** conserve les 20 dernières erreurs
+  de chaque plugin. Relisez le diagnostic avant de le partager. Les messages du plugin
+  peuvent contenir des informations privées.
 
 - **Un message d'erreur apparaît.** Il indique le fichier et la ligne, par exemple
   `main.js:12`. La console du navigateur en dit plus : F12, ou Alt+Cmd+I sur un Mac.
