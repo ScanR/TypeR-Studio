@@ -2896,7 +2896,7 @@
       if (k < first) continue;
       const plain = newCanvas(half.width, half.height);
       const ctx = plain.getContext("2d");
-      ctx.imageSmoothingQuality = "high";
+      ctx.imageSmoothingQuality = "low";
       ctx.drawImage(source, 0, 0, half.width, half.height);
       found = beats(half, plain);
       plain.width = plain.height = 0;
@@ -2905,16 +2905,18 @@
     return found;
   };
   // `source` made `width` × `height` (smaller): halved while it stays as large, then drawn
-  // (as the page on screen is, see pageAt in app.js). Kept only if its screentones would beat
-  // drawn at once (see beats): otherwise drawn at once, a little sharper.
-  const smaller = (source, width, height) => {
+  // (as the page on screen is, see pageAt in app.js). Without screentones (`tones`, see toned),
+  // drawn at once: a little sharper.
+  const smaller = (source, width, height, tones = toned(source)) => {
     width = Math.max(1, Math.round(width));
     height = Math.max(1, Math.round(height));
-    const plain = newCanvas(width, height);
-    const ctx = plain.getContext("2d");
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(source, 0, 0, width, height);
-    if (width >= source.width && height >= source.height) return plain;
+    if (!tones || (width >= source.width && height >= source.height)) {
+      const plain = newCanvas(width, height);
+      const ctx = plain.getContext("2d");
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(source, 0, 0, width, height);
+      return plain;
+    }
     let from = source;
     while (from.width >= width * 2 && from.height >= height * 2) {
       const to = newCanvas(from.width / 2, from.height / 2);
@@ -2922,18 +2924,28 @@
       if (from !== source) from.width = from.height = 0;
       from = to;
     }
-    let canvas = from;
-    if (from.width !== width || from.height !== height || from === source) {
-      canvas = newCanvas(width, height);
-      const c = canvas.getContext("2d");
-      c.imageSmoothingQuality = "high";
-      drawReduced(c, from, 0, 0, width, height, width / from.width);
-      if (from !== source) from.width = from.height = 0;
+    if (from.width === width && from.height === height && from !== source) return from;
+    const canvas = newCanvas(width, height);
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    drawReduced(ctx, from, 0, 0, width, height, width / from.width);
+    if (from !== source) from.width = from.height = 0;
+    return canvas;
+  };
+  // A picture with screentones that stays as it is, drawn smaller at `x`, `y`, `w` × `h`
+  // (`unit` the size of a screen pixel there): from its copies made in halves, kept in `halves`
+  // from one drawing to the next, as the page in front is (see pageAt in app.js)
+  const drawSmall = (ctx, picture, halves, x, y, w, h, unit = 1) => {
+    const scale = w / unit / picture.width;
+    let from = picture;
+    for (let k = 1; scale * 2 ** k <= 1 && from.width > 1 && from.height > 1; k++) {
+      if (!halves[k - 1]) {
+        halves[k - 1] = newCanvas(from.width / 2, from.height / 2);
+        halve(from, halves[k - 1]);
+      }
+      from = halves[k - 1];
     }
-    const keep = beats(canvas, plain) ? canvas : plain;
-    const drop = keep === canvas ? plain : canvas;
-    drop.width = drop.height = 0;
-    return keep;
+    drawReduced(ctx, from, x, y, w, h, w / unit / from.width, unit);
   };
   const offCardCopy = (picture) => {
     const canvas = newCanvas(picture.width, picture.height);
@@ -20443,6 +20455,7 @@
     drawReduced,
     toned,
     smaller,
+    drawSmall,
     canvasFits,
     visualOf,
     boxOf,
