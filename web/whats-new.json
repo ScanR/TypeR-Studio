@@ -1,4 +1,5 @@
 {"notes": [
+  {"id":"2c5c7adf7201","at":"2026-12-12T07:06:09+01:00","kind":"fix","text":"UpscaleR shows the full Model and Scale text and wraps long paths","lang":{"fr":"UpscaleR affiche les textes de Modèle et Échelle en entier et les chemins longs sur plusieurs lignes"}},
   {"id":"1f54e360bacf","at":"2026-12-12T07:02:33+01:00","kind":"feat","text":"Enlarge pages with UpscaleR in the desktop app (Ctrl+Shift+U)","lang":{"fr":"Agrandissez vos pages avec UpscaleR dans l’application de bureau (Ctrl+Maj+U)"}},
   {"id":"b87bb48951d0","at":"2026-12-12T07:02:33+01:00","kind":"feat","text":"Edit individual letters and export a TTF with Font FixeR (Ctrl+Shift+F)","lang":{"fr":"Modifiez chaque lettre et exportez votre police en TTF avec Font FixeR (Ctrl+Maj+F)"}},
   {"id":"9109712f8b9d","at":"2026-12-12T07:02:24+01:00","kind":"fix","text":"Reduce moiré on screentones when viewing pages in Flow","lang":{"fr":"Les trames produisent moins de moiré dans Flow quand les pages sont affichées en réduction"}},
@@ -147,6 +148,5 @@
   {"id":"85e64b6fd5f5","at":"2026-11-25T08:11:58+01:00","kind":"fix","text":"Contextual alternates (crossbar I) are drawn as in Photoshop, and switched in Character","lang":{"fr":"Les variantes contextuelles (I à barres) se dessinent comme dans Photoshop et se règlent dans Caractère"}},
   {"id":"184533794ac5","at":"2026-11-25T08:11:58+01:00","kind":"fix","text":"A pasted text takes the size its style shows, and keeps it when you type in it","lang":{"fr":"Un texte inséré prend la taille qu’affiche son style, et la garde quand on écrit dedans"}},
   {"id":"85a4ac0873b9","at":"2026-11-25T08:11:58+01:00","kind":"fix","text":"The last words typed in the script are kept when the tab is put aside right after","lang":{"fr":"Les derniers mots saisis dans le script sont gardés quand l’onglet est mis de côté juste après"}},
-  {"id":"e1f8fbdadeec","at":"2026-11-25T08:11:58+01:00","kind":"fix","text":"Two tabs open at once no longer overwrite each other's TypeR styles, settings and scripts","lang":{"fr":"Deux onglets ouverts en même temps n’écrasent plus les styles, réglages et scripts de TypeR l’un de l’autre"}},
-  {"id":"9d3778a55cde","at":"2026-11-25T08:11:58+01:00","kind":"fix","text":"TypeR's styles, settings and scripts come back from an earlier copy when they can't be read","lang":{"fr":"Les styles, réglages et scripts de TypeR reviennent d’une copie antérieure quand ils sont illisibles"}}
+  {"id":"e1f8fbdadeec","at":"2026-11-25T08:11:58+01:00","kind":"fix","text":"Two tabs open at once no longer overwrite each other's TypeR styles, settings and scripts","lang":{"fr":"Deux onglets ouverts en même temps n’écrasent plus les styles, réglages et scripts de TypeR l’un de l’autre"}}
 ]}
