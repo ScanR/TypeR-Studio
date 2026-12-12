@@ -37,7 +37,7 @@ const first = async () => {
   };
   await Plugins.ready;
 
-  ok("the Plugins menu is there before any plugin", JSON.stringify(rows("Plugins")) === JSON.stringify(["Browse Plugins…", "Installed Plugins…", "Install Plugin from File…", "Developer Mode", "New Plugin…", "Load Plugin Folder…", "Reload Plugins", "Plugin Guide"]), JSON.stringify(rows("Plugins")));
+  ok("the Plugins menu is there before any plugin", JSON.stringify(rows("Plugins")) === JSON.stringify(["Browse Plugins…", "Installed Plugins…", "Install Plugin from File…", "Developer Mode", "New Plugin…", "Load Plugin Folder…", "Restart without plugins", "Reload Plugins", "Plugin Guide"]), JSON.stringify(rows("Plugins")));
   ok("its commands can be given keys", App.plugins.commandIds().includes("Plugins:Installed Plugins…"));
 
   const developer = App.plugins.commandById("Plugins:Developer Mode");
@@ -342,6 +342,15 @@ const first = async () => {
   await wait(50);
   const shared = Array.from(modal.querySelectorAll(".plugins__row")).find((row) => /Shared Plugin/.test(row.textContent));
   ok("Installed Plugins lists them", modal.querySelectorAll(".plugins__row").length === 2 && Boolean(shared) && /not reviewed/.test(shared.textContent));
+  const logBox = modal.querySelector(".plugins__log");
+  let diagnostic = "";
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (value) => { diagnostic = value; } } });
+  logBox.querySelector("button").click();
+  delete navigator.clipboard;
+  ok("the diagnostic survives a plugin reload", /test-plugin/.test(diagnostic) && /on purpose/.test(diagnostic));
+  shared.querySelector(".plugins__remove").click();
+  shared.querySelector(".plugins__confirm button").click();
+  ok("removal can be cancelled", !shared.querySelector(".plugins__confirm") && Plugins.list().length === 2);
   shared.querySelector("input").click();
   await wait(100);
   ok("a plugin turned off loses its commands", !rows("Plugins").includes("Shared Command") && Plugins.list().find((one) => one.id === "shared-plugin").enabled === false);
@@ -395,7 +404,13 @@ const first = async () => {
   window.dispatchEvent(new Event("focus"));
   await wait(300);
   ok("folder reload keeps the approved code when a site is added", !window.unapproved && rows("Plugins").includes("Mended") && /new.example.com/.test(document.getElementById("toast").textContent));
-  await Plugins.remove("my-plugin");
+  Plugins.showInstalled();
+  const mine = Array.from(modal.querySelectorAll(".plugins__row")).find((row) => row.textContent.includes("My Plugin"));
+  mine.querySelector(".plugins__remove").click();
+  mine.querySelector(".plugins__confirm button:last-child").click();
+  await wait(100);
+  ok("confirmed removal clears the local diagnostic", !localStorage.getItem("typer.plugins.log.my-plugin"));
+  modal.querySelector(".btn--main").click();
   await parent.removeEntry("my-plugin", { recursive: true }).catch(() => {});
   ok("removed, it is gone", !rows("Plugins").includes("Mended") && Plugins.list().length === 2);
   return log;
@@ -633,6 +648,17 @@ const hubLinked = async () => {
   document.querySelector("dialog[open] .modal__foot .btn--main").click();
   return log;
 };
+const hubPaused = async () => {
+  const plugins = window.TypeRPlugins;
+  await plugins.ready;
+  await plugins.hub.followed();
+  plugins.showInstalled();
+  const auto = document.querySelector(".plugins__auto");
+  const kept = !auto.checked && window.hubPlugin === "1.0.0";
+  auto.click();
+  await new Promise((done) => setTimeout(done, 100));
+  return [(kept ? "ok   " : "FAIL ") + "automatic updates can be paused for one plugin across restarts"];
+};
 const hubUpdated = async () => {
   const Plugins = window.TypeRPlugins;
   const log = [];
@@ -729,7 +755,12 @@ const hubRefused = async () => {
   await run(first);
   await run(second);
   await run(third);
-  await run(fourth, "?plugins=off");
+  await Promise.all([page.waitForNavigation(), page.evaluate(() => window.TypeRApp.plugins.commandById("Plugins:Restart without plugins").action())]);
+  await page.waitForFunction(() => window.TypeRPlugins && window.TypeRApp.booted);
+  log.push(...await page.evaluate(fourth));
+  await Promise.all([page.waitForNavigation(), page.evaluate(() => window.TypeRApp.plugins.commandById("Plugins:Restart with plugins").action())]);
+  await page.waitForFunction(() => window.TypeRPlugins && window.TypeRApp.booted);
+  log.push((await page.evaluate(async () => { await window.TypeRPlugins.ready; return window.TypeRPlugins.list().some((item) => item.running); }) ? "ok   " : "FAIL ") + "normal restart loads enabled plugins again");
   // A plugin's tool, with the mouse
   await page.goto(address);
   await page.waitForFunction(() => window.TypeRApp && window.TypeRPhotoshop && window.TypeRApp.booted, null, { timeout: 30000 });
@@ -756,7 +787,13 @@ const hubRefused = async () => {
   setHub(1000, [hubPlugin("hub-plugin", "1.0.0"), other]);
   await run(hubFirst, hub);
   await run(hubLinked, `${hub}&plugin=hub-plugin`);
+  await page.evaluate(async () => {
+    window.TypeRPlugins.showInstalled();
+    document.querySelector(".plugins__auto").click();
+    await new Promise((done) => setTimeout(done, 100));
+  });
   setHub(2000, [hubPlugin("hub-plugin", "1.1.0")]);
+  await run(hubPaused, hub);
   await run(hubUpdated, hub);
   setHub(2500, [hubPlugin("hub-plugin", "1.2.0", { network: ["api.example.com"] })]);
   await run(hubExpanded, hub);

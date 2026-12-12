@@ -235,10 +235,25 @@
     const found = error && typeof error.stack === "string" && error.stack.match(new RegExp(`typer-plugin:///${plugin.manifest.id}/([^\\s:)]+):(\\d+)`));
     return found ? `${found[1]}:${found[2]}` : "";
   };
+  const LOG = "typer.plugins.log.";
+  const logOf = (id) => {
+    try {
+      const rows = JSON.parse(read(LOG + id));
+      return Array.isArray(rows) ? rows : [];
+    } catch {
+      return [];
+    }
+  };
+  const logError = (record, message) => {
+    const clean = String(message).replace(/(https?:\/\/[^?\s]+)\?\S+/gi, "$1").replace(/((?:api[_-]?key|token|password|bearer)[:= ]+)\S+/gi, "$1…").slice(0, 500);
+    const line = new Date().toISOString() + "  v" + record.manifest.version + "  " + clean;
+    write(LOG + record.id, JSON.stringify([line, ...logOf(record.id)].slice(0, 20)));
+  };
   const report = (plugin, error) => {
     const place = error && error.place ? error.place : placeOf(plugin, error);
     const message = `${(error && error.message) || error}${place ? ` (${place})` : ""}`;
     plugin.error = message;
+    logError(plugin.record, message);
     console.error(`TypeR plugin "${plugin.manifest.id}":`, error);
     App.toast(fill(T("{plugin}: {error}"), { plugin: nameOf(plugin), error: message }), true);
     return message;
@@ -1211,6 +1226,7 @@
     records.delete(id);
     write(DATA + id, null);
     write(SETTINGS + id, null);
+    write(LOG + id, null);
     await forget(id);
     syncSoon();
   };
@@ -1310,6 +1326,7 @@
     } catch (error) {
       stop(record.id);
       record.failed = error.message;
+      logError(record, error.message);
       App.toast(fill(T("{plugin}: {error}"), { plugin: record.manifest.name, error: error.message }), true);
       return false;
     }
@@ -1531,6 +1548,48 @@
     if (parent) parent.appendChild(node);
     return node;
   };
+  const smallButton = (parent, label, action) => {
+    const button = make("button", "btn btn--small", parent, label);
+    button.type = "button";
+    button.addEventListener("click", action);
+    return button;
+  };
+  const removalButton = (parent, record, render) => {
+    const button = smallButton(parent, T("Remove"), () => {
+      button.hidden = true;
+      const ask = make("div", "plugins__confirm", parent);
+      make("p", "", ask, fill(T("Remove {name} and delete its settings and data?"), { name: record.manifest.name }));
+      const cancel = smallButton(ask, T("Cancel"), () => {
+        ask.remove();
+        button.hidden = false;
+        button.focus();
+      });
+      const confirm = smallButton(ask, T("Remove"), async () => {
+        confirm.disabled = true;
+        if (records.get(record.id) === record) await remove(record.id);
+        unwatch();
+        render();
+      });
+      cancel.focus();
+    });
+    button.classList.add("plugins__remove");
+  };
+  const showLog = (row, record) => {
+    const lines = logOf(record.id);
+    if (!lines.length) return;
+    const details = make("details", "plugins__log", row);
+    make("summary", "", details, T("Error log") + " (" + lines.length + ")");
+    const diagnostic = [record.id + " · " + record.source + " · API " + API, ...lines].join("\n");
+    const content = make("pre", "", details, diagnostic);
+    smallButton(details, T("Copy diagnostic"), async () => {
+      try {
+        await navigator.clipboard.writeText(diagnostic);
+        App.toast(T("Copied."));
+      } catch {
+        window.getSelection().selectAllChildren(content);
+      }
+    });
+  };
   const showInstalled = () => {
     const body = make("div", "plugins");
     const render = () => {
@@ -1548,7 +1607,7 @@
         on.type = "checkbox";
         on.checked = record.enabled;
         // Taken down from the hub: it can be removed, not turned back on
-        on.disabled = Boolean(record.revoked) || (record.source === "folder" && !developer());
+        on.disabled = off || Boolean(record.revoked) || (record.source === "folder" && !developer());
         on.setAttribute("aria-label", fill(T("Turn {name} on or off"), { name: manifest.name }));
         make("span", "plugins__name", head, plugin ? nameOf(plugin) : manifest.name);
         make("span", "plugins__version", head, manifest.version);
@@ -1559,6 +1618,18 @@
         if (manifest.description) make("p", "plugins__text", row, (plugin && plugin.strings && plugin.strings[manifest.description]) || manifest.description);
         const error = record.failed || (plugin && plugin.error);
         if (error) make("p", "plugins__error", row, record.failed && !record.enabled ? fill(T("Turned off after an error: {error}"), { error }) : fill(T("Last error: {error}"), { error }));
+        if (record.source === "hub" && !record.revoked) {
+          const label = make("label", "plugins__head", row);
+          const auto = make("input", "plugins__auto", label);
+          auto.type = "checkbox";
+          auto.checked = record.autoUpdate !== false;
+          make("span", "", label, T("Automatic updates"));
+          auto.addEventListener("change", () => {
+            record.autoUpdate = auto.checked;
+            keep(record);
+          });
+        }
+        showLog(row, record);
         const buttons = make("div", "plugins__buttons", row);
         if (plugin && plugin.settings) {
           const settings = make("button", "btn btn--small", buttons, T("Settings…"));
@@ -1579,13 +1650,7 @@
           send.title = T("Offers the plugin to everyone, once it has been reviewed");
           send.addEventListener("click", () => sendToHub(record));
         }
-        const gone = make("button", "btn btn--small", buttons, T("Remove"));
-        gone.type = "button";
-        gone.addEventListener("click", async () => {
-          await remove(record.id);
-          unwatch();
-          render();
-        });
+        removalButton(buttons, record, render);
         on.addEventListener("change", async () => {
           record.enabled = on.checked;
           record.failed = "";
@@ -1725,9 +1790,9 @@
     const before = records.get(entry.id);
     if (!approved && (before?.source !== "hub" || moreAccess(before, entry))) return null;
     const pack = await fetchPackage(entry);
-    if (records.get(entry.id) !== before) return null;
+    if (records.get(entry.id) !== before || (!approved && before.autoUpdate === false)) return null;
     const enabled = before?.source !== "hub" || before.enabled || Boolean(before.failed);
-    const record = await install(pack, "hub", { enabled, internals: Boolean(entry.internals) });
+    const record = await install(pack, "hub", { enabled, autoUpdate: before?.autoUpdate !== false, internals: Boolean(entry.internals) });
     if (!before && window.TypeRStats && window.TypeRStats.plugin) window.TypeRStats.plugin(entry.id);
     return record;
   };
@@ -1748,7 +1813,7 @@
   const followHub = async (index) => {
     if (!index) return;
     for (const record of [...records.values()]) {
-      if (record.source !== "hub" || record.revoked || records.get(record.id) !== record) continue;
+      if (record.source !== "hub" || record.autoUpdate === false || record.revoked || records.get(record.id) !== record) continue;
       const entry = index.plugins.find((one) => one.id === record.id);
       if (!entry || entry.api > API || !newer(entry.version, record.manifest.version)) continue;
       if (moreAccess(record, entry)) {
@@ -1759,6 +1824,7 @@
         const updated = await installFromHub(entry, false);
         if (updated && !updated.failed) App.toast(fill(T("{name} was updated to version {version}."), { name: entry.name, version: entry.version }));
       } catch (error) {
+        logError(record, error.message);
         console.warn(`TypeR plugins: ${record.id} wasn't updated,`, error.message);
       }
     }
@@ -1795,6 +1861,7 @@
     // What can be done with a plugin now, in words: never by its colour alone
     const stateOf = (entry) => {
       const record = records.get(entry.id);
+      if (off) return { text: T("Restart with plugins"), off: true };
       if (entry.api > API) return { text: T("Needs a newer TypeR Studio"), off: true };
       if (!record || record.source !== "hub") return { text: record ? T("Install the Hub's Version") : T("Install"), act: true };
       if (newer(entry.version, record.manifest.version)) return { text: T("Update"), act: true };
@@ -1885,12 +1952,7 @@
       code.target = "_blank";
       code.rel = "noopener";
       if (record && record.source === "hub") {
-        const gone = make("button", "btn btn--small", links, T("Remove"));
-        gone.type = "button";
-        gone.addEventListener("click", async () => {
-          await remove(entry.id);
-          render();
-        });
+        removalButton(links, record, render);
       }
     };
 
@@ -2042,6 +2104,13 @@
     }
     syncSoon();
   };
+  const off = asked.get("plugins") === "off";
+  const restart = () => {
+    const target = new URL(location.href);
+    if (off) return location.reload();
+    target.searchParams.set("plugins", "off");
+    location.replace(target.href);
+  };
   const FIXED = [
     { label: "Browse Plugins…", action: () => { showHub(); } },
     { label: "Installed Plugins…", action: () => { showInstalled(); } },
@@ -2050,7 +2119,8 @@
     { label: "Developer Mode", check: developer, action: toggleDeveloper },
     { label: "New Plugin…", enabled: developer, action: () => { newPlugin(); } },
     { label: "Load Plugin Folder…", enabled: developer, action: () => { pickFolder(); } },
-    { label: "Reload Plugins", enabled: () => Array.from(records.values()).some((record) => record.enabled), action: () => { reloadAll(); } },
+    { label: off ? "Restart with plugins" : "Restart without plugins", action: restart },
+    { label: "Reload Plugins", enabled: () => !off && Array.from(records.values()).some((record) => record.enabled), action: () => { reloadAll(); } },
     // The guide and the reference (web/plugins/index.html), in French or in English
     { label: "Plugin Guide", action: () => { window.open(`${DOCS}?lang=${lang === "fr" ? "fr" : "en"}`, "_blank", "noopener"); } },
   ];
@@ -2058,7 +2128,7 @@
   /* ------------------------------- starting ------------------------------ */
 
   // ?plugins=off: the page without its plugins, for when one of them is in the way
-  const off = /[?&]plugins=off(&|$)/.test(window.location.search);
+
   // The start's look at the hub, for who waits for its end
   let followed = Promise.resolve();
   const boot = async () => {
@@ -2077,10 +2147,15 @@
       const record = records.get(stuck);
       record.enabled = false;
       record.failed = T("TypeR Studio didn't finish starting with it.");
+      logError(record, record.failed);
       await keep(record);
       App.toast(fill(T("{plugin} is turned off: TypeR Studio didn't finish starting with it."), { plugin: record.manifest.name }), true);
     }
     if (off) {
+      // Only this launch skips plugins. A normal reload must recover the usual setup.
+      const clean = new URL(location.href);
+      clean.searchParams.delete("plugins");
+      history.replaceState(null, "", clean.href);
       if (records.size) App.toast(T("Plugins are off for now: reload the page to get them back."), true);
       return;
     }

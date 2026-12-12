@@ -1814,7 +1814,12 @@ html.touch .levels__values input { width: 72px; height: 40px; }
 .modal__body .plugins__verified, .modal__body .plugins__external { font-size: 12px; overflow-wrap: anywhere; }
 .modal__body .plugins__verified { color: var(--blue-text); }
 .modal__body .plugins__external { color: var(--warn); }
-.plugins__buttons { display: flex; gap: 8px; margin-top: 4px; }
+.plugins__confirm { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.plugins__confirm p { width: 100%; color: var(--warn); overflow-wrap: anywhere; }
+.plugins__log { min-width: 0; font-size: 12px; }
+.plugins__log summary { cursor: pointer; color: var(--blue-text); }
+.plugins__log pre { max-height: 150px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.plugins__buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .plugins__ask { display: grid; gap: 8px; width: min(420px, calc(100vw - 64px)); }
 /* Plugins > Browse Plugins…: the hub's shelves and a plugin's page (plugins.js) */
 .modal.modal--hub { width: min(720px, calc(100vw - 32px)); max-height: min(680px, calc(100vh - 48px)); }
