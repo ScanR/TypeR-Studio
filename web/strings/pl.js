@@ -2008,7 +2008,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Free, offline · no prompt.": "Darmowe, offline · bez promptu.",
     "Session stays on this device; images go directly to Adobe.": "Sesja zostaje na tym urządzeniu; obrazy trafiają bezpośrednio do Adobe.",
     "Session stays on this device (temporary chats). Turn off Media Watermark in Gemini's settings.": "Sesja zostaje na tym urządzeniu (czaty tymczasowe). Wyłącz znak wodny multimediów (Media Watermark) w ustawieniach Gemini.",
-    "Unofficial web connection: Google may limit access or break it when the site changes.": "Nieoficjalne połączenie webowe: Google może ograniczyć dostęp lub przerwać je po zmianie strony.",
     "Adapts the generated area's brightness to the page.": "Dopasowuje jasność wygenerowanego obszaru do strony.",
     "Enter a fal.ai slug or a Google model ID.": "Wpisz slug z fal.ai lub identyfikator modelu Google.",
     "Detects and removes text in the background while you work.": "Wykrywa i usuwa tekst w tle podczas pracy.",

@@ -2008,7 +2008,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Free, offline · no prompt.": "무료, 오프라인 · 프롬프트 없음.",
     "Session stays on this device; images go directly to Adobe.": "세션은 이 기기에 유지되며 이미지는 Adobe로 직접 전송됩니다.",
     "Session stays on this device (temporary chats). Turn off Media Watermark in Gemini's settings.": "세션은 이 기기에 유지됩니다(임시 채팅). Gemini 설정에서 Media Watermark를 끄세요.",
-    "Unofficial web connection: Google may limit access or break it when the site changes.": "비공식 웹 연결입니다. Google이 접근을 제한하거나 사이트 변경 시 작동하지 않을 수 있습니다.",
     "Adapts the generated area's brightness to the page.": "생성된 영역의 밝기를 페이지에 맞춥니다.",
     "Enter a fal.ai slug or a Google model ID.": "fal.ai 슬러그 또는 Google 모델 ID를 입력하세요.",
     "Detects and removes text in the background while you work.": "작업하는 동안 백그라운드에서 텍스트를 감지해 제거합니다.",

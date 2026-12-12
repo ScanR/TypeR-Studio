@@ -2008,7 +2008,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Free, offline · no prompt.": "Ücretsiz, çevrimdışı · istemsiz.",
     "Session stays on this device; images go directly to Adobe.": "Oturum bu cihazda kalır; görüntüler doğrudan Adobe'a gider.",
     "Session stays on this device (temporary chats). Turn off Media Watermark in Gemini's settings.": "Oturum bu cihazda kalır (geçici sohbetler). Gemini ayarlarında medya filigranını (Media Watermark) kapatın.",
-    "Unofficial web connection: Google may limit access or break it when the site changes.": "Resmi olmayan web bağlantısı: Google erişimi sınırlayabilir veya site değiştiğinde bozulabilir.",
     "Adapts the generated area's brightness to the page.": "Üretilen alanın parlaklığını sayfaya uyarlar.",
     "Enter a fal.ai slug or a Google model ID.": "Bir fal.ai slug'ı veya Google model kimliği girin.",
     "Detects and removes text in the background while you work.": "Siz çalışırken arka planda metni algılar ve kaldırır.",

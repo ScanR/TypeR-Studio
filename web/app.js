@@ -7303,8 +7303,7 @@
       });
       Gen.geminiStatus().then(showAccount).catch(() => showAccount(null));
       account.append(status, usage, googleButton, disconnect,
-        hint(T("Session stays on this device (temporary chats). Turn off Media Watermark in Gemini's settings.")),
-        hint(T("Unofficial web connection: Google may limit access or break it when the site changes.")));
+        hint(T("Session stays on this device (temporary chats). Turn off Media Watermark in Gemini's settings.")));
       const title = heading(T("Gemini app"));
       pane.append(title, account);
       // The Google account only shows while the Gemini app is the service in use
