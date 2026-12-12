@@ -94,8 +94,8 @@ Ligne par ligne :
 - `run` est ce qui se passe. `typer.document` est la page au premier plan, `activeLayers` les
   calques sélectionnés dans le panneau Calques, et `layer.set` modifie un calque.
 
-Tout ce qu'une commande modifie forme une seule étape de l'historique : un seul Annuler
-suffit pour revenir en arrière.
+Une commande se défait en une seule fois. Si vous modifiez la page pendant son exécution,
+les étapes restent séparées pour que vous puissiez annuler chaque retouche dans l’ordre.
 
 ## Ce qu'un plugin peut ajouter
 

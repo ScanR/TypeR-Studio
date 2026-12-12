@@ -87,7 +87,8 @@ Line by line:
 - `run` is what happens. `typer.document` is the page in front, `activeLayers` the layers
   selected in the Layers panel, and `layer.set` changes a layer.
 
-Whatever a command changes is one step of the history: one Undo takes it back.
+Undo normally reverses a command in one step. If you edit the page while the command
+runs, each edit stays separate so you can undo them in order.
 
 ## What a plugin can add
 

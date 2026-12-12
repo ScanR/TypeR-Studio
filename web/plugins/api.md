@@ -138,7 +138,8 @@ command.remove();               // rarely needed: done by itself when the plugin
   layer is selected) or `"selection"` (there is a selection). The command is greyed
   otherwise.
 - Everything `run` changes on the page is a single step of the history, named after the
-  command: one Undo takes it all back.
+  command. If another edit intervenes, the steps stay separate. This also applies
+  to tools and `page.batch`.
 - An error thrown by `run` is shown to the user and stops nothing else.
 
 ```js

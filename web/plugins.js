@@ -277,13 +277,20 @@
   };
   const menuNames = () => App.MENUS.map(([name]) => name).filter((name) => name !== "TypeR");
 
-  // A command run: what it changed on the page is one step of the history, under its name
-  const runCommand = (plugin, command) => {
-    const doc = PS.app.doc;
+  // If two operations on the same plugin overlap we cannot attribute their
+  // asynchronous continuations reliably. Keep individual undo steps in that case.
+  const beginHistory = (plugin, doc, name) => {
     const from = doc && doc.history[doc.historyIndex];
-    const settle = () => {
-      if (doc && from && PS.app.docs.includes(doc)) PS.ops.groupHistory(doc, from.id, command.item.label);
+    const owner = {};
+    plugin.edits.add(owner);
+    if (plugin.edits.size > 1) plugin.edits.forEach((edit) => { edit.overlap = true; });
+    return () => {
+      plugin.edits.delete(owner);
+      if (!owner.overlap && from && PS.app.docs.includes(doc)) PS.ops.groupHistory(doc, from.id, name, owner);
     };
+  };
+  const runCommand = (plugin, command) => {
+    const settle = beginHistory(plugin, PS.app.doc, command.item.label);
     let result;
     try {
       result = command.run();
@@ -334,8 +341,8 @@
     if (result && result.error) throw new Error(result.error === "locked" ? `${what}: the layer is locked` : `${what}: ${result.error}`);
   };
   const ALIGNS = ["left", "center", "right", "justifyLeft", "justifyCenter", "justifyRight", "justifyAll"];
-  const layerFaces = new WeakMap();
-  const layerFace = (doc, id) => {
+  const layerFace = (plugin, doc, id) => {
+    const { layerFaces, ops } = plugin;
     if (!layerFaces.has(doc)) layerFaces.set(doc, new Map());
     const known = layerFaces.get(doc);
     if (known.has(id)) return known.get(id);
@@ -359,7 +366,7 @@
       get blend() { return need().blend || "normal"; },
       get locked() { return Boolean(need().locked); },
       // The group it is in, or null
-      get parent() { return need().group ? layerFace(doc, need().group) : null; },
+      get parent() { return need().group ? layerFace(plugin, doc, need().group) : null; },
       // Where it is on the page: { left, top, width, height }
       get bounds() { return rectOf(PS.boxOf(need(), doc)); },
       // A text layer's text, its lines apart by "\n"; null for another layer
@@ -397,7 +404,7 @@
         const layer = need();
         inFront(doc);
         if (layer.kind !== "raster") throw new Error(`setPixels is a pixel layer's: "${layer.name}" is not one`);
-        refused(PS.ops.setLayerPixels(id, canvasOf(image), Math.round((where && where.left) || 0), Math.round((where && where.top) || 0)), "setPixels");
+        refused(ops.setLayerPixels(id, canvasOf(image), Math.round((where && where.left) || 0), Math.round((where && where.top) || 0)), "setPixels");
       },
       // { name, visible, opacity, blend }, and for a text layer { text, size, color, tracking,
       // leading, align }
@@ -410,7 +417,7 @@
         if (given.visible !== undefined) props.visible = Boolean(given.visible);
         if (given.opacity !== undefined) props.opacity = Math.max(0, Math.min(100, Number(given.opacity) || 0)) / 100;
         if (given.blend !== undefined) props.blend = String(given.blend);
-        if (Object.keys(props).length) PS.ops.setLayerProps(id, props, Object.keys(props).length === 1 && props.name !== undefined ? "Rename Layer" : "Layer Properties");
+        if (Object.keys(props).length) ops.setLayerProps(id, props, Object.keys(props).length === 1 && props.name !== undefined ? "Rename Layer" : "Layer Properties");
         const patch = {};
         if (given.size !== undefined) {
           if (!(Number(given.size) > 0)) throw new Error("set: size is a number of points above 0");
@@ -425,16 +432,16 @@
         if (given.align !== undefined && !ALIGNS.includes(given.align)) throw new Error(`set: align is one of ${ALIGNS.join(", ")}`);
         const styled = Object.keys(patch).length > 0 || given.align !== undefined;
         if (given.text !== undefined || styled) textOnly(layer, "set({ text, size, color, tracking, leading, align })");
-        if (given.text !== undefined) PS.ops.setText(id, String(given.text));
-        if (styled) PS.ops.setTextStyle([id], Object.keys(patch).length ? patch : null, given.align !== undefined ? { alignment: given.align } : null);
+        if (given.text !== undefined) ops.setText(id, String(given.text));
+        if (styled) ops.setTextStyle([id], Object.keys(patch).length ? patch : null, given.align !== undefined ? { alignment: given.align } : null);
       },
       // The layer chosen in the Layers panel, alone or (add: true) with those that are
       select(options) {
         need();
         inFront(doc);
         if (options && options.add) {
-          if (!doc.state.activeIds.includes(id)) PS.ops.chooseLayers(doc.state.activeIds.concat([id]));
-        } else PS.ops.chooseLayers([id]);
+          if (!doc.state.activeIds.includes(id)) ops.chooseLayers(doc.state.activeIds.concat([id]));
+        } else ops.chooseLayers([id]);
         PS.announce("history");
       },
       // A text's font, by its id as typer.fonts.list() gives it. It waits for the font to be
@@ -445,32 +452,32 @@
         if (!known || (await Fonts.ensure(known.postScriptName)) === false) return false;
         need();
         inFront(doc);
-        PS.ops.setTextStyle([id], { fontPostScriptName: known.postScriptName, fontName: known.family, fontStyleName: known.style }, null);
+        ops.setTextStyle([id], { fontPostScriptName: known.postScriptName, fontName: known.family, fontStyleName: known.style }, null);
         return true;
       },
       move(dx, dy) {
         need();
         inFront(doc);
-        PS.ops.moveLayers([id], Math.round(Number(dx) || 0), Math.round(Number(dy) || 0));
+        ops.moveLayers([id], Math.round(Number(dx) || 0), Math.round(Number(dy) || 0));
       },
       // Gone, with what it holds when it is a group
       remove() {
         need();
         inFront(doc);
         const chosen = doc.state.activeIds.filter((other) => other !== id);
-        PS.ops.chooseLayers([id]);
-        PS.ops.deleteLayers();
+        ops.chooseLayers([id]);
+        ops.deleteLayers();
         if (find()) throw new Error("remove: the layer is locked");
         const left = chosen.filter((other) => doc.state.layers.some((layer) => layer.id === other));
-        if (left.length) PS.ops.chooseLayers(left);
+        if (left.length) ops.chooseLayers(left);
         PS.announce("history");
       },
     });
     known.set(id, face);
     return face;
   };
-  const faces = new WeakMap();
-  const faceOf = (doc) => {
+  const faceOf = (plugin, doc) => {
+    const { faces, ops } = plugin;
     if (!doc) return null;
     if (faces.has(doc)) return faces.get(doc);
     const face = Object.freeze({
@@ -482,9 +489,9 @@
       // Whether it is the page in front, the only one a plugin can change
       get active() { return PS.app.doc === doc; },
       // From the top of the Layers panel to its bottom
-      get layers() { return doc.state.layers.slice().reverse().map((layer) => layerFace(doc, layer.id)); },
-      get activeLayers() { return doc.state.layers.slice().reverse().filter((layer) => doc.state.activeIds.includes(layer.id)).map((layer) => layerFace(doc, layer.id)); },
-      layer: (id) => (doc.state.layers.some((layer) => layer.id === id) ? layerFace(doc, id) : null),
+      get layers() { return doc.state.layers.slice().reverse().map((layer) => layerFace(plugin, doc, layer.id)); },
+      get activeLayers() { return doc.state.layers.slice().reverse().filter((layer) => doc.state.activeIds.includes(layer.id)).map((layer) => layerFace(plugin, doc, layer.id)); },
+      layer: (id) => (doc.state.layers.some((layer) => layer.id === id) ? layerFace(plugin, doc, id) : null),
       // The selection's box, { left, top, width, height }, or null without one
       get selection() { return doc.state.selection ? rectOf(doc.state.selection.bounds) : null; },
       // The page as it looks, { image (an ImageData the size of the page), left: 0, top: 0 }:
@@ -500,16 +507,16 @@
       addLayer(given) {
         inFront(doc);
         const { name, image, left, top } = given || {};
-        const layer = PS.ops.newLayer(name ? String(name) : undefined, undefined, image ? { bitmap: canvasOf(image), left: Math.round(left || 0), top: Math.round(top || 0) } : undefined);
-        return layerFace(doc, layer.id);
+        const layer = ops.newLayer(name ? String(name) : undefined, undefined, image ? { bitmap: canvasOf(image), left: Math.round(left || 0), top: Math.round(top || 0) } : undefined);
+        return layerFace(plugin, doc, layer.id);
       },
       // A new text layer, in the style the Type tool would give it: { text, x, y } says where its
       // first line starts, then { size, color, tracking, leading, align } as layer.set takes them
       addText(given) {
         inFront(doc);
         const { text, x, y } = given || {};
-        const layer = PS.ops.newText(Number(x) || 0, Number(y) || 0, String(text === undefined ? "" : text));
-        const face = layerFace(doc, layer.id);
+        const layer = ops.newText(Number(x) || 0, Number(y) || 0, String(text === undefined ? "" : text));
+        const face = layerFace(plugin, doc, layer.id);
         const style = {};
         ["size", "color", "tracking", "leading", "align"].forEach((key) => { if (given && given[key] !== undefined) style[key] = given[key]; });
         if (Object.keys(style).length) face.set(style);
@@ -519,24 +526,21 @@
       select(box) {
         inFront(doc);
         if (!box || !(box.width > 0) || !(box.height > 0)) throw new Error("select: { left, top, width, height } is needed");
-        PS.ops.rectangle(box.left || 0, box.top || 0, (box.left || 0) + box.width, (box.top || 0) + box.height, "new");
+        ops.rectangle(box.left || 0, box.top || 0, (box.left || 0) + box.width, (box.top || 0) + box.height, "new");
       },
       selectAll() {
         inFront(doc);
-        PS.ops.selectAll();
+        ops.selectAll();
       },
       deselect() {
         inFront(doc);
-        PS.ops.deselect();
+        ops.deselect();
       },
       // Everything `change` does to the page as one step of the history, named `name`. A
       // command's run() is one already.
       batch(name, change) {
         inFront(doc);
-        const from = doc.history[doc.historyIndex];
-        const settle = () => {
-          if (from && PS.app.docs.includes(doc)) PS.ops.groupHistory(doc, from.id, String(name));
-        };
+        const settle = beginHistory(plugin, doc, String(name));
         let result;
         try {
           result = change();
@@ -604,7 +608,7 @@
     if (!doc || !format.save) return null;
     App.plugins.endEdit();
     try {
-      const blob = blobOf(await format.save(faceOf(doc)), format.extensions[0]);
+      const blob = blobOf(await format.save(faceOf(format.plugin, doc)), format.extensions[0]);
       return { blob, name: `${doc.name.replace(/\.[^.]+$/, "")}.${format.extensions[0]}` };
     } catch (error) {
       report(format.plugin, error);
@@ -737,6 +741,17 @@
   // What a plugin is given: `typer`
   const apiFor = (plugin) => {
     const { manifest, record } = plugin;
+    plugin.faces = new WeakMap();
+    plugin.layerFaces = new WeakMap();
+    plugin.edits = new Set();
+    plugin.ops = new Proxy(PS.ops, {
+      get(target, key) {
+        const act = target[key];
+        if (typeof act !== "function") return act;
+        return (...args) => PS.withHistoryOwner(plugin.edits.values().next().value, () => act.apply(target, args));
+      },
+    });
+    const photoshop = Object.create(PS, { ops: { value: plugin.ops } });
     const later = (undo) => { plugin.cleanups.push(undo); };
     const fileOf = (path) => {
       const blob = record.files[String(path).replace(/^\.?\//, "")];
@@ -835,17 +850,14 @@
             icon: typeof given.icon === "string" && given.icon.trim() ? given.icon : '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 8v8M8 12h8"/>',
             cursor: typeof given.cursor === "string" && given.cursor.trim() ? given.cursor : "crosshair",
             down(point, event) {
-              const doc = PS.app.doc;
-              pressed = doc ? { doc, from: doc.history[doc.historyIndex] } : null;
+              if (pressed) pressed();
+              pressed = beginHistory(plugin, PS.app.doc, label);
               handlers.down(at(point), event);
             },
             move: (point, event) => handlers.move(at(point), event),
             up(point, event, cancelled) {
-              const began = pressed;
+              const settle = pressed || (() => {});
               pressed = null;
-              const settle = () => {
-                if (began && began.from && PS.app.docs.includes(began.doc)) PS.ops.groupHistory(began.doc, began.from.id, label);
-              };
               const result = handlers.up(at(point), event, Boolean(cancelled));
               if (result && typeof result.then === "function") result.then(settle);
               else settle();
@@ -1077,16 +1089,16 @@
         later(guarded(plugin, undo));
       },
       get document() {
-        return faceOf(PS.app.doc);
+        return faceOf(plugin, PS.app.doc);
       },
       get documents() {
-        return PS.app.docs.map(faceOf);
+        return PS.app.docs.map((doc) => faceOf(plugin, doc));
       },
       // TypeR Studio's own parts, as its own code uses them: everything is there, nothing is
       // promised to stay
       internals: {
         get App() { return window.TypeRApp; },
-        get Photoshop() { return window.TypeRPhotoshop; },
+        get Photoshop() { return photoshop; },
       },
     };
     return typer;

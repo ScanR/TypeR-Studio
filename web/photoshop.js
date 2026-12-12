@@ -7771,9 +7771,24 @@
 
   const sizeOf = (doc) => ({ width: doc.width, height: doc.height, resolution: doc.resolution });
 
+  // Keep ownership out of saved documents. A plugin only owns the synchronous
+  // edits made through its operations, never the time spent awaiting a result.
+  const historyOwners = new WeakMap();
+  let historyOwner;
+  const withHistoryOwner = (owner, change) => {
+    const previous = historyOwner;
+    historyOwner = owner;
+    try {
+      return change();
+    } finally {
+      historyOwner = previous;
+    }
+  };
+
   const pushHistory = (doc, name, coalesce) => {
     doc.history.length = doc.historyIndex + 1;
     doc.history.push({ id: newId(), name, state: doc.state, size: sizeOf(doc), coalesce: coalesce || null, time: Date.now() });
+    if (historyOwner) historyOwners.set(doc.history[doc.history.length - 1], historyOwner);
     if (doc.history.length > MAX_HISTORY) doc.history.shift();
     doc.historyIndex = doc.history.length - 1;
     const before = doc.history[doc.historyIndex - 1];
@@ -9748,7 +9763,7 @@
       rect = null;
     }
     const last = doc.history[doc.historyIndex];
-    if (coalesce && last.coalesce === coalesce && (coalesce.indexOf("gesture:") === 0 || Date.now() - last.time < 1500) && doc.historyIndex === doc.history.length - 1) {
+    if (coalesce && historyOwners.get(last) === historyOwner && last.coalesce === coalesce && (coalesce.indexOf("gesture:") === 0 || Date.now() - last.time < 1500) && doc.historyIndex === doc.history.length - 1) {
       last.state = doc.state;
       last.time = Date.now();
     } else pushHistory(doc, name, coalesce);
@@ -15534,9 +15549,12 @@
     // state `fromId`, as one state named `name`. The last state stays itself, with its id, so a
     // page saved at the end stays saved. Nothing when the action changed nothing, or when the
     // state it started from is gone (past the history's length).
-    groupHistory(doc, fromId, name) {
+    groupHistory(doc, fromId, name, owner) {
       if (!doc) return false;
       const from = doc.history.findIndex((entry) => entry.id === fromId);
+      // Never collapse another edit or discard the redo stack after an intervening Undo.
+      if (owner && (from < 0 || doc.historyIndex !== doc.history.length - 1 ||
+          doc.history.slice(from + 1).some((entry) => historyOwners.get(entry) !== owner))) return false;
       if (from < 0 || doc.historyIndex <= from + 1) {
         if (from >= 0 && doc.historyIndex === from + 1) doc.history[from + 1].name = name;
         emit("history");
@@ -17055,6 +17073,7 @@
   };
 
   window.TypeRPhotoshop = {
+    withHistoryOwner,
     app,
     ops,
     FX_ORDER,

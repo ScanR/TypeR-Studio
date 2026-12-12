@@ -142,7 +142,8 @@ command.remove();               // rarement utile : fait automatiquement quand l
   `"text"` (un calque de texte est sélectionné) ou `"selection"` (il y a une sélection).
   Sinon, la commande est grisée.
 - Tout ce que `run` modifie sur la page forme une seule étape de l'historique, qui porte le
-  nom de la commande : un seul Annuler revient sur l'ensemble.
+  nom de la commande. Si une autre modification intervient, les étapes restent séparées.
+  La même règle vaut pour les outils et `page.batch`.
 - Une erreur levée par `run` est montrée à l'utilisateur et n'arrête rien d'autre.
 
 ```js
