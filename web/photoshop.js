@@ -14608,6 +14608,36 @@
     return reached;
   };
 
+  const isTiff = (file, name = file.name) => /\.tiff?$/i.test(name) || file.type === "image/tiff";
+  const decodeTiff = async (file) => {
+    const worker = new Worker("tiff-worker.js");
+    try {
+      const { bitmap: image, resolution, hasAlpha } = await new Promise((resolve, reject) => {
+        const failed = () => reject(Object.assign(new Error(app.names?.tiffError || "TIFF"), { tiff: true }));
+        worker.onerror = worker.onmessageerror = failed;
+        worker.onmessage = ({ data }) => data.error ? failed() : resolve(data);
+        worker.postMessage(file);
+      });
+      const { width, height } = image;
+      try {
+        refuseIfTooLarge(width, height);
+        const bitmap = newCanvas(width, height);
+        bitmap.getContext("2d").drawImage(image, 0, 0);
+        return { bitmap, width, height, hasAlpha, resolution: sensiblePpi(resolution) };
+      } finally {
+        image.close();
+      }
+    } finally {
+      worker.terminate();
+    }
+  };
+  const tiffPage = async (file) => {
+    const { bitmap, width, height, resolution, hasAlpha } = await decodeTiff(file);
+    const name = hasAlpha ? (app.names?.layer || "Layer") + " 0" : app.names?.background || "Background";
+    const layer = newRaster(name, { bitmap, isBackground: !hasAlpha });
+    return { width, height, resolution, layers: [layer] };
+  };
+
   const ops = {
     // Image > Canvas Size: the page changes around an anchor, 0 to 1 on each side
     resizeCanvas(width, height, ax, ay, fill) {
@@ -18946,6 +18976,7 @@
         emit("psd-opened", { doc, missing: read.missingFonts, notes: read.notes });
         return doc;
       }
+      if (isTiff(file, name)) return ops.addDoc({ ...await tiffPage(file), name, path: key, handle, stamp });
       const resolution = await imageResolution(file);
       const url = URL.createObjectURL(file);
       try {
@@ -18958,6 +18989,7 @@
     },
     // A file read for Batch Save: a document that no tab shows, let go with dropDetached()
     async readDetached(file, name) {
+      if (isTiff(file, name)) return createDoc({ ...await tiffPage(file), name, path: "batch://" + newId() });
       if (/\.ps[db]$/i.test(name)) {
         const head = new DataView(await file.slice(0, 26).arrayBuffer());
         if (head.byteLength >= 26 && head.getUint32(0) === 0x38425053) refuseIfTooLarge(head.getUint32(18), head.getUint32(14));
@@ -20443,6 +20475,8 @@
     newId,
     nextPaint,
     newCanvas,
+    isTiff,
+    decodeTiff,
     clipOf,
     tracePaths,
     asCanvas,

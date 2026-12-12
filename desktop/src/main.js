@@ -13,7 +13,7 @@ const { createGeminiWeb } = require("./gemini-web");
 const SCHEME = "typer";
 const HOST = "app";
 const START_URL = `${SCHEME}://${HOST}/web/`;
-const OPENABLE = /\.(psd|psb|idml|indd|indt|png|jpe?g|webp)$/i;
+const OPENABLE = /\.(psd|psb|idml|indd|indt|png|jpe?g|webp|tiff?)$/i;
 const CHECK_EVERY = 6 * 60 * 60 * 1000;
 const CRASH_WINDOW = 60 * 1000;
 const START_LIMIT = 30 * 1000;
@@ -127,6 +127,8 @@ const TYPES = {
   ".gif": "image/gif",
   ".svg": "image/svg+xml",
   ".webp": "image/webp",
+  ".tif": "image/tiff",
+  ".tiff": "image/tiff",
   ".ico": "image/x-icon",
   ".mp4": "video/mp4",
   ".wasm": "application/wasm",
@@ -1368,11 +1370,11 @@ ipcMain.handle("photoshop-forget", async (event) => {
 // An action's Place step names its file by its path (web/actions.js): the editor reads it
 // here. Images only, told by their name and by their first bytes, and only read: null for
 // anything else, or for a file that isn't there.
-const IMAGE_FILE = /\.(png|jpe?g|webp|psd|psb)$/i;
+const IMAGE_FILE = /\.(png|jpe?g|webp|tiff?|psd|psb)$/i;
 const IMAGE_FILE_LIMIT = 1024 * 1024 * 1024;
 const isImage = (head) => {
   const text = head.toString("latin1");
-  return text.startsWith("\x89PNG\r\n\x1a\n") || text.startsWith("\xff\xd8\xff") || text.startsWith("8BPS") || (text.startsWith("RIFF") && text.slice(8, 12) === "WEBP");
+  return text.startsWith("II*\0") || text.startsWith("MM\0*") || text.startsWith("\x89PNG\r\n\x1a\n") || text.startsWith("\xff\xd8\xff") || text.startsWith("8BPS") || (text.startsWith("RIFF") && text.slice(8, 12) === "WEBP");
 };
 ipcMain.handle("read-image", async (event, file) => {
   if (!fromEditor(event) || typeof file !== "string" || !path.isAbsolute(file) || !IMAGE_FILE.test(file)) return null;

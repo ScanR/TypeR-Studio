@@ -45,7 +45,13 @@ const psdHasPicture = async (file, parts) => {
 };
 
 // The size of a picture, from the start of its file: [width, height], or null
+const isTiff = (file) => {
+  if (!/\.tiff?$/i.test(file.name) && file.type !== "image/tiff") return false;
+  if (!self.TypeRTiff) importScripts("tiff.js");
+  return true;
+};
 const sizeOf = async (file) => {
+  if (isTiff(file)) return TypeRTiff.size(file);
   const name = file.name || "";
   if (/\.ps[db]$/i.test(name)) {
     const head = await view(file, 0, 26);
@@ -350,7 +356,7 @@ const beats = (small, plain) => {
 // A PNG, a JPEG or a WebP, made smaller: halved first, then drawn, if it has screentones
 // that would beat (see beats); otherwise drawn at once
 const imagePicture = async (file, longest) => {
-  const full = await createImageBitmap(file);
+  const full = await createImageBitmap(isTiff(file) ? (await TypeRTiff.decode(file)).image : file);
   const { width, height } = full;
   const scale = Math.min(1, longest / Math.max(width, height));
   if (scale === 1) return { width, height, bitmap: full };

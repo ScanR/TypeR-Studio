@@ -460,7 +460,7 @@
     // A file the worker can't picture (a PSD without Photoshop's own picture): read as to open
     // it, drawn, and let go
     const readWhole = async (file, longest) => {
-      if (/\.ps[db]$/i.test(file.name)) {
+      if (/\.ps[db]$/i.test(file.name) || PS.isTiff(file)) {
         const doc = await ops.readDetached(file, file.name);
         try {
           const scratch = document.createElement("canvas");

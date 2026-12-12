@@ -8425,7 +8425,7 @@
         const input = document.createElement("input");
         input.type = "file";
         input.multiple = true;
-        input.accept = ".psd,.psb,.png,.jpg,.jpeg,.webp";
+        input.accept = PAGE_ACCEPT;
         input.addEventListener("change", () => resolve(Array.from(input.files)));
         input.addEventListener("cancel", () => resolve([]));
         input.click();
@@ -15150,7 +15150,10 @@
   /* -------------------------------- files --------------------------------- */
 
   const canPickFiles = typeof window.showOpenFilePicker === "function";
-  const OPEN_TYPES = [{ description: "Photoshop, InDesign, PNG, JPEG", accept: { "image/vnd.adobe.photoshop": [".psd", ".psb"], "application/vnd.adobe.indesign-idml-package": [".idml"], "application/x-indesign": [".indd", ".indt"], "image/png": [".png"], "image/jpeg": [".jpg", ".jpeg"], "image/webp": [".webp"], "application/octet-stream": [".atn", ".asl", ".sut", ".clip"] } }];
+  const PAGE_TYPES = [{ description: "Photoshop, TIFF, PNG, JPEG, WebP", accept: { "image/vnd.adobe.photoshop": [".psd", ".psb"], "image/png": [".png"], "image/jpeg": [".jpg", ".jpeg"], "image/webp": [".webp"], "image/tiff": [".tif", ".tiff"] } }];
+  const PAGE_ACCEPT = Object.values(PAGE_TYPES[0].accept).flat().join(",");
+  const IS_PICTURE = /^image\/(png|jpeg|webp|tiff)$/;
+  const OPEN_TYPES = [{ description: "Photoshop, InDesign, TIFF, PNG, JPEG, WebP", accept: { ...PAGE_TYPES[0].accept, "application/vnd.adobe.indesign-idml-package": [".idml"], "application/x-indesign": [".indd", ".indt"], "application/octet-stream": [".atn", ".asl", ".sut", ".clip"] } }];
   const InDesign = window.TypeRInDesign;
 
   const tooLargeText = (width, height) => fill(IN_APP ? T("This page is too large for this device: {width} × {height} px.") : T("This page is too large for this browser: {width} × {height} px."), { width, height });
@@ -15163,9 +15166,9 @@
 
   // A chapter opens in the order of its pages: 2 before 10, and on its first page
   const NATURAL_ORDER = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-  const OPENABLE = /\.(psd|psb|idml|indd|indt|png|jpe?g|webp)$/i;
+  const OPENABLE = /\.(psd|psb|idml|indd|indt|png|jpe?g|webp|tiff?)$/i;
   // What Batch Save reads: pictures, one page each
-  const PAGE_FILES = /\.(psd|psb|png|jpe?g|webp)$/i;
+  const PAGE_FILES = /\.(psd|psb|png|jpe?g|webp|tiff?)$/i;
 
   // The tab that already holds this file on disk, or null. Its handle tells, not its name: every
   // chapter has its 01.psd
@@ -15248,8 +15251,8 @@
         await importScriptFile(file);
         continue;
       }
-      if (!/\.(psd|psb|png|jpe?g|webp)$/i.test(file.name) && !/^image\/(png|jpeg|webp)$/.test(file.type) && !InDesign.isInDesignName(file.name)) {
-        toast(fill(T("{name} can't be opened. Use a PSD, an InDesign file, PNG, JPEG or WebP."), { name: file.name }));
+      if (!OPENABLE.test(file.name) && !IS_PICTURE.test(file.type)) {
+        toast(fill(T("{name} can't be opened. Use a PSD, an InDesign file, TIFF, PNG, JPEG or WebP."), { name: file.name }));
         continue;
       }
       if (quiet !== true) working(fill(T("Opening {name}…"), { name: file.name }));
@@ -15264,6 +15267,7 @@
       } catch (error) {
         console.error(error);
         if (error.tooLarge) toast(tooLargeText(error.tooLarge.width, error.tooLarge.height), true);
+        else if (error.tiff) toast(fill(T("{name} can't be read: {error}"), { name: file.name, error: error.message }), true);
         else {
           reportError(error);
           unreadable.push(file.name);
@@ -15570,7 +15574,7 @@
   };
   const openFolderEntries = (entries) => {
     if (entries.length) openChapter(entries);
-    else toast(T("There is no PSD, PNG, JPEG or WebP in this folder."));
+    else toast(T("There is no PSD, TIFF, PNG, JPEG or WebP in this folder."));
   };
   const openFolder = async () => {
     if (typeof window.showDirectoryPicker !== "function") {
@@ -15589,7 +15593,6 @@
   };
   // Open a Chapter…: the pages picked one by one, or a whole folder. Either way they make a chapter
   // (see openChapter). The panel's Import pages button does the same (see bridge.js).
-  const PAGE_TYPES = [{ description: "Photoshop, PNG, JPEG", accept: { "image/vnd.adobe.photoshop": [".psd", ".psb"], "image/png": [".png"], "image/jpeg": [".jpg", ".jpeg"], "image/webp": [".webp"] } }];
   const pickPageFiles = async () => {
     if (!canPickFiles) {
       const input = document.createElement("input");
@@ -15597,7 +15600,7 @@
       input.multiple = true;
       // iOS greys out the PSDs as soon as there's a filter (see touch.js): what can't be opened
       // is refused once picked
-      if (!Shell.touch) input.accept = ".psd,.psb,.png,.jpg,.jpeg,.webp";
+      if (!Shell.touch) input.accept = PAGE_ACCEPT;
       input.addEventListener("change", () => openChapter(Array.from(input.files)));
       input.click();
       return;
@@ -17080,6 +17083,7 @@
   const psdName = (doc) => doc.name.replace(/\.[^.]+$/, "") + photoshopExtension(doc);
 
   const writeTo = async (handle, blob) => {
+    if (/\.tiff?$/i.test(handle.name)) throw new DOMException("TIFF", "AbortError");
     const writable = await handle.createWritable();
     await writable.write(blob);
     await writable.close();
@@ -18106,7 +18110,7 @@
       source.said.classList.toggle("is-empty", !state.sourceName);
       if (state.scanning) source.said.textContent = T("Looking for images…");
       else if (!state.sourceName) source.said.textContent = T("No folder chosen yet.");
-      else if (state.items && !state.items.length) source.said.textContent = `${state.sourceName} · ${T("There is no PSD, PNG, JPEG or WebP in this folder.")}`;
+      else if (state.items && !state.items.length) source.said.textContent = `${state.sourceName} · ${T("There is no PSD, TIFF, PNG, JPEG or WebP in this folder.")}`;
       else source.said.textContent = `${state.sourceName} · ${fill(T("{count} images"), { count: state.items ? state.items.length : 0 })}`;
       // Next to the images: only a folder known here has a place of its own
       if (toFolder) {
@@ -24397,7 +24401,6 @@
   // page, on it adds a layer, and the tabs open a new document. Each shape is where its drop
   // counts. The sides stay off the page, unless it fills the screen: then they are a strip on it.
   const MIN_SIDE_ZONE = 48;
-  const IS_PICTURE = /^image\/(png|jpeg|webp)$/;
   // What a PSD is called while it's dragged, when the system knows; once dropped, its name says
   const IS_PSD = /^(image\/(vnd\.adobe\.photoshop|x-photoshop|psd)|application\/(x-)?photoshop)$/;
   ui.spreads.left.lastElementChild.textContent = T("Add as a page on the left");
@@ -24517,10 +24520,14 @@
       working(fill(T("Opening {name}…"), { name: file.name }));
       try {
         await nextPaint();
-        const picture = await createImageBitmap(file);
-        const bitmap = PS.newCanvas(picture.width, picture.height);
-        bitmap.getContext("2d").drawImage(picture, 0, 0);
-        picture.close();
+        let bitmap;
+        if (PS.isTiff(file)) ({ bitmap } = await PS.decodeTiff(file));
+        else {
+          const picture = await createImageBitmap(file);
+          bitmap = PS.newCanvas(picture.width, picture.height);
+          bitmap.getContext("2d").drawImage(picture, 0, 0);
+          picture.close();
+        }
         if (place(bitmap, file.name.replace(/\.[^.]+$/, "")) === false) {
           working(null);
           return;
@@ -24552,22 +24559,20 @@
   /* ---- File > Place Embedded… ---- */
 
   // What can be placed: an image, or a PSD as it looks (Photoshop places it as a whole too)
-  const PLACE_TYPES = [{ description: "Photoshop, PNG, JPEG, WebP", accept: { "image/vnd.adobe.photoshop": [".psd", ".psb"], "image/png": [".png"], "image/jpeg": [".jpg", ".jpeg"], "image/webp": [".webp"] } }];
-  const PLACEABLE = /\.(psd|psb|png|jpe?g|webp)$/i;
   const pickPlaceFile = async () => {
     if (!canPickFiles) {
       return new Promise((resolve) => {
         const input = document.createElement("input");
         input.type = "file";
         // iOS greys out the PSDs as soon as there's a filter (see touch.js)
-        if (!Shell.touch) input.accept = ".psd,.psb,.png,.jpg,.jpeg,.webp";
+        if (!Shell.touch) input.accept = PAGE_ACCEPT;
         input.addEventListener("change", () => resolve(input.files[0] ? { file: input.files[0], handle: null } : null));
         input.addEventListener("cancel", () => resolve(null));
         input.click();
       });
     }
     try {
-      const [handle] = await pickIn("showOpenFilePicker", { id: "typer-place", types: PLACE_TYPES });
+      const [handle] = await pickIn("showOpenFilePicker", { id: "typer-place", types: PAGE_TYPES });
       return { file: await handle.getFile(), handle };
     } catch (error) {
       if (error.name !== "AbortError") toast(fill(T("{name} can't be read: {error}"), { name: T("Place Embedded…"), error: error.message || error }), true);
@@ -24576,8 +24581,8 @@
   };
   // A file as one image, or null with the reason said
   const pictureOfFile = async (file) => {
-    if (!PLACEABLE.test(file.name) && !IS_PICTURE.test(file.type)) {
-      toast(fill(T("{name} can't be placed. Use a PSD, PNG, JPEG or WebP."), { name: file.name }), true);
+    if (!PAGE_FILES.test(file.name) && !IS_PICTURE.test(file.type)) {
+      toast(fill(T("{name} can't be placed. Use a PSD, TIFF, PNG, JPEG or WebP."), { name: file.name }), true);
       return null;
     }
     working(fill(T("Opening {name}…"), { name: file.name }));
@@ -24696,8 +24701,8 @@
     let entries = await entriesFromDrop(event);
     const folder = entries.folder;
     if (spot === "left" || spot === "right" || spot === "layer") {
-      await addPictures(entries.filter(({ file }) => IS_PICTURE.test(file.type)), spot === "layer" ? addAsLayer(at) : addAsPage(spot));
-      entries = entries.filter(({ file }) => !IS_PICTURE.test(file.type));
+      await addPictures(entries.filter(({ file }) => IS_PICTURE.test(file.type) || PS.isTiff(file)), spot === "layer" ? addAsLayer(at) : addAsPage(spot));
+      entries = entries.filter(({ file }) => !IS_PICTURE.test(file.type) && !PS.isTiff(file));
     }
     const fonts = entries.filter((entry) => /\.(ttf|otf|ttc|otc|woff2?)$/i.test(entry.file.name));
     if (fonts.length) {
@@ -25392,7 +25397,7 @@
     }
   });
 
-  app.names = { background: T("Background"), layer: T("Layer"), group: T("Group") };
+  app.names = { tiffError: T("This TIFF is damaged or uses an unsupported format."), background: T("Background"), layer: T("Layer"), group: T("Group") };
   applyShortcuts();
   if (window.TypeRKeyClick && !Shell.touch) {
     window.TypeRKeyClick.configure({

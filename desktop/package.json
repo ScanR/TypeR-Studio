@@ -114,7 +114,9 @@
               "png",
               "jpg",
               "jpeg",
-              "webp"
+              "webp",
+              "tif",
+              "tiff"
             ],
             "CFBundleTypeRole": "Editor",
             "LSHandlerRank": "None"
@@ -153,7 +155,8 @@
         "image/vnd.adobe.photoshop",
         "image/png",
         "image/jpeg",
-        "image/webp"
+        "image/webp",
+        "image/tiff"
       ],
       "maintainer": "ScanR",
       "artifactName": "TypeR-Studio-${arch}.${ext}",
