@@ -6301,9 +6301,9 @@
     const warped = iconButton("warpText", warpTextItem.keys ? `${T("Warp Text")} (${keyLabel(warpTextItem.keys)})` : T("Warp Text"), Boolean(layer && layer.envelope), () => showWarpText());
     warped.disabled = !warpTargets().length;
     aligns.appendChild(warped);
-    // Split Text: the letters selected in the text being typed, on a layer of their own
+    // Split Text: the text's words or letters, or those selected as it is typed, on their own layers
     const splitKeys = keyLabel(splitTextItem.keys || "");
-    const splitTitle = T("Split Text: the selected letters, or all after the cursor, on a new layer where they are");
+    const splitTitle = T("Split Text: a layer per word, or per letter for a single word. While typing: the selected letters, or all after the cursor");
     const split = iconButton("splitText", splitKeys ? `${splitTitle} (${splitKeys})` : splitTitle, false, () => splitText());
     split.disabled = Boolean(splitRefusal());
     splitShown = split.disabled;
@@ -11223,7 +11223,7 @@
     const point = toDoc(event);
     const hit = ops.hitLayer(point[0], point[1]);
     if (hit && !app.doc.state.activeIds.includes(hit.id)) ops.selectLayer(hit.id);
-    openContextMenu(event.clientX, event.clientY, ["Deselect", "Reselect", "Inverse", null, "Cut", "Copy", "Fill with Foreground Colour", "Fill with Background Colour", "Content-Aware Fill…", "Generative Fill…", null, addMaskItem, addVectorMaskItem, "Create Clipping Mask", null, "Free Transform", null, "Blending Options…", null, "Duplicate Layer", "Group Layers", "Copy Layer", "Paste Layer", "Copy Layer Style", "Paste Layer Style", null, "Convert to Paragraph Text", "Convert to Point Text", "Text Across Pages", "Rasterize Type", null, "Convert to SFX", "Separate SFX Letters", "Keep in the bank…", null, "Merge Down", "Merge Visible"]);
+    openContextMenu(event.clientX, event.clientY, ["Deselect", "Reselect", "Inverse", null, "Cut", "Copy", "Fill with Foreground Colour", "Fill with Background Colour", "Content-Aware Fill…", "Generative Fill…", null, addMaskItem, addVectorMaskItem, "Create Clipping Mask", null, "Free Transform", null, "Blending Options…", null, "Duplicate Layer", "Group Layers", "Copy Layer", "Paste Layer", "Copy Layer Style", "Paste Layer Style", null, "Convert to Paragraph Text", "Convert to Point Text", "Split Text", "Text Across Pages", "Rasterize Type", null, "Convert to SFX", "Separate SFX Letters", "Keep in the bank…", null, "Merge Down", "Merge Visible"]);
   });
   ui.stage.addEventListener("dblclick", (event) => {
     const turning = transformOf();
@@ -13366,7 +13366,7 @@
         event.preventDefault();
         if (Shell.touch) return;
         if (!doc.state.activeIds.includes(layer.id)) ops.selectLayer(layer.id);
-        openContextMenu(event.clientX, event.clientY, [{ label: "Rename", action: () => renameRow(layer, name) }, "Duplicate Layer", "Delete Layer", null, "Group Layers", "Ungroup Layers", null, addMaskItem, addVectorMaskItem, "Create Clipping Mask", null, "Blending Options…", null, "Copy Layer", "Paste Layer", "Copy Layer Style", "Paste Layer Style", null, "Convert to Paragraph Text", "Convert to Point Text", "Text Across Pages", "Rasterize Type", null, "Convert to SFX", "Separate SFX Letters", "Keep in the bank…", null, "Merge Down", "Merge Visible", "Flatten Image", null, "Similar Layers", null, ...labelItems()]);
+        openContextMenu(event.clientX, event.clientY, [{ label: "Rename", action: () => renameRow(layer, name) }, "Duplicate Layer", "Delete Layer", null, "Group Layers", "Ungroup Layers", null, addMaskItem, addVectorMaskItem, "Create Clipping Mask", null, "Blending Options…", null, "Copy Layer", "Paste Layer", "Copy Layer Style", "Paste Layer Style", null, "Convert to Paragraph Text", "Convert to Point Text", "Split Text", "Text Across Pages", "Rasterize Type", null, "Convert to SFX", "Separate SFX Letters", "Keep in the bank…", null, "Merge Down", "Merge Visible", "Flatten Image", null, "Similar Layers", null, ...labelItems()]);
       });
       row.addEventListener("click", (event) => {
         // Cmd + click on a thumbnail: its pixels as a selection, and with Shift, added to it
@@ -19366,6 +19366,8 @@
   // Layer > Split Text, Photoshop's Layer via Cut for letters: those selected in the text being
   // typed, or all that follows the cursor, go on a layer of their own just above it, where they
   // were, to be moved or given effects of their own. What is left stays on its layer, in its place.
+  // With no text being typed, the whole of the active texts: a layer for each word, or for each
+  // letter of a text of a single word.
   const SPLIT_REFUSALS = {
     none: "Select letters, or put the cursor where the text is to be cut, in the text being typed.",
     locked: "This layer is locked.",
@@ -19376,17 +19378,20 @@
     whole: "Select part of the text only: the rest stays on this layer.",
     overflow: "This text overflows its box: make the box bigger first.",
     bidi: "In right-to-left text, select whole lines to split.",
+    alone: "There is nothing to split in this text.",
     moves: "These letters can't be split without moving the others: select whole lines or whole words.",
   };
   // The letters to split: those selected, or from the cursor to the end
+  const typingText = () => Boolean(editing && !ui.editor.hidden);
   const splitRange = () => {
-    if (ui.editor.hidden || !editing) return null;
+    if (!typingText()) return null;
     const { selectionStart, selectionEnd, value } = ui.editor;
     return selectionStart < selectionEnd ? [selectionStart, selectionEnd] : [selectionStart, value.length];
   };
   // Why they can't be split, or null. What only the layout tells (splitText's other answers)
   // is said once asked.
   const splitRefusal = () => {
+    if (!typingText()) return activeTexts().length ? null : "none";
     const range = splitRange();
     const layer = range && app.doc && app.doc.state.layers.find((item) => item.id === editing.id);
     if (!layer) return "none";
@@ -19401,6 +19406,20 @@
     return null;
   };
   const splitText = () => {
+    const tellMissing = (texts) => {
+      if (texts.some((layer) => layer.raster && Fonts.isMissing(layer.params.layerText.textStyleRange[0].textStyle.fontPostScriptName))) toast(T("This text's font is missing: it will be drawn with another font."), true);
+    };
+    if (!typingText()) {
+      const texts = activeTexts();
+      if (!texts.length) {
+        toast(T("Select a text layer first."));
+        return;
+      }
+      const result = ops.splitTextApart(texts.map((layer) => layer.id));
+      if (Array.isArray(result)) tellMissing(texts);
+      else toast(T(SPLIT_REFUSALS[result] || SPLIT_REFUSALS.alone));
+      return;
+    }
     const refused = splitRefusal();
     if (refused) {
       toast(T(SPLIT_REFUSALS[refused]));
@@ -19415,10 +19434,10 @@
       return;
     }
     endEdit();
-    if (layer.raster && Fonts.isMissing(layer.params.layerText.textStyleRange[0].textStyle.fontPostScriptName)) toast(T("This text's font is missing: it will be drawn with another font."), true);
+    tellMissing([layer]);
   };
-  // While a text is typed in. Its keys are set with the menus (see MENUS).
-  const splitTextItem = { label: "Split Text", keys: "Shift+Cmd+J", anywhere: true, enabled: () => Boolean(editing && !ui.editor.hidden), action: splitText };
+  // Its keys are set with the menus (see MENUS)
+  const splitTextItem = { label: "Split Text", keys: "Shift+Cmd+J", anywhere: true, enabled: () => typingText() || activeTexts().length > 0, action: splitText };
   // Its buttons follow the letters selected as they are: touched only when that changes
   let splitShown = null;
   const showSplit = () => {
