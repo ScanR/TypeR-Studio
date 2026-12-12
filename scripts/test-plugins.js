@@ -792,6 +792,21 @@ const hubRefused = async () => {
     document.querySelector(".plugins__auto").click();
     await new Promise((done) => setTimeout(done, 100));
   });
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByText("Export list…", { exact: true }).click(),
+  ]);
+  const exported = JSON.parse(fs.readFileSync(await download.path(), "utf8"));
+  log.push((exported.plugins.length === 1 && exported.plugins[0].autoUpdate === false && !exported.plugins[0].files ? "ok   " : "FAIL ") + "export contains preferences without code");
+  await page.evaluate(async () => { await window.TypeRPlugins.remove("hub-plugin"); });
+  exported.plugins.push({ id: "local-only", source: "file", enabled: true, autoUpdate: false });
+  const [picker] = await Promise.all([page.waitForEvent("filechooser"), page.getByText("Import list…", { exact: true }).click()]);
+  await picker.setFiles({ name: "list.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(exported)) });
+  await page.waitForSelector(".plugins__apply");
+  const preview = await page.locator(".plugins").textContent();
+  log.push((/Install separately/.test(preview) && /No sites declared/.test(preview) && await page.evaluate(() => !window.TypeRPlugins.list().length) ? "ok   " : "FAIL ") + "import previews access and skips external code");
+  await page.click(".plugins__apply");
+  await page.waitForFunction(() => window.TypeRPlugins.list().some((item) => item.running));
   setHub(2000, [hubPlugin("hub-plugin", "1.1.0")]);
   await run(hubPaused, hub);
   await run(hubUpdated, hub);

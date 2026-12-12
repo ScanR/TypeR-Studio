@@ -1590,10 +1590,83 @@
       }
     });
   };
+  // The list carries preferences, never plugin code, settings, file handles or service keys.
+  const exportList = () => {
+    const plugins = sorted().map(({ id, manifest, source, enabled, autoUpdate }) => ({
+      id, name: manifest.name, version: manifest.version, source, enabled, autoUpdate: autoUpdate !== false,
+    }));
+    download(new Blob([JSON.stringify({ typerPlugins: 1, plugins }, null, 2)], { type: "application/json" }), "TypeR-plugins.json");
+  };
+  const importList = async (body, render) => {
+    const [file] = await pick({ accept: ".json" });
+    if (!file || !body.isConnected) return;
+    let list;
+    try {
+      if (file.size > 1024 * 1024) throw new Error();
+      const data = JSON.parse(await file.text());
+      list = data.plugins;
+      if (data.typerPlugins !== 1 || !Array.isArray(list) || !list.length || list.length > 1000 ||
+          list.some((item) => !item || typeof item.id !== "string" || !ID.test(item.id) ||
+            !["hub", "file", "folder"].includes(item.source) || typeof item.enabled !== "boolean" ||
+            typeof item.autoUpdate !== "boolean") || new Set(list.map((item) => item.id)).size !== list.length) throw new Error();
+    } catch {
+      App.toast(T("Invalid plugin list."), true);
+      return;
+    }
+    const needsHub = list.some((item) => item.source === "hub" && !records.has(item.id));
+    const index = needsHub ? await checkHub() : { plugins: [] };
+    if (!body.isConnected) return;
+    body.textContent = "";
+    smallButton(body, T("Back"), render);
+    if (!index) make("p", "plugins__error", body, T("The hub can't be reached. Check your connection and try again."));
+    make("p", "plugins__text", body, T("Plugins can read your pages and API keys. Site declarations are not enforced."));
+    const choices = [];
+    for (const item of list) {
+      const row = make("div", "plugins__row", body);
+      const entry = item.source === "hub" && index?.plugins.find((plugin) => plugin.id === item.id);
+      if (records.has(item.id) || !entry || entry.api > API) {
+        const status = records.has(item.id) ? T("Installed") : removed.has(item.id) ? T("It was taken down from the hub.") :
+          entry ? T("Needs a newer TypeR Studio") : T("Install separately");
+        make("p", "plugins__text", row, item.id + " · " + status);
+        continue;
+      }
+      const label = make("label", "plugins__head", row);
+      const choice = make("input", "", label);
+      choice.type = "checkbox";
+      choice.checked = true;
+      make("span", "", label, entry.name + " " + entry.version + " · " + entry.id);
+      make("p", "plugins__about", row, sitesOf(entry));
+      if (entry.internals) make("p", "plugins__error", row, T("It uses parts of TypeR Studio that can change: an update of TypeR Studio may break it until its author follows."));
+      choices.push({ entry, item, row, choice });
+    }
+    if (!choices.length) return;
+    const apply = smallButton(body, T("Install"), async () => {
+      apply.disabled = true;
+      const selected = choices.filter(({ choice }) => choice.checked);
+      choices.forEach(({ choice }) => { choice.disabled = true; });
+      for (const { entry, item, row } of selected) {
+        if (!row.isConnected) break;
+        if (records.has(item.id)) continue;
+        const status = make("p", "plugins__about", row, T("Installing…"));
+        try {
+          const record = await installFromHub(entry, true, item);
+          status.textContent = record?.failed || T("Installed");
+        } catch (error) {
+          status.className = "plugins__error";
+          status.textContent = error.message;
+        }
+      }
+      apply.remove();
+    });
+    apply.classList.add("btn--main", "plugins__apply");
+  };
   const showInstalled = () => {
     const body = make("div", "plugins");
     const render = () => {
       body.textContent = "";
+      const actions = make("div", "plugins__buttons", body);
+      smallButton(actions, T("Export list…"), exportList).disabled = !records.size;
+      smallButton(actions, T("Import list…"), () => importList(body, render)).disabled = off;
       if (!records.size) {
         make("p", "plugins__none", body, T("No plugins yet. Install one from a file, or write your own with Plugins > New Plugin…."));
         return;
@@ -1786,13 +1859,13 @@
 
   const moreAccess = (record, entry) => (entry.internals && !record.internals) ||
     entry.network.some((site) => !record.manifest.network.includes(site));
-  const installFromHub = async (entry, approved) => {
+  const installFromHub = async (entry, approved, preferences) => {
     const before = records.get(entry.id);
     if (!approved && (before?.source !== "hub" || moreAccess(before, entry))) return null;
     const pack = await fetchPackage(entry);
     if (records.get(entry.id) !== before || (!approved && before.autoUpdate === false)) return null;
-    const enabled = before?.source !== "hub" || before.enabled || Boolean(before.failed);
-    const record = await install(pack, "hub", { enabled, autoUpdate: before?.autoUpdate !== false, internals: Boolean(entry.internals) });
+    const enabled = preferences ? preferences.enabled : before?.source !== "hub" || before.enabled || Boolean(before.failed);
+    const record = await install(pack, "hub", { enabled, autoUpdate: (preferences || before)?.autoUpdate !== false, internals: Boolean(entry.internals) });
     if (!before && window.TypeRStats && window.TypeRStats.plugin) window.TypeRStats.plugin(entry.id);
     return record;
   };
