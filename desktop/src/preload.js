@@ -52,6 +52,7 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
   findPhotoshopSettings: () => ipcRenderer.invoke("photoshop-settings"),
   // Installs the Font FindeR's fonts for this user, as the Photoshop plugin does: font files
   // only, written in the user's own font folder
+  fixedFontInstall: true,
   installFonts: (fonts) => ipcRenderer.invoke("install-fonts", fonts),
   // Fonts installed while the app is open, which the page can't see until the app starts again:
   // the font files added to the computer's font folders since it started ({ file, key }), the

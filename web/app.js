@@ -5569,6 +5569,7 @@
     renderOptions();
     schedule(false);
   };
+  const openFontFixer = () => window.TypeRFontFixer({ Fonts, T, keyLabel, download, ICON });
   const showSettings = async (tab = "general") => {
     const d = app.textDefaults;
     const shortcuts = Shell.touch ? null : shortcutEditor();
@@ -5801,6 +5802,16 @@
           nav.appendChild(button);
           if (name !== "general") panes[name].prepend(heading(text));
         });
+        const toolLink = (name, icon, action) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "settings__away";
+          button.innerHTML = icon + `<span>${name}</span>`;
+          button.title = [name, keyLabel(setupKeysOf(name))].filter(Boolean).join(" · ");
+          button.addEventListener("click", action);
+          nav.appendChild(button);
+        };
+        toolLink("Font FixeR", ICON.text, openFontFixer);
         // TypeR's own settings stay in its panel: their tabs are one click away from here
         if (!Shell.touch && tourButton("settings")) {
           const group = document.createElement("p");
@@ -15927,6 +15938,14 @@
     enabled: () => pressable(button()),
     action: () => press(button()),
   });
+  // Each menu owns its row, but the shortcut follows the original command.
+  const fontFixerItem = { label: "Font FixeR", keys: "Shift+Cmd+F", action: openFontFixer };
+  const typerTool = (item, title = item.label) => ({
+    label: `TypeR: ${item.label}`,
+    title: () => title,
+    get keys() { return item.keys; },
+    action: item.action,
+  });
   const TYPER_MENU = [
     typerCommand("TypeR: Paste", "createLayer", "Paste", "add", () => tourButton("paste")),
     typerCommand("TypeR: Align", "alignLayer", "Align", "center", () => tourButton("align")),
@@ -15946,6 +15965,7 @@
     null,
     { label: "TypeR: FontScanR", title: () => `${panelText("fontScanTitle", "FontScanR")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("data", "font-scan-open") },
     { label: "TypeR: Font FindeR", title: () => `${panelText("settingsTabFontViewer", "Font FindeR")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("fontViewer") },
+    typerTool(fontFixerItem, "Font FixeR…"),
     { label: "TypeR: Export", title: () => `${panelText("settingsExport", "Export styles or settings")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("data", "export-settings") },
     null,
     { label: "TypeR Settings…", title: () => `${T("TypeR Settings")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("insertion") },
@@ -22574,6 +22594,7 @@
       { label: "Auto-Align Layers…", enabled: canAutoAlign, action: autoAlignLayers },
       null,
       { label: "Check Spelling", check: () => settings.spellcheck, action: () => { settings.spellcheck = !settings.spellcheck; ui.editor.spellcheck = spellingChecked(editing && app.doc.state.layers.find((layer) => layer.id === editing.id)); keepSettings(); } },
+      fontFixerItem,
       { label: "Settings…", keys: "Cmd+K", action: () => showSettings() },
     ]],
     ["Image", [

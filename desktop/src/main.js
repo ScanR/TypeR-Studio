@@ -858,16 +858,20 @@ const installFonts = async (fonts) => {
     if (!extension) throw new Error("Not a font file.");
     const stem = path.basename(String(font.name || "font")).replace(/\.[^.]*$/, "").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim().slice(0, 120) || "font";
     const displayName = String(font.displayName || "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 200) || stem;
-    return { bytes, fileName: stem + extension, registryName: `${displayName} (${extension === ".otf" ? "OpenType" : "TrueType"})` };
+    return { bytes, fileName: stem + extension, fixed: font.fixed === true, replace: font.replace, sourceId: font.sourceId, onlyExisting: font.onlyExisting === true, registryName: `${displayName} (${extension === ".otf" ? "OpenType" : "TrueType"})` };
   });
   const folder = fontFolder();
   await fs.promises.mkdir(folder, { recursive: true });
   const entries = [];
   for (const file of files) {
-    const target = path.join(folder, file.fileName);
-    await fs.promises.writeFile(target, file.bytes);
+    const target = file.fixed
+      ? await require("./fixed-font").saveFixedFont(folder, file)
+      : path.join(folder, file.fileName);
+    if (!target) continue;
+    if (!file.fixed) await fs.promises.writeFile(target, file.bytes);
     entries.push({ path: target, registryName: file.registryName });
   }
+  if (!entries.length || (isTest && process.env.TYPER_TEST_FONTS)) return entries.length;
   if (process.platform === "win32") await registerWindowsFonts(entries);
   else if (process.platform === "linux") await refreshLinuxFonts(folder);
   return entries.length;
