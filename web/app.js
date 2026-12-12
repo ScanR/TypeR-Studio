@@ -22538,6 +22538,7 @@
       null,
       { label: "Cut", keys: "Cmd+X", enabled: canCut, browserWhenOff: true, action: cutSelection },
       { label: "Copy", keys: "Cmd+C", enabled: hasDoc, browserWhenOff: true, action: copySelection },
+      { label: "Copy Screentone", keys: "Alt+Shift+Cmd+T", enabled: hasSelection, action: () => window.TypeRLibrary.copyTone() },
       { label: "Fill with Foreground Colour", keys: "Alt+Backspace", enabled: () => hasSelection() || Boolean(maskPainting()) || fillsTexts(), action: () => fillSelectionCheck(toRgb(app.fg)) },
       { label: "Fill with Background Colour", keys: "Cmd+Backspace", enabled: () => hasSelection() || Boolean(maskPainting()) || fillsTexts(), action: () => fillSelectionCheck(toRgb(app.bg)) },
       { label: "Content-Aware Fill…", keys: "Shift+Backspace", enabled: hasSelection, action: contentAwareFill },

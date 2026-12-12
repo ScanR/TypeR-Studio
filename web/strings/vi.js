@@ -2009,5 +2009,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Free, offline, follows prompts ({size}). Needs 16 GB RAM and a fast GPU or recent Mac.": "Miễn phí, ngoại tuyến, theo câu lệnh ({size}). Cần 16 GB RAM và GPU mạnh hoặc Mac đời mới.",
     "Follows prompts. Key stays on this device; billed by {service}.": "Theo câu lệnh. Khóa ở lại thiết bị này; {service} tính phí.",
     "Add Layers or Selection to Library": "Thêm lớp hoặc vùng chọn vào thư viện",
+    "Copy Screentone": "Sao chép tram",
+    "Screentone": "Tram",
+    "No dot screentone found. Select a clear area with repeating dots.": "Không tìm thấy tram chấm. Hãy chọn vùng rõ nét có các chấm lặp lại.",
   },
 });

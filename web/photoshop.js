@@ -4622,7 +4622,7 @@
     const Engine = window.TypeRBrushEngine;
     const { brush, size, opacity, color, sub } = fields.preset;
     if (!Engine || !brush) return false;
-    const pt = { doc, layerId, target: fields.target || null, tiles: new Map(), blend: brush.settings.blend || "normal" };
+    const pt = { doc, layerId, target: fields.target || null, tiles: new Map(), tone: Boolean(brush.paperAt), blend: brush.settings.blend || "normal" };
     const live = { preset: pt, box: null };
     if (pt.target) {
       const holder = maskHolder(doc, pt.target, layerId);
@@ -4749,6 +4749,15 @@
           out[o + 1] = d[t + 1] + (g - d[t + 1]) * a;
           out[o + 2] = d[t + 2] + (b - d[t + 2]) * a;
           out[o + 3] = d[t + 3];
+          continue;
+        }
+        // A copied tone is one sheet of ink, including where two strokes
+        // meet. Compare at byte precision, as the previous stroke was stored.
+        if (pt.tone && d[t] === r && d[t + 1] === g && d[t + 2] === b) {
+          out[o] = r;
+          out[o + 1] = g;
+          out[o + 2] = b;
+          out[o + 3] = Math.max(d[t + 3], 255 * a);
           continue;
         }
         if (pt.blend === "compare") {

@@ -2009,5 +2009,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Free, offline, follows prompts ({size}). Needs 16 GB RAM and a fast GPU or recent Mac.": "Ücretsiz, çevrimdışı, istemleri izler ({size}). 16 GB RAM ve hızlı bir GPU veya yeni bir Mac gerekir.",
     "Follows prompts. Key stays on this device; billed by {service}.": "İstemleri izler. Anahtar bu cihazda kalır; {service} tarafından faturalandırılır.",
     "Add Layers or Selection to Library": "Katmanları veya seçimi kitaplığa ekle",
+    "Copy Screentone": "Tramı kopyala",
+    "Screentone": "Tram",
+    "No dot screentone found. Select a clear area with repeating dots.": "Noktalı tram bulunamadı. Tekrarlayan noktaların açıkça görüldüğü bir alan seçin.",
   },
 });

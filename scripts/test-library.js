@@ -57,6 +57,57 @@ const { boot } = require("./whats-new-demos/harness");
       paintDoc(app.doc, canvas.getContext("2d"));
       return alphaBounds(canvas);
     }), { left: 620, top: 460, right: 660, bottom: 500 });
+    // A real worker job, then two crossing strokes of its result. The
+    // intersection must retain the exact coverage of a single fill.
+    await page.evaluate(async () => {
+      const { app, ops, newCanvas } = TypeRPhotoshop;
+      ops.newDocument({ name: "Screen", width: 640, height: 480, resolution: 72 });
+      const bitmap = newCanvas(160, 160);
+      const ctx = bitmap.getContext("2d");
+      for (let y = 0; y < 160; y += 8) for (let x = 0; x < 160; x += 8) {
+        ctx.beginPath();
+        ctx.arc(x + 4, y + 4, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ops.newLayer("Sample", undefined, { bitmap, left: 0, top: 0 });
+      ops.selectMask(new Uint8Array(160 * 160).fill(1), 160, 160, 0, 0, "test");
+      await TypeRLibrary.copyTone();
+      ops.deselect();
+      ops.newLayer("Strokes");
+      Object.assign(app.doc.view, { zoom: 1, x: 0, y: 0, fitted: false });
+      TypeRApp.viewChanged();
+    });
+    await page.locator(".library__tones").getByText("Brush", { exact: true }).click();
+    const stage = await page.locator("#stage").boundingBox();
+    const drag = async (x, y, endX, endY) => {
+      await page.mouse.move(stage.x + x, stage.y + y);
+      await page.mouse.down();
+      await page.mouse.move(stage.x + endX, stage.y + endY, { steps: 8 });
+      await page.mouse.up();
+    };
+    await drag(180, 240, 380, 240);
+    await drag(280, 160, 280, 320);
+    const difference = await page.evaluate(() => {
+      const { app, newCanvas, paintDoc } = TypeRPhotoshop;
+      const ctx = newCanvas(640, 480).getContext("2d");
+      paintDoc(app.doc, ctx);
+      const data = ctx.getImageData(270, 230, 20, 20).data;
+      const { paperAt } = TypeRLibrary.preset().brush;
+      let error = 0;
+      for (let i = 0; i < 400; i++) {
+        const a = paperAt(270 + i % 20, 230 + Math.floor(i / 20));
+        error = Math.max(error, Math.abs(data[4 * i + 3] - Math.round(255 * a)));
+      }
+      return error;
+    });
+    assert.ok(difference <= 1, "overlapping strokes changed the dots");
+    await page.locator(".library__tones").getByText("Gradient", { exact: true }).click();
+    const history = () => page.evaluate(() => TypeRPhotoshop.app.doc.historyIndex);
+    const before = await history();
+    await drag(100, 200, 400, 200);
+    assert.equal(await history(), before + 1);
+    await page.evaluate(() => TypeRPhotoshop.ops.undo());
+    assert.equal(await history(), before);
     console.log("Library OK");
   } finally {
     await browser.close();

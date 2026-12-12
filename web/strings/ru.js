@@ -2009,5 +2009,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Free, offline, follows prompts ({size}). Needs 16 GB RAM and a fast GPU or recent Mac.": "Бесплатно, офлайн, следует промптам ({size}). Нужны 16 ГБ ОЗУ и быстрая видеокарта или новый Mac.",
     "Follows prompts. Key stays on this device; billed by {service}.": "Следует промптам. Ключ остаётся на этом устройстве; оплата через {service}.",
     "Add Layers or Selection to Library": "Добавить слои или выделение в библиотеку",
+    "Copy Screentone": "Скопировать скринтон",
+    "Screentone": "Скринтон",
+    "No dot screentone found. Select a clear area with repeating dots.": "Точечный скринтон не найден. Выделите чистую область с повторяющимися точками.",
   },
 });

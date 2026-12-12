@@ -32,8 +32,8 @@
   if (!pane) return;
   const STORE = "typer.web.library";
   // Pictures dropped outside the panel still go to Open / Place Embedded.
-  const ACCEPT = ".sut,.clip,.zip,.7z,.png,.jpg,.jpeg,.webp,.psd,.psb";
-  const PICTURE = /\.(png|jpe?g|webp|ps[db])$/i;
+  const ACCEPT = ".sut,.clip,.zip,.7z,.png,.jpg,.jpeg,.webp,.tif,.tiff,.psd,.psb";
+  const PICTURE = /\.(png|jpe?g|webp|tiff?|ps[db])$/i;
   const accepted = (name) => KINDS.test(name) || PICTURE.test(name);
   const KINDS = /\.(sut|clip|zip|7z)$/i;
 
@@ -187,7 +187,7 @@
     return brush;
   };
   const clampSize = (value) => Math.max(1, Math.min(2000, Math.round(value) || 1));
-  const keepBrush = (record) => put("brushes", record).catch(() => {});
+  const keepBrush = (record) => put(record.tone ? "materials" : "brushes", record).catch(() => {});
   const choose = async (record) => {
     const turn = ++choosing;
     if (!record) {
@@ -201,7 +201,7 @@
     }
     let brush;
     try {
-      brush = await brushOf(record);
+      brush = record.tone ? toneBrush(record) : await brushOf(record);
     } catch (error) {
       A.toast(fill(T("{name} can't be read."), { name: record.name }), true);
       return;
@@ -209,7 +209,7 @@
     if (turn !== choosing) return;
     if (!chosen) roundSize = app.brush.size;
     chosen = { record, brush };
-    app.brush.size = clampSize(record.mySize || record.size);
+    app.brush.size = clampSize(record.mySize || record.size || brush.settings.size);
     render();
     A.setTool("brush");
     A.renderOptions();
@@ -330,12 +330,116 @@
       },
     });
   };
+  // Page coordinates throughout, including when a stroke is on a shifted layer.
+  const drawTone = (tone, canvas, left, top, color, gradient) => {
+    const { width, height } = canvas;
+    const ctx = canvas.getContext("2d");
+    const { toneAt } = window.TypeRInpaint;
+    let dx, dy, start;
+    if (gradient) {
+      start = gradient.start;
+      dx = gradient.end[0] - start[0];
+      dy = gradient.end[1] - start[1];
+      const length2 = dx * dx + dy * dy;
+      dx /= length2;
+      dy /= length2;
+    }
+    // Bound the temporary pixel buffer even for a full-resolution scan.
+    for (let row = 0; row < height; row += 128) {
+      const strip = ctx.createImageData(width, Math.min(128, height - row));
+      const pixels = strip.data;
+      for (let y = row, i = 0; y < row + strip.height; y++) {
+        for (let x = 0; x < width; x++, i += 4) {
+          const density = gradient ? (left + x - start[0]) * dx + (top + y - start[1]) * dy : undefined;
+          pixels[i] = color.r;
+          pixels[i + 1] = color.g;
+          pixels[i + 2] = color.b;
+          pixels[i + 3] = 255 * toneAt(tone, left + x, top + y, density);
+        }
+      }
+      ctx.putImageData(strip, 0, row);
+    }
+  };
+  const analyse = (payload) => new Promise((resolve, reject) => {
+    const worker = new Worker("inpaint.js");
+    worker.onmessage = ({ data }) => {
+      if (data.ready) return;
+      worker.terminate();
+      if (data.error) reject(new Error(data.error));
+      else resolve(data.result);
+    };
+    worker.onerror = (error) => {
+      worker.terminate();
+      reject(error);
+    };
+    worker.postMessage({ op: "copyTone", payload }, [payload.data.buffer]);
+  });
+  let copying = false;
+  const copyTone = async () => {
+    const doc = app.doc;
+    const selection = doc?.state.selection;
+    if (!selection) return A.toast(T("Make a selection first."));
+    if (copying) return;
+    copying = true;
+    const task = A.actions.background(T("Copy Screentone"));
+    try {
+      const b = selection.bounds;
+      const width = Math.min(320, b.width), height = Math.min(320, b.height);
+      const left = Math.floor(b.xMid - width / 2), top = Math.floor(b.yMid - height / 2);
+      const canvas = PS.newCanvas(width, height);
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, width, height);
+      PS.paintDoc(doc, ctx, { keep: true, x: -left, y: -top });
+      if (selection.mask) {
+        const clip = PS.clipOf(selection, left, top);
+        ctx.globalCompositeOperation = "destination-in";
+        ctx.drawImage(clip.canvas, clip.x, clip.y);
+      }
+      const { data } = ctx.getImageData(0, 0, width, height);
+      const tone = await analyse({ data, width, height, left, top });
+      if (!tone) return A.toast(T("No dot screentone found. Select a clear area with repeating dots."), true);
+      const preview = PS.newCanvas(96, 96);
+      drawTone(tone, preview, 0, 0, { r: 0, g: 0, b: 0 });
+      reveal(await savePicture(preview, T("Screentone") + " " + tone.pitch.toFixed(2) + " px", { tone, tiling: true }));
+    } catch (error) {
+      console.error(error);
+      A.toast(fill(T("{name} can't be read."), { name: T("Screentone") }), true);
+    } finally {
+      copying = false;
+      task.done();
+    }
+  };
+  const fillTone = (record, gradient) => {
+    const doc = app.doc;
+    if (!doc) return A.toast(T("Open a page first."));
+    const selection = doc.state.selection;
+    const b = selection ? selection.bounds : { left: 0, top: 0, width: doc.width, height: doc.height };
+    if (b.width * b.height > MAX_PATTERN) return A.toast(T("This area is too large for a pattern."), true);
+    const bitmap = PS.newCanvas(b.width, b.height);
+    drawTone(record.tone, bitmap, b.left, b.top, app.fg, gradient);
+    if (selection) {
+      const clip = PS.clipOf(selection, b.left, b.top);
+      if (clip.canvas) {
+        const ctx = bitmap.getContext("2d");
+        ctx.globalCompositeOperation = "destination-in";
+        ctx.drawImage(clip.canvas, clip.x, clip.y);
+      }
+    }
+    ops.newLayer(record.name, undefined, { bitmap, left: b.left, top: b.top });
+  };
+  const toneBrush = (record) => ({
+    settings: { blend: "compare", size: 40, hardness: 1, opacity: 1, flow: 1, thickness: 1, gap: 0.1, angle: 0, angleBy: {}, antialias: 1 },
+    paperAt: (x, y) => window.TypeRInpaint.toneAt(record.tone, x, y),
+  });
+
   const place = async (material, at) => {
     const doc = app.doc;
     if (!doc) {
       A.toast(T("Open a page first."));
       return;
     }
+    if (material.tone) return fillTone(material);
     const kept = await one("pictures", material.id);
     if (app.doc !== doc) return;
     if (!kept) {
@@ -509,6 +613,21 @@
   search.type = "search";
   search.placeholder = T("Search…");
   search.addEventListener("input", () => render());
+  const toneTools = make("div", "library__tones", pane);
+  const toneAction = (label, run) => {
+    const button = make("button", "btn btn--small", toneTools, T(label));
+    button.type = "button";
+    button.title = T(label);
+    button.addEventListener("click", run);
+    return button;
+  };
+  const copyButton = toneAction("Copy Screentone", copyTone);
+  const paintButton = toneAction("Brush", () => choose(picked));
+  const gradientButton = toneAction("Gradient", () => {
+    if (!app.doc) return A.toast(T("Open a page first."));
+    const record = picked;
+    window.TypeRRetouch.toneGradient(record.name, (drag) => fillTone(record, drag));
+  });
   const list = make("div", "library", pane);
   list.setAttribute("role", "listbox");
   const foot = make("div", "layers__foot library__foot", pane);
@@ -573,7 +692,7 @@
     const materials = records.filter((record) => lib.materials.includes(record));
     lib.brushes = lib.brushes.filter((record) => !brushes.includes(record));
     lib.materials = lib.materials.filter((record) => !materials.includes(record));
-    if (chosen && brushes.includes(chosen.record)) choose(null);
+    if (chosen && records.includes(chosen.record)) choose(null);
     if (picked && materials.includes(picked)) picked = null;
     records.forEach((record) => forget(record.id));
     // A brush's file goes when no brush of the library is read from it any more
@@ -589,7 +708,7 @@
     render();
   };
   const removePicked = () => {
-    if (prefs.tab === "brushes" && chosen) remove([chosen.record]);
+    if (prefs.tab === "brushes" && chosen && !chosen.record.tone) remove([chosen.record]);
     else if (prefs.tab === "materials" && picked) remove([picked]);
   };
   const menuFor = (event, items) => {
@@ -644,7 +763,7 @@
     tile.setAttribute("role", "option");
     tile.classList.toggle("is-on", picked === record);
     tile.classList.toggle("is-pattern", Boolean(record.tiling));
-    tile.title = `${record.name} (${record.width} × ${record.height} px)`;
+    tile.title = record.tone ? record.name + " · " + T("Fill") : `${record.name} (${record.width} × ${record.height} px)`;
     const img = make("img", "", tile);
     img.alt = record.name;
     img.src = urlOf(record);
@@ -723,12 +842,15 @@
   };
   const updateFoot = () => {
     const brushes = prefs.tab === "brushes";
+    toneTools.hidden = brushes;
+    copyButton.title = T("Copy Screentone") + " (" + A.setup.shortcut("Copy Screentone") + ")";
+    paintButton.hidden = gradientButton.hidden = !picked?.tone;
     captureButton.hidden = brushes;
     placeButton.hidden = brushes;
     placeButton.disabled = !picked;
-    scaleBox.hidden = brushes || !picked;
+    scaleBox.hidden = brushes || !picked || Boolean(picked.tone);
     if (picked) scaleInput.value = picked.myScale || 100;
-    trashButton.disabled = brushes ? !chosen : !picked;
+    trashButton.disabled = brushes ? !chosen || Boolean(chosen.record.tone) : !picked;
     importButton.disabled = importing;
   };
   let renderTimer = 0;
@@ -815,6 +937,7 @@
   };
 
   window.TypeRLibrary = {
+    copyTone,
     preset,
     rgbOf,
     options,

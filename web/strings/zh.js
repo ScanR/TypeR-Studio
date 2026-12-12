@@ -2009,5 +2009,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Free, offline, follows prompts ({size}). Needs 16 GB RAM and a fast GPU or recent Mac.": "免费、离线、支持提示词（{size}）。需要 16 GB 内存及高性能显卡或新款 Mac。",
     "Follows prompts. Key stays on this device; billed by {service}.": "支持提示词。密钥保留在此设备上，由 {service} 计费。",
     "Add Layers or Selection to Library": "将图层或选区添加到库",
+    "Copy Screentone": "复制网点",
+    "Screentone": "网点",
+    "No dot screentone found. Select a clear area with repeating dots.": "未找到点状网点。请选择圆点规律排列且无遮挡的区域。",
   },
 });

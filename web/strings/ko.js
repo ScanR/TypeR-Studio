@@ -2009,5 +2009,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Free, offline, follows prompts ({size}). Needs 16 GB RAM and a fast GPU or recent Mac.": "무료, 오프라인, 프롬프트 지원 ({size}). 16 GB RAM과 빠른 GPU 또는 최신 Mac이 필요합니다.",
     "Follows prompts. Key stays on this device; billed by {service}.": "프롬프트 지원. 키는 이 기기에 유지되며 {service}에서 청구합니다.",
     "Add Layers or Selection to Library": "레이어 또는 선택 영역을 라이브러리에 추가",
+    "Copy Screentone": "스크린톤 복사",
+    "Screentone": "스크린톤",
+    "No dot screentone found. Select a clear area with repeating dots.": "도트 스크린톤을 찾을 수 없습니다. 점이 규칙적으로 반복되는 선명한 영역을 선택하세요.",
   },
 });

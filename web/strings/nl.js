@@ -2009,5 +2009,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Free, offline, follows prompts ({size}). Needs 16 GB RAM and a fast GPU or recent Mac.": "Gratis, offline, volgt prompts ({size}). Vereist 16 GB RAM en een snelle GPU of recente Mac.",
     "Follows prompts. Key stays on this device; billed by {service}.": "Volgt prompts. Sleutel blijft op dit apparaat; gefactureerd door {service}.",
     "Add Layers or Selection to Library": "Lagen of selectie toevoegen aan bibliotheek",
+    "Copy Screentone": "Raster kopiëren",
+    "Screentone": "Raster",
+    "No dot screentone found. Select a clear area with repeating dots.": "Geen puntenraster gevonden. Selecteer een vrij gebied met een herhalend stippenpatroon.",
   },
 });
