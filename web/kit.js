@@ -223,8 +223,8 @@
     return data;
   };
 
-  const STYLE_FIELDS = ["name", "textType", "textProps", "prefixes", "prefixColor", "prefixesDisabled", "stroke", "sizePresets", "autoSizeByPageWidth", "sizePresetDefaultIndex", "sizePresetMinWidths", "punctuationOnlyScale", "bubbleType"];
-  const SETTING_FIELDS = ["ignoreLinePrefixes", "ignoreTags", "autoClosePSD", "currentFolderTagPriority", "pastePointText", "smartPaste", "pasteOnClick", "smartPasteAutoClean", "smartPasteDistribute", "smartPasteMinScale", "smartPasteHyphenation", "readingOrder", "refontRules"];
+  const STYLE_FIELDS = ["name", "textType", "textProps", "prefixes", "prefixColor", "prefixesDisabled", "stroke", "autoFitToBubble", "autoFitMinSize", "autoFitMaxSize", "bubblePadding", "bubblePaddingUnit", "punctuationOnlyScale", "bubbleType"];
+  const SETTING_FIELDS = ["ignoreLinePrefixes", "ignoreTags", "autoClosePSD", "currentFolderTagPriority", "pastePointText", "smartPaste", "pasteOnClick", "smartPasteAutoClean", "smartPasteDistribute", "autoFitToBubble", "autoFitMinSize", "autoFitMaxSize", "smartPasteHyphenation", "readingOrder", "refontRules", "internalPadding", "internalPaddingUnit"];
 
   const newId = () => Math.random().toString(36).substring(2, 8);
 

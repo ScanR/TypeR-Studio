@@ -213,8 +213,7 @@
   };
 
   // The panel's Smart paste settings: from TypeR for Photoshop's files when they are to be
-  // taken, else from those here. The smallest size is a share of the style's, 0.5 to 1.
-  const MIN_SCALE = 0.75;
+  // taken, else from those here.
   const pasteSettingsOf = (state) => {
     const Kit = window.TypeRKit;
     const text = state.styles === "photoshop" && state.photoshop ? state.photoshop.files[`${Kit.ROOT}/storage`] : Kit.read(Kit.activeStoragePath());
@@ -224,10 +223,9 @@
     } catch (error) {
       storage = null;
     }
-    const scale = Number(storage && storage.smartPasteMinScale);
     return {
       on: !storage || storage.smartPaste !== false,
-      min: Number.isFinite(scale) && scale > 0 ? Math.round(Math.min(1, Math.max(0.5, scale)) * 100) / 100 : MIN_SCALE,
+      autoFit: !storage || storage.autoFitToBubble !== false,
       // The kind of text a paste makes: paragraph text unless asked otherwise, as in the panel
       point: Boolean(storage && storage.pastePointText),
     };
@@ -662,45 +660,24 @@
       build(pane, state) {
         el("p", "onboard__lead", pane, T("Choose how TypeR sizes pasted lines inside bubbles."));
         const was = pasteSettingsOf(state);
-        const wasWay = !was.on ? "classic" : was.min >= 1 ? "keep" : "shrink";
+        const wasWay = !was.on ? "classic" : was.autoFit ? "shrink" : "keep";
         let way = wasWay;
-        const smallest = document.createElement("input");
-        smallest.type = "number";
-        smallest.min = "50";
-        smallest.max = "100";
-        smallest.step = "5";
-        smallest.value = String(Math.round((was.min < 1 ? was.min : MIN_SCALE) * 100));
-        smallest.className = "onboard__percent";
-        smallest.setAttribute("aria-label", T("No smaller than"));
-        const percent = () => {
-          const value = Math.round(Number(smallest.value));
-          return Number.isFinite(value) ? Math.min(100, Math.max(50, value)) : Math.round(MIN_SCALE * 100);
-        };
         const cards = choices(pane, [
           {
             id: "shrink",
             title: T("Fit the bubble"),
             text: T("Follows the bubble and shrinks if needed."),
-            extra: (words) => {
-              pasteExample("shrink")(words);
-              const row = el("div", "onboard__row onboard__row--tight", words);
-              el("span", "onboard__meta", row, T("No smaller than"));
-              row.appendChild(smallest);
-              el("span", "onboard__meta", row, "%");
-            },
+            extra: pasteExample("shrink"),
           },
           { id: "keep", title: T("Keep the style's size"), text: T("Follows the bubble without shrinking the text."), extra: pasteExample("keep") },
           { id: "classic", title: T("Classic paste"), text: T("Uses your style's size without shaping to the bubble."), extra: pasteExample("classic") },
         ], way, (id) => { way = id; });
         cards.box.classList.add("onboard__choices--row");
-        smallest.addEventListener("input", () => { if (way !== "shrink") cards.pick("shrink", false); });
-        smallest.addEventListener("change", () => { smallest.value = String(percent()); });
         return {
           leave: () => {
-            const min = way === "keep" ? 1 : way === "shrink" ? percent() / 100 : was.min;
             // Only what was changed here: what came with the styles stays otherwise
-            const changed = way !== wasWay || (way === "shrink" && min !== was.min);
-            state.paste = changed ? (way === "classic" ? { smartPaste: false } : { smartPaste: true, smartPasteMinScale: min }) : null;
+            const changed = way !== wasWay;
+            state.paste = changed ? (way === "classic" ? { smartPaste: false } : { smartPaste: true, autoFitToBubble: way === "shrink" }) : null;
             return true;
           },
         };
