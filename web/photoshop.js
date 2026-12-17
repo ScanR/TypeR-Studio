@@ -19863,6 +19863,18 @@
     return out;
   };
 
+  // Upper diacritics (acute, grave, circumflex, tilde, breve, hook above, horn) raise ink.top
+  // above cap height, making ink-box centering sit visually low in bubbles compared to English.
+  const VIETNAMESE_LIFT_RATIO = 0.10;
+  const UPPER_DIACRITIC_RE = /[\u0300\u0301\u0302\u0303\u0306\u0309\u031B]/;
+  const hasUpperDiacritic = (text) => Boolean(text && UPPER_DIACRITIC_RE.test(String(text).normalize("NFD")));
+  const bubbleLiftY = (lt, doc) => {
+    if (!lt || verticalOf(lt) || !hasUpperDiacritic(lt.textKey)) return 0;
+    const style = lt.textStyleRange && lt.textStyleRange[0] && lt.textStyleRange[0].textStyle;
+    const sizePx = style ? sizePxOf(style, doc.resolution) : 0;
+    return Number.isFinite(sizePx) && sizePx > 0 ? sizePx * VIETNAMESE_LIFT_RATIO : 0;
+  };
+
   // Moves a layer so the middle of its ink lands on (x, y)
   const centreLayer = (doc, params, stroke, x, y) => {
     const box = layoutLayer({ params, stroke }, doc).box;
@@ -19911,7 +19923,7 @@
       params.layerText.textClickPoint = vertical
         ? { horizontal: (bounds.xMid / doc.width) * 100, vertical: ((bounds.yMid - width / 2) / doc.height) * 100 }
         : { horizontal: ((bounds.xMid - width / 2) / doc.width) * 100, vertical: (bounds.top / doc.height) * 100 };
-      centreLayer(doc, params, null, bounds.xMid, bounds.yMid);
+      centreLayer(doc, params, null, bounds.xMid, bounds.yMid - bubbleLiftY(params.layerText, doc));
       return params;
     }
     // Text with styled parts keeps its own lines (see below): it isn't cut either
@@ -19922,7 +19934,7 @@
       params.layerText.textStyleRange = [{ from: 0, to: params.layerText.textKey.length, textStyle: base }];
     }
     params.layerText.textClickPoint = { horizontal: (bounds.xMid / doc.width) * 100, vertical: (bounds.top / doc.height) * 100 };
-    centreLayer(doc, params, null, bounds.xMid, bounds.yMid);
+    centreLayer(doc, params, null, bounds.xMid, bounds.yMid - bubbleLiftY(params.layerText, doc));
     return params;
   };
 
@@ -20481,7 +20493,7 @@
             return;
           }
         }
-        const moved = centredOn(layer, doc, rect.xMid, rect.yMid);
+        const moved = centredOn(layer, doc, rect.xMid, rect.yMid - bubbleLiftY(layer.params && layer.params.layerText, doc));
         layers = layers.map((entry) => (entry.id === layer.id ? moved : entry));
         aligned++;
       });
@@ -20497,7 +20509,7 @@
       if (selected.length < 2 || selected.length !== doc.state.activeIds.length) return "doubleBubbleLayers";
       const rects = doubleBubbleRects(doc, selected);
       if (typeof rects === "string") return rects;
-      const moved = new Map(selected.map((layer, i) => [layer.id, centredOn(layer, doc, rects[i].xMid, rects[i].yMid)]));
+      const moved = new Map(selected.map((layer, i) => [layer.id, centredOn(layer, doc, rects[i].xMid, rects[i].yMid - bubbleLiftY(layer.params && layer.params.layerText, doc))]));
       commitState(doc, "TyperTools Align", { layers: doc.state.layers.map((layer) => moved.get(layer.id) || layer) });
       emit("align");
       return "";
@@ -20721,8 +20733,9 @@
         // so a hundredth of a pixel off is moved, and Align then has nothing left to move.
         const target = session.text && session.text.target;
         if (target && Number.isFinite(target.x) && Number.isFinite(target.y)) {
+          const targetY = target.y - bubbleLiftY(layer.params && layer.params.layerText, doc);
           const ink = boxOf(layer, doc);
-          if (Math.abs(target.x - ink.xMid) > 0.01 || Math.abs(target.y - ink.yMid) > 0.01) layer = centredOn(layer, doc, target.x, target.y);
+          if (Math.abs(target.x - ink.xMid) > 0.01 || Math.abs(targetY - ink.yMid) > 0.01) layer = centredOn(layer, doc, target.x, targetY);
         }
         layer.source = session.layerName || "";
         created.push(layer);
