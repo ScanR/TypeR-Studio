@@ -669,7 +669,7 @@
       return viaAdobe({ model, canvas, mask, prompt: asked, size, signal });
     }
     if (service === "gemini") {
-      const fallback = pagePrompt || GEMINI_EDIT + DEFAULT_PROMPT;
+      const fallback = GEMINI_EDIT + (pagePrompt || DEFAULT_PROMPT);
       return viaGeminiApp({ model, canvas, prompt: askedFor(prompt, fallback, run, GEMINI_EDIT), signal });
     }
     if (isLocal(service)) {

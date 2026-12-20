@@ -6,7 +6,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const protocol = require("../src/gemini-protocol");
-const { authUrl, imageUrl, PAGE_CALL } = require("../src/gemini-web");
+const { authUrl, imageUrl, PAGE_CALL, requestPicture } = require("../src/gemini-web");
 
 // Google's framing: each frame preceded by its length, the line break counted, in UTF-16 units
 const framed = (...parts) => ")]}'\n\n" + parts.map((part) => {
@@ -110,4 +110,75 @@ test("only Google's sign-in pages open, only Google's pictures download", () => 
   assert.equal(imageUrl("https://lh3.googleusercontent.com/gg-dl/a=s2048-rj"), true);
   assert.equal(imageUrl("https://example.com/a.png"), false);
   assert.doesNotThrow(() => new Function(`return ${PAGE_CALL}`));
+});
+
+const options = { prompt: "Clean", file: "/upload/page", session: "S" };
+const refusal = (code) => ({ status: 200, text: framed([["wrb.fr", null, null, null, null, [3, null, [["type", [code]]]]]]) });
+
+test("1040 retries the same upload until a picture arrives, with a capped delay", async () => {
+  const delays = [];
+  const turns = new Set();
+  const url = "https://lh3.googleusercontent.com/gg-dl/abc";
+  const picture = [[null, null, null, [null, null, "alt", url]], ["image"]];
+  const candidate = ["rc_1"];
+  candidate[12] = [{ "8": [[picture]] }];
+  const call = async (request) => {
+    const inner = JSON.parse(JSON.parse(request.form["f.req"])[1]);
+    assert.equal(inner[0][3][0][0][0], options.file);
+    turns.add(inner[59]);
+    if (delays.length < 8) return refusal(1040);
+    return { status: 200, text: framed(envelope([null, null, null, null, [candidate]])) };
+  };
+  const reply = await requestPicture(call, options, new AbortController().signal, (ms) => delays.push(ms));
+  assert.equal(reply.images[0].url, url);
+  assert.deepEqual(delays, [5000, 10000, 20000, 40000, 60000, 60000, 60000, 60000]);
+  assert.equal(turns.size, 9);
+});
+
+test("cancelling during the 1040 delay stops the job immediately", async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const pending = requestPicture(async () => { calls++; return refusal(1040); }, options, controller.signal);
+  await new Promise((resolve) => setImmediate(resolve));
+  controller.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(calls, 1);
+});
+
+test("a different refusal after 1040 ends the retries", async () => {
+  for (const [response, kind] of [[refusal(1037), "quota"], [refusal(1060), "blocked"], [refusal(4242), "other"], [{ status: 403 }, "googleauth"], [{ status: 429 }, "quota"]]) {
+    const answers = [refusal(1040), response];
+    await assert.rejects(requestPicture(async () => answers.shift(), options, new AbortController().signal, () => {}), { kind });
+    assert.equal(answers.length, 0);
+  }
+});
+
+const chatReply = (text, done = true) => {
+  const candidate = ["rc_1", [text]];
+  if (done) candidate[8] = [2];
+  return { status: 200, text: framed(envelope([null, null, null, null, [candidate]])) };
+};
+const missed = "I'm having a hard time fulfilling your request. Can I help you with something else instead?";
+
+test("a completed generic chat failure gets one image edit retry with the same upload", async () => {
+  for (const text of [missed, "Je ne peux pas vous aider à ce sujet, car je ne suis qu’un modèle de langage."]) {
+    const turns = [];
+    const reply = await requestPicture(async request => {
+      turns.push(JSON.parse(JSON.parse(request.form["f.req"])[1]));
+      assert.ok(turns.length <= 2);
+      return chatReply(text);
+    }, options, new AbortController().signal, () => {});
+    assert.equal(reply.text, text);
+    assert.equal(turns.length, 2);
+    assert.notEqual(turns[0][59], turns[1][59]);
+    assert.deepEqual(turns[0][0][3], turns[1][0][3]);
+    assert.match(turns[1][0][0], /^Generate a single edited image.*\n\nClean$/);
+  }
+});
+
+test("incomplete or unrelated text replies are not retried", async () => {
+  for (const answer of [chatReply(missed, false), chatReply("This request violates policy."), chatReply("")]) {
+    let calls = 0;
+    await requestPicture(async () => { assert.equal(++calls, 1); return answer; }, options, new AbortController().signal, () => {});
+  }
 });

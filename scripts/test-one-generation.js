@@ -183,7 +183,8 @@ async function main() {
     const [request] = await page.evaluate(() => { verify(); return requests; });
     assert.equal(await page.evaluate(() => requests.length), 1);
     assert.deepEqual([request.model, request.width, request.height, request.corner, request.text], ["nano-banana", 620, 840, 34, 0]);
-    assert.equal(request.prompt, defaultPrompt);
+    const edit = "Edit the attached image and send back the edited image, at the same size and framing. ";
+    assert.equal(request.prompt, edit + defaultPrompt);
     await openSettings();
     assert.equal(await prompt.isVisible(), false);
     await advanced.locator("summary").click();
@@ -251,7 +252,7 @@ async function main() {
     await done();
     const batch = await page.evaluate(() => requests.slice(2).map(r => [r.width, r.height]));
     assert.deepEqual(batch, [[1689, 2400], [512, 4096]]);
-    assert.deepEqual(await page.evaluate(() => requests.slice(1).map(r => r.prompt)), [custom, custom, custom]);
+    assert.deepEqual(await page.evaluate(() => requests.slice(1).map(r => r.prompt)), Array(3).fill(edit + custom));
     assert.deepEqual(await page.evaluate(() => {
       const scan = TypeRPhotoshop.app.docs.find(doc => doc.width === 1689);
       const patch = scan.state.layers.find(layer => layer.paint?.some(op => op.t === "patch")).paint[0];
@@ -342,7 +343,7 @@ async function main() {
     await failed.getByRole("button", { name: "Try again" }).click();
     await page.waitForFunction(() => TypeRPhotoshop.app.docs.find(doc => doc.width === 680).state.layers.some(l => l.paint?.some(op => op.t === "patch")));
     assert.deepEqual(await page.evaluate(() => requests.slice(7).map(r => r.width)), [680]);
-    assert.equal(await page.evaluate(() => requests[7].prompt), custom);
+    assert.equal(await page.evaluate(() => requests[7].prompt), edit + custom);
     await openSettings();
     await advanced.locator("summary").click();
     await advanced.getByRole("button", { name: "Reset to Default" }).click();

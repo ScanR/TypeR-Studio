@@ -3,6 +3,7 @@
 // account is connected and gets back the pictures drawn, never cookies or tokens.
 const { BrowserWindow, session } = require("electron");
 const { randomUUID } = require("node:crypto");
+const { setTimeout: sleep } = require("node:timers/promises");
 const protocol = require("./gemini-protocol");
 
 const { GeminiError } = protocol;
@@ -60,6 +61,39 @@ const pageCall = async (call) => {
 };
 const PAGE_CALL = `(${pageCall.toString()})`;
 
+// These completed chat replies say the model did not perform the edit.
+// Never repeat an incomplete response: it may already have cost a credit.
+const missedEdit = (reply) => {
+  if (!reply.done || reply.images.length) return false;
+  const text = reply.text.replace(/[’]/g, "'").replace(/\s+/g, " ").trim();
+  return /^I'm having a hard time fulfilling your request\. Can I help you with something else instead\s*\?$/i.test(text) ||
+    /^Je ne peux pas vous aider à ce sujet, car je ne suis qu'un modèle de langage\.?$/i.test(text);
+};
+const requestPicture = async (call, options, signal, wait = sleep) => {
+  let clarified = false;
+  for (let delay = 5000; ; delay = Math.min(60000, delay * 2)) {
+    signal.throwIfAborted();
+    const answer = await call({ kind: "post", timeout: 5 * 60 * 1000, ...protocol.generateRequest(options) }, signal);
+    signal.throwIfAborted();
+    if (answer.status === 401 || answer.status === 403) throw new GeminiError("googleauth", `Google HTTP ${answer.status}.`);
+    if (answer.status === 429) throw new GeminiError("quota", "Google HTTP 429.");
+    if (answer.status !== 200) throw new GeminiError("other", `Google HTTP ${answer.status}.`);
+    const reply = protocol.readReply(answer.text);
+    if (reply.error !== 1040) {
+      if (reply.error) throw protocol.errorOf(reply.error);
+      if (!clarified && missedEdit(reply)) {
+        clarified = true;
+        options = { ...options, prompt: "Generate a single edited image from the attached PNG. Return only the resulting image.\n\n" + options.prompt };
+        await wait(2000, undefined, { signal });
+        continue;
+      }
+      return reply;
+    }
+    if (reply.images.length) return reply;
+    await wait(delay, undefined, { signal });
+  }
+};
+
 const createGeminiWeb = ({ changed = () => {}, parent = () => null } = {}) => {
   let googleSession = null;
   let login = null;
@@ -107,11 +141,13 @@ const createGeminiWeb = ({ changed = () => {}, parent = () => null } = {}) => {
   // `signal` stops waiting; what Google is already drawing is let go
   const call = async (request, signal = null) => {
     if (!onGemini()) throw new GeminiError("googleauth", "Sign in to Google in Generative Fill settings.");
+    signal?.throwIfAborted();
     const asked = login.webContents.executeJavaScript(`${PAGE_CALL}(${JSON.stringify(request)})`);
-    const answer = await (signal ? Promise.race([asked, new Promise((_resolve, reject) => {
-      signal.throwIfAborted();
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-    })]) : asked);
+    let abort;
+    const answer = signal ? await Promise.race([asked, new Promise((_resolve, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+    })]).finally(() => signal.removeEventListener("abort", abort)) : await asked;
     if (answer?.error === "signedout" || answer?.error === "origin") throw new GeminiError("googleauth", "Sign in to Google in Generative Fill settings.");
     return answer || {};
   };
@@ -232,15 +268,8 @@ const createGeminiWeb = ({ changed = () => {}, parent = () => null } = {}) => {
     const uploaded = await call({ kind: "upload", url: protocol.UPLOAD, push: protocol.PUSH_ID, mime: "image/png", name: "page.png", data: Buffer.from(request.image).toString("base64") }, signal);
     const file = String(uploaded.text || "").trim();
     if (uploaded.status !== 200 || !file || file.length > 2048 || /\s/.test(file)) throw new GeminiError("other", `Google HTTP ${uploaded.status} for the upload.`);
-    signal.throwIfAborted();
-    // A picture can take Gemini a few minutes; the page's own request waits that long
-    const answer = await call({ kind: "post", timeout: 5 * 60 * 1000, ...protocol.generateRequest({ prompt: request.prompt, file, fileName: "page.png", language, model, session: conversation }) }, signal);
-    signal.throwIfAborted();
-    if (answer.status === 401 || answer.status === 403) throw new GeminiError("googleauth", `Google HTTP ${answer.status}.`);
-    if (answer.status === 429) throw new GeminiError("quota", "Google HTTP 429.");
-    if (answer.status !== 200) throw new GeminiError("other", `Google HTTP ${answer.status}.`);
-    const reply = protocol.readReply(answer.text);
-    if (reply.error) throw protocol.errorOf(reply.error);
+    const chat = randomUUID().toUpperCase();
+    const reply = await requestPicture(call, { prompt: request.prompt, file, fileName: "page.png", language, model, session: chat }, signal);
     const image = reply.images[0];
     if (!image) throw new GeminiError("noimage", reply.text ? reply.text.slice(0, 300) : "Gemini answered without a picture.");
     // At native size, prefer PNG to avoid another JPEG pass over the line art and screentones.
@@ -254,7 +283,7 @@ const createGeminiWeb = ({ changed = () => {}, parent = () => null } = {}) => {
     }
     if (image.id && reply.cid && reply.rid && reply.rcid) {
       try {
-        const full = await call({ kind: "post", ...protocol.fullSizeRequest({ ...reply, id: image.id }, conversation) }, signal);
+        const full = await call({ kind: "post", ...protocol.fullSizeRequest({ ...reply, id: image.id }, chat) }, signal);
         const url = full.status === 200 ? protocol.readFullSize(full.text) : null;
         if (url) return await download(`${url}=d-I?alr=yes`, signal);
       } catch (error) {
@@ -364,4 +393,4 @@ const createGeminiWeb = ({ changed = () => {}, parent = () => null } = {}) => {
   return api;
 };
 
-module.exports = { createGeminiWeb, PAGE_CALL, authUrl, imageUrl };
+module.exports = { createGeminiWeb, requestPicture, PAGE_CALL, authUrl, imageUrl };
