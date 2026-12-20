@@ -279,6 +279,7 @@
   let bundle = {};
   let pageSwitch = null;
   let pageGeneration = 0;
+  let latestOpen = 0;
   const openingPages = new Set();
   const switchScriptPages = (run) => {
     const generation = ++pageGeneration;
@@ -294,8 +295,11 @@
   const panelScript = (script, callback) => {
     if (!/^(openFile|scanPsdFonts)\(/.test(script)) return photoshop.evalScript(script, callback, true);
     const generation = pageGeneration;
+    // On restore the panel asks for page one before it has parsed the saved line.
+    // Only the last page requested while the folder loads should move the script.
+    const open = script.startsWith("openFile(") ? ++latestOpen : 0;
     const run = () => {
-      if (generation !== pageGeneration) {
+      if (generation !== pageGeneration || (open && open !== latestOpen)) {
         callback(JSON.stringify({ ok: false, superseded: true }));
         return;
       }
