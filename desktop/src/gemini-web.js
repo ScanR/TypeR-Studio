@@ -360,8 +360,8 @@ const createGeminiWeb = ({ changed = () => {}, parent = () => null } = {}) => {
       return state();
     },
     async generate(id, request) {
-      // One picture at a time, as a person would ask: Gemini's app is not made to be hurried
-      if (typeof id !== "string" || !/^gemini-\d+$/.test(id) || jobs.has(id) || jobs.size >= 1) return { ok: false, kind: "busy", message: "Gemini is busy with another picture." };
+      // Enforce the limit advertised in preload even for calls outside the editor queue.
+      if (typeof id !== "string" || !/^gemini-\d+$/.test(id) || jobs.has(id) || jobs.size >= 2) return { ok: false, kind: "busy", message: "Gemini is busy with another picture." };
       // Once Google has slowed this account down or said its limit is reached, nothing more is
       // asked for a while: the other areas of a batch fail at once instead of insisting
       if (Date.now() < pause.until) return { ok: false, kind: pause.kind, message: `${pause.message} TypeR waits ${Math.ceil((pause.until - Date.now()) / 60000)} min before asking again.` };
@@ -374,7 +374,7 @@ const createGeminiWeb = ({ changed = () => {}, parent = () => null } = {}) => {
         if (error.kind === "googleauth") {
           connected = false;
           models = null;
-          if (login && !login.isDestroyed()) login.webContents.loadURL(HOME).catch(() => {});
+          if (jobs.size === 1 && login && !login.isDestroyed()) login.webContents.loadURL(HOME).catch(() => {});
           announce();
         }
         return { ok: false, kind: error.kind || "network", message: error instanceof GeminiError ? error.message : "The Gemini app could not be reached." };

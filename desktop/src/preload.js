@@ -116,6 +116,7 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
   },
   // The Gemini app's account (Google AI Pro or Ultra), also in its own session in the main process
   gemini: {
+    maxConcurrent: 2,
     status: () => ipcRenderer.invoke("gemini-status"),
     connect: () => ipcRenderer.invoke("gemini-connect"),
     usage: () => ipcRenderer.invoke("gemini-usage"),

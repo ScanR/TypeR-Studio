@@ -1082,16 +1082,11 @@
 
   // The Gemini app edits the picture as a chat would: asked plainly for a picture back, or it may
   // answer in words. Like Firefly Image 5, the editor then aligns it and keeps it to the selection.
-  // One picture at a time, as a person asks them: the others wait their turn here
+  // The editor queues jobs before allocating their canvases.
   let geminiJob = 0;
   let geminiLast = 0;
-  let geminiTurn = Promise.resolve();
-  const viaGeminiApp = (request) => {
-    const turn = geminiTurn.then(() => askGeminiApp(request));
-    geminiTurn = turn.catch(() => {});
-    return turn;
-  };
-  const askGeminiApp = async ({ model, canvas, prompt, signal }) => {
+  let geminiActive = 0;
+  const viaGeminiApp = async ({ model, canvas, prompt, signal }) => {
     if (!geminiApp) throw new GenerativeError("googleauth");
     if (signal) signal.throwIfAborted();
     const scale = Math.min(1, Math.sqrt(GEMINI_PAGE_PIXELS / (canvas.width * canvas.height)), 4096 / Math.max(canvas.width, canvas.height));
@@ -1105,14 +1100,17 @@
     ctx.drawImage(canvas, 0, 0, picture.width, picture.height);
     const image = await pngOf(picture);
     if (signal) signal.throwIfAborted();
-    const id = `gemini-${++geminiJob}`;
+    const job = ++geminiJob;
+    const id = `gemini-${job}`;
     const stop = () => geminiApp.cancel(id);
     signal?.addEventListener("abort", stop, { once: true });
     // A picture's cost is learnt only on its own: Google counts one a few seconds after it, so
     // one just before or just after would be counted with it
-    const alone = Date.now() - geminiLast > 10000;
-    const before = alone ? await geminiUsage(true) : null;
+    const alone = geminiActive === 0 && Date.now() - geminiLast > 10000;
+    geminiActive++;
     try {
+      const before = alone ? await geminiUsage(true) : null;
+      signal?.throwIfAborted();
       const answer = await geminiApp.generate(id, { model, image, prompt });
       if (signal?.aborted || answer?.kind === "cancelled") throw new DOMException("Aborted", "AbortError");
       if (!answer?.ok) {
@@ -1120,12 +1118,12 @@
         throw new GenerativeError(answer?.kind || "other", answer?.message || "");
       }
       geminiLast = Date.now();
-      const job = geminiJob;
       setTimeout(() => geminiUsage(true).then((after) => {
         if (before?.status === "ready" && after.status === "ready" && job === geminiJob && Date.now() - geminiLast >= 4000) learnGeminiCost(model, before, after);
       }), 5000);
       return await toBitmap(new Blob([answer.value]));
     } finally {
+      geminiActive--;
       signal?.removeEventListener("abort", stop);
     }
   };

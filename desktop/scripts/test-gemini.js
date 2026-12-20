@@ -182,3 +182,18 @@ test("incomplete or unrelated text replies are not retried", async () => {
     await requestPicture(async () => { assert.equal(++calls, 1); return answer; }, options, new AbortController().signal, () => {});
   }
 });
+
+test("the desktop accepts two distinct requests and cancellation releases only its own slot", async () => {
+  const { createGeminiWeb } = require("../src/gemini-web");
+  const api = createGeminiWeb();
+  // No login window: admitted requests stop at the authentication check.
+  const request = { prompt: "Edit", image: new Uint8Array(64), model: "nano-banana" };
+  const first = api.generate("gemini-1", request);
+  const duplicate = api.generate("gemini-1", request);
+  const second = api.generate("gemini-2", request);
+  const extra = api.generate("gemini-3", request);
+  api.cancel("gemini-1");
+  assert.deepEqual((await Promise.all([first, duplicate, second, extra])).map(r => r.kind),
+    ["cancelled", "busy", "googleauth", "busy"]);
+  assert.equal((await api.generate("gemini-3", request)).kind, "googleauth");
+});

@@ -7807,6 +7807,8 @@
   // once and the others wait their turn. The tray at the bottom right of the page follows them,
   // and the page shows where each one is going.
   const GEN_AT_ONCE = 3;
+  // Older desktop builds only accept one Gemini request.
+  const GEMINI_AT_ONCE = window.TypeRDesktop?.gemini?.maxConcurrent === 2 ? 2 : 1;
   const genJobs = [];
   // What the pictures made since the app opened cost
   let genSpent = 0;
@@ -7974,23 +7976,21 @@
       }
     });
     const active = genJobs.filter((job) => job.state === "drawing" || job.state === "aligning");
-    let running = active.length;
-    // Only keep one full page in memory for generation and alignment at a time.
-    let pageRunning = active.some((job) => job.wholePage);
+    const usesGemini = (job) => job.account.service === "gemini";
     const now = Date.now();
     let next = Infinity;
     genJobs.forEach((job) => {
-      if (job.state !== "waiting" || running >= GEN_AT_ONCE || (job.wholePage && pageRunning)) return;
+      if (job.state !== "waiting" || active.length >= GEN_AT_ONCE) return;
+      if (usesGemini(job) && active.filter(usesGemini).length >= GEMINI_AT_ONCE) return;
+      // Two full pages may overlap only when both use the Gemini app.
+      if (job.wholePage && active.some((other) => other.wholePage && !(usesGemini(job) && usesGemini(other)))) return;
       const until = genPaused[job.account.service] || 0;
       if (until > now) {
         next = Math.min(next, until);
         return;
       }
       runJob(job);
-      if (job.state === "drawing") {
-        running++;
-        if (job.wholePage) pageRunning = true;
-      }
+      if (job.state === "drawing") active.push(job);
     });
     // A service told to wait: its generations start again on their own
     clearTimeout(genWakeTimer);
@@ -9176,7 +9176,7 @@
     };
     app.docs.forEach((doc) => addRow({ doc }, !preset || preset.includes(doc)));
     // More pages, from here: opened in their tabs and ticked. The chapter's pages wait in the
-    // pager, closed: they're added as they are, and open one at a time once it starts.
+    // pager, closed: they're added as they are, and open as room becomes available.
     const adding = document.createElement("div");
     adding.className = "tbatch__add";
     const addOpened = async (open) => {
@@ -9555,8 +9555,13 @@
     })().finally(() => { page.finished = true; });
     return page.finishing;
   };
-  // Start Now: the pages the batch opened and is done with, saved and closed before the next
-  const batchPagesDone = (batch) => Promise.all(batch.pages.filter((one) => one.opened && !["waiting", "finding", "found"].includes(one.state)).map(finishBatchPage));
+  // Limit open background pages while letting either Gemini slot free up first.
+  const waitForBatchRoom = async (batch) => {
+    const limit = batch.account?.service === "gemini" ? GEMINI_AT_ONCE : 1;
+    const pending = batch.pages.filter((page) => page.opened && !page.finished && !["waiting", "finding", "found"].includes(page.state));
+    const saves = pending.map((page) => finishBatchPage(page));
+    if (saves.length >= limit) await Promise.race(saves);
+  };
   // Review Page by Page: the page whose turn it is, in front, opened first if it's closed
   const bringReviewPage = async (batch, page) => {
     if (page.ref && !page.doc) {
@@ -9588,11 +9593,10 @@
       if (textBatch !== batch) return;
       const page = batch.pages.find((one) => one.state === "waiting");
       if (!page) break;
-      // A page of the chapter no tab shows. Start Now: opened behind, once the one before is
-      // saved and closed. Review Page by Page: read without a tab, opened when its turn comes.
+      // Start Now opens pages behind. Review reads ahead without opening tabs.
       let detached = null;
       if (page.ref && !page.doc) {
-        if (!batch.review) await batchPagesDone(batch);
+        if (!batch.review) await waitForBatchRoom(batch);
         // Found two pages ahead of the review at most: a long chapter's masks don't all wait in memory
         else while (textBatch === batch && batch.pages.indexOf(page) > batch.at + 2) await batchSleep(300, batch.controller.signal);
         if (textBatch !== batch) return;
