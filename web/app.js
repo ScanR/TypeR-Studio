@@ -7830,7 +7830,12 @@
       // Only an estimate: it starts again from 15 s
     }
   };
-  const genActive = () => genJobs.some((job) => job.state === "waiting" || job.state === "drawing" || job.state === "aligning" || job.state === "settling");
+  const pendingJob = (job) => job.state !== "done" && job.state !== "failed";
+  const genActive = () => genJobs.some(pendingJob);
+  // A chapter page can still be needed before its first generated layer makes it dirty.
+  // Keep failed jobs available for Retry, too.
+  const keepForGeneration = (doc) => genJobs.some((job) => job.doc === doc && job.state !== "done") ||
+    textBatch?.pages.some((page) => page.doc === doc && !["done", "skipped", "failed"].includes(page.state));
   // Something under way that a new layer would disturb: it lands once it's over
   const pageBusy = () => Boolean(gesture || polygon || scrubbing || ui.modal.open || ui.layerStyle || !ui.editor.hidden || (app.doc && app.doc.live) || transformOf() || cropOf() || warpedLayer() || (window.TypeRReshapeTool && window.TypeRReshapeTool.busy()));
   // Resolves once nothing is under way on `doc`, or at once when it isn't the page shown
@@ -7955,6 +7960,7 @@
       job.message = generativeMessage(error, job.account);
     } finally {
       startJobs();
+      resumePageSave(job.doc);
       renderGenTray();
       schedule(false);
     }
@@ -8001,6 +8007,7 @@
   const dropJob = (job) => {
     const at = genJobs.indexOf(job);
     if (at >= 0) genJobs.splice(at, 1);
+    resumePageSave(job.doc);
     renderGenTray();
     schedule(false);
   };
@@ -9544,8 +9551,8 @@
       while (app.docs.includes(doc) && genJobs.some((job) => mine(job) && job.state !== "done" && job.state !== "failed")) await new Promise((done) => setTimeout(done, 500));
       if (!app.docs.includes(doc)) return;
       if (page.state === "done" && PS.isDirty(doc) && !(await saveBatchPage(page))) return;
-      if (app.doc !== doc && app.docs.includes(doc) && !PS.isDirty(doc) && !savingDocs.has(doc) && !genJobs.some((job) => mine(job) && job.state === "failed")) ops.closeDoc(doc);
-    })();
+      if (app.doc !== doc && app.docs.includes(doc) && !PS.isDirty(doc) && !savingDocs.has(doc) && !keepForGeneration(doc)) ops.closeDoc(doc);
+    })().finally(() => { page.finished = true; });
     return page.finishing;
   };
   // Start Now: the pages the batch opened and is done with, saved and closed before the next
@@ -9685,7 +9692,10 @@
     textBatch = null;
     batch.controller.abort();
     // The pages it opened: saved and closed once their art is drawn
-    batch.pages.forEach((page) => { if (page.opened) finishBatchPage(page); });
+    batch.pages.forEach((page) => {
+      if (page.opened) finishBatchPage(page);
+      else if (page.doc) resumePageSave(page.doc);
+    });
     if (batch.review) {
       app.selectionMode = toolSelectionMode(app.tool);
       if (app.tool !== batch.tool && SELECTION_TOOLS.has(app.tool) && !SELECTION_TOOLS.has(batch.tool)) setTool(batch.tool);
@@ -17441,7 +17451,7 @@
       if (pageOf(app.doc) !== target) return;
       chapter.at = target;
       // Kept open: a page with changes to save, or saved only as a download
-      if (left && left !== app.doc && app.docs.includes(left) && !savingDocs.has(left) && !PS.isDirty(left) && (left.handle || left.historyIndex === 0)) {
+      if (left && left !== app.doc && !keepForGeneration(left) && app.docs.includes(left) && !savingDocs.has(left) && !PS.isDirty(left) && (left.handle || left.historyIndex === 0)) {
         if (left.handle) chapter.pages[at].handle = left.handle;
         ops.closeDoc(left);
       }
@@ -18541,11 +18551,25 @@
   // said to stay open
   const leftAsked = new Set();
   const leftKeptTold = new WeakSet();
+  const deferredPageSaves = new WeakSet();
+  const resumePageSave = (doc) => {
+    if (!deferredPageSaves.has(doc) || keepForGeneration(doc)) return;
+    deferredPageSaves.delete(doc);
+    if (doc !== app.doc && pageOf(doc) >= 0) saveLeftPage(doc);
+  };
   const savePageLeft = (doc) => {
     const left = pageInFront;
     pageInFront = doc || null;
     if (!left || !doc || left === doc || pageOf(left) < 0 || pageOf(doc) < 0) return;
     if (Shell.touch && app.docs.includes(left)) window.TypeRTouch?.leaving(left, chapter.pages[pageOf(left)]);
+    if (keepForGeneration(left)) {
+      // finishBatchPage owns the pages the batch opened itself.
+      if (!textBatch?.pages.some((page) => page.doc === left && page.opened)) deferredPageSaves.add(left);
+      return;
+    }
+    saveLeftPage(left);
+  };
+  const saveLeftPage = (left) => {
     if (!app.docs.includes(left) || !PS.isDirty(left) || savingDocs.has(left)) return;
     if (!Shell.touch || left.handle?.archive) {
       if (left.idml || left.home) return;
@@ -18559,7 +18583,7 @@
         }
         toast(fill(T("Saved {name}."), { name: left.name }));
         if (Flow) Flow.pagesChanged();
-        if (app.doc !== left && pageOf(left) >= 0 && !PS.isDirty(left) && !savingDocs.has(left)) ops.closeDoc(left);
+        if (app.doc !== left && !keepForGeneration(left) && pageOf(left) >= 0 && !PS.isDirty(left) && !savingDocs.has(left)) ops.closeDoc(left);
       });
       return;
     }
@@ -18570,7 +18594,7 @@
         if (!saved || !chapter?.pages.includes(page)) return;
         page.saved = true;
         linkPages();
-        if (app.doc !== left && app.docs.includes(left) && !PS.isDirty(left)) ops.closeDoc(left);
+        if (app.doc !== left && !keepForGeneration(left) && app.docs.includes(left) && !PS.isDirty(left)) ops.closeDoc(left);
       }).catch((error) => toast(fill(T("Could not save: {error}"), { error: whyNot(error) }), true));
       return;
     }
@@ -18578,7 +18602,7 @@
     save(left).then((saved) => {
       if (!chapter?.pages.includes(page)) return;
       const at = pageOf(left);
-      if (!saved || app.doc === left || at < 0 || !app.docs.includes(left) || PS.isDirty(left)) return;
+      if (!saved || app.doc === left || keepForGeneration(left) || at < 0 || !app.docs.includes(left) || PS.isDirty(left)) return;
       chapter.pages[at].handle = left.handle;
       chapter.pages[at].saved = true;
       ops.closeDoc(left);
