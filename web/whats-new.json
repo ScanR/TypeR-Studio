@@ -1,4 +1,5 @@
 {"notes": [
+  {"id":"a928096b07a2","at":"2026-12-20T19:05:18+01:00","kind":"fix","text":"The Brush covers lettering with copied screentones by default","lang":{"fr":"Par défaut, le Pinceau recouvre le lettrage avec la trame copiée. Décochez « Couleur d’arrière-plan » pour ne peindre que les points"}},
   {"id":"53a9dc19c834","at":"2026-12-17T13:53:18+01:00","kind":"feat","text":"Open ZIP and RAR chapters and save PSDs directly inside them","lang":{"fr":"Ouvrez ou déposez un chapitre ZIP ou RAR dans Studio et enregistrez les PSD directement dans l’archive"}},
   {"id":"1d3303c4f389","at":"2026-12-17T13:53:09+01:00","kind":"feat","text":"Turn off generative AI in Settings and still remove text on plain backgrounds","lang":{"fr":"Vous pouvez désactiver l’IA générative dans les paramètres et continuer à effacer le texte sur les fonds unis"}},
   {"id":"27bdb262c69d","at":"2026-12-16T17:48:23+01:00","kind":"fix","text":"Hidden layers show a crossed-out eye on touchscreens","lang":{"fr":"Sur écran tactile, un œil barré indique les calques masqués"}},
@@ -147,6 +148,5 @@
   {"id":"5e08471aed9e","at":"2026-11-25T09:38:24+01:00","kind":"fix","text":"Toolbars saved by an older version also get the new order, in sections","lang":{"fr":"Les barres d'outils enregistrées par une ancienne version passent aussi au nouvel ordre, en sections"}},
   {"id":"6a45fa5c8ff1","at":"2026-11-25T09:22:55+01:00","kind":"feat","text":"Swatches panel (Window > Swatches): keep your colours and colour text with a click","lang":{"fr":"Nouveau panneau Nuancier (Fenêtre > Nuancier) : gardez vos couleurs et colorez le texte d'un clic"}},
   {"id":"82db1f3db1e9","at":"2026-11-25T09:22:54+01:00","kind":"feat","text":"Add the Quick Selection Tool (W): paint over an area to select it up to its edges","lang":{"fr":"Nouvel outil Sélection rapide (W) : peignez sur une zone pour la sélectionner jusqu'à ses contours"}},
-  {"id":"836314e21557","at":"2026-11-25T09:22:54+01:00","kind":"fix","text":"Thai text wraps between words and keeps its vowel and tone marks in place","lang":{"fr":"Le texte thaï passe à la ligne entre les mots et garde ses voyelles et ses marques de ton à leur place"}},
-  {"id":"dc2ddad8b2d5","at":"2026-11-25T09:22:54+01:00","kind":"feat","text":"Add Make Default and Reset to Default to Layer Style, to reuse your effect settings","lang":{"fr":"Définir par défaut et Rétablir par défaut dans Style de calque, pour réutiliser vos réglages d'effets"}}
+  {"id":"836314e21557","at":"2026-11-25T09:22:54+01:00","kind":"fix","text":"Thai text wraps between words and keeps its vowel and tone marks in place","lang":{"fr":"Le texte thaï passe à la ligne entre les mots et garde ses voyelles et ses marques de ton à leur place"}}
 ]}
