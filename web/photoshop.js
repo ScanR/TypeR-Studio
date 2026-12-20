@@ -15266,9 +15266,14 @@
       else if (mode === "add" && base) final = grown ? combineSelections(doc, base, grown, "add") : base;
       final = final || null;
       if (!final && !doc.state.selection) return null;
+      if (final && base?.source === "text" && final !== base) final.source = "text";
       commitState(doc, "Quick Selection", { selection: final, lastSelection: final || doc.state.lastSelection }, token);
       emit("selection", final);
-      if (done) firePanelEvent(EVENT_HISTORY);
+      if (done) {
+        // Record manual edits once, after all previews of this stroke have settled.
+        emit("quickSelectionDone");
+        firePanelEvent(EVENT_HISTORY);
+      }
       return final;
     },
     // Color Range reads what the Magic Wand reads with all layers: the page, never the text
@@ -15350,11 +15355,15 @@
     userSelection(selection, name, mode) {
       const doc = app.doc;
       const current = doc.state.selection;
-      const combining = mode && mode !== "new" && current;
+      // Moji can still be active with every category unchecked.
+      const editingText = mode && mode !== "new" && window.TypeRApp?.textSelection?.();
+      const combining = mode && mode !== "new" && (current || editingText);
       let final = selection;
       let label = name;
       if (combining) {
-        final = combineSelections(doc, current, selection, mode);
+        if (current) final = combineSelections(doc, current, selection, mode);
+        else if (mode !== "add") return null;
+        if (final && editingText) final.source = "text";
         label = { add: "Add to Selection", subtract: "Subtract from Selection", intersect: "Intersect Selection" }[mode];
         if (!final) return ops.deselect();
       }

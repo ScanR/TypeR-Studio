@@ -179,7 +179,8 @@
   const down = (event, point, base) => {
     const doc = app.doc;
     if (!doc || doc.state.quickMask) return null;
-    const how = event.altKey ? "subtract" : event.shiftKey ? "add" : mode;
+    const extend = mode === "new" && App().textSelection();
+    const how = event.altKey ? "subtract" : event.shiftKey || extend ? "add" : mode;
     // Nothing to take away from
     if (how === "subtract" && !doc.state.selection) return null;
     const stroke = Object.assign(base, {

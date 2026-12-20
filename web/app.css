@@ -582,7 +582,9 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .text-block:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--kind) 18%, transparent); }
 .ctxbar:has(.text-engine-note), .ctxbar:has(.text-types), .reviewbar:has(.text-types) { flex-wrap: wrap; max-width: calc(100% - 24px); width: max-content; }
 .text-engine-note { flex-basis: 100%; color: var(--muted); white-space: normal; }
-.ctxbar .text-types { flex-basis: 100%; justify-content: center; border-bottom: 1px solid var(--line); padding-bottom: 3px; }
+.ctxbar:has(> .text-types) { display: grid; grid-template-columns: minmax(0, 1fr); }
+.ctxbar__actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; }
+.ctxbar .text-types { justify-content: center; border-bottom: 1px solid var(--line); padding-bottom: 3px; }
 @media (pointer: coarse) { .text-types label, .modal__body .text-types label { min-height: 36px; } }
 .review-marks__box { position: absolute; pointer-events: none; image-rendering: pixelated; }
 .review-marks__box[hidden] { display: none; }

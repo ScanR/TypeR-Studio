@@ -8178,7 +8178,7 @@
   };
   // Follow Undo/Redo, and remember additions and subtractions separately from
   // the generated masks. A new, unrelated selection ends block editing.
-  const syncTextStep = () => {
+  const syncTextStep = (quickDone) => {
     const doc = app.doc;
     if (!doc) return;
     const current = doc.history[doc.historyIndex];
@@ -8187,11 +8187,12 @@
       step.found.blocks = step.blocks;
       return;
     }
-    if (!current || !["Add to Selection", "Subtract from Selection", "Intersect Selection"].includes(current.name)) return;
+    if (!quickDone && (!current || !["Add to Selection", "Subtract from Selection", "Intersect Selection"].includes(current.name))) return;
     const before = doc.history[doc.historyIndex - 1];
     const prior = textSteps.get(before);
-    if (!prior || !before.state.selection || !doc.state.selection) return;
-    const old = ops.selectionFullMask(before.state.selection), next = ops.selectionFullMask(doc.state.selection);
+    if (!prior || !doc.state.selection) return;
+    const next = ops.selectionFullMask(doc.state.selection);
+    const old = ops.selectionFullMask(before.state.selection) || new Uint8Array(next.length);
     // Runs keep a large lasso cheap even on a long strip.
     const edits = prior.edits ? prior.edits.slice() : [];
     for (let i = 0; i < next.length;) {
@@ -9014,7 +9015,13 @@
       taskBarKey = key;
       if (typing && gen.open) gen.focus = true;
       buildSelectionBar();
-      taskBar.prepend(taskBarGrip());
+      const filters = taskBar.querySelector(".text-types");
+      if (filters) {
+        const actions = document.createElement("div");
+        actions.className = "ctxbar__actions";
+        actions.append(taskBarGrip(), ...Array.from(taskBar.children).filter(child => child !== filters));
+        taskBar.append(actions);
+      } else taskBar.prepend(taskBarGrip());
     }
     taskBar.hidden = false;
     // Around every block found, ticked or not: ticking a type never moves the bar away from the pointer
@@ -10369,11 +10376,13 @@
   const DRAWN_TOOLS = new Set(["brush", "eraser", "rectangle", "ellipse", "lasso", "polygon", "quickSelect", "heal", "patch", "gradient", "blur", "sharpen", "smudge", "pen"]);
   const isFinger = (event) => Shell.touch && event.pointerType !== "mouse";
 
+  // While correcting a detection, drawing extends it without changing the saved tool mode.
+  const addingToText = () => SELECTION_TOOLS.has(app.tool) && app.selectionMode === "new" && textSelection();
   const selectionMode = (event) => {
     if (event.shiftKey && event.altKey) return "intersect";
     if (event.shiftKey) return "add";
     if (event.altKey) return "subtract";
-    return app.selectionMode;
+    return addingToText() ? "add" : app.selectionMode;
   };
 
   // `alt`: Alt held as the stroke starts, which turns the Blur into the Sharpen and back, and the
@@ -11445,7 +11454,7 @@
     }
     // With no selection, Shift and Alt held before the click have nothing to add to or take
     // from: they draw a square, or from the centre, as in Photoshop
-    const blank = isMarquee(tool) && !doc.state.selection;
+    const blank = isMarquee(tool) && !doc.state.selection && !textStep();
     if (blank) Object.assign(base, { shiftAtStart: false, altAtStart: false });
     const mode = blank ? app.selectionMode : selectionMode(event);
     const plain = !event.shiftKey && !event.altKey && mode === "new";
@@ -11464,11 +11473,12 @@
     // Adding or taking away, as the review does: a click on a text found by Detect Text leaves it
     // out, a drag draws as ever
     const leaves = LEAVE_TOOLS.has(tool) && !event.shiftKey && !event.altKey && (mode === "add" || mode === "subtract") ? textAreaAt(point) : null;
-    gesture = Object.assign(base, { kind: tool, mode, points: [point], leaves });
+    const clearOnClick = LEAVE_TOOLS.has(tool) && !event.shiftKey && !event.altKey && !textBatch?.review && textSelection();
+    gesture = Object.assign(base, { kind: tool, mode, points: [point], leaves, clearOnClick });
     ui.stage.classList.toggle("is-marquee", isMarquee(tool));
     ui.stage.setPointerCapture(event.pointerId);
     // A fixed size shows where it lands from the press on
-    if (marqueeStyle(tool) === "size" && !leaves) drawMarquee(gesture, event);
+    if (marqueeStyle(tool) === "size" && !leaves && !clearOnClick) drawMarquee(gesture, event);
   });
 
   // Where the mouse last was over the page: pressing or letting go of Cmd while typing changes
@@ -11548,7 +11558,7 @@
     if (tool === "gradient" && !gesture && app.doc && window.TypeRRetouch) window.TypeRRetouch.hover(event, toDoc(event));
     if (tool === "pen" && !gesture && !pinch && app.doc && ui.editor.hidden && window.TypeRPen) window.TypeRPen.hover(event, toDoc(event));
     if (!gesture || event.pointerId !== gesture.id) {
-      const adding = app.selectionMode === "add" || app.selectionMode === "subtract";
+      const adding = addingToText() || app.selectionMode === "add" || app.selectionMode === "subtract";
       if (tool === "patch" && app.doc) {
         // The Patch Tool's drag starts inside the selection
         const [x, y] = toDoc(event);
@@ -12042,6 +12052,9 @@
         const [x0, y0, x1, y1] = marqueeBox(Object.assign({}, current, { kind: current.tool, last: point }), event);
         ops[current.tool](x0, y0, x1, y1, mode);
       } else ops.deselect();
+    } else if (current.clearOnClick && !current.moved && !current.leaves) {
+      if (app.doc.state.selection) ops.deselect();
+      else ops.quietSelection(null, "Deselect");
     } else if (kind === "wand") {
       if (!current.moved) ops.wandAt(point[0], point[1], mode);
     } else if (kind === "rectangle" || kind === "ellipse") {
@@ -26381,7 +26394,7 @@
     if ((app.tool === "move" || app.tool === "text") && optionsSignature() !== optionsShown) renderOptions();
   };
   PS.on((type, detail) => {
-    if (type === "history") syncTextStep();
+    if (type === "history" || type === "quickSelectionDone") syncTextStep(type === "quickSelectionDone");
     if (type === "saved" || type === "history" || type === "document") watchSpreads(type, detail);
     if (type === "saved" || type === "document") watchSplits(type, detail);
     // Part of a page during a drag or a stroke: nothing else can have changed, so nothing
@@ -27239,6 +27252,7 @@
     exportImage,
     exportAllPages,
     exportTouchPages,
+    textSelection,
     touchDetection: TextMask && {
       title: detectionTitle, detect: detectOrCancel, options: detectionOptions,
       running: () => textFind.running, selected: textSelection, remove: removeText,
