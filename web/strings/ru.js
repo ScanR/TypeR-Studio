@@ -338,6 +338,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Elliptical Marquee": "Овальная область",
     "Eraser": "Ластик",
     "Erases on the active pixel layer. [ ]: size. Alt + right-drag: size / hardness.": "Стирает на активном пиксельном слое. [ ]: размер. Alt + перетаскивание правой кнопкой: размер / жёсткость.",
+    "Paint Bucket": "Заливка",
+    "Click to fill · Alt: eyedropper · G: Gradient.": "Щелчок для заливки · Alt: пипетка · G: Градиент.",
     "Magic Eraser": "Волшебный ластик",
     "Anti-alias": "Сглаживание",
     "Click: the area of that colour on the active pixel layer goes transparent, as the Magic Wand would select it. A Background becomes a normal layer.": "Щелчок: область этого цвета на активном пиксельном слое становится прозрачной — так, как её выделила бы Волшебная палочка. Фон превращается в обычный слой.",

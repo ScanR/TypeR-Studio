@@ -338,6 +338,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Elliptical Marquee": "Elliptical Marquee",
     "Eraser": "Eraser",
     "Erases on the active pixel layer. [ ]: size. Alt + right-drag: size / hardness.": "Xóa trên layer pixel đang chọn. [ ]: kích thước. Alt + kéo chuột phải: kích thước / độ cứng.",
+    "Paint Bucket": "Thùng sơn",
+    "Click to fill · Alt: eyedropper · G: Gradient.": "Nhấp để tô màu · Alt: lấy mẫu màu · G: Chuyển sắc.",
     "Magic Eraser": "Magic Eraser",
     "Anti-alias": "Khử răng cưa",
     "Click: the area of that colour on the active pixel layer goes transparent, as the Magic Wand would select it. A Background becomes a normal layer.": "Nhấp: vùng có màu đó trên layer điểm ảnh đang chọn trở nên trong suốt, đúng như Magic Wand sẽ chọn. Background trở thành layer thường.",

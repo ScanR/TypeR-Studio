@@ -338,6 +338,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Elliptical Marquee": "Elliptical Marquee",
     "Eraser": "Eraser",
     "Erases on the active pixel layer. [ ]: size. Alt + right-drag: size / hardness.": "ลบบน Layer พิกเซลที่ใช้งานอยู่ [ ]: ขนาด Alt + ลากด้วยปุ่มขวา: ขนาด / ความแข็ง",
+    "Paint Bucket": "ถังสี",
+    "Click to fill · Alt: eyedropper · G: Gradient.": "คลิกเพื่อเติมสี · Alt: หลอดดูดสี · G: ไล่ระดับสี",
     "Magic Eraser": "Magic Eraser",
     "Anti-alias": "Anti-alias",
     "Click: the area of that colour on the active pixel layer goes transparent, as the Magic Wand would select it. A Background becomes a normal layer.": "คลิก: บริเวณสีนั้นบน Layer พิกเซลที่ใช้งานอยู่จะโปร่งใส ตามที่ Magic Wand จะเลือก Background จะกลายเป็น Layer ปกติ",

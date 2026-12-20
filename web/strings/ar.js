@@ -338,6 +338,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Elliptical Marquee": "الإطار البيضاوي",
     "Eraser": "الممحاة",
     "Erases on the active pixel layer. [ ]: size. Alt + right-drag: size / hardness.": "يمحو على طبقة البكسلات النشطة. [ ]: الحجم. Alt + السحب بالزر الأيمن: الحجم / الصلابة.",
+    "Paint Bucket": "دلو الطلاء",
+    "Click to fill · Alt: eyedropper · G: Gradient.": "انقر للتعبئة · Alt: القطارة · G: التدرج.",
     "Magic Eraser": "الممحاة السحرية",
     "Anti-alias": "تنعيم الحواف",
     "Click: the area of that colour on the active pixel layer goes transparent, as the Magic Wand would select it. A Background becomes a normal layer.": "نقرة: تصبح المنطقة ذات هذا اللون في طبقة البكسلات النشطة شفافة، كما كانت العصا السحرية ستحددها. تتحول الخلفية إلى طبقة عادية.",

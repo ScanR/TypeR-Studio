@@ -338,6 +338,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Elliptical Marquee": "원형 선택 윤곽 도구",
     "Eraser": "지우개 도구",
     "Erases on the active pixel layer. [ ]: size. Alt + right-drag: size / hardness.": "활성 픽셀 레이어에서 지웁니다. [ ]: 크기. Alt + 오른쪽 드래그: 크기 / 경도.",
+    "Paint Bucket": "페인트 통",
+    "Click to fill · Alt: eyedropper · G: Gradient.": "클릭하여 채우기 · Alt: 스포이드 · G: 그레이디언트.",
     "Magic Eraser": "자동 지우개 도구",
     "Anti-alias": "앤티 앨리어스",
     "Click: the area of that colour on the active pixel layer goes transparent, as the Magic Wand would select it. A Background becomes a normal layer.": "클릭: 활성 픽셀 레이어에서 그 색상의 영역이 마술봉 도구로 선택하듯 투명해집니다. 배경은 일반 레이어가 됩니다.",

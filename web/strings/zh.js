@@ -338,6 +338,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Elliptical Marquee": "椭圆选框工具",
     "Eraser": "橡皮擦工具",
     "Erases on the active pixel layer. [ ]: size. Alt + right-drag: size / hardness.": "在当前像素图层上擦除。[ ]: 大小。Alt + 右键拖动: 大小 / 硬度。",
+    "Paint Bucket": "油漆桶工具",
+    "Click to fill · Alt: eyedropper · G: Gradient.": "单击填充 · Alt：吸管 · G：渐变。",
     "Magic Eraser": "魔术橡皮擦工具",
     "Anti-alias": "消除锯齿",
     "Click: the area of that colour on the active pixel layer goes transparent, as the Magic Wand would select it. A Background becomes a normal layer.": "单击：当前像素图层上该颜色的区域变为透明，范围与魔棒工具的选区相同。背景会变为普通图层。",

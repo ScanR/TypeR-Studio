@@ -338,6 +338,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Elliptical Marquee": "Elliptical Marquee",
     "Eraser": "Eraser",
     "Erases on the active pixel layer. [ ]: size. Alt + right-drag: size / hardness.": "Menghapus pada layer piksel yang aktif. [ ]: ukuran. Alt + seret klik kanan: ukuran / kekerasan.",
+    "Paint Bucket": "Ember Cat",
+    "Click to fill · Alt: eyedropper · G: Gradient.": "Klik untuk mengisi · Alt: pipet · G: Gradien.",
     "Magic Eraser": "Magic Eraser",
     "Anti-alias": "Anti-alias",
     "Click: the area of that colour on the active pixel layer goes transparent, as the Magic Wand would select it. A Background becomes a normal layer.": "Klik: area warna itu di layer piksel aktif menjadi transparan, seperti yang akan dipilih Magic Wand. Background menjadi layer biasa.",

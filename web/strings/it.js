@@ -338,6 +338,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Elliptical Marquee": "Selezione ellittica",
     "Eraser": "Gomma",
     "Erases on the active pixel layer. [ ]: size. Alt + right-drag: size / hardness.": "Cancella sul livello di pixel attivo. [ ]: dimensione. Alt + trascinamento col tasto destro: dimensione / durezza.",
+    "Paint Bucket": "Secchiello",
+    "Click to fill · Alt: eyedropper · G: Gradient.": "Clic per riempire · Alt: contagocce · G: Sfumatura.",
     "Magic Eraser": "Gomma magica",
     "Anti-alias": "Anti-alias",
     "Click: the area of that colour on the active pixel layer goes transparent, as the Magic Wand would select it. A Background becomes a normal layer.": "Clic: l'area di quel colore sul livello di pixel attivo diventa trasparente, come la selezionerebbe la Bacchetta magica. Uno sfondo diventa un livello normale.",

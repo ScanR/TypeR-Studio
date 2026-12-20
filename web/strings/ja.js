@@ -338,6 +338,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Elliptical Marquee": "楕円形選択ツール",
     "Eraser": "消しゴムツール",
     "Erases on the active pixel layer. [ ]: size. Alt + right-drag: size / hardness.": "アクティブなピクセルレイヤー上を消去します。[ ]: サイズ。Alt + 右ドラッグ: サイズ / 硬さ。",
+    "Paint Bucket": "塗りつぶしツール",
+    "Click to fill · Alt: eyedropper · G: Gradient.": "クリックで塗りつぶし · Alt：スポイト · G：グラデーション。",
     "Magic Eraser": "マジック消しゴムツール",
     "Anti-alias": "アンチエイリアス",
     "Click: the area of that colour on the active pixel layer goes transparent, as the Magic Wand would select it. A Background becomes a normal layer.": "クリック: アクティブなピクセルレイヤー上のその色の範囲が、自動選択ツールで選択するのと同じように透明になります。背景は通常のレイヤーになります。",

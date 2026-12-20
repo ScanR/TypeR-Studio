@@ -115,6 +115,7 @@
     sharpen: SVG('<path d="M11.1 3.6a1 1 0 0 1 1.8 0l5.6 16a1 1 0 0 1-.9 1.4H6.4a1 1 0 0 1-.9-1.4z"/>'),
     smudge: SVG('<g transform="rotate(-20 12 12)"><path d="M22 14a8 8 0 0 1-8 8"/><path d="M18 11v-1a2 2 0 0 0-2-2a2 2 0 0 0-2 2"/><path d="M14 10V9a2 2 0 0 0-2-2a2 2 0 0 0-2 2v1"/><path d="M10 9.5V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v10"/><path d="M18 11a2 2 0 1 1 4 0v3a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></g>'),
     // A square whose diagonals fade from one corner to the other, on Lucide's grid
+    paintBucket: SVG('<path d="m3 12 9-9 8 8-9 9a2 2 0 0 1-3 0l-5-5a2 2 0 0 1 0-3Z"/><path d="M4 11h16M5 2l7 7"/><path d="M20 14s-2 3-2 4.5a2 2 0 0 0 4 0C22 17 20 14 20 14Z" fill="currentColor"/>'),
     gradient: SVG('<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12 12 3"/><path d="M4 20 20 4" stroke-opacity="0.6"/><path d="M12 21 21 12" stroke-opacity="0.25"/>'),
     clean: SVG('<path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.290a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/><path d="M12 7.500l.9 2.600 2.600.9-2.600.9L12 14.500l-.9-2.600L8.500 11l2.600-.9Z"/>'),
     // A bubble taken by its outline: a speech bubble with a pointer on its edge
@@ -3333,6 +3334,7 @@
     ["eraser", "Eraser", "E"],
     ["magicEraser", "Magic Eraser", "Shift+E"],
     ["gradient", "Gradient", "G"],
+    ["paintBucket", "Paint Bucket", ""],
     // The Pen (pen.js): P, as in Photoshop
     ["pen", "Pen", "P"],
     ["eyedropper", "Eyedropper", "I"],
@@ -3363,6 +3365,7 @@
     crop: "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.",
     brush: "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.",
     eraser: "Erase on pixel layer · [ ]: size · Alt + right-drag: size / hardness.",
+    paintBucket: "Click to fill · Alt: eyedropper · G: Gradient.",
     magicEraser: "Click a colour to erase it to transparent.",
     stamp: "Alt + click: source · Paint to clone · [ ]: size · Alt + right-drag: size / hardness.",
     historyBrush: "Paint to restore from the History panel source · [ ]: size · Alt + right-drag: size / hardness.",
@@ -3490,7 +3493,7 @@
   // Each place shows one tool of its group, the last one used. A drag moves a place, or one
   // tool out of its group's list; dropped on another place, it joins that group.
   const STORE_TOOLBAR = "typer.web.toolbar";
-  const TOOL_GROUPS = [["rectangle", "ellipse"], ["lasso", "polygon"], ["wand", "quickSelect"], ["clean", "heal", "patch", "reshape"], ["eraser", "magicEraser"], ["blur", "sharpen", "smudge"]];
+  const TOOL_GROUPS = [["rectangle", "ellipse"], ["lasso", "polygon"], ["wand", "quickSelect"], ["clean", "heal", "patch", "reshape"], ["eraser", "magicEraser"], ["gradient", "paintBucket"], ["blur", "sharpen", "smudge"]];
   const toolEntry = (id) => TOOLS.find((entry) => entry && entry[0] === id);
   // Tools that share a key, as in Photoshop: the first has the key, the second Shift + it. While
   // they keep these keys, Shift + the key goes from one to the other at each press; the plain key
@@ -3540,7 +3543,7 @@
     if (pair && pair.last) return pair.key;
     // The Quick Selection Tool's is the Magic Wand's, pressed again
     // The Patch Tool's, the Spot Healing Brush's, pressed again
-    return toolEntry(id)[2] || (id === "quickSelect" ? toolEntry("wand")[2] : id === "patch" ? toolEntry("heal")[2] : "");
+    return toolEntry(id)[2] || (id === "paintBucket" ? toolEntry("gradient")[2] : id === "quickSelect" ? toolEntry("wand")[2] : id === "patch" ? toolEntry("heal")[2] : "");
   };
   const defaultSlots = () => {
     const slots = [];
@@ -3606,6 +3609,11 @@
     const order = TOOLS.filter(Boolean).map((entry) => entry[0]);
     order.forEach((id, index) => {
       if (seen.has(id)) return;
+      if (id === "paintBucket" && seen.has("gradient")) {
+        slots.find((slot) => slot.tools?.includes("gradient")).tools.push(id);
+        seen.add(id);
+        return;
+      }
       const before = order.slice(0, index).reverse().find((other) => seen.has(other));
       const at = before ? slots.findIndex((slot) => slot.tools && slot.tools.includes(before)) + 1 : 0;
       slots.splice(at, 0, { tools: [id], current: id });
@@ -6119,7 +6127,7 @@
   };
   // The Magic Wand's and the Magic Eraser's options come back after a reload too, as in Photoshop
   const STORE_WAND = "typer.web.wand";
-  const WAND_FIELDS = { tolerance: "number", contiguous: "boolean", sampleAll: "boolean", magicTolerance: "number", magicAntiAlias: "boolean", magicContiguous: "boolean", magicSampleAll: "boolean" };
+  const WAND_FIELDS = { tolerance: "number", contiguous: "boolean", sampleAll: "boolean", magicTolerance: "number", magicAntiAlias: "boolean", magicContiguous: "boolean", magicSampleAll: "boolean", bucketTolerance: "number", bucketAntiAlias: "boolean", bucketContiguous: "boolean", bucketSampleAll: "boolean" };
   try {
     const saved = JSON.parse(window.localStorage.getItem(STORE_WAND)) || {};
     Object.keys(WAND_FIELDS).forEach((field) => {
@@ -6145,7 +6153,7 @@
   // The painting tools' Opacity (1 to 100 %) and Smoothing (0 to 100 %), each tool its own, as
   // in Photoshop. They come back after a reload too.
   const STORE_PAINT = "typer.web.paint";
-  const OPACITY_TOOLS = new Set(["brush", "eraser", "stamp", "historyBrush"]);
+  const OPACITY_TOOLS = new Set(["paintBucket", "brush", "eraser", "stamp", "historyBrush"]);
   const SMOOTHING_TOOLS = new Set(["brush", "eraser"]);
   const paintPrefs = { opacity: {}, smoothing: {} };
   try {
@@ -8626,7 +8634,7 @@
   // With nothing selected, the bar offers Detect Text only with a tool for cleaning the page:
   // whoever only letters doesn't see it. The marquees have it in their options bar instead, as
   // the Bubble Cleaner also does; and it's always in Select > Text.
-  const TEXT_BAR_TOOLS = new Set(["clean", "heal", "patch", "stamp", "historyBrush", "brush", "eraser", "magicEraser", "lasso", "polygon", "wand", "quickSelect"]);
+  const TEXT_BAR_TOOLS = new Set(["clean", "heal", "patch", "stamp", "historyBrush", "brush", "eraser", "magicEraser", "paintBucket", "lasso", "polygon", "wand", "quickSelect"]);
   const detectTitle = () => [detectionTitle(), keyLabel(selectTextItem.keys)].filter(Boolean).join(" · ");
   const detectButton = () => {
     const find = document.createElement("button");
@@ -10076,6 +10084,38 @@
     const active = doc ? doc.state.layers.filter((layer) => doc.state.activeIds.includes(layer.id)) : [];
     return [app.tool, doc ? doc.id : "", Fonts.generation, settings.hiddenChars ? 1 : 0, recentGradientsSeen, editing ? editing.id + ":" + (editRange() || []).join("-") : "", active.map((layer) => layer.id + ":" + tokenOf(layer)).join(","), tokenOf(app.textDefaults), typePixelsPerPoint()].join("|");
   };
+  let bucketPattern = null;
+  let bucketBlend = "normal";
+  const bucketOptions = (bar) => {
+    const source = document.createElement("select");
+    source.add(new Option(T("Foreground colour"), ""));
+    PS.patternPresets.forEach((tile) => source.add(new Option(tile.name, tile.id)));
+    source.value = bucketPattern?.id || "";
+    const swatch = document.createElement("i");
+    swatch.style.cssText = "width:20px;height:20px;border-radius:3px";
+    const preview = () => {
+      swatch.hidden = !bucketPattern;
+      if (bucketPattern) swatch.style.background = patternSwatch(bucketPattern);
+    };
+    source.onchange = () => {
+      bucketPattern = PS.patternPresets.find((tile) => tile.id === source.value) || null;
+      preview();
+      source.blur();
+    };
+    preview();
+    const fill = labelled(T("Fill"), source);
+    fill.appendChild(swatch);
+    bar.appendChild(fill);
+    const mode = document.createElement("select");
+    BLEND_NAMES.forEach(([value]) => mode.add(new Option(blendLabel(value), value)));
+    mode.value = bucketBlend;
+    mode.onchange = () => {
+      bucketBlend = mode.value;
+      mode.blur();
+    };
+    bar.appendChild(labelled(T("Mode"), mode));
+    bar.appendChild(paintPercent(T("Opacity"), "opacity", "paintBucket", 1));
+  };
   const renderOptions = () => {
     const bar = ui.options;
     showSelectionMode();
@@ -10125,11 +10165,20 @@
       bar.appendChild(checkbox(T("Sample all layers"), app.sampleAll, (on) => { app.sampleAll = on; keepWand(); }));
     }
     if (tool === "quickSelect" && window.TypeRQuickSelect) window.TypeRQuickSelect.options(bar);
-    if (tool === "magicEraser") {
-      bar.appendChild(scrubbed(T("Tolerance"), numberInput(app.magicTolerance, 0, 255, (value) => { app.magicTolerance = Math.max(0, Math.min(255, value)); keepWand(); })));
-      bar.appendChild(checkbox(T("Anti-alias"), app.magicAntiAlias !== false, (on) => { app.magicAntiAlias = on; keepWand(); }));
-      bar.appendChild(checkbox(T("Contiguous"), app.magicContiguous !== false, (on) => { app.magicContiguous = on; keepWand(); }));
-      bar.appendChild(checkbox(T("Sample all layers"), app.magicSampleAll, (on) => { app.magicSampleAll = on; keepWand(); }));
+    if (tool === "magicEraser" || tool === "paintBucket") {
+      const prefix = tool === "paintBucket" ? "bucket" : "magic";
+      if (tool === "paintBucket") bucketOptions(bar);
+      const tolerance = prefix + "Tolerance";
+      bar.appendChild(scrubbed(T("Tolerance"), numberInput(app[tolerance], 0, 255, (value) => {
+        app[tolerance] = Math.max(0, Math.min(255, value));
+        keepWand();
+      })));
+      for (const [name, label] of [["AntiAlias", "Anti-alias"], ["Contiguous", "Contiguous"], ["SampleAll", "Sample all layers"]]) {
+        bar.appendChild(checkbox(T(label), app[prefix + name], (on) => {
+          app[prefix + name] = on;
+          keepWand();
+        }));
+      }
     }
     if (tool === "clean") {
       const shapes = document.createElement("span");
@@ -10360,14 +10409,14 @@
   // Down makes it harder, up softer.
   const isBrushAdjust = (event) => (event.button === 2 && event.altKey) || (IS_MAC && event.button === 0 && event.ctrlKey && event.altKey);
   // Alt turns the brush into the eyedropper while it is held, except during what it is already doing
-  const isSampling = (event) => (app.tool === "brush" || app.tool === "gradient") && event.altKey && !event.ctrlKey && !event.metaKey && !spacing;
+  const isSampling = (event) => (app.tool === "brush" || app.tool === "gradient" || app.tool === "paintBucket") && event.altKey && !event.ctrlKey && !event.metaKey && !spacing;
   // Ctrl or Cmd sets the wand aside for as long as it is held: a click on a text edits it, a drag
   // moves it, and nothing gets selected.
   const wandSetAside = (event) => app.tool === "wand" && (event.ctrlKey || event.metaKey) && !event.altKey;
   // Cmd on a Mac, Ctrl elsewhere, lends the Move tool while it is held, as in Photoshop: a drag
   // moves the layer, a click on another one picks it. Not to the tools Ctrl already means
   // something to (the Magic Wand, the Bubble Cleaner, the SFX), nor while a polygon is drawn.
-  const LENDS_MOVE = new Set(["rectangle", "ellipse", "lasso", "polygon", "quickSelect", "brush", "eraser", "magicEraser", "stamp", "historyBrush", "heal", "patch", "blur", "sharpen", "smudge", "gradient", "eyedropper", "text"]);
+  const LENDS_MOVE = new Set(["rectangle", "ellipse", "lasso", "polygon", "quickSelect", "brush", "eraser", "magicEraser", "paintBucket", "stamp", "historyBrush", "heal", "patch", "blur", "sharpen", "smudge", "gradient", "eyedropper", "text"]);
   // Ctrl + click with the Type tool (Alt elsewhere than on a Mac, where Ctrl lends the Move
   // tool) makes a text in the other style than Settings > Style of new text says (see newTextLook)
   const swapLookHeld = (event) => (IS_MAC ? event.ctrlKey && !event.metaKey : event.altKey && !event.ctrlKey);
@@ -10710,14 +10759,15 @@
     nothing: "There is no text to clean here.",
     plain: "This box has no plain background to clean.",
   };
-  const magicEraseAt = (point) => {
+  const applyColourTool = (tool, point) => {
     if (pixelsOnly()) return;
     const layer = activeLayer();
     if (!layer || layer.kind !== "raster" || layer.adjustment) {
       toast(T("Select a pixel layer first."));
       return;
     }
-    ops.magicErase(point[0], point[1]);
+    if (tool === "paintBucket") ops.paintBucket(...point, toRgb(app.fg), paintOpacityOf(tool) / 100, bucketBlend, bucketPattern);
+    else ops.magicErase(...point);
   };
   // A click made on the move slips a little: a box or a lasso that small, or that quick, can't
   // be meant, and it is the click, where the button went down
@@ -11142,9 +11192,9 @@
       pickAt(point, gesture.background);
       return;
     }
-    if (tool === "magicEraser") {
-      // On release, so that two fingers coming to zoom erase nothing
-      gesture = Object.assign(base, { kind: "magicErase" });
+    if (tool === "magicEraser" || tool === "paintBucket") {
+      // Wait for release so a two-finger zoom leaves the page intact.
+      gesture = Object.assign(base, { kind: tool });
       ui.stage.setPointerCapture(event.pointerId);
       event.preventDefault();
       return;
@@ -11952,8 +12002,8 @@
       else if (current.tapWand) tapWand(point, current.tapWand);
     } else if (kind === "clean") {
       cleanAt(current, point, event);
-    } else if (kind === "magicErase") {
-      if (!current.moved) magicEraseAt(point);
+    } else if (kind === "magicEraser" || kind === "paintBucket") {
+      if (!current.moved) applyColourTool(kind, point);
     } else if (kind === "textBox") {
       const doc = app.doc;
       const drawn = current.moved ? marqueeBox(Object.assign({}, current, { last: point }), event) : null;
@@ -24175,14 +24225,15 @@
     renderOptions();
   };
   const TOOL_ITEMS = TOOLS.filter(Boolean).map((entry) => ({ label: entry[1], keys: entry[2], entry, virtual: true, action: () => setTool(entry[0]) }));
-  // The Magic Wand's key pressed while the Magic Wand is the tool: the Quick Selection Tool, as
-  // Photoshop's W goes from one to the other. Only by the key: the wand picked in the toolbar,
-  // the search or an action is the wand. And only while the Quick Selection Tool has no key of
-  // its own.
-  const quickSelectItem = TOOL_ITEMS.find((item) => item.entry[0] === "quickSelect");
-  quickSelectItem.shownKeys = () => keyLabel(shownToolKey("quickSelect"));
-  TOOL_ITEMS.find((item) => item.entry[0] === "patch").shownKeys = () => keyLabel(shownToolKey("patch"));
-  const toolForKey = (item) => (item.entry && item.entry[0] === "wand" && app.tool === "wand" && !quickSelectItem.keys ? quickSelectItem : item);
+  // Repeating W or G cycles the pair unless the second tool has its own shortcut.
+  const repeatTools = { wand: "quickSelect", gradient: "paintBucket" };
+  for (const id of [...Object.values(repeatTools), "patch"]) {
+    TOOL_ITEMS.find((item) => item.entry[0] === id).shownKeys = () => keyLabel(shownToolKey(id));
+  }
+  const toolForKey = (item) => {
+    const next = item.entry && item.entry[0] === app.tool && repeatTools[app.tool];
+    return (next && TOOL_ITEMS.find((one) => one.entry[0] === next && !one.keys)) || item;
+  };
   const MORE_ITEMS = [
     // On a layer mask, white paints and black is behind it, as in Photoshop
     { label: "Default colours", keys: "D", virtual: true, action: () => {
@@ -25439,7 +25490,7 @@
   // 1 gives 10 %, 5 gives 50 %, 0 gives 100 %; two keys within a moment give their number,
   // 4 then 5 for 45 %, 0 then 0 for 0 %. The painting tools keep the keys, as in Photoshop: the
   // Brush, the Eraser, the Clone Stamp and the History Brush for their Opacity.
-  const PAINTING_TOOLS = new Set(["brush", "eraser", "magicEraser", "stamp", "historyBrush", "clean", "heal", "gradient", "blur", "sharpen", "smudge"]);
+  const PAINTING_TOOLS = new Set(["brush", "eraser", "magicEraser", "paintBucket", "stamp", "historyBrush", "clean", "heal", "gradient", "blur", "sharpen", "smudge"]);
   let opacityKey = null;
   let opacityKeys = 0;
   // With Shift, Fill
@@ -27047,7 +27098,7 @@
   // unless the user would rather not, what is being done on it, where it is in the chapter.
   // Null: nothing shown. Moving around or zooming doesn't change what was being done.
   const TYPESETTING = new Set(["text", "sfx", "wand", "perspective"]);
-  const CLEANING = new Set(["brush", "eraser", "magicEraser", "stamp", "historyBrush", "clean", "heal", "patch", "reshape", "blur", "sharpen", "smudge", "pen", "quickSelect"]);
+  const CLEANING = new Set(["brush", "eraser", "magicEraser", "paintBucket", "stamp", "historyBrush", "clean", "heal", "patch", "reshape", "blur", "sharpen", "smudge", "pen", "quickSelect"]);
   let presenceWork = "";
   const presence = () => {
     if (settings.discord === "off") return null;

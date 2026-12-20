@@ -338,6 +338,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Elliptical Marquee": "Eliptik Seçim",
     "Eraser": "Silgi",
     "Erases on the active pixel layer. [ ]: size. Alt + right-drag: size / hardness.": "Etkin piksel katmanında siler. [ ]: boyut. Alt + sağ tuşla sürükleme: boyut / sertlik.",
+    "Paint Bucket": "Boya Kovası",
+    "Click to fill · Alt: eyedropper · G: Gradient.": "Doldurmak için tıklayın · Alt: damlalık · G: Degrade.",
     "Magic Eraser": "Sihirli Silgi",
     "Anti-alias": "Kenar yumuşatma",
     "Click: the area of that colour on the active pixel layer goes transparent, as the Magic Wand would select it. A Background becomes a normal layer.": "Tıklama: etkin piksel katmanında o renkteki alan, Sihirli Değnek'in seçeceği gibi saydamlaşır. Arka plan normal bir katmana dönüşür.",

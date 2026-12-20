@@ -338,6 +338,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Elliptical Marquee": "Ovaal selectiekader",
     "Eraser": "Gum",
     "Erases on the active pixel layer. [ ]: size. Alt + right-drag: size / hardness.": "Wist op de actieve pixellaag. [ ]: grootte. Alt + slepen met de rechterknop: grootte / hardheid.",
+    "Paint Bucket": "Emmertje",
+    "Click to fill · Alt: eyedropper · G: Gradient.": "Klik om te vullen · Alt: pipet · G: Verloop.",
     "Magic Eraser": "Tovergum",
     "Anti-alias": "Anti-aliasing",
     "Click: the area of that colour on the active pixel layer goes transparent, as the Magic Wand would select it. A Background becomes a normal layer.": "Klik: het gebied in die kleur op de actieve pixellaag wordt transparant, zoals de Toverstaf het zou selecteren. Een achtergrond wordt een gewone laag.",

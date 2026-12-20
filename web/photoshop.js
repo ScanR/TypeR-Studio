@@ -10237,14 +10237,27 @@
   // when anti-aliased (an edge pixel takes the mean of its 3×3, inside pixels at least half,
   // outside ones at most half, as photocraft does it). Colours are compared with their alpha,
   // and every fully transparent pixel is alike, whatever colour it hides.
-  const magicRegion = (doc, layer, x, y) => {
+  const magicRegion = (doc, layer, x, y, bucket) => {
     const w = doc.width;
     const h = doc.height;
     const sx = Math.floor(x);
     const sy = Math.floor(y);
     if (sx < 0 || sy < 0 || sx >= w || sy >= h) return null;
-    const data = app.magicSampleAll ? sampleData(doc, true) : layerPixels(doc, layer);
-    const tolerance = app.magicTolerance;
+    if (bucket && doc.state.selection && !selectionContains(doc.state.selection, sx, sy)) return null;
+    let data;
+    if (bucket) {
+      // Keep transparency and include visible lettering when sampling the whole page.
+      const source = newCanvas(w, h);
+      const draw = source.getContext("2d", { willReadFrequently: true });
+      if (app.bucketSampleAll) paintDoc(doc, draw, { keep: true });
+      else {
+        const visual = rasterVisual(layer, doc);
+        if (visual) draw.drawImage(visual.canvas, visual.x, visual.y);
+      }
+      data = draw.getImageData(0, 0, w, h).data;
+      releaseCanvas(source);
+    } else data = app.magicSampleAll ? sampleData(doc, true) : layerPixels(doc, layer);
+    const tolerance = bucket ? app.bucketTolerance : app.magicTolerance;
     const start = (sy * w + sx) * 4;
     const seed = [data[start], data[start + 1], data[start + 2], data[start + 3]];
     const similar = (p) => {
@@ -10252,14 +10265,15 @@
       if (seed[3] === 0 && data[i + 3] === 0) return true;
       return Math.abs(data[i] - seed[0]) <= tolerance && Math.abs(data[i + 1] - seed[1]) <= tolerance && Math.abs(data[i + 2] - seed[2]) <= tolerance && Math.abs(data[i + 3] - seed[3]) <= tolerance;
     };
-    const { seen, left, top, right, bottom } = floodMarks(w, h, sx, sy, similar, app.magicContiguous !== false);
+    const { seen, left, top, right, bottom } = floodMarks(w, h, sx, sy, similar, bucket ? app.bucketContiguous : app.magicContiguous !== false);
     if (right < 0) return null;
-    const soft = app.magicAntiAlias !== false;
+    const soft = bucket ? app.bucketAntiAlias : app.magicAntiAlias !== false;
     const pad = soft ? 1 : 0;
-    const x0 = Math.max(0, left - pad);
-    const y0 = Math.max(0, top - pad);
-    const x1 = Math.min(w, right + 1 + pad);
-    const y1 = Math.min(h, bottom + 1 + pad);
+    const bounds = bucket && doc.state.selection?.bounds;
+    const x0 = Math.max(0, left - pad, bounds ? Math.floor(bounds.left) : 0);
+    const y0 = Math.max(0, top - pad, bounds ? Math.floor(bounds.top) : 0);
+    const x1 = Math.min(w, right + 1 + pad, bounds ? Math.ceil(bounds.right) : w);
+    const y1 = Math.min(h, bottom + 1 + pad, bounds ? Math.ceil(bounds.bottom) : h);
     const canvas = newCanvas(x1 - x0, y1 - y0);
     const ctx = canvas.getContext("2d");
     const image = ctx.createImageData(canvas.width, canvas.height);
@@ -11169,6 +11183,10 @@
     cleanShape: "rectangle",
     contiguous: true,
     sampleAll: true,
+    bucketTolerance: 32,
+    bucketAntiAlias: true,
+    bucketContiguous: true,
+    bucketSampleAll: false,
     magicTolerance: 32,
     magicAntiAlias: true,
     magicContiguous: true,
@@ -15147,6 +15165,51 @@
         return scaledRaster(layer, doc, sx, sy);
       });
       resizeDoc(doc, "Image Size", { width, height, resolution }, layers, surfacesScaled(doc, sx, sy), (x, y) => [x * sx, y * sy]);
+    },
+    paintBucket(x, y, color, opacity = 1, blend = "normal", pattern = null) {
+      const doc = app.doc;
+      const layer = doc && activeRaster(doc);
+      if (!layer || layer.adjustment) return false;
+      if (lockOf(layer, "pixels")) {
+        emit("layer-locked");
+        return false;
+      }
+      const region = magicRegion(doc, layer, x, y, true);
+      if (!region) return false;
+      const { canvas, x: left, y: top } = region;
+      const ctx = canvas.getContext("2d");
+      ctx.globalCompositeOperation = "source-in";
+      ctx.fillStyle = colorCss(color);
+      if (pattern) {
+        const { w, h, data } = patternOf(pattern);
+        const tile = newCanvas(w, h);
+        tile.getContext("2d").putImageData(new ImageData(data, w, h), 0, 0);
+        ctx.fillStyle = ctx.createPattern(tile, "repeat");
+        ctx.translate(-left, -top);
+        ctx.fillRect(left, top, canvas.width, canvas.height);
+        releaseCanvas(tile);
+      } else ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Store the resulting pixels so later changes to the pattern or mode cannot affect undo.
+      const result = newCanvas(canvas.width, canvas.height);
+      const draw = result.getContext("2d");
+      const base = rasterVisual(layer, doc);
+      if (base) draw.drawImage(base.canvas, base.x - left, base.y - top);
+      const locked = lockOf(layer, "transparency") && !layer.isBackground;
+      const alpha = locked && blend !== "normal" ? draw.getImageData(0, 0, result.width, result.height) : null;
+      draw.globalCompositeOperation = locked && !alpha ? "source-atop" : BLENDS[blend];
+      draw.globalAlpha = opacity;
+      draw.drawImage(canvas, 0, 0);
+      releaseCanvas(canvas);
+      if (alpha) {
+        const mixed = draw.getImageData(0, 0, result.width, result.height);
+        for (let i = 3; i < mixed.data.length; i += 4) mixed.data[i] = alpha.data[i];
+        draw.putImageData(mixed, 0, 0);
+      }
+      const piece = { canvas: result, x: left - (layer.dx || 0), y: top - (layer.dy || 0) };
+      const paint = (layer.paint || NONE).concat([{ t: "pixels", pieces: [piece] }]);
+      commitState(doc, "Paint Bucket", { layers: replaceLayer(doc, layer, { paint }) });
+      return true;
     },
     // The Magic Eraser: what a click on the active pixel layer takes, as the Magic Wand would,
     // goes transparent. A Background becomes Layer 0 first, as in Photoshop: it can't be.
@@ -20610,7 +20673,7 @@
     smartPasteSelectionProbe() {
       const doc = app.doc;
       if (!doc) return JSON.stringify({ error: "doc" });
-      const toolId = { wand: "magicWandTool", quickSelect: "quickSelectTool", rectangle: "marqueeRectTool", ellipse: "marqueeEllipTool", lasso: "lassoTool", polygon: "polySelTool", move: "moveTool", brush: "paintbrushTool", eraser: "eraserTool", magicEraser: "magicEraserTool", text: "typeCreateOrEditTool" }[app.tool] || "";
+      const toolId = { wand: "magicWandTool", quickSelect: "quickSelectTool", rectangle: "marqueeRectTool", ellipse: "marqueeEllipTool", lasso: "lassoTool", polygon: "polySelTool", move: "moveTool", brush: "paintbrushTool", eraser: "eraserTool", magicEraser: "magicEraserTool", paintBucket: "paintBucketTool", text: "typeCreateOrEditTool" }[app.tool] || "";
       const selection = doc.state.selection;
       const b = selection && selection.bounds;
       return JSON.stringify({ documentId: doc.id, tool: toolId, bounds: b ? { left: b.left, top: b.top, right: b.right, bottom: b.bottom } : null });
