@@ -916,8 +916,10 @@
               for (let px = x0; px < x1; px++, i++, o += 4) {
                 let a = tile.a[i];
                 if (!(a > 0)) continue;
-                if (tile.m) {
-                  const share = clamp(tile.m[i] / a, 0, 1);
+                // With paper, the tone chooses the colour between ink and background.
+                // Without it, only the ink contributes to the stroke's alpha.
+                if (tile.m || brush.toneBackground) {
+                  const share = tile.m ? clamp(tile.m[i] / a, 0, 1) : 1 - brush.paperAt(px, py);
                   out[o] = color[0] + (sub[0] - color[0]) * share;
                   out[o + 1] = color[1] + (sub[1] - color[1]) * share;
                   out[o + 2] = color[2] + (sub[2] - color[2]) * share;
@@ -930,7 +932,7 @@
                   out[o + 1] = color[1];
                   out[o + 2] = color[2];
                 }
-                if (brush.paperAt) a *= brush.paperAt(px, py);
+                if (brush.paperAt && !brush.toneBackground) a *= brush.paperAt(px, py);
                 if (texture) a = papered(texture, a, px + 0.5, py + 0.5, texture.density);
                 if (hard) a = a >= 0.5 ? 1 : 0;
                 if (edge) {

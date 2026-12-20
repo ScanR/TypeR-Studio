@@ -57,8 +57,7 @@ const { boot } = require("./whats-new-demos/harness");
       paintDoc(app.doc, canvas.getContext("2d"));
       return alphaBounds(canvas);
     }), { left: 620, top: 460, right: 660, bottom: 500 });
-    // A real worker job, then two crossing strokes of its result. The
-    // intersection must retain the exact coverage of a single fill.
+    // Copy a tone through the worker, then redraw over solid black lettering.
     await page.evaluate(async () => {
       const { app, ops, newCanvas } = TypeRPhotoshop;
       ops.newDocument({ name: "Screen", width: 640, height: 480, resolution: 72 });
@@ -73,6 +72,9 @@ const { boot } = require("./whats-new-demos/harness");
       ops.selectMask(new Uint8Array(160 * 160).fill(1), 160, 160, 0, 0, "test");
       await TypeRLibrary.copyTone();
       ops.deselect();
+      const ink = newCanvas(60, 60);
+      ink.getContext("2d").fillRect(0, 0, 60, 60);
+      ops.newLayer("Lettering", undefined, { bitmap: ink, left: 250, top: 210 });
       ops.newLayer("Strokes");
       Object.assign(app.doc.view, { zoom: 1, x: 0, y: 0, fitted: false });
       TypeRApp.viewChanged();
@@ -85,22 +87,43 @@ const { boot } = require("./whats-new-demos/harness");
       await page.mouse.move(stage.x + endX, stage.y + endY, { steps: 8 });
       await page.mouse.up();
     };
-    await drag(180, 240, 380, 240);
-    await drag(280, 160, 280, 320);
-    const difference = await page.evaluate(() => {
+    const cross = async (x) => {
+      await drag(x - 60, 240, x + 60, 240);
+      await drag(x, 160, x, 320);
+    };
+    const difference = (x, mode) => page.evaluate(([x, mode]) => {
       const { app, newCanvas, paintDoc } = TypeRPhotoshop;
       const ctx = newCanvas(640, 480).getContext("2d");
       paintDoc(app.doc, ctx);
-      const data = ctx.getImageData(270, 230, 20, 20).data;
+      const data = ctx.getImageData(x - 10, 230, 20, 20).data;
       const { paperAt } = TypeRLibrary.preset().brush;
       let error = 0;
       for (let i = 0; i < 400; i++) {
-        const a = paperAt(270 + i % 20, 230 + Math.floor(i / 20));
-        error = Math.max(error, Math.abs(data[4 * i + 3] - Math.round(255 * a)));
+        const a = paperAt(x - 10 + i % 20, 230 + Math.floor(i / 20));
+        const expected = mode === "transparent" ? [0, 0, 0, 255 * a]
+          : mode === "mask" ? [0, 0, 0, 255 * (1 - a)]
+          : [255 * (1 - a), 255 * (1 - a), 255 * (1 - a), 255];
+        expected.forEach((v, c) => { error = Math.max(error, Math.abs(data[4 * i + c] - Math.round(v))); });
       }
       return error;
+    }, [x, mode]);
+    await cross(280);
+    assert.ok(await difference(280, "opaque") <= 1, "the tone should cover the lettering on the layer below");
+    const background = page.getByRole("checkbox", { name: "Background colour", exact: true });
+    await background.uncheck();
+    await cross(440);
+    assert.ok(await difference(440, "transparent") <= 1, "overlapping strokes changed the dots");
+    await background.check();
+    await page.evaluate(() => {
+      const { ops, newCanvas } = TypeRPhotoshop;
+      const bitmap = newCanvas(60, 60);
+      bitmap.getContext("2d").fillRect(0, 0, 60, 60);
+      ops.newLayer("Masked", undefined, { bitmap, left: 90, top: 210 });
+      ops.addMask("hideAll");
     });
-    assert.ok(difference <= 1, "overlapping strokes changed the dots");
+    await cross(120);
+    assert.ok(await difference(120, "mask") <= 1, "a mask should receive the greys of the tone");
+    await page.evaluate(() => TypeRPhotoshop.ops.newLayer("Gradient"));
     await page.locator(".library__tones").getByText("Gradient", { exact: true }).click();
     const history = () => page.evaluate(() => TypeRPhotoshop.app.doc.historyIndex);
     const before = await history();

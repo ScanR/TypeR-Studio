@@ -429,7 +429,8 @@
     ops.newLayer(record.name, undefined, { bitmap, left: b.left, top: b.top });
   };
   const toneBrush = (record) => ({
-    settings: { blend: "compare", size: 40, hardness: 1, opacity: 1, flow: 1, thickness: 1, gap: 0.1, angle: 0, angleBy: {}, antialias: 1 },
+    settings: { blend: record.toneBackground === false ? "compare" : "normal", size: 40, hardness: 1, opacity: 1, flow: 1, thickness: 1, gap: 0.1, angle: 0, angleBy: {}, antialias: 1 },
+    toneBackground: record.toneBackground !== false,
     paperAt: (x, y) => window.TypeRInpaint.toneAt(record.tone, x, y),
   });
 
@@ -929,6 +930,13 @@
     bar.appendChild(labelled(T("Opacity"), number(record.myOpacity === undefined ? Math.round(brush.settings.opacity * 100) : record.myOpacity, 1, 100, (value) => {
       record.myOpacity = value;
     })));
+    if (record.tone) {
+      bar.appendChild(A.checkbox(T("Background colour"), brush.toneBackground, (on) => {
+        record.toneBackground = on;
+        chosen.brush = toneBrush(record);
+        keepBrush(record);
+      }));
+    }
     if (brush.texture) {
       bar.appendChild(labelled(T("Pattern scale"), number(record.paperScale || 100, 5, 800, (value) => {
         record.paperScale = value;

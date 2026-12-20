@@ -4677,7 +4677,7 @@
     const Engine = window.TypeRBrushEngine;
     const { brush, size, opacity, color, sub } = fields.preset;
     if (!Engine || !brush) return false;
-    const pt = { doc, layerId, target: fields.target || null, tiles: new Map(), tone: Boolean(brush.paperAt), blend: brush.settings.blend || "normal" };
+    const pt = { doc, layerId, target: fields.target || null, tiles: new Map(), toneBackground: brush.toneBackground, inkOnly: brush.paperAt && !brush.toneBackground, blend: brush.settings.blend || "normal" };
     const live = { preset: pt, box: null };
     if (pt.target) {
       const holder = maskHolder(doc, pt.target, layerId);
@@ -4783,7 +4783,7 @@
         }
         if (pt.masked) {
           // A mask keeps its grey as alpha: the stroke brings it toward the grey painted
-          const to = pt.blend === "erase" ? 255 - pt.gray : pt.gray;
+          const to = pt.toneBackground ? grayOf({ r: paint[o], g: paint[o + 1], b: paint[o + 2] }) : pt.blend === "erase" ? 255 - pt.gray : pt.gray;
           out[o + 3] = d[t + 3] + (to - d[t + 3]) * (replace ? a * opacity : a);
           continue;
         }
@@ -4808,7 +4808,7 @@
         }
         // A copied tone is one sheet of ink, including where two strokes
         // meet. Compare at byte precision, as the previous stroke was stored.
-        if (pt.tone && d[t] === r && d[t + 1] === g && d[t + 2] === b) {
+        if (pt.inkOnly && d[t] === r && d[t + 1] === g && d[t + 2] === b) {
           out[o] = r;
           out[o + 1] = g;
           out[o + 2] = b;
