@@ -8637,7 +8637,7 @@
   // the Bubble Cleaner also does; and it's always in Select > Text.
   const TEXT_BAR_TOOLS = new Set(["clean", "heal", "patch", "stamp", "historyBrush", "brush", "eraser", "magicEraser", "paintBucket", "lasso", "polygon", "wand", "quickSelect"]);
   const detectTitle = () => [detectionTitle(), keyLabel(selectTextItem.keys)].filter(Boolean).join(" · ");
-  const detectButton = () => {
+  const detectButtons = () => {
     const find = document.createElement("button");
     find.type = "button";
     find.className = "ctxbar__gen";
@@ -8645,7 +8645,9 @@
     find.append(textFind.running ? T("Cancel") : T("Detect Text"));
     find.title = textFind.running ? T("Cancel") + " (Esc)" : detectTitle();
     find.addEventListener("click", detectOrCancel);
-    return find;
+    const more = moreButton(`${T("Detect Text options")} · ${fill(T("{key} or Shift + click the tabs to pick the pages"), { key: IS_MAC ? "Cmd" : "Ctrl" })}`, detectionOptions);
+    more.disabled = textFind.running;
+    return [find, more];
   };
   const placeTextBar = (doc) => {
     const several = app.docs.length > 1;
@@ -8655,17 +8657,11 @@
       taskBarKey = key;
       taskBar.textContent = "";
       taskBar.setAttribute("aria-label", T("Contextual Task Bar"));
-      const find = detectButton();
       const line = document.createElement("span");
       line.className = "ctxbar__sep";
       const hide = iconButton("close", T("Hide the contextual task bar"), false, () => setTaskBar(false));
       hide.classList.add("ctxbar__hide");
-      taskBar.append(taskBarGrip(), find);
-      // Detect Text's settings: its engine, and Remove Text on several pages, the open ones, those picked in the tabs, or
-      // more added from its window, with or without a look at each first
-      const more = moreButton(`${T("Detect Text options")} · ${fill(T("{key} or Shift + click the tabs to pick the pages"), { key: IS_MAC ? "Cmd" : "Ctrl" })}`, detectionOptions, "settings");
-      more.disabled = textFind.running;
-      taskBar.append(more, line, hide);
+      taskBar.append(taskBarGrip(), ...detectButtons(), line, hide);
     }
     taskBar.hidden = false;
     const [x0, y0] = toScreen(0, 0);
@@ -8921,7 +8917,7 @@
       note.textContent = detectionHint();
       taskBar.append(note);
     }
-    if (TextMask && !textSelection() && !gen.open && !maskPainting()) taskBar.append(detectButton(), separator());
+    if (TextMask && !textSelection() && !gen.open && !maskPainting()) taskBar.append(...detectButtons(), separator());
     if (!Gen || (step && !app.doc.state.selection)) {
       taskBar.append(deselect, separator(), hide);
       return;
