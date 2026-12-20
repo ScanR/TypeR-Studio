@@ -25,16 +25,17 @@
     });
   };
 
-  const connect = (store, switchPages, psdSync) => {
+  const connect = (store, switchPages, scriptSync) => {
     if (typeof window.showOpenFilePicker !== "function") return;
-    const T = (text) => window.parent.TypeRApp.T(text);
+    const app = window.parent.TypeRApp;
+    const T = (text) => app.T(text);
     const sources = new Map();
     const loading = new Map();
     let disposed = false, busy = false, dialog = null;
     let activeTab, activeFolder;
     const storagePath = window.parent.TypeRKit.activeStoragePath();
     const key = (id) => storagePath + ":" + id;
-    const notice = (text) => store.dispatch({ type: "showNotice", text, kind: "warning" });
+    const notice = (text) => app.toast(text, true);
     const syncError = (error) => notice(T("Sync TXT") + " · " + error.message);
     const load = async (id) => {
       if (sources.has(id)) return sources.get(id);
@@ -52,22 +53,11 @@
       const saved = sources.get(id);
       return saved?.handle ? saved : null;
     };
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "footer-icon-button";
-    button.dataset.tour = "sync-txt";
-    // Keep this readable even when the footer compresses its other controls.
-    button.style.cssText = "width:auto;padding:0 6px;font-size:11px;white-space:nowrap;max-width:120px;overflow:hidden;text-overflow:ellipsis";
     const syncMode = (source) => source.twoWay ? T("Edits are saved automatically.") : T("Read-only sync");
     const update = () => {
       if (disposed) return;
-      const footer = document.querySelector(".footer-actions");
-      if (footer && !button.isConnected) footer.appendChild(button);
       const id = store.getState().currentTabId;
-      if (dialog && dialog.dataset.tab !== String(id)) {
-        dialog.remove();
-        dialog = null;
-      }
+      if (dialog && dialog.id !== id) dialog.close();
       const source = getSource(id);
       const folder = sources.get(id)?.folder;
       if (id !== activeTab || folder !== activeFolder) {
@@ -80,7 +70,6 @@
           if (!current()) return;
           activeFolder = saved?.folder;
           update();
-          const app = window.parent.TypeRApp;
           const changed = await app.switchWorkFolder(activeFolder, store.getState().lastOpenedImagePath, current);
           if (current() && !initial && !changed) app.linkPages();
         }).catch((error) => {
@@ -88,12 +77,15 @@
         });
       }
       const pending = source?.twoWay && normalize(store.getState().text || "") !== source.text;
-      const label = source ? (source.paused ? T("TXT paused") : pending ? T("TXT pending") : source.handle.name) : T("Sync TXT");
-      if (button.textContent !== label) button.textContent = label;
-      button.classList.toggle("is-active", !!source && !source.paused);
-      button.disabled = !sources.has(id);
-      button.title = source ? source.handle.name + " · " + (source.paused || (pending ? T("TXT pending") : syncMode(source))) : T("Sync TXT");
-      button.setAttribute("aria-label", button.title);
+      const name = source?.handle.name;
+      const status = !source ? "" : source.paused ? T("TXT paused") : pending ? T("TXT pending")
+        : name.length > 30 ? name.slice(0, 26) + "…" : name;
+      const ready = sources.has(id);
+      if (ready !== !!scriptSync.txt || (ready && status !== scriptSync.txt.status)) {
+        scriptSync.txt = ready ? { status, open } : null;
+        // The native Mac menu also follows changes made by the polling timer.
+        window.parent.dispatchEvent(new Event("typer-modes"));
+      }
     };
     const persist = async (id, source) => {
       // Queueing is provided by IndexedDB's transactions on this single store.
@@ -109,7 +101,7 @@
       update();
       try { await persist(id, saved); } catch (error) { syncError(error); }
     };
-    psdSync.folderPicker = () => {
+    scriptSync.folderPicker = () => {
       const id = store.getState().currentTabId;
       return async (folder) => {
         await load(id);
@@ -118,7 +110,7 @@
         return !disposed && store.getState().currentTabId === id;
       };
     };
-    psdSync.unlinkFolder = () => {
+    scriptSync.unlinkFolder = () => {
       const id = store.getState().currentTabId;
       if (!sources.get(id)?.folder) return false;
       void changeFolder(id, undefined);
@@ -126,13 +118,17 @@
     };
     const linked = (id, source) => !disposed && sources.get(id) === source;
     const current = (id, source) => linked(id, source) && store.getState().currentTabId === id;
+    const pause = (id, source, reason) => {
+      source.paused = reason;
+      if (current(id, source)) notice(T("TXT paused") + " · " + reason + " (TypeR › " + T("Sync TXT") + "…)");
+      update();
+    };
     const apply = async (id, source, force = false, save = false) => {
       const before = store.getState();
       if (!current(id, source)) return;
       const textBefore = normalize(before.text || "");
       if (!force && !save && !source.twoWay && textBefore !== source.text) {
-        source.paused = T("Edited in TypeR");
-        update();
+        pause(id, source, T("Edited in TypeR"));
         return;
       }
       const file = await source.handle.getFile();
@@ -144,8 +140,7 @@
       // Three-way comparison against the last common text: never silently choose a
       // winner when the file and panel have both changed.
       if (!force && textBefore !== source.text && text !== source.text && text !== textBefore && !save) {
-        source.paused = T("Both copies changed. Choose which one to keep.");
-        update();
+        pause(id, source, T("Both copies changed. Choose which one to keep."));
         return;
       }
       if (save || (!force && source.twoWay && textBefore !== source.text && text !== textBefore)) {
@@ -193,9 +188,7 @@
         await apply(id, source, force, save);
       } catch (error) {
         if (!linked(id, source)) return;
-        source.paused = error.message || T("TXT paused");
-        update();
-        if ((force || save) && current(id, source)) notice(T("Sync TXT") + " · " + source.paused);
+        pause(id, source, error.message || T("TXT paused"));
       } finally {
         source.running = false;
       }
@@ -230,25 +223,29 @@
         if (error.name !== "AbortError") syncError(error);
       }
     };
-    button.onclick = () => {
-      if (dialog) return;
+    // Use Studio's dialog so the command also works with the panel hidden.
+    const open = () => {
       const id = store.getState().currentTabId;
+      if (disposed || dialog || !sources.has(id)) return;
       const source = getSource(id);
-      dialog = document.createElement("dialog");
-      dialog.dataset.tab = String(id);
-      dialog.style.cssText = "background:#302e2e;color:#eee;border:1px solid #777;border-radius:6px;padding:18px;max-width:320px;font:13px sans-serif";
-      const title = document.createElement("strong"); title.textContent = T("Sync TXT");
-      const description = document.createElement("p");
+      const doc = window.parent.document;
+      const body = doc.createElement("div");
+      body.className = "txt-sync";
+      const description = doc.createElement("p");
       description.textContent = source
         ? [source.handle.name, source.paused || syncMode(source), T("Reload replaces the tab. Save replaces the file.")].join(" · ")
         : T("The selected file replaces the text in this tab.");
-      dialog.append(title, description);
-      const close = () => { dialog?.remove(); dialog = null; };
+      body.appendChild(description);
       const action = (label, run) => {
-        const control = document.createElement("button");
-        control.textContent = T(label); control.style.cssText = "margin:4px;padding:5px 8px";
-        control.onclick = () => { close(); if (store.getState().currentTabId === id) run(); };
-        dialog.appendChild(control);
+        const control = doc.createElement("button");
+        control.type = "button";
+        control.className = "btn";
+        control.textContent = T(label);
+        control.onclick = () => {
+          dialog.close();
+          if (store.getState().currentTabId === id) run();
+        };
+        body.appendChild(control);
       };
       action(source ? "Choose another TXT…" : "Choose TXT…", () => choose(id));
       if (source) {
@@ -283,22 +280,20 @@
       }
       const folder = sources.get(id)?.folder;
       if (folder || (source && typeof window.parent.showDirectoryPicker === "function")) {
-        const status = document.createElement("p");
+        const status = doc.createElement("p");
         status.textContent = folder ? T("Work folder") + ": " + folder.name : T("Work folder");
-        dialog.appendChild(status);
+        body.appendChild(status);
         if (source && typeof window.parent.showDirectoryPicker === "function") {
           action(folder ? "Change work folder…" : "Link work folder…", () => chooseWorkFolder(id, source));
         }
         if (folder) action("Unlink work folder", () => changeFolder(id, undefined));
       }
-      action("Close", () => {});
-      dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
-      document.body.appendChild(dialog);
-      dialog.showModal();
+      app.dialog({
+        title: T("Sync TXT"), body, ok: T("Close"), cancel: false,
+        ready: (_, middle, close) => { dialog = { id, close }; },
+      }).finally(() => { dialog = null; });
     };
     const unsubscribe = store.subscribe(update);
-    const observer = new MutationObserver(update);
-    observer.observe(document.body, { childList: true, subtree: true });
     const timer = setInterval(async () => {
       if (busy || disposed) return;
       const id = store.getState().currentTabId, source = getSource(id);
@@ -311,13 +306,12 @@
       if (disposed) return;
       disposed = true;
       window.removeEventListener("pagehide", dispose);
-      delete psdSync.folderPicker;
-      delete psdSync.unlinkFolder;
+      delete scriptSync.folderPicker;
+      delete scriptSync.unlinkFolder;
       clearInterval(timer);
-      observer.disconnect();
       unsubscribe();
-      button.remove();
-      dialog?.remove();
+      delete scriptSync.txt;
+      dialog?.close();
     };
     window.addEventListener("pagehide", dispose, { once: true });
     return dispose;

@@ -41,7 +41,9 @@ const launch = async () => {
   await page.evaluate(async () => { await window.TypeRApp.closePanel(); window.TypeRApp.startPanel(); });
   await page.waitForFunction(() => document.querySelector("iframe")?.contentWindow?.testStore);
   frame = page.frames().find(f => /\/panel\/index.html/.test(f.url()));
-  await frame.waitForSelector('[data-tour="sync-txt"]');
+  await page.waitForFunction(() => window.TypeRApp.MENUS.find(([name]) => name === "TypeR")[1]
+    .find(item => item?.label === "TypeR: Sync TXT")?.enabled());
+  assert.equal(await frame.locator('.footer-actions [data-tour="sync-txt"]').count(), 0);
   if (await page.locator("dialog.modal--flow-offer[open]").isVisible()) await page.keyboard.press("Escape");
 };
 const exit = async () => {
@@ -83,13 +85,30 @@ const waitFile = async expected => {
   for (;;) {
     const actual = await readFile();
     if (actual === expected) return;
-    if (Date.now() > deadline) throw new Error("Timed out waiting for TXT write-back: " + await frame.locator('[data-tour="sync-txt"]').getAttribute("title") + "; disk=" + JSON.stringify(actual));
+    if (Date.now() > deadline) throw new Error("Timed out waiting for TXT write-back: " + await syncTitle() + "; disk=" + JSON.stringify(actual));
     await page.waitForTimeout(100);
   }
 };
+// macOS hides Studio's HTML menu bar and invokes the same rows from its native menu.
+const syncTitle = () => page.evaluate(() => window.TypeRApp.MENUS.find(([name]) => name === "TypeR")[1]
+  .find(item => item?.label === "TypeR: Sync TXT").title());
+const waitStatus = status => page.waitForFunction(status => {
+  const item = window.TypeRApp.MENUS.find(([name]) => name === "TypeR")[1].find(item => item?.label === "TypeR: Sync TXT");
+  return item.enabled() && item.title() === (status ? "Sync TXT… · " + status : "Sync TXT…");
+}, status);
+const openSync = async () => {
+  await page.evaluate(() => {
+    const menu = Array.from(document.querySelectorAll(".menu__button")).find(button => button.textContent === "TypeR");
+    menu.click();
+    const row = Array.from(menu.parentElement.querySelectorAll(".menu__item")).find(button => button.textContent.startsWith("Sync TXT…"));
+    if (!row || row.disabled) throw new Error("Sync TXT unavailable in the TypeR menu");
+    row.click();
+  });
+  await page.locator("#modal[open] .txt-sync").waitFor();
+};
 const manage = async label => {
-  await frame.click('[data-tour="sync-txt"]');
-  await frame.locator("dialog[open]").getByRole("button", { name: label, exact: true }).click();
+  await openSync();
+  await page.locator("#modal[open]").getByRole("button", { name: label, exact: true }).click();
 };
 const waitForWorkPage = (marker, name, images) => page.waitForFunction(({ marker, name, images }) => {
   const panel = document.querySelector('iframe').contentWindow;
@@ -147,9 +166,9 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
   };
   if (psdFirst) {
     await syncPsd();
-    await frame.click('[data-tour="sync-txt"]');
-    await frame.getByText(`Work folder: ${marker}`, { exact: true }).waitFor();
-    await frame.getByRole("button", { name: "Close", exact: true }).click();
+    await openSync();
+    await page.getByText(`Work folder: ${marker}`, { exact: true }).waitFor();
+    await page.locator("#modal[open]").getByRole("button", { name: "Close", exact: true }).click();
   }
   await manage("Choose TXT…");
   await waitText(`Page 1\n"": ${marker}\n\nPage 2\n"": Second page\n`);
@@ -158,6 +177,18 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
 
 (async () => {
   await launch();
+  await page.evaluate(() => window.TypeRWorkspace.setVisible("typer", false));
+  await frame.evaluate(() => {
+    window.showOpenFilePicker = async () => {
+      if (!navigator.userActivation.isActive) throw new Error("Missing picker activation");
+      throw new Error("Test picker denied");
+    };
+  });
+  await manage("Choose TXT…");
+  await page.locator("#toast").filter({ hasText: "Sync TXT · Test picker denied" }).waitFor({ timeout: 5000 });
+  assert.equal(await page.evaluate(() => window.TypeRWorkspace.isVisible("typer")), false);
+  await page.evaluate(() => window.TypeRWorkspace.setVisible("typer", true));
+  console.log("ok the TypeR menu and TXT warnings work with the panel hidden");
   if (opfs) {
     await writeFile(originalBytes);
     await page.evaluate(async () => {
@@ -177,9 +208,8 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
   await frame.evaluate(() => { window.showOpenFilePicker = async () => [window.parent.testHandle]; });
   await manage("Choose TXT…");
   await waitText(original);
-  const syncButton = frame.locator('[data-tour="sync-txt"]');
-  await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "en.txt")
-    .catch(async (error) => { throw new Error(await syncButton.getAttribute("title"), { cause: error }); });
+  await waitStatus("en.txt");
+  assert.equal(await frame.locator('.footer-actions [data-tour="sync-txt"]').count(), 0);
   console.log("ok file picker imports UTF-8 BOM/CRLF en.txt through the real panel reducer");
   await manage("Enable two-way sync");
   const panelEdit = original.replace("Hello!", "Edited in TypeR!");
@@ -187,7 +217,7 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
   await waitFile("\uFEFF" + panelEdit.replace(/\n/g, "\r\n"));
   await page.waitForTimeout(1200);
   assert.equal(await text(), panelEdit);
-  assert.equal(await frame.locator('[data-tour="sync-txt"]').textContent(), "en.txt");
+  assert.equal(await syncTitle(), "Sync TXT… · en.txt");
   console.log(`ok two-way sync writes ${opfs ? "OPFS" : "native"} files, preserves BOM/CRLF, and avoids feedback loops`);
   await writeFile(original);
   await waitText(original);
@@ -199,7 +229,8 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
   console.log("ok saved external edits appear without resetting the selected line");
   await frame.evaluate(() => window.testStore.dispatch({ type: "setText", text: "My unsaved panel edit" }));
   await writeFile(original);
-  await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "TXT paused");
+  await waitStatus("TXT paused");
+  assert.match(await page.locator("#toast").innerText(), /TXT paused.*TypeR › Sync TXT/);
   assert.equal(await text(), "My unsaved panel edit");
   assert.equal(await readFile(), original);
   await manage("Reload from file");
@@ -207,10 +238,10 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
   console.log("ok simultaneous edits preserve both copies until explicit reload");
   await frame.evaluate(() => window.testStore.dispatch({ type: "setText", text: "Keep the TypeR version" }));
   await writeFile(changed);
-  await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "TXT paused");
+  await waitStatus("TXT paused");
   await manage("Save TypeR to file");
   await waitFile("Keep the TypeR version");
-  await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "en.txt");
+  await waitStatus("en.txt");
   await writeFile(original);
   await waitText(original);
   console.log("ok conflict can also be resolved explicitly by keeping TypeR's text");
@@ -243,7 +274,7 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
   await frame.waitForFunction(() => window.writePending, null, { timeout: 15000 });
   await writeFile(changed);
   await releaseWrite();
-  await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "TXT paused");
+  await waitStatus("TXT paused");
   assert.equal(await readFile(), changed);
   assert.equal(await text(), "A pending write");
   await manage("Reload from file");
@@ -266,7 +297,7 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
     window.parent.testHandle.createWritable = async () => { throw new DOMException("Test write denied", "NotAllowedError"); };
     window.testStore.dispatch({ type: "setText", text: "Preserve this failed save" });
   });
-  await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "TXT paused");
+  await waitStatus("TXT paused");
   assert.equal(await readFile(), original);
   assert.equal(await text(), "Preserve this failed save");
   await frame.evaluate(() => { delete window.parent.testHandle.createWritable; });
@@ -311,11 +342,11 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
   assert.equal(await text(), "Committed before disconnect");
   console.log("ok completion of a committed write does not resurrect a disconnected link");
   await manage("Choose TXT…");
-  await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "en.txt");
+  await waitStatus("en.txt");
   await manage("Enable two-way sync");
   await exit();
   await launch();
-  await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "en.txt");
+  await waitStatus("en.txt");
   await frame.evaluate(() => window.testStore.dispatch({ type: "setText", text: "Two-way after restart" }));
   await waitFile("Two-way after restart");
   await writeFile(original);
@@ -364,16 +395,16 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
     };
     await pickReplacement(replacement, true);
     await waitText(replacementText);
-    await frame.click('[data-tour="sync-txt"]');
-    await frame.getByRole("button", { name: "Enable two-way sync", exact: true }).waitFor();
-    await frame.getByRole("button", { name: "Close", exact: true }).click();
+    await openSync();
+    await page.locator("#modal[open]").getByRole("button", { name: "Enable two-way sync", exact: true }).waitFor();
+    await page.locator("#modal[open]").getByRole("button", { name: "Close", exact: true }).click();
     const replacementEdit = replacementText.replace("different", "revised");
     await frame.evaluate(text => window.testStore.dispatch({ type: "setText", text }), replacementEdit);
-    await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "TXT paused");
+    await waitStatus("TXT paused");
     assert.equal(fs.readFileSync(replacement, "utf8"), replacementText);
     await frame.evaluate(() => window.allowReplacementWrites());
     await manage("Enable two-way sync");
-    await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "replacement.txt");
+    await waitStatus("replacement.txt");
     assert.equal(fs.readFileSync(replacement, "utf8"), replacementEdit);
     assert.equal(fs.readFileSync(file, "utf8"), changed);
     const invalid = path.join(work, "invalid.txt");
@@ -381,7 +412,7 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
     await pickReplacement(invalid);
     await frame.waitForTimeout(1200);
     assert.equal(await text(), replacementEdit);
-    assert.equal(await frame.locator('[data-tour="sync-txt"]').textContent(), "replacement.txt");
+    assert.equal(await syncTitle(), "Sync TXT… · replacement.txt");
     assert.deepEqual(fs.readFileSync(invalid), Buffer.from([255, 254, 1]));
     await pickReplacement(file);
     await waitText(changed);
@@ -397,34 +428,34 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
   await frame.evaluate(() => { window.showOpenFilePicker = async () => { throw new DOMException("Cancelled", "AbortError"); }; });
   await manage("Choose another TXT…");
   assert.equal(await text(), changed);
-  assert.equal(await frame.locator('[data-tour="sync-txt"]').textContent(), "en.txt");
+  assert.equal(await syncTitle(), "Sync TXT… · en.txt");
   console.log("ok cancelled picker keeps the link");
   if (!opfs) {
     fs.renameSync(file, file + ".away");
-    await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "TXT paused");
+    await waitStatus("TXT paused");
     assert.equal(await text(), changed);
     fs.renameSync(file + ".away", file);
     await manage("Reload from file");
-    await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "en.txt");
+    await waitStatus("en.txt");
     console.log("ok missing native file pauses safely and reconnects");
   }
   await manage("Disable two-way sync");
   await frame.evaluate(() => window.testStore.dispatch({ type: "setText", text: "Read-only panel edit" }));
-  await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "TXT paused");
+  await waitStatus("TXT paused");
   assert.equal(await readFile(), changed);
   await manage("Reload from file");
   await waitText(changed);
   console.log("ok read-only mode still protects the source file");
-  await frame.click('[data-tour="sync-txt"]');
-  await frame.getByRole("button", { name: "Close", exact: true }).click();
+  await openSync();
+  await page.locator("#modal[open]").getByRole("button", { name: "Close", exact: true }).click();
   await manage("Disconnect");
-  await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "Sync TXT");
+  await waitStatus("");
   await writeFile(original);
   await page.waitForTimeout(1300);
   assert.equal(await text(), changed);
   await exit();
   await launch();
-  assert.equal(await frame.locator('[data-tour="sync-txt"]').textContent(), "Sync TXT");
+  assert.equal(await syncTitle(), "Sync TXT…");
   assert.equal(await readFile(), original);
   console.log("ok disconnect survives restart and source file remains unchanged");
   if (!opfs) {

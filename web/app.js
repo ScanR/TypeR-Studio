@@ -16967,6 +16967,15 @@
     null,
     typerCommand("TypeR: Previous Line", "prevLine", "Previous line", "previous", previousLineButton),
     typerCommand("TypeR: Next Line", "nextLine", "Next line", "next", () => tourButton("next-line")),
+    ...(canPickFiles ? [{
+      label: "TypeR: Sync TXT",
+      title: () => {
+        const status = panelBridge()?.txtSync?.status;
+        return T("Sync TXT") + "…" + (status ? " · " + status : "");
+      },
+      enabled: () => Boolean(panelBridge()?.txtSync),
+      action: () => panelBridge()?.txtSync?.open(),
+    }] : []),
     null,
     ...TYPER_MODES.map((mode) => ({
       label: `TypeR: ${mode.english}`,

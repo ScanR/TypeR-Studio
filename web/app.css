@@ -1274,6 +1274,10 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .modal__head { padding: 10px 14px; background: var(--ui-dark); font-weight: 600; font-size: 13px; }
 .modal__body { display: grid; gap: 8px; padding: 14px; font-size: 13px; }
 .modal__body p { margin: 0; }
+.txt-sync { display: flex; flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; }
+.txt-sync p { flex-basis: 100%; line-height: 1.45; }
+.txt-sync p:not(:first-child) { margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
+.txt-sync .btn { white-space: normal; padding-block: 5px; }
 .about__name { font-size: 15px; font-weight: 600; }
 .about__author { margin-top: -4px !important; color: var(--muted); }
 .about__head { margin-top: 6px !important; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; }

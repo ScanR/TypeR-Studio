@@ -553,7 +553,7 @@
     window.parent.TypeRApp.dropArchives(event);
   }, true);
   let fromApp = false;
-  const psdSync = {};
+  const scriptSync = {};
   document.addEventListener("change", (event) => {
     const input = event.target;
     if (!fromApp && input instanceof HTMLInputElement && input.dataset.tour === "import-pages-input" && window.parent.TypeRApp) window.parent.TypeRApp.setPages(input.files, true);
@@ -563,7 +563,7 @@
     const app = window.parent.TypeRApp;
     if (fromApp || !button || !app) return;
     if (button.classList.contains("is-active")) {
-      if (psdSync.unlinkFolder?.()) {
+      if (scriptSync.unlinkFolder?.()) {
         event.preventDefault();
         event.stopPropagation();
         return;
@@ -573,7 +573,7 @@
     }
     event.preventDefault();
     event.stopPropagation();
-    app.openPages(psdSync.folderPicker?.());
+    app.openPages(scriptSync.folderPicker?.());
   }, true);
   // The walkthrough offered by the panel's Help is Photoshop's: here the app's own tutorial
   // (guide.js) takes its place, the Help closing behind it
@@ -943,7 +943,8 @@
   });
 
   window.__typerWeb = {
-    connectScriptStore: (store) => window.TypeRScriptSync.connect(store, switchScriptPages, psdSync),
+    connectScriptStore: (store) => window.TypeRScriptSync.connect(store, switchScriptPages, scriptSync),
+    get txtSync() { return scriptSync.txt; },
     switchingPages: () => Boolean(pageSwitch),
     quickAction: (id) => window.parent.TypeRApp.panelQuickAction(id),
     hasChapter: () => !shell.touch && Boolean(window.parent.TypeRApp.chapter()),
