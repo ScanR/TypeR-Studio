@@ -44,7 +44,7 @@ const pageCall = async (call) => {
     const body = new FormData();
     body.append("file", new Blob([bytes], { type: call.mime }), call.name);
     const push = typeof wiz.qKIAYe === "string" && wiz.qKIAYe ? wiz.qKIAYe : call.push;
-    const response = await fetch(call.url, { method: "POST", headers: { "Push-ID": push, "X-Tenant-Id": "bard-storage" }, body, credentials: "include" });
+    const response = await fetch(call.url, { method: "POST", signal: AbortSignal.timeout(90000), headers: { "Push-ID": push, "X-Tenant-Id": "bard-storage" }, body, credentials: "include" });
     return { status: response.status, text: await response.text() };
   }
   window.__typerRequest = (window.__typerRequest || Math.floor(10000 + Math.random() * 90000)) + 100000;
@@ -70,7 +70,11 @@ const missedEdit = (reply) => {
     /^Je ne peux pas vous aider à ce sujet, car je ne suis qu'un modèle de langage\.?$/i.test(text);
 };
 const requestPicture = async (call, options, signal, wait = sleep) => {
+  // Only begin retries in the first six minutes. Allow an edit already
+  // submitted to finish within its own timeout, even after this deadline.
+  const retryUntil = Date.now() + 6 * 60 * 1000;
   let clarified = false;
+  let retries = 0;
   for (let delay = 5000; ; delay = Math.min(60000, delay * 2)) {
     signal.throwIfAborted();
     const answer = await call({ kind: "post", timeout: 5 * 60 * 1000, ...protocol.generateRequest(options) }, signal);
@@ -81,7 +85,7 @@ const requestPicture = async (call, options, signal, wait = sleep) => {
     const reply = protocol.readReply(answer.text);
     if (reply.error !== 1040) {
       if (reply.error) throw protocol.errorOf(reply.error);
-      if (!clarified && missedEdit(reply)) {
+      if (!clarified && missedEdit(reply) && Date.now() + 2000 < retryUntil) {
         clarified = true;
         options = { ...options, prompt: "Generate a single edited image from the attached PNG. Return only the resulting image.\n\n" + options.prompt };
         await wait(2000, undefined, { signal });
@@ -90,7 +94,9 @@ const requestPicture = async (call, options, signal, wait = sleep) => {
       return reply;
     }
     if (reply.images.length) return reply;
+    if (++retries > 8 || Date.now() + delay >= retryUntil) throw protocol.errorOf(reply.error);
     await wait(delay, undefined, { signal });
+    if (Date.now() >= retryUntil) throw protocol.errorOf(reply.error);
   }
 };
 
@@ -105,7 +111,6 @@ const createGeminiWeb = ({ changed = () => {}, parent = () => null } = {}) => {
   let restored = false;
   let shuttingDown = false;
   let epoch = 0;
-  let models = null;
   let pause = { until: 0, kind: "", message: "" };
   const conversation = randomUUID().toUpperCase();
   const popups = new Set();
@@ -231,6 +236,7 @@ const createGeminiWeb = ({ changed = () => {}, parent = () => null } = {}) => {
   };
   // A picture Google keeps for the account: its own session fetches it, by its cookies
   const download = async (address, signal) => {
+    signal = AbortSignal.any([signal, AbortSignal.timeout(90000)]);
     let url = address;
     for (let hop = 0; hop < 4; hop++) {
       if (!imageUrl(url)) throw new GeminiError("noimage", "Gemini sent an unexpected picture address.");
@@ -250,12 +256,15 @@ const createGeminiWeb = ({ changed = () => {}, parent = () => null } = {}) => {
     }
     throw new GeminiError("noimage", "Gemini sent no picture.");
   };
-  const listModels = async () => {
-    if (models) return models;
-    const answer = await call({ kind: "post", ...protocol.batchRequest(protocol.RPC.userStatus, "[]", conversation) });
-    const status = answer.status === 200 ? protocol.readRpc(answer.text, protocol.RPC.userStatus) : null;
-    models = status ? protocol.readModels(status) : [];
-    return models;
+  // Check before uploading or spending a credit. A transient empty list must
+  // never select the default mode or poison the rest of the session.
+  const listModels = async (signal) => {
+    const answer = await call({ kind: "post", ...protocol.batchRequest(protocol.RPC.userStatus, "[]", conversation) }, signal);
+    if (answer.status === 401 || answer.status === 403) throw new GeminiError("googleauth");
+    if (answer.status !== 200) throw new GeminiError("network");
+    const status = protocol.readRpc(answer.text, protocol.RPC.userStatus);
+    if (!Array.isArray(status) || !Array.isArray(status[15])) throw new GeminiError("network");
+    return protocol.readModels(status);
   };
   const generate = async (request, signal) => {
     if (!request || typeof request.prompt !== "string" || !request.prompt.trim() || request.prompt.length > 32000) throw new GeminiError("other", "Invalid prompt.");
@@ -263,7 +272,7 @@ const createGeminiWeb = ({ changed = () => {}, parent = () => null } = {}) => {
     if (!["nano-banana", "nano-banana-pro"].includes(request.model)) throw new GeminiError("other", "Unknown model.");
     await readSession();
     if (!connected) throw new GeminiError("googleauth", "Sign in to Google in Generative Fill settings.");
-    const model = protocol.pickModel(await listModels().catch(() => []), request.model);
+    const model = request.model === "nano-banana-pro" ? protocol.pickModel(await listModels(signal), request.model) : null;
     signal.throwIfAborted();
     const uploaded = await call({ kind: "upload", url: protocol.UPLOAD, push: protocol.PUSH_ID, mime: "image/png", name: "page.png", data: Buffer.from(request.image).toString("base64") }, signal);
     const file = String(uploaded.text || "").trim();
@@ -274,23 +283,27 @@ const createGeminiWeb = ({ changed = () => {}, parent = () => null } = {}) => {
     if (!image) throw new GeminiError("noimage", reply.text ? reply.text.slice(0, 300) : "Gemini answered without a picture.");
     // At native size, prefer PNG to avoid another JPEG pass over the line art and screentones.
     // Some temporary chats have no separate "Download full size" link.
+    const native = AbortSignal.any([signal, AbortSignal.timeout(180000)]);
     for (const png of [true, false]) {
+      if (native.aborted) break;
       try {
-        return await download(protocol.nativeUrl(image.url, png), signal);
+        return { value: await download(protocol.nativeUrl(image.url, png), native) };
       } catch (error) {
         if (signal.aborted) throw error;
       }
     }
-    if (image.id && reply.cid && reply.rid && reply.rcid) {
+    if (!native.aborted && image.id && reply.cid && reply.rid && reply.rcid) {
       try {
-        const full = await call({ kind: "post", ...protocol.fullSizeRequest({ ...reply, id: image.id }, chat) }, signal);
+        const full = await call({ kind: "post", ...protocol.fullSizeRequest({ ...reply, id: image.id }, chat) }, native);
         const url = full.status === 200 ? protocol.readFullSize(full.text) : null;
-        if (url) return await download(`${url}=d-I?alr=yes`, signal);
+        if (url) return { value: await download(protocol.fullSizeUrl(url), native) };
       } catch (error) {
         if (signal.aborted) throw error;
       }
     }
-    return download(/=s\d+(-rj)?$/.test(image.url) ? image.url.replace(/=s\d+(-rj)?$/, "=s2048-rj") : `${image.url}=s2048-rj`, signal);
+    signal.throwIfAborted();
+    // Keep an already paid-for edit even when only the preview is accessible.
+    return { reduced: true, value: await download(protocol.pictureUrl(image.url, "s2048-rj"), signal) };
   };
   const api = {
     async status() {
@@ -349,7 +362,6 @@ const createGeminiWeb = ({ changed = () => {}, parent = () => null } = {}) => {
       if (connecting) { clearTimeout(connecting.timeout); connecting.resolve({ ok: false, kind: "cancelled" }); connecting = null; }
       disposeWindow();
       connected = false;
-      models = null;
       restored = true;
       if (googleSession) {
         await googleSession.clearStorageData();
@@ -367,13 +379,12 @@ const createGeminiWeb = ({ changed = () => {}, parent = () => null } = {}) => {
       if (Date.now() < pause.until) return { ok: false, kind: pause.kind, message: `${pause.message} TypeR waits ${Math.ceil((pause.until - Date.now()) / 60000)} min before asking again.` };
       const controller = new AbortController();
       jobs.set(id, controller);
-      try { return { ok: true, value: await generate(request, controller.signal) }; }
+      try { return { ok: true, ...await generate(request, controller.signal) }; }
       catch (error) {
         if (controller.signal.aborted) return { ok: false, kind: "cancelled", message: "Cancelled." };
         if (error.kind === "quota" || error.kind === "blocked") pause = { until: Date.now() + PAUSE, kind: error.kind, message: error.message };
         if (error.kind === "googleauth") {
           connected = false;
-          models = null;
           if (jobs.size === 1 && login && !login.isDestroyed()) login.webContents.loadURL(HOME).catch(() => {});
           announce();
         }

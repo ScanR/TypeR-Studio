@@ -1095,7 +1095,7 @@
   let geminiJob = 0;
   let geminiLast = 0;
   let geminiActive = 0;
-  const viaGeminiApp = async ({ model, canvas, prompt, signal }) => {
+  const viaGeminiApp = async ({ model, canvas, prompt, signal, onProgress }) => {
     if (!geminiApp) throw new GenerativeError("googleauth");
     if (signal) signal.throwIfAborted();
     const scale = Math.min(1, Math.sqrt(GEMINI_PAGE_PIXELS / (canvas.width * canvas.height)), 4096 / Math.max(canvas.width, canvas.height));
@@ -1126,6 +1126,7 @@
         if (answer?.kind === "googleauth") setGeminiState(null);
         throw new GenerativeError(answer?.kind || "other", answer?.message || "");
       }
+      if (answer.reduced) onProgress?.({ phase: "reduced" });
       geminiLast = Date.now();
       setTimeout(() => geminiUsage(true).then((after) => {
         if (before?.status === "ready" && after.status === "ready" && job === geminiJob && Date.now() - geminiLast >= 4000) learnGeminiCost(model, before, after);

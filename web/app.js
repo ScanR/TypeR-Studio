@@ -7790,6 +7790,7 @@
     switch (error && error.kind) {
       case "adobeauth": return T("Reconnect to Adobe in Generative Fill settings.");
       case "googleauth": return T("Reconnect to Google in Generative Fill settings.");
+      case "promodel": return T("Nano Banana Pro is unavailable. Try again or choose another model.");
       case "adobeaccess": return T("Adobe refused access to Firefly. Check your plan and account on the Firefly website.") + detail;
       case "adobejob": return T("Adobe lost this generation on its side, often for a moment. Try again, or choose fal.ai or Google in Generative Fill's settings.");
       case "download": return fill(T("{model} couldn't be downloaded. Check the connection and try again."), { model: modelName(settings) }) + detail;
@@ -7948,14 +7949,14 @@
       if (result.outcome === "done") {
         job.state = "done";
         job.layerId = result.id;
-        if (!result.aligned) job.message = T("Laid as it came: check its edges.");
-        setTimeout(() => dropJob(job), result.aligned ? 12000 : 30000);
+        job.message = [job.reduced && T("Gemini sent a lower-resolution copy."), !result.aligned && T("Laid as it came: check its edges.")].filter(Boolean).join(" ");
+        setTimeout(() => dropJob(job), job.message ? 30000 : 12000);
       } else {
         job.state = "failed";
         job.message = result.outcome === "gone" ? T("The page was closed meanwhile.") : result.outcome === "resized" ? T("The page changed size meanwhile.") : T("Nothing to fill.");
       }
     } catch (error) {
-      if (error && error.name === "AbortError") {
+      if (job.controller.signal.aborted || error?.name === "AbortError") {
         dropJob(job);
         return;
       }
@@ -7971,6 +7972,7 @@
       console.warn("TypeR web: Generative Fill failed", error);
       job.state = "failed";
       job.kind = error && error.kind;
+      if (job.kind === "promodel") job.modelAtFailure = Gen.modelOf(Gen.load(), job.account.service);
       job.message = generativeMessage(error, job.account);
     } finally {
       startJobs();
@@ -8809,12 +8811,18 @@
         const actions = document.createElement("span");
         actions.className = "gentray__actions";
         if (job.state === "failed") {
-          if (job.kind === "key" || job.kind === "nokey" || job.kind === "adobeauth" || job.kind === "googleauth") actions.appendChild(iconButton("key", T("Generative Fill settings"), false, () => generativeSettings()));
+          if (job.kind === "key" || job.kind === "nokey" || job.kind === "adobeauth" || job.kind === "googleauth" || job.kind === "promodel") actions.appendChild(iconButton("key", T("Generative Fill settings"), false, () => generativeSettings()));
           if (Gen.load().enabled && app.docs.includes(job.doc)) {
             actions.appendChild(iconButton("redo", T("Try again"), false, () => {
-              // Retrying a whole page must never send it to a different service.
+              // Keep whole-page edits on the same service. A batch can have
+              // chosen Pro independently of Settings, so only switch if the
+              // user actually changed the model after the error.
               const current = Gen.load();
               const account = job.wholePage ? { ...job.account, keys: current.keys } : current;
+              if (job.wholePage && job.kind === "promodel" && current.service === account.service &&
+                  Gen.supportsOneGeneration(current) && Gen.modelOf(current) !== job.modelAtFailure) {
+                account.models = { ...account.models, [account.service]: Gen.modelOf(current) };
+              }
               Object.assign(job, { state: "waiting", message: "", kind: "", cost: null, started: 0, ended: 0, percent: 0, download: null, controller: new AbortController(), account });
               startJobs();
               renderGenTray();

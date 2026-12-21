@@ -143,8 +143,12 @@ const readModels = (status) => {
 // named Pro or Thinking first, then Neon, the Thinking mode's codename in December 2026.
 const pickModel = (models, wanted) => {
   if (wanted !== "nano-banana-pro") return null;
-  const named = (pattern) => models.find((one) => pattern.test(`${one.name} ${one.label}`));
-  return named(/\b(?:pro|thinking)\b/i) || named(/\bneon\b/i) || null;
+  // Descriptions of other modes can mention Pro. Prefer the actual mode name.
+  const pro = /\b(?:pro|thinking)\b/i;
+  const model = models.find(one => pro.test(one.name)) || models.find(one => /\bneon\b/i.test(one.name)) ||
+    models.find(one => /^(?:pro|thinking|neon)$/i.test(String(one.label || "").trim()));
+  if (!model) throw new GeminiError("promodel", "Nano Banana Pro is unavailable.");
+  return model;
 };
 
 const modelHeaders = (model, session) => {
@@ -214,10 +218,17 @@ const usageRequest = (session) => {
 };
 // A drawn picture's address at the size Gemini drew it (about four megapixels), its size options
 // taken off: Google's own address shows it smaller
-const nativeUrl = (url, png = false) => {
+const pictureUrl = (url, size) => {
   const address = new URL(url);
-  address.pathname = address.pathname.replace(/=[\w-]*$/, "") + (png ? "=s0-rp" : "=s0");
+  address.pathname = address.pathname.replace(/=[\w-]*$/, "") + "=" + size;
   return address.href;
+};
+
+const nativeUrl = (url, png = false) => pictureUrl(url, png ? "s0-rp" : "s0");
+const fullSizeUrl = (url) => {
+  const full = new URL(pictureUrl(url, "d-I"));
+  full.searchParams.set("alr", "yes");
+  return full.href;
 };
 
 const readUsage = (text) => {
@@ -242,4 +253,4 @@ const errorOf = (code) => new GeminiError(ERRORS[code] || "other", code === 1037
   : code === 1060 ? "Google paused requests from this connection for a while."
   : `Gemini refused the request (${code}).`);
 
-module.exports = { GENERATE, BATCH, UPLOAD, PUSH_ID, RPC, GeminiError, frames, readReply, readRpc, readModels, pickModel, generateRequest, batchRequest, fullSizeRequest, readFullSize, usageRequest, readUsage, nativeUrl, errorOf };
+module.exports = { GENERATE, BATCH, UPLOAD, PUSH_ID, RPC, GeminiError, frames, readReply, readRpc, readModels, pickModel, generateRequest, batchRequest, fullSizeRequest, readFullSize, usageRequest, readUsage, pictureUrl, nativeUrl, fullSizeUrl, errorOf };

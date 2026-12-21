@@ -135,6 +135,17 @@ test("1040 retries the same upload until a picture arrives, with a capped delay"
   assert.equal(turns.size, 9);
 });
 
+test("a slow sequence of 1040 responses stops before another long attempt", async t => {
+  let now = 0, calls = 0;
+  t.mock.method(Date, "now", () => now);
+  await assert.rejects(requestPicture(async () => {
+    calls++;
+    now += 180000;
+    return refusal(1040);
+  }, options, new AbortController().signal, ms => { now += ms; }), /1040/);
+  assert.equal(calls, 2);
+});
+
 test("cancelling during the 1040 delay stops the job immediately", async () => {
   const controller = new AbortController();
   let calls = 0;
@@ -196,4 +207,85 @@ test("the desktop accepts two distinct requests and cancellation releases only i
   assert.deepEqual((await Promise.all([first, duplicate, second, extra])).map(r => r.kind),
     ["cancelled", "busy", "googleauth", "busy"]);
   assert.equal((await api.generate("gemini-3", request)).kind, "googleauth");
+});
+
+test("Pro never defaults to Fast when the account lists no recognized mode", () => {
+  const fast = { id: "fast", name: "Fast", label: "Lower cost than Pro" };
+  for (const list of [[], [fast], [{ name: "Fast" }]]) assert.throws(() => protocol.pickModel(list, "nano-banana-pro"), { kind: "promodel" });
+  assert.equal(protocol.pickModel([fast, { id: "pro", name: "Neon" }], "nano-banana-pro").id, "pro");
+  const url = "https://lh3.googleusercontent.com/gg/image=s512-rj?x=1";
+  assert.equal(protocol.fullSizeUrl(url), "https://lh3.googleusercontent.com/gg/image=d-I?x=1&alr=yes");
+  assert.equal(protocol.pictureUrl(url, "s2048-rj"), "https://lh3.googleusercontent.com/gg/image=s2048-rj?x=1");
+});
+
+test("persistent 1040 errors eventually free the generation slot", async () => {
+  let calls = 0;
+  await assert.rejects(requestPicture(async () => {
+    assert.ok(++calls <= 9);
+    return refusal(1040);
+  }, options, new AbortController().signal, () => {}), /1040/);
+  assert.equal(calls, 9);
+});
+
+test("failed Pro discovery never uploads, the next edit asks again and reports a preview fallback", async t => {
+  const { EventEmitter } = require("node:events");
+  const vm = require("node:vm");
+  const fs = require("node:fs");
+  const calls = [], downloads = [];
+  let checks = 0;
+  const url = "https://lh3.googleusercontent.com/gg-dl/image=s512-rj?x=1";
+  const request = async ({ kind, params, headers }) => {
+    if (kind === "session") return { signedIn: true, language: "en" };
+    if (params?.rpcids === protocol.RPC.userStatus) {
+      if (++checks === 1) return { status: 503 };
+      if (checks === 2) return { status: 200, text: "incomplete" };
+      const status = [];
+      status[15] = checks === 3 ? [] : [["thinking-id", "Neon"]];
+      return { status: 200, text: framed([["wrb.fr", protocol.RPC.userStatus, JSON.stringify(status)]]) };
+    }
+    if (kind === "upload") {
+      calls.push("upload");
+      return { status: 200, text: "file" };
+    }
+    calls.push(JSON.parse(headers["x-goog-ext-525001261-jspb"])[4]);
+    const candidate = ["rc"];
+    candidate[12] = [{ "8": [[[[null, null, null, [null, null, "alt", url]], ["image"]]]] }];
+    return { status: 200, text: framed(envelope([null, null, null, null, [candidate]])) };
+  };
+  class FakeWindow extends EventEmitter {
+    webContents = Object.assign(new EventEmitter(), {
+      setWindowOpenHandler() {}, getURL: () => "https://gemini.google.com/app", isLoading: () => false,
+      executeJavaScript: script => request(JSON.parse(script.slice(PAGE_CALL.length + 1, -1))),
+    });
+    async loadURL() {}
+    isDestroyed() { return false; }
+    destroy() {}
+  }
+  const session = { fromPartition: () => ({
+    on() {}, setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
+    cookies: { get: async () => [{ domain: "google.com", name: "__Secure-1PSID" }] },
+    fetch: async address => {
+      downloads.push(address);
+      if (downloads.length < 3) return new Response(null, { status: 404 });
+      return new Response(Uint8Array.of(255, 216, 255, 1));
+    },
+  }) };
+  const mod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(require.resolve("../src/gemini-web"), "utf8"), {
+    module: mod, Buffer, URL, Uint8Array, AbortController, AbortSignal, setTimeout, clearTimeout, setInterval, clearInterval,
+    require: name => name === "electron" ? { BrowserWindow: FakeWindow, session } : name === "./gemini-protocol" ? protocol : require(name),
+  });
+  const api = mod.exports.createGeminiWeb();
+  t.after(() => api.close());
+  await api.status();
+  const edit = id => api.generate("gemini-" + id, { prompt: "Edit", model: "nano-banana-pro", image: new Uint8Array(64) });
+  assert.equal((await edit(1)).kind, "network");
+  assert.equal((await edit(2)).kind, "network");
+  assert.equal((await edit(3)).kind, "promodel");
+  assert.deepEqual(calls, []);
+  const answer = await edit(4);
+  assert.equal(answer.ok, true, answer.message);
+  assert.equal(answer.reduced, true);
+  assert.deepEqual(calls, ["upload", "thinking-id"]);
+  assert.deepEqual(downloads, ["s0-rp", "s0", "s2048-rj"].map(size => url.replace("s512-rj", size)));
 });
