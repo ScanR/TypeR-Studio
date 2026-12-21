@@ -334,3 +334,29 @@ test("restoreDetail preserves coloured halftone saturation and adapts to multi-r
   // Local border amplitude propagation gives the stronger left region higher dot contrast than the subtle right region
   assert.ok(left[0] > right[0] * 1.35, `expected left region std (${left[0].toFixed(1)}) > 1.35x right (${right[0].toFixed(1)})`);
 });
+
+test("fine dots retain both axes and nearby strokes cannot become stripes", () => {
+  const w = 120, h = 144;
+  for (const [pitch, border] of [[2.52, w], [2.58, w], [2.58, 67]]) {
+    const wave = v => Math.cos(2 * Math.PI * v);
+    const mask = boxMask(w, h, 32, 22, 56, 122);
+    const page = makeGrid(w, h, (x, y) => {
+      const grey = x >= border ? 175 + 54 * wave((x + y * 0.015) / 3.25)
+        : 186 + 36 * (wave(x / pitch) + wave(y / pitch));
+      return [grey, grey, grey];
+    });
+    const result = page.slice();
+    for (let i = 0; i < mask.length; i += 4) {
+      if (mask[i + 3]) result.fill(186, i, i + 3);
+    }
+    restoreDetail(result, page, mask, w, h);
+    let dx = 0, dy = 0;
+    for (let y = 32; y < 112; y++) for (let x = 36; x < 52; x++) {
+      const i = (y * w + x) * 4;
+      dx += Math.abs(result[i] - result[i + 4]);
+      dy += Math.abs(result[i] - result[i + w * 4]);
+    }
+    if (border === w) assert.ok(Math.min(dx, dy) > 20 * 80 * 16, "fine dots must remain visible");
+    assert.ok(Math.max(dx, dy) <= 1.5 * Math.min(dx, dy) + 80 * 16, `one axis dominates: ${dx} / ${dy}`);
+  }
+});

@@ -13940,7 +13940,7 @@
     // Centered square grids (45° halftones) have a dot at (a+b)/2: step down to the primitive cell
     const mid1 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
     const mid2 = [(a[0] - b[0]) / 2, (a[1] - b[1]) / 2];
-    if (Math.hypot(mid1[0], mid1[1]) >= 2) {
+    if (Math.hypot(...mid1) >= 2 && Math.hypot(...mid2) >= 2) {
       let num = 0;
       let d1 = 0;
       let d2 = 0;
@@ -14155,7 +14155,7 @@
         const fy = hm * U[1] + hn * V[1];
         return Math.abs(fx) < 0.49 && Math.abs(fy) < 0.49;
       });
-      if (harmonics.length < 2) harmonics.push([1, 0], [0, 1]);
+      if (harmonics.length < 2) return 0;
       const M = harmonics.length * 2;
       const stride = Math.max(1, Math.floor(pts.length / 4000));
       const A = new Float64Array(M * M);
@@ -14189,6 +14189,19 @@
       }
       const coeff = solveSym(A, rhs, M);
       if (!coeff) return 0;
+      // A 2D lattice can still fit just one strong stripe (a nearby stroke,
+      // or a fine screen whose second axis drifted). Measure the energy along
+      // both principal directions of the fitted waves, including diagonals.
+      let xx = 0, yy = 0, xy = 0;
+      harmonics.forEach(([m, n], i) => {
+        const fx = m * U[0] + n * V[0], fy = m * U[1] + n * V[1];
+        const energy = coeff[i * 2] ** 2 + coeff[i * 2 + 1] ** 2;
+        xx += energy * fx * fx;
+        yy += energy * fy * fy;
+        xy += energy * fx * fy;
+      });
+      // Require at least 1/5 as much energy on the weaker axis.
+      if (3 * Math.hypot(xx - yy, 2 * xy) >= 2 * (xx + yy)) return 0;
       let mean = 0;
       for (let iu = 0; iu < K; iu++) {
         const u = iu / K;
@@ -14226,8 +14239,26 @@
       const tv = fv - Math.floor(fv);
       return (tile[u0 * K + v0] * (1 - tu) + tile[u1 * K + v0] * tu) * (1 - tv) + (tile[u0 * K + v1] * (1 - tu) + tile[u1 * K + v1] * tu) * tv;
     };
-    lockAxes(member);
-    let tileStd = learnTile(member);
+    // Integer correlation sometimes finds two periods of a very fine
+    // screen. Its diagonal half-cell then has no fundamental to lock onto.
+    // Test the half-periods directly before falling back to a local sample.
+    const det = da[0] * db[1] - da[1] * db[0];
+    const fitTile = (mask) => {
+      lockAxes(mask);
+      const normal = learnTile(mask);
+      if (normal >= memberStd * 0.45 || Math.min(Math.hypot(...da), Math.hypot(...db)) < 4) return normal;
+      const axes = [...U, ...V];
+      U[0] = 2 * db[1] / det;
+      U[1] = -2 * db[0] / det;
+      V[0] = -2 * da[1] / det;
+      V[1] = 2 * da[0] / det;
+      lockAxes(mask);
+      const fine = learnTile(mask);
+      if (fine > normal) return fine;
+      [U[0], U[1], V[0], V[1]] = axes;
+      return learnTile(mask);
+    };
+    let tileStd = fitTile(member);
     if (tileStd < memberStd * 0.45) {
       let bestP = -1;
       let bestVal = 0;
@@ -14254,8 +14285,7 @@
         U[1] = -b[0] / cross;
         V[0] = -a[1] / cross;
         V[1] = a[0] / cross;
-        lockAxes(localMask);
-        const localStd = learnTile(localMask);
+        const localStd = fitTile(localMask);
         if (localStd > tileStd) tileStd = localStd;
         else {
           U[0] = savedU[0];
