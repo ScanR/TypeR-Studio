@@ -887,10 +887,18 @@
   const askApp = async (call, signal, onProgress) => {
     const id = `flux-${++fluxCount}`;
     fluxJobs.set(id, onProgress || (() => {}));
-    const stop = () => desktopAI.cancel(id);
-    if (signal) signal.addEventListener("abort", stop, { once: true });
+    let stop;
     try {
-      const answer = await call(id);
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      // Older desktop builds can wait forever for a hung engine to acknowledge Stop.
+      const cancelled = new Promise((_, reject) => {
+        stop = () => {
+          reject(new DOMException("Aborted", "AbortError"));
+          desktopAI.cancel(id);
+        };
+        signal?.addEventListener("abort", stop, { once: true });
+      });
+      const answer = await Promise.race([call(id), cancelled]);
       if (answer && answer.ok) return answer.value;
       const kind = answer && answer.kind;
       if (kind === "cancelled" || (signal && signal.aborted)) throw new DOMException("Aborted", "AbortError");

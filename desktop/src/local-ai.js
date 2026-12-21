@@ -14,6 +14,7 @@ const os = require("os");
 const path = require("path");
 const { spawn, execFile, execFileSync } = require("child_process");
 const { Readable } = require("stream");
+const { setTimeout: sleep } = require("node:timers/promises");
 const { pipeline } = require("stream/promises");
 const { app } = require("electron");
 
@@ -43,6 +44,19 @@ const MODELS = {
 // The server keeps its model in memory (about 5 GB) this long after the last fill
 const IDLE = 5 * 60 * 1000;
 const START_LIMIT = 3 * 60 * 1000;
+const CANCEL_LIMIT = 3000;
+// Each new sampling step renews the allowance, even on a slow CPU.
+const STEP_LIMIT = 10 * 60 * 1000;
+const DOWNLOAD_LIMIT = 90 * 1000;
+const inactivity = (parent, ms) => {
+  const expiry = new AbortController();
+  const timer = setTimeout(() => expiry.abort(), ms);
+  return {
+    signal: parent ? AbortSignal.any([parent, expiry.signal]) : expiry.signal,
+    progress: () => timer.refresh(),
+    close: () => clearTimeout(timer),
+  };
+};
 // The model and the engine take 5 to 6 GB of memory: with less than this, the computer would
 // only crawl, or stop (measured on an M4 with 24 GB: three servers left behind froze it)
 const MEMORY = 15 * 1024 ** 3;
@@ -108,22 +122,33 @@ class LocalError extends Error {
 
 /* ------------------------------------ downloading ----------------------------------- */
 
-const hashFile = (target, hash) => new Promise((resolve, reject) => {
-  const stream = fs.createReadStream(target);
-  stream.on("data", (chunk) => hash.update(chunk));
-  stream.on("end", resolve);
-  stream.on("error", reject);
-});
+// A resumed model can already have several GB on disk. Stop must also
+// interrupt that read, before the next network request starts.
+const hashFile = async (target, hash, signal) => {
+  const read = inactivity(signal, DOWNLOAD_LIMIT);
+  try {
+    for await (const chunk of fs.createReadStream(target, { signal: read.signal })) {
+      read.progress();
+      hash.update(chunk);
+    }
+  } catch (error) {
+    if (signal?.aborted) throw new LocalError("cancelled");
+    throw new LocalError("download", read.signal.aborted ? "The file stopped responding." : error.message);
+  } finally {
+    read.close();
+  }
+};
 
 // Downloads one file, going on from where a stopped download left it, and checks it
 const download = async ({ url, sha256, size }, target, signal, onBytes) => {
+  if (signal?.aborted) throw new LocalError("cancelled");
   if (isChecked(target, { size, sha256 })) {
     onBytes(size);
     return;
   }
   await fs.promises.mkdir(path.dirname(target), { recursive: true });
   const part = `${target}.part`;
-  const hash = crypto.createHash("sha256");
+  let hash = crypto.createHash("sha256");
   // A file checked as another one (the engine before an update of the app) is no start for this one
   const marked = await fs.promises.readFile(markPath(target), "utf8").catch(() => "");
   if (marked && marked.trim() !== sha256) {
@@ -141,42 +166,41 @@ const download = async ({ url, sha256, size }, target, signal, onBytes) => {
       }
     } catch (error) {}
   }
-  if (start) await hashFile(part, hash);
+  if (start) await hashFile(part, hash, signal);
   onBytes(start);
   if (start < size) {
-    let response;
-    try {
-      response = await fetch(url, { signal, headers: start ? { Range: `bytes=${start}-` } : {} });
-    } catch (error) {
-      if (signal && signal.aborted) throw new LocalError("cancelled");
-      throw new LocalError("download", String((error && error.message) || error));
-    }
-    // A server that ignores the range sends it all again
-    if (start && response.status === 200) {
-      await fs.promises.rm(part, { force: true });
-      return download({ url, sha256, size }, target, signal, onBytes);
-    }
-    if (!response.ok || !response.body) throw new LocalError("download", `HTTP ${response.status}`);
-    const out = fs.createWriteStream(part, { flags: start ? "a" : "w" });
+    const transfer = inactivity(signal, DOWNLOAD_LIMIT);
     let loaded = start;
     try {
-      // Propagate write errors (e.g. a full or disconnected external drive) and
-      // close both streams on cancellation, keeping the partial file for resume.
+      const response = await fetch(url, { signal: transfer.signal, headers: start ? { Range: `bytes=${start}-` } : {} });
+      if (!response.ok || !response.body) throw new LocalError("download", `HTTP ${response.status}`);
+      // A server ignoring Range already returned the entire file.
+      if (start && response.status === 200) {
+        loaded = 0;
+        onBytes(loaded);
+        hash = crypto.createHash("sha256");
+      }
+      const out = fs.createWriteStream(part, { flags: loaded ? "a" : "w" });
       await pipeline(Readable.fromWeb(response.body), async function* (source) {
         for await (const chunk of source) {
+          transfer.progress();
           hash.update(chunk);
           loaded += chunk.length;
           if (loaded > size) throw new LocalError("download", "The file is bigger than expected.");
           yield chunk;
           onBytes(loaded);
         }
-      }, out, { signal });
+      }, out, { signal: transfer.signal });
     } catch (error) {
-      if (signal && signal.aborted) throw new LocalError("cancelled");
-      throw error instanceof LocalError ? error : new LocalError("download", String((error && error.message) || error));
+      if (signal?.aborted) throw new LocalError("cancelled");
+      if (transfer.signal.aborted) throw new LocalError("download", "The download stopped responding.");
+      throw error instanceof LocalError ? error : new LocalError("download", String(error?.message || error));
+    } finally {
+      transfer.close();
     }
     if (loaded !== size) throw new LocalError("download", "The download stopped before the end.");
   }
+  if (signal?.aborted) throw new LocalError("cancelled");
   if (hash.digest("hex") !== sha256) {
     await fs.promises.rm(part, { force: true });
     throw new LocalError("download", "The file downloaded isn't the one expected.");
@@ -185,10 +209,14 @@ const download = async ({ url, sha256, size }, target, signal, onBytes) => {
   await fs.promises.writeFile(markPath(target), sha256);
 };
 
-const unzip = (archive, folder) => new Promise((resolve, reject) => {
+const unzip = (archive, folder, signal) => new Promise((resolve, reject) => {
   // bsdtar reads zip files, on the Mac and on Windows 10 and later alike
   const tar = process.platform === "win32" ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "/usr/bin/tar";
-  execFile(tar, ["-xf", archive, "-C", folder], { windowsHide: true }, (error) => (error ? reject(new LocalError("download", `The engine could not be unpacked: ${error.message}`)) : resolve()));
+  execFile(tar, ["-xf", archive, "-C", folder], { windowsHide: true, signal, timeout: DOWNLOAD_LIMIT }, (error) => {
+    if (signal.aborted) reject(new LocalError("cancelled"));
+    else if (error) reject(new LocalError("download", `The engine could not be unpacked: ${error.message}`));
+    else resolve();
+  });
 });
 
 // One install at a time: two models share the engine and the VAE
@@ -198,14 +226,16 @@ const install = (model, signal, onProgress) => {
     if (!engine || !enoughMemory) throw new LocalError("unsupported");
     if (!MODELS[model]) throw new LocalError("other", "Unknown model.");
     const parts = [];
-    if (!engineReady()) parts.push({ file: engine, target: path.join(engineDir(), "engine.zip"), engine: true });
+    // Keep an interrupted extraction distinct from the legacy engine.zip
+    // that engineReady treats as proof of a completed installation.
+    if (!engineReady()) parts.push({ file: engine, target: path.join(engineDir(), "engine-download.zip"), engine: true });
     filesOf(model).forEach((key) => parts.push({ file: FILES[key], target: filePath(key) }));
     const total = parts.reduce((sum, one) => sum + one.file.size, 0);
     const done = parts.map(() => 0);
     let told = 0;
     const tell = () => {
       const loaded = done.reduce((sum, one) => sum + one, 0);
-      if (loaded === total || loaded - told > total / 500) {
+      if (loaded === total || Math.abs(loaded - told) > total / 500) {
         told = loaded;
         onProgress({ phase: "download", loaded, total });
       }
@@ -228,7 +258,8 @@ const install = (model, signal, onProgress) => {
             tell();
           });
           if (one.engine) {
-            await unzip(one.target, engineDir());
+            await unzip(one.target, engineDir(), stop.signal);
+            if (process.platform === "darwin") await fs.promises.chmod(engineServerPath(), 0o755);
             await fs.promises.writeFile(markPath(engineServerPath()), one.file.sha256);
             await fs.promises.rm(one.target, { force: true });
             await fs.promises.rm(markPath(one.target), { force: true });
@@ -244,7 +275,6 @@ const install = (model, signal, onProgress) => {
     const failures = ends.filter((end) => end.status === "rejected").map((end) => end.reason);
     // The worker stopped by the other says "cancelled": the other's reason is the one to tell
     if (failures.length) throw failures.find((error) => !(error instanceof LocalError && error.kind === "cancelled")) || failures[0];
-    if (process.platform === "darwin") await fs.promises.chmod(path.join(engineDir(), engine.server), 0o755).catch(() => {});
     return status();
   });
   installing = run.catch(() => {});
@@ -291,12 +321,12 @@ const isOurServer = (pid) => {
 const killLeftover = () => {
   try {
     const pid = Number(fs.readFileSync(pidPath(), "utf8"));
-    if (pid > 0 && isOurServer(pid)) process.kill(pid);
+    if (Number.isSafeInteger(pid) && pid > 0 && isOurServer(pid)) process.kill(pid, "SIGKILL");
   } catch (error) {}
   fs.rmSync(pidPath(), { force: true });
 };
 // A watchman, apart from the app: if the app goes without stopping the server, the server goes too
-const WATCH = "const [app, server] = process.argv.slice(-2).map(Number); const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return false; } }; setInterval(() => { if (!alive(server)) process.exit(0); if (!alive(app)) { try { process.kill(server); } catch (error) {} process.exit(0); } }, 2000);";
+const WATCH = "const [app, server] = process.argv.slice(-2).map(Number); const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return false; } }; setInterval(() => { if (!alive(server)) process.exit(0); if (!alive(app)) { try { process.kill(server, 'SIGKILL'); } catch (error) {} process.exit(0); } }, 2000);";
 const watch = (pid) => {
   try {
     const watcher = spawn(process.execPath, ["-e", WATCH, String(process.pid), String(pid)], { env: { ELECTRON_RUN_AS_NODE: "1" }, detached: true, stdio: "ignore", windowsHide: true });
@@ -315,9 +345,10 @@ const freePort = () => new Promise((resolve, reject) => {
     probe.close(() => resolve(port));
   });
 });
+const running = proc => proc && proc.exitCode === null && !proc.signalCode;
 const stopServer = () => {
   clearTimeout(idleTimer);
-  if (server && server.proc && server.proc.exitCode === null) server.proc.kill();
+  if (server && running(server.proc)) server.proc.kill("SIGKILL");
   server = null;
   try {
     fs.rmSync(pidPath(), { force: true });
@@ -330,7 +361,11 @@ const ask = async (port, route, body, signal) => {
   try {
     json = JSON.parse(text);
   } catch (error) {}
-  if (!response.ok) throw new LocalError("local", (json && json.error && (json.error.message || json.error)) || text.slice(0, 300) || `HTTP ${response.status}`);
+  if (!response.ok) {
+    const error = new LocalError("local", json?.error?.message || json?.error || text.slice(0, 300) || `HTTP ${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
   return json;
 };
 // What the engine says about the graphics card it draws with, written in the app's log (Help >
@@ -360,12 +395,14 @@ const eachLine = (stream, use) => {
   });
   stream.on("end", () => { if (rest.trim()) use(rest); });
 };
-const startServer = async (model) => {
-  if (server && server.model === model && server.proc.exitCode === null) return server.ready;
+const startServer = async (model, signal) => {
+  signal.throwIfAborted();
+  if (server && server.model === model && running(server.proc)) return server.ready;
   stopServer();
   killLeftover();
   const one = MODELS[model];
   const port = await freePort();
+  signal.throwIfAborted();
   // --verbose: its list of devices, and the one it starts on, are said only then (see DEVICE_LINE)
   const args = ["--diffusion-model", filePath(one.diffusion), "--llm", filePath(one.llm), "--vae", filePath(one.vae), "--listen-ip", "127.0.0.1", "--listen-port", String(port), "--verbose"];
   const proc = spawn(path.join(engineDir(), engine.server), args, { cwd: engineDir(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -388,22 +425,42 @@ const startServer = async (model) => {
     watch(proc.pid);
   }
   current.ready = (async () => {
-    const started = Date.now();
+    const ready = AbortSignal.any([signal, AbortSignal.timeout(START_LIMIT)]);
     for (;;) {
       if (failed) throw new LocalError("local", `The engine could not start: ${failed.message}`);
-      if (proc.exitCode !== null || proc.signalCode) throw new LocalError("local", `The engine stopped: ${lines.slice(-3).join(" / ")}`);
+      if (!running(proc)) throw new LocalError("local", `The engine stopped: ${lines.slice(-3).join(" / ")}`);
       try {
-        await ask(port, "/sdcpp/v1/capabilities");
+        await ask(port, "/sdcpp/v1/capabilities", null, ready);
         return current;
       } catch (error) {
-        if (Date.now() - started > START_LIMIT) throw new LocalError("local", "The engine didn't start.");
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        if (!ready.aborted) await sleep(300, undefined, { signal: ready }).catch(() => {});
+        if (ready.aborted) {
+          if (!signal.aborted) console.warn("Local Generative Fill engine:", model, "startup timed out");
+          throw new LocalError("local", "The engine didn't start.");
+        }
       }
     }
   })();
   current.ready.catch(() => { if (server === current) stopServer(); });
   proc.on("exit", () => { if (server === current) server = null; });
   return current.ready;
+};
+
+// Keep a loaded model only after the engine confirms it has finished. The
+// previous signal was cancelled, so give the acknowledgement its own deadline.
+const terminal = status => ["cancelled", "failed", "completed"].includes(status);
+const cancelDrawing = async (port, route) => {
+  const signal = AbortSignal.timeout(CANCEL_LIMIT);
+  try {
+    await ask(port, route + "/cancel", {}, signal);
+    for (;;) {
+      signal.throwIfAborted();
+      if (terminal((await ask(port, route, null, signal))?.status)) return true;
+      await sleep(150, undefined, { signal });
+    }
+  } catch {
+    return false;
+  }
 };
 
 // One fill at a time: the model takes the whole graphics card
@@ -414,40 +471,61 @@ const generate = ({ model, image, mask, prompt, width, height }, signal, onProgr
     if (!installed(model)) throw new LocalError("notinstalled");
     if (signal && signal.aborted) throw new LocalError("cancelled");
     onProgress({ phase: "start" });
-    const { port } = await startServer(model);
-    // Cancelled while the model was loading
-    if (signal && signal.aborted) throw new LocalError("cancelled");
-    const picture = Buffer.from(image).toString("base64");
-    const body = {
-      prompt: String(prompt || "").slice(0, 4000),
-      width: Math.max(64, Math.round(width / 16) * 16),
-      height: Math.max(64, Math.round(height / 16) * 16),
-      strength: 1,
-      seed: -1,
-      init_image: picture,
-      mask_image: Buffer.from(mask).toString("base64"),
-      ref_images: [picture],
-      sample_params: { sample_method: "euler", sample_steps: MODELS[model].steps, guidance: { txt_cfg: 1, img_cfg: 1 } },
-      // The cheapest preview: it only says which step the drawing is at
-      preview: "proj",
-      preview_interval: 1,
-      output_format: "png",
-    };
-    const job = await ask(port, "/sdcpp/v1/img_gen", body);
-    const cancel = () => ask(port, `/sdcpp/v1/jobs/${job.id}/cancel`, {}).catch(() => {});
-    if (signal) signal.addEventListener("abort", cancel, { once: true });
-    if (signal && signal.aborted) cancel();
+    const stalled = inactivity(signal, STEP_LIMIT);
+    let step = 0, port, route;
+    let finished = false;
     try {
+      port = (await startServer(model, stalled.signal)).port;
+      stalled.signal.throwIfAborted();
+      stalled.progress();
+      const picture = Buffer.from(image).toString("base64");
+      const body = {
+        prompt: String(prompt || "").slice(0, 4000),
+        width: Math.max(64, Math.round(width / 16) * 16),
+        height: Math.max(64, Math.round(height / 16) * 16),
+        strength: 1,
+        seed: -1,
+        init_image: picture,
+        mask_image: Buffer.from(mask).toString("base64"),
+        ref_images: [picture],
+        sample_params: { sample_method: "euler", sample_steps: MODELS[model].steps, guidance: { txt_cfg: 1, img_cfg: 1 } },
+        // The cheapest preview: it only says which step the drawing is at
+        preview: "proj",
+        preview_interval: 1,
+        output_format: "png",
+      };
+      const job = await ask(port, "/sdcpp/v1/img_gen", body, stalled.signal);
+      route = `/sdcpp/v1/jobs/${job.id}`;
       for (;;) {
-        await new Promise((resolve) => setTimeout(resolve, 500));
-        const now = await ask(port, `/sdcpp/v1/jobs/${job.id}`);
-        if (now.preview && now.preview.total_steps) onProgress({ phase: "step", step: now.preview.step, total: now.preview.total_steps });
+        await sleep(500, undefined, { signal: stalled.signal });
+        const now = await ask(port, route, null, stalled.signal);
+        finished = terminal(now.status);
+        stalled.signal.throwIfAborted();
+        if (now.preview?.total_steps && Number.isInteger(now.preview.step) && now.preview.step > step && now.preview.step <= MODELS[model].steps) {
+          step = now.preview.step;
+          stalled.progress();
+          onProgress({ phase: "step", step, total: now.preview.total_steps });
+        }
         if (now.status === "completed") return Buffer.from(now.result.images[0].b64_json, "base64");
         if (now.status === "cancelled") throw new LocalError("cancelled");
-        if (now.status === "failed") throw new LocalError("local", (now.error && now.error.message) || "The engine failed.");
+        if (now.status === "failed") throw new LocalError("local", now.error?.message || "The engine failed.");
       }
+    } catch (error) {
+      // A rejected request never entered the engine. A stalled or unconfirmed
+      // job must release the GPU before another fill starts.
+      const refused = !route && error.status === 400;
+      if (!finished && !refused) {
+        const stopped = signal?.aborted && route && await cancelDrawing(port, route);
+        if (!stopped) stopServer();
+      }
+      if (signal?.aborted) throw new LocalError("cancelled");
+      if (stalled.signal.aborted) {
+        console.warn("Local Generative Fill engine:", model, "stalled after step", step);
+        throw new LocalError("local", "The engine stopped making progress.");
+      }
+      throw error;
     } finally {
-      if (signal) signal.removeEventListener("abort", cancel);
+      stalled.close();
     }
   });
   drawing = run.catch(() => {}).then(() => {
@@ -460,7 +538,7 @@ const generate = ({ model, image, mask, prompt, width, height }, signal, onProgr
 app.on("will-quit", stopServer);
 // app.exit() skips will-quit: the server goes all the same
 process.on("exit", () => {
-  if (server && server.proc && server.proc.exitCode === null) server.proc.kill();
+  if (server && running(server.proc)) server.proc.kill("SIGKILL");
 });
 // Left by the last session, if it ended badly
 if (engine) app.whenReady().then(killLeftover).catch(() => {});

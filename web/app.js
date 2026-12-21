@@ -7803,8 +7803,8 @@
       default: return T("Generative Fill didn't go through.") + (detail || ` (${String((error && error.message) || error)})`);
     }
   };
-  // Generations run alongside the work: each keeps its page and selection, at most three at
-  // once and the others wait their turn. The tray at the bottom right of the page follows them,
+  // Generations run alongside the work: one local FLUX job and up to three
+  // other jobs, each keeping its own page and selection. The tray at the bottom right of the page follows them,
   // and the page shows where each one is going.
   const GEN_AT_ONCE = 3;
   // Older desktop builds only accept one Gemini request.
@@ -7845,9 +7845,10 @@
     const check = () => (app.doc !== doc || !pageBusy() ? resolve() : setTimeout(check, 250));
     check();
   });
-  const settleFor = (job) => (doc) => new Promise((resolve) => {
+  const settleFor = (job) => (doc) => new Promise((resolve, reject) => {
     const check = () => {
-      if (doc !== app.doc || !pageBusy()) resolve();
+      if (job.controller.signal.aborted) reject(job.controller.signal.reason);
+      else if (doc !== app.doc || !pageBusy()) resolve();
       else {
         if (job.state !== "settling") {
           // Its picture is here: its place goes to the next one
@@ -7860,6 +7861,7 @@
     };
     check();
   });
+  const usesFlux = (job) => Gen.isLocal(job.account.service) && Gen.isFlux(Gen.modelOf(job.account));
   const runJob = async (job) => {
     // Cropped or resized while it waited: its selection no longer says the same place
     if (job.doc.width !== job.size[0] || job.doc.height !== job.size[1]) {
@@ -7876,6 +7878,8 @@
       return;
     }
     job.state = "drawing";
+    job.step = null;
+    job.reduced = false;
     // A model added by its slug gets its price from fal.ai before its picture comes back
     Gen.refreshPrices(job.account);
     job.started = Date.now();
@@ -7898,6 +7902,7 @@
         context: Gen.contextFor(job.account),
         folder: job.folder,
         settle: settleFor(job),
+        signal: job.controller.signal,
         draw: async (canvas, info) => {
           job.thumb = genThumb(canvas, info.inside);
           renderGenTray();
@@ -7912,10 +7917,13 @@
             signal: job.controller.signal,
             // On this device, the first time: the model's download, then its start
             onProgress: (step) => {
-              if (step.phase === "download") job.download = step.total ? step.loaded / step.total : 0;
+              if (step.phase === "reduced") job.reduced = true;
+              else if (step.phase === "download") job.download = step.total ? step.loaded / step.total : 0;
               else if (step.phase === "start") {
                 job.download = null;
                 job.started = Date.now();
+              } else if (step.phase === "step" && step.step > 0 && step.step <= step.total) {
+                job.step = step;
               }
             },
             onCost: (cost) => {
@@ -7923,6 +7931,10 @@
               genSpent += cost.usd;
             },
           });
+          if (job.controller.signal.aborted) {
+            picture.close?.();
+            job.controller.signal.throwIfAborted();
+          }
           noteTime(model, Date.now() - job.started);
           job.state = "aligning";
           job.percent = 0;
@@ -7980,7 +7992,9 @@
     const now = Date.now();
     let next = Infinity;
     genJobs.forEach((job) => {
-      if (job.state !== "waiting" || active.length >= GEN_AT_ONCE) return;
+      if (job.state !== "waiting") return;
+      // FLUX owns a single local engine and has its own slot.
+      if (usesFlux(job) ? active.some(usesFlux) : active.filter(other => !usesFlux(other)).length >= GEN_AT_ONCE) return;
       if (usesGemini(job) && active.filter(usesGemini).length >= GEMINI_AT_ONCE) return;
       // Two full pages may overlap only when both use the Gemini app.
       if (job.wholePage && active.some((other) => other.wholePage && !(usesGemini(job) && usesGemini(other)))) return;
@@ -8701,7 +8715,9 @@
     const seconds = job.started ? Math.max(0, Math.round(((job.ended || Date.now()) - job.started) / 1000)) : 0;
     switch (job.state) {
       case "waiting": return genWaitLeft(job) ? fill(T("Too many requests: trying again in {seconds} s"), { seconds: genWaitLeft(job) }) : T("Waiting…");
-      case "drawing": return job.download !== null && job.download !== undefined ? fill(T("Downloading the model… {percent} %"), { percent: Math.floor(job.download * 100) }) : `${T("Generating…")} ${seconds} s`;
+      case "drawing":
+        if (job.download != null) return fill(T("Downloading the model… {percent} %"), { percent: Math.floor(job.download * 100) });
+        return `${T("Generating…")} ${job.step ? `${job.step.step}/${job.step.total} · ` : ""}${seconds} s`;
       case "aligning": return T("Aligning…");
       case "settling": return T("Ready, lands when you finish your action");
       case "done": {
@@ -8713,6 +8729,7 @@
   };
   const genFraction = (job) => {
     if (job.state === "drawing" && job.download !== null && job.download !== undefined) return job.download * 0.9;
+    if (job.state === "drawing" && usesFlux(job)) return job.step ? 0.9 * Math.min(1, job.step.step / job.step.total) : 0;
     if (job.state === "drawing") return Math.min(0.9, ((Date.now() - job.started) / expectedTime(Gen.modelOf(job.account))) * 0.85);
     if (job.state === "aligning") return 0.9 + job.percent * 0.08;
     if (job.state === "settling") return 0.98;
@@ -8822,7 +8839,7 @@
           if (batchStatus && textBatch) batchStatus.textContent = textBatchStatus(textBatch);
           bars.forEach(({ job, filled, status }) => {
             filled.style.width = `${Math.round(genFraction(job) * 100)}%`;
-            status.textContent = app.docs.length > 1 ? `${job.doc.name} · ${genStatus(job)}` : genStatus(job);
+            status.title = status.textContent = app.docs.length > 1 ? `${job.doc.name} · ${genStatus(job)}` : genStatus(job);
           });
         }, 500);
       }
