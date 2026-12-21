@@ -14537,58 +14537,148 @@
     }
   };
 
+  // The same pixel operations run locally for small fills and off the UI
+  // thread for large tiles. Only these pure functions go into the worker.
+  const finishTile = (part, reference, mask, tones, detail) => {
+    const { data, width, height } = part;
+    if (tones) matchTones(data, reference, mask, width, height);
+    keepGrayscale(data, reference, mask, width, height);
+    if (detail) restoreDetail(data, reference, mask, width, height);
+  };
+  const pageFinisher = (tones, detail, signal) => {
+    let worker, unavailable = false;
+    const stop = () => {
+      worker?.terminate();
+      worker = null;
+    };
+    return {
+      stop,
+      async apply(part, reference, mask) {
+        signal?.throwIfAborted();
+        if (!unavailable && part.width * part.height > 256 * 256) {
+          try {
+            if (!worker) {
+              const source = [matchTones, keepGrayscale, restoreDetail, finishTile]
+                .map(fn => "const " + fn.name + " = " + fn.toString() + ";").join("\n");
+              const url = URL.createObjectURL(new Blob([source, `
+                onmessage = ({ data }) => {
+                  finishTile(...data);
+                  postMessage(data[0], [data[0].data.buffer]);
+                };`], { type: "text/javascript" }));
+              try { worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
+            }
+            // Keep the original buffers for solid backgrounds and for browsers
+            // that cannot start a worker from a blob.
+            return await new Promise((resolve, reject) => {
+              const abort = () => done(reject, signal.reason);
+              const timeout = setTimeout(() => done(reject, new Error("Tile timed out")), 30000);
+              const done = (finish, value) => {
+                clearTimeout(timeout);
+                signal?.removeEventListener("abort", abort);
+                worker.onmessage = worker.onerror = worker.onmessageerror = null;
+                finish(value);
+              };
+              worker.onmessage = event => done(resolve, event.data);
+              worker.onerror = worker.onmessageerror = event => done(reject, new Error(event.message || "Tile worker failed"));
+              signal?.addEventListener("abort", abort, { once: true });
+              try { worker.postMessage([part, reference, mask, tones, detail]); }
+              catch (error) { done(reject, error); }
+            });
+          } catch (error) {
+            stop();
+            signal?.throwIfAborted();
+            console.warn("TypeR web: finishing tiles on this page locally", error);
+            unavailable = true;
+          }
+        }
+        finishTile(part, reference, mask, tones, detail);
+        return part;
+      },
+    };
+  };
+
   // Each panel can have its own dot pitch, contrast and colours. Sample the margin of
   // each group of letters separately, keeping all the corrections on a single layer.
   // Group occupied 8 px cells rather than allocating full-page component labels.
-  const finishGeneratedPage = (picture, page, selection, tones, detail, removeText) => {
-    const { width, height } = picture.canvas;
+  const finishGeneratedPage = async (output, generated, page, selection, left, top, finisher, removeText, active) => {
+    const { width, height } = output.canvas;
     const cell = 8;
     const cols = Math.ceil(width / cell), rows = Math.ceil(height / cell);
     const occupied = new Uint8Array(cols * rows);
-    for (let y = 0; y < height; y++) {
-      const row = Math.floor(y / cell) * cols;
-      for (let x = 0; x < width; x++) {
-        if (selection[(y * width + x) * 4 + 3]) occupied[row + Math.floor(x / cell)] = 1;
+    // Keep masks and tone tables bounded even when two selections are a strip apart.
+    for (let y = 0; y < height; y += 256) {
+      const h = Math.min(256, height - y);
+      const strip = selection.getImageData(0, y, width, h).data;
+      for (let j = 0; j < h; j++) {
+        const row = Math.floor((j + y) / cell) * cols;
+        for (let x = 0; x < width; x++) {
+          if (strip[(j * width + x) * 4 + 3]) occupied[row + Math.floor(x / cell)] = 1;
+        }
       }
     }
     const groups = window.TypeRTextMask.split(occupied, cols, rows, 1, 1);
-    const original = picture.getImageData(0, 0, width, height);
-    // Bound the tone-matching tables even for a lasso covering the entire page.
-    const tile = 1024, margin = 64;
+    const tile = 1024, margin = 64, overlap = 160;
+    const scratch = newCanvas(1, 1);
+    const ctx = scratch.getContext("2d", { willReadFrequently: true });
+    let lastYield = performance.now();
     for (const group of groups) {
-      const right = Math.min(width, (group.left + group.width) * cell);
-      const bottom = Math.min(height, (group.top + group.height) * cell);
-      for (let y = group.top * cell; y < bottom; y += tile) {
-        for (let x = group.left * cell; x < right; x += tile) {
-          const x0 = Math.max(0, x - margin), y0 = Math.max(0, y - margin);
-          const x1 = Math.min(right, x + tile), y1 = Math.min(bottom, y + tile);
-          const w = Math.min(width, x1 + margin) - x0, h = Math.min(height, y1 + margin) - y0;
-          const part = picture.createImageData(w, h);
-          const mask = new Uint8ClampedArray(w * h * 4);
-          for (let j = 0; j < h; j++) {
-            const start = ((y0 + j) * width + x0) * 4;
-            part.data.set(original.data.subarray(start, start + w * 4), j * w * 4);
-            mask.set(selection.subarray(start, start + w * 4), j * w * 4);
+      const firstX = group.left * cell, firstY = group.top * cell;
+      const right = Math.min(width, firstX + group.width * cell);
+      const bottom = Math.min(height, firstY + group.height * cell);
+      for (let y = firstY; y < bottom; y += tile) {
+        for (let x = firstX; x < right; x += tile) {
+          if (performance.now() - lastYield > 16) {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            lastYield = performance.now();
           }
-          const reference = page.getImageData(x0, y0, w, h).data;
-          if (tones) matchTones(part.data, reference, mask, w, h);
-          keepGrayscale(part.data, reference, mask, w, h);
-          if (detail) restoreDetail(part.data, reference, mask, w, h);
+          if (!active()) return;
+          const startX = x === firstX ? x : x - overlap;
+          const startY = y === firstY ? y : y - overlap;
+          const x1 = Math.min(right, x + tile), y1 = Math.min(bottom, y + tile);
+          const x0 = Math.max(-left, startX - margin), y0 = Math.max(-top, startY - margin);
+          const w = Math.min(page.canvas.width - left, x1 + margin) - x0;
+          const h = Math.min(page.canvas.height - top, y1 + margin) - y0;
+          // Always learn the dots from the original scan, even if the request had
+          // to shrink. Sample the untouched model output, never a finished neighbour.
+          scratch.width = w;
+          scratch.height = h;
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(generated, -left - x0, -top - y0, page.canvas.width, page.canvas.height);
+          const mask = selection.getImageData(x0, y0, w, h).data;
+          const reference = page.getImageData(left + x0, top + y0, w, h).data;
+          const part = await finisher.apply(ctx.getImageData(0, 0, w, h), reference, mask);
+          if (!active()) return;
           if (removeText) restoreSolidBackgrounds(part.data, reference, mask, w, h);
+          // Crossfade independently matched tiles. At a four-way corner the
+          // row above has already received its full horizontal blend.
+          if (x > firstX || y > firstY) {
+            const previous = output.getImageData(x0, y0, w, h).data;
+            for (let j = startY; j < y1; j++) {
+              const wy = j < y ? (j - startY + 0.5) / overlap : 1;
+              for (let i = startX; i < (j < y ? x1 : x); i++) {
+                const wx = i < x ? (i - startX + 0.5) / overlap :
+                  x1 < right ? Math.min(1, (x1 - i - 0.5) / overlap) : 1;
+                const weight = wx * wy / (i < x ? 1 : 1 - wy + wx * wy);
+                const index = ((j - y0) * w + i - x0) * 4;
+                for (let k = index; k < index + 3; k++) part.data[k] = previous[k] + weight * (part.data[k] - previous[k]);
+              }
+            }
+          }
           // A neighbouring group can lie inside this one's bounding box. Write only
           // the runs belonging to this group, never its padding or another group.
-          for (let j = y; j < y1; j += cell) {
+          for (let j = startY; j < y1; j += cell) {
             const row = (j / cell - group.top) * group.width - group.left;
-            for (let i = x; i < x1;) {
+            for (let i = startX; i < x1;) {
               if (!group.data[row + i / cell]) { i += cell; continue; }
               const start = i;
               do { i += cell; } while (i < x1 && group.data[row + i / cell]);
-              picture.putImageData(part, x0, y0, start - x0, j - y0, Math.min(i, x1) - start, Math.min(cell, y1 - j));
+              output.putImageData(part, x0, y0, start - x0, j - y0, Math.min(i, x1) - start, Math.min(cell, y1 - j));
             }
           }
         }
       }
     }
+    scratch.width = 0;
   };
 
   /* -------------------------- Content-Aware Fill -------------------------- */
@@ -17755,7 +17845,7 @@
     // `folder`: { name, id }, for Remove Text: the layer goes in that folder, made under the
     // texts the first time (its id kept in `folder.id`) and made again if it was deleted.
     // `matchTones`: the inside then brought to the brightness of the page that borders it.
-    async generativeFill({ draw, ratios, name, settle, doc: wanted, selection: chosen, wholePage, activeIds, hide, fixed, inPlace: drawnInPlace, longest, pixels: most, context, folder, matchTones: tones }, progress = () => {}) {
+    async generativeFill({ draw, ratios, name, settle, signal, doc: wanted, selection: chosen, wholePage, activeIds, hide, fixed, inPlace: drawnInPlace, longest, pixels: most, context, folder, matchTones: tones }, progress = () => {}) {
       const doc = wanted || app.doc;
       if (!doc || !app.docs.includes(doc)) return { outcome: "gone" };
       const selection = chosen || doc.state.selection;
@@ -17770,10 +17860,16 @@
       const sizeAtStart = [doc.width, doc.height];
       // Enough around the selection for the model to see the art it continues
       const reach = Math.max(tuned && tuned.reach !== 40 ? 0 : 48, Math.round((Math.max(b.width, b.height) * (tuned && tuned.reach !== 40 ? tuned.reach : context || 40)) / 100));
-      let x0 = wholePage ? 0 : b.left - reach;
-      let y0 = wholePage ? 0 : b.top - reach;
-      let x1 = wholePage ? doc.width : b.right + reach;
-      let y1 = wholePage ? doc.height : b.bottom + reach;
+      const LONGEST = longest || (most ? 4096 : 2048);
+      // One request still covers every selection. On oversized scans and long
+      // strips, keep context around their union instead of shrinking blank ends.
+      const full = wholePage && Math.max(doc.width, doc.height) <= LONGEST &&
+        (!most || doc.width * doc.height <= most) && Math.max(doc.width, doc.height) <= 3 * Math.min(doc.width, doc.height);
+      const padding = wholePage ? Math.max(256, Math.min(reach, 512)) : reach;
+      let x0 = full ? 0 : b.left - padding;
+      let y0 = full ? 0 : b.top - padding;
+      let x1 = full ? doc.width : b.right + padding;
+      let y1 = full ? doc.height : b.bottom + padding;
       // Grown to the model's nearest shape (when it requires one), then slid inside the page
       const shape = ratios ? ratios.reduce((best, one) => (Math.abs(Math.log(one.value / ((x1 - x0) / (y1 - y0)))) < Math.abs(Math.log(best.value / ((x1 - x0) / (y1 - y0)))) ? one : best)) : null;
       if (!shape || (tuned && !tuned.snap)) {
@@ -17812,11 +17908,8 @@
       const sourceWidth = x1 - x0;
       const sourceHeight = y1 - y0;
       if (sourceWidth <= 0 || sourceHeight <= 0) return { outcome: "none" };
-      const LONGEST = longest || (most ? 4096 : 2048);
       const maxScale = Math.min(LONGEST / Math.max(sourceWidth, sourceHeight), most ? Math.sqrt(most / (sourceWidth * sourceHeight)) : Infinity);
-      // On long pages, align and match tones at Gemini's input resolution. A stack of native
-      // page-sized buffers and summed-area tables would dwarf the image Gemini can return.
-      // The final clip below always stays at the document's own resolution.
+      // Align at upload resolution, then finish the selection at native resolution.
       const workScale = wholePage ? Math.min(1, maxScale) : 1;
       const width = Math.max(1, Math.round(sourceWidth * workScale));
       const height = Math.max(1, Math.round(sourceHeight * workScale));
@@ -17828,11 +17921,20 @@
       const actx = area.getContext("2d", { willReadFrequently: true });
       actx.fillStyle = "#fff";
       actx.fillRect(0, 0, width, height);
+      const finishPage = wholePage && window.TypeRTextMask && !tuned?.histogram;
+      const nativeReference = Boolean(finishPage && workScale < 1);
       const drawn = newCanvas(sourceWidth, sourceHeight);
-      paintDoc(doc, drawn.getContext("2d"), { x: -x0, y: -y0, skip: (item) => item.kind === "text" || Boolean(hide && hide.includes(item.id)) });
+      const dctx = drawn.getContext("2d", { willReadFrequently: nativeReference });
+      paintDoc(doc, dctx, { x: -x0, y: -y0, skip: (item) => item.kind === "text" || Boolean(hide && hide.includes(item.id)) });
+      if (nativeReference) {
+        // Match the white background sent to the model after blending the layers.
+        dctx.globalCompositeOperation = "destination-over";
+        dctx.fillStyle = "#fff";
+        dctx.fillRect(0, 0, sourceWidth, sourceHeight);
+      }
       actx.imageSmoothingQuality = "high";
       actx.drawImage(drawn, 0, 0, width, height);
-      if (wholePage) drawn.width = 0;
+      if (!nativeReference) drawn.width = 0;
       // A big area goes smaller, a small one bigger: the models draw at one to four megapixels
       // anyway, and some refuse a picture under 256 pixels a side
       const SHORTEST = 512;
@@ -17860,9 +17962,13 @@
       // The exact selection inside `area`: where the result will actually be laid and joined to
       // the page, so tone, colour and screentone are matched across the real seam rather than the
       // dilated model mask
-      const selCanvas = newCanvas(width, height);
-      selCanvas.getContext("2d", { willReadFrequently: true }).drawImage(clip, inside.left, inside.top, inside.width, inside.height);
-      const selData = selCanvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, width, height).data;
+      let selData;
+      if (!finishPage) {
+        const selCanvas = newCanvas(width, height);
+        const selCtx = selCanvas.getContext("2d", { willReadFrequently: true });
+        selCtx.drawImage(clip, inside.left, inside.top, inside.width, inside.height);
+        selData = selCtx.getImageData(0, 0, width, height).data;
+      }
       // Gemini only needs the original page. Its mask stays here for alignment and clipping.
       let mask = null;
       if (!wholePage || run) {
@@ -17888,9 +17994,17 @@
         run.stage("sent", sent);
         run.stage("mask", mask);
       }
-      const picture = await draw(sent, { ratio: shape ? shape.label : "", size, mask, inside: { left: inside.left * scale, top: inside.top * scale, width: inside.width * scale, height: inside.height * scale } });
+      let picture;
+      try {
+        picture = await draw(sent, { ratio: shape ? shape.label : "", size, mask, inside: { left: inside.left * scale, top: inside.top * scale, width: inside.width * scale, height: inside.height * scale } });
+      } catch (error) {
+        drawn.width = 0;
+        throw error;
+      }
       // Meanwhile the page may have closed
       if (!app.docs.includes(doc)) {
+        picture.close?.();
+        drawn.width = 0;
         if (run) run.end({ outcome: "page closed" });
         return { outcome: "gone" };
       }
@@ -17955,6 +18069,7 @@
         if (aligner) aligner.stop();
       }
       if (!app.docs.includes(doc)) {
+        drawn.width = 0;
         if (run) run.end({ outcome: "page closed" });
         return { outcome: "gone" };
       }
@@ -17972,9 +18087,7 @@
       // Then a screentone's dots given back the contrast they have around the selection: brought
       // down from the model's size, they come back grey on light grey (see restoreDetail).
       if (run) run.stage("aligned", laid);
-      if (wholePage && window.TypeRTextMask && !tuned?.histogram) {
-        finishGeneratedPage(lctx, actx, selData, tones, tuned?.detail !== false, Boolean(folder) && !tuned?.prompt);
-      } else if (tones || !fixed) {
+      if (!finishPage && (tones || !fixed)) {
         const laidData = lctx.getImageData(0, 0, width, height);
         const pageData = actx.getImageData(0, 0, width, height).data;
         if (tuned && tuned.histogram && !fixed) matchLevels(laidData.data, pageData, holeData);
@@ -17985,9 +18098,26 @@
       }
       progress(0.95);
       const pixels = newCanvas(b.width, b.height);
-      const pctx = pixels.getContext("2d");
+      const pctx = pixels.getContext("2d", { willReadFrequently: Boolean(finishPage) });
       pctx.imageSmoothingQuality = "high";
       pctx.drawImage(laid, x0 - b.left, y0 - b.top, sourceWidth, sourceHeight);
+      if (finishPage) {
+        const page = nativeReference ? dctx : actx;
+        const finisher = pageFinisher(tones, tuned?.detail !== false, signal);
+        const active = () => app.docs.includes(doc) && doc.width === sizeAtStart[0] && doc.height === sizeAtStart[1];
+        try {
+          await finishGeneratedPage(pctx, laid, page, clip.getContext("2d"), b.left - x0, b.top - y0, finisher, Boolean(folder) && !tuned?.prompt, active);
+        } finally {
+          finisher.stop();
+          drawn.width = 0;
+        }
+        signal?.throwIfAborted();
+        if (!active()) {
+          if (run) run.end({ outcome: "page closed or resized" });
+          return { outcome: app.docs.includes(doc) ? "resized" : "gone" };
+        }
+        if (run) lctx.drawImage(pixels, inside.left, inside.top, inside.width, inside.height);
+      }
       if (run) {
         run.stage("final", laid);
         run.stage("kept", pixels);

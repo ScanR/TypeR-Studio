@@ -7047,7 +7047,7 @@
   const gen = { open: false, prompt: "", focus: false };
   const generationHidden = () => !Gen || !genAccount().enabled;
   const oneGeneration = (account) => Boolean(account?.enabled !== false && account?.oneGeneration && Gen.supportsOneGeneration(account));
-  const oneGenerationHint = () => T("Save credits by sending the whole page to Nano Banana once. With 10 areas to redraw, you use 1 generation instead of 10. Only selected areas change.");
+  const oneGenerationHint = () => T("Save credits with one request per page. Nano Banana gets all selected areas together, with surrounding artwork. Only selected areas change.");
   const toggleOneGeneration = () => {
     const account = Gen.load();
     if (!account.enabled || !Gen.supportsOneGeneration(account)) return;
@@ -9282,7 +9282,7 @@
     const current = account ? `${account.service}|${Gen.modelOf(account)}` : "";
     const fields = [{ id: "which", label: T("Text to remove"), value: account ? (["all", "art", "plain"].includes(saved.which) ? saved.which : "all") : "plain", options: account ? [["all", T("All the text")], ["art", T("Only Over the Art (Generative Fill)")], ["plain", T("Only on Plain Backgrounds")]] : [["plain", T("Only on Plain Backgrounds")]] }];
     if (account) fields.push({ id: "model", label: T("Generative Fill"), value: choices.some(([id]) => id === saved.model) ? saved.model : current, options: choices });
-    if (account) fields.push({ id: "once", type: "checkbox", checked: account.oneGeneration, label: T("One Generation"), hint: () => T("Nano Banana receives the whole page once. Only selected areas change.") });
+    if (account) fields.push({ id: "once", type: "checkbox", checked: account.oneGeneration, label: T("One Generation"), hint: oneGenerationHint });
     const answer = (values, review) => {
       const docs = pages.filter(({ box, doc, ref }) => box.checked && (ref ? chapter && chapter.pages.includes(ref) : app.docs.includes(doc))).map(({ doc, ref }) => (ref ? { ref } : { doc }));
       if (!values || !docs.length) {

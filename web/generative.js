@@ -669,8 +669,9 @@
       return viaAdobe({ model, canvas, mask, prompt: asked, size, signal });
     }
     if (service === "gemini") {
-      const fallback = GEMINI_EDIT + (pagePrompt || DEFAULT_PROMPT);
-      return viaGeminiApp({ model, canvas, prompt: askedFor(prompt, fallback, run, GEMINI_EDIT), signal });
+      // Keep the built-in page instruction unchanged. Clarify custom requests only.
+      const fallback = pagePrompt && !settings.oneGenerationPrompt ? pagePrompt : GEMINI_EDIT + (pagePrompt || DEFAULT_PROMPT);
+      return viaGeminiApp({ model, canvas, prompt: askedFor(prompt, fallback, run, GEMINI_EDIT), signal, onProgress });
     }
     if (isLocal(service)) {
       if (!isFlux(model)) return viaLocal({ canvas, mask, signal, onProgress });

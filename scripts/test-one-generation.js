@@ -184,7 +184,7 @@ async function main() {
     assert.equal(await page.evaluate(() => requests.length), 1);
     assert.deepEqual([request.model, request.width, request.height, request.corner, request.text], ["nano-banana", 620, 840, 34, 0]);
     const edit = "Edit the attached image and send back the edited image, at the same size and framing. ";
-    assert.equal(request.prompt, edit + defaultPrompt);
+    assert.equal(request.prompt, defaultPrompt);
     await openSettings();
     assert.equal(await prompt.isVisible(), false);
     await advanced.locator("summary").click();
@@ -251,7 +251,7 @@ async function main() {
     await modal.getByRole("button", { name: "Start Now" }).click();
     await done();
     const batch = await page.evaluate(() => requests.slice(2).map(r => [r.width, r.height]));
-    assert.deepEqual(batch, [[1689, 2400], [512, 4096]]);
+    assert.deepEqual(batch, [[1689, 2400], [600, 666]], "one native-resolution crop for both selections on the long strip");
     assert.deepEqual(await page.evaluate(() => requests.slice(1).map(r => r.prompt)), Array(3).fill(edit + custom));
     assert.deepEqual(await page.evaluate(() => {
       const scan = TypeRPhotoshop.app.docs.find(doc => doc.width === 1689);
