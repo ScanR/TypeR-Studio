@@ -16866,7 +16866,7 @@
   const TYPER_SHORTCUTS = [
     ["add", ["WIN", "CTRL"]], ["apply", ["WIN", "SHIFT"]], ["keepTextSize", ["ALT"]], ["center", ["WIN", "ALT"]], ["centerDouble", []], ["applyStyle", []],
     ["previous", ["CTRL", "SHIFT", "ENTER"]], ["next", ["CTRL", "ENTER"]], ["previousPage", []], ["nextPage", ["CTRL", "ALT", "ENTER"]],
-    ["previousStyle", []], ["nextStyle", []], ["nextTextSizePreset", []], ["increase", ["CTRL", "ALT", "U"]], ["decrease", ["CTRL", "ALT", "D"]],
+    ["previousStyle", []], ["nextStyle", []], ["increase", ["CTRL", "ALT", "U"]], ["decrease", ["CTRL", "ALT", "D"]],
     ["toggleCleaningLayers", ["CTRL", "H"]], ["insertText", ["CTRL", "ALT", "L"]], ["applyMultiple", []], ["toggleMultiBubble", ["CTRL", "ALT", "M"]],
     ["cycleAutoCenter", []], ["removeLastSelection", []], ["clearSelections", []], ["togglePasteOnClick", []], ["toggleStyleStroke", []],
     ["toggleTextShapeR", []], ["previousTab", []], ["nextTab", []],
