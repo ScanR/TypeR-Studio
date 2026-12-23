@@ -9728,7 +9728,7 @@
   // without it, it isn't asked. `quiet`: nothing said when it fails.
   const saveBatchPage = async (page, { asked = null, quiet = false } = {}) => {
     const { doc, ref } = page;
-    if (savingDocs.has(doc)) return false;
+    if (savingDocs.has(doc) || (!page.output && needsCopy(doc))) return false;
     if (doc.handle?.archive && !page.output) return save(doc, { automatic: true, asked, quiet });
     let handle = null;
     let built = null;
@@ -18819,7 +18819,8 @@
   const saveAsNow = async (doc, { block = false } = {}) => {
     if (!ui.editor.hidden) endEdit();
     if (doc.idml) return saveInDesign(doc, true);
-    const name = psdName(doc).split("/").pop();
+    const original = psdName(doc).split("/").pop();
+    const name = needsCopy(doc) ? original.replace(/(\.ps[db])$/i," "+T("copy")+"$1") : original;
     let savedId;
     let copyOnly = false;
     try {
@@ -18831,6 +18832,12 @@
         const handle = await pickIn("showSaveFilePicker", { id: "typer-save", excludeAcceptAllOption: true, suggestedName: name, types: [{ description: "Photoshop", accept: { "image/vnd.adobe.photoshop": [photoshopExtension(doc), ".psd", ".psb"].filter((item, at, all) => all.indexOf(item) === at) } }, ...images.map((type) => ({ description: IMAGE_LABELS[type], accept: { [type]: type === "image/jpeg" ? [".jpg", ".jpeg"] : [IMAGE_EXTENSIONS[type]] } }))] }, doc.handle && doc.handle.kind === "file" ? doc.handle : doc.beside || null);
         const image = images.find((type) => (type === "image/jpeg" ? /\.jpe?g$/i : new RegExp(`\\${IMAGE_EXTENSIONS[type]}$`, "i")).test(handle.name));
         if (image) return saveImageCopy(doc, handle, image);
+        if (needsCopy(doc) && (handle === doc.handle || (doc.handle && handle.isSameEntry
+            ? await handle.isSameEntry(doc.handle)
+            : handle.name.toLowerCase() === original.toLowerCase()))) {
+          toast(T("Save separate PSD copies"),true);
+          return false;
+        }
         const note = savingNote(doc, block);
         try {
           const built = await buildPsd(doc, handle.name);
@@ -18862,6 +18869,10 @@
       reportError(error);
       toast(fill(T("Could not save: {error}"), { error: whyNot(error) }), true);
       return false;
+    }
+    if (!copyOnly) {
+      studio.detachContents(doc);
+      if (needsCopy(doc)) doc.savedConversion = true;
     }
     ops.markSaved(doc, savedId);
     if (copyOnly) toast(fill(T("A copy was downloaded: {name}. This browser can't save over the original file."), { name: doc.name }), true);
@@ -19023,6 +19034,7 @@
   const saveNow = async (doc, { block = false, automatic, asked, quiet } = {}) => {
     if (!automatic && !ui.editor.hidden) endEdit();
     if (doc.idml) return saveInDesign(doc, false);
+    if (needsCopy(doc)) return automatic ? false : saveAsNow(doc,{block});
     if (doc.handle?.archive) return saveArchive(doc, { block, automatic, asked, quiet });
     if (!doc.handle && doc.home) return saveHome(doc, { block });
     if (doc.handle && /\.ps[db]$/i.test(doc.name)) {
@@ -20129,7 +20141,8 @@
         outputs: formats.map((format) => {
           const extension = format.id !== "psd" ? format.extension : item.doc ? photoshopExtension(item.doc) : /\.psb$/i.test(item.name) ? ".psb" : ".psd";
           const dir = root ? [...formatDir.get(format), ...tree] : [];
-          return { format, dir, name: unique(dir, base, extension) };
+          const stem = item.needsCopy && format.id === "psd" ? base+" "+T("copy") : base;
+          return { format, dir, name: unique(dir, stem, extension) };
         }),
       };
     });
@@ -20144,10 +20157,16 @@
     };
     if (root) {
       const existing = [];
-      for (const { outputs } of plan) {
+      for (const { item, outputs } of plan) {
         for (const output of outputs) {
           const folder = await folderOf(output.dir, false).catch(() => null);
-          if (folder && (await folder.getFileHandle(output.name).catch(() => null))) existing.push([...output.dir, output.name].join("/"));
+          if (folder && item.needsCopy && output.format.id === "psd") {
+            const extension = output.name.slice(-4), stem = output.name.slice(0,-4);
+            while (await folder.getFileHandle(output.name).catch(error => {
+              if (error.name !== "NotFoundError") throw error;
+              return null;
+            })) output.name = unique(output.dir,stem,extension);
+          } else if (folder && (await folder.getFileHandle(output.name).catch(() => null))) existing.push([...output.dir, output.name].join("/"));
         }
       }
       folders.clear();
