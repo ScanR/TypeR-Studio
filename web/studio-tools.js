@@ -404,6 +404,65 @@ window.TypeRStudioTools = function (host) {
     const name = lt.textKey.replace(/[\r\n]+/g," ").slice(0,60) || layer.name;
     return { ...layer, params:{ ...layer.params, layerText:lt }, name, raster:null, source:null };
   }
+  async function replace() {
+    const v = await ask("Find and Replace…",[
+      { ...text("find","Search…"),required:true },text("to","Replace"),scopeFields(true),
+      check("match","Match Case",false),check("whole","Whole Words",false),
+    ]);
+    if (!v?.find) return;
+    const literal = v.find.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+    const word = "[\\p{L}\\p{M}\\p{N}_]";
+    const pattern = new RegExp(v.whole ? "(?<!"+word+")"+literal+"(?!"+word+")" : literal,v.match ? "gu" : "giu");
+    const hits = [], issues = [];
+    await eachPage(pagesFor(v.scope),(doc,item) => {
+      doc.state.layers.forEach((layer,index) => {
+        if (layer.kind !== "text" || (v.scope === "selected" && !doc.state.activeIds.includes(layer.id))) return;
+        const before = textOf(layer);
+        for (const match of before.matchAll(pattern)) {
+          const refusal = layer && ops.splitTextRefusal(layer,doc);
+          if (refusal && refusal !== "warped") {
+            issues.push({item,index,label:layer.name+" · "+(refusal === "locked" ? T("This layer is locked.") : refusal.toUpperCase())});
+            break;
+          }
+          hits.push({ item,index,before,start:match.index,end:match.index+match[0].length });
+        }
+      });
+    });
+    if (!hits.length && issues.length) return report(issues);
+    const chosen = await pick("Find and Replace…",hits,({item,before,start,end}) =>
+      item.name+" · "+before.slice(Math.max(start-24,0),start)+"["+before.slice(start,end)+" → "+v.to+"]"+before.slice(end,end+24));
+    if (!chosen.length) return;
+    const edits = new Map();
+    for (const hit of chosen) {
+      if (!edits.has(hit.item)) edits.set(hit.item,new Map());
+      const byIndex = edits.get(hit.item);
+      if (!byIndex.has(hit.index)) byIndex.set(hit.index,[]);
+      byIndex.get(hit.index).push(hit);
+    }
+    await editPages(edits.keys(),T("Replace"),(doc,item) => {
+      const byIndex = edits.get(item);
+      const layers = doc.state.layers.slice();
+      const changed = [];
+      for (const [index,list] of byIndex) {
+        const layer = layers[index];
+        const refusal = layer && ops.splitTextRefusal(layer,doc);
+        if (!layer || textOf(layer) !== list[0].before || (refusal && refusal !== "warped")) {
+          issues.push({item,index,label:list[0].before}); continue;
+        }
+        layers[index] = replaced(layer,list,v.to);
+        changed.push(index);
+      }
+      if (!changed.length) return null;
+      for (const index of changed) {
+        const layer = layers[index];
+        if (PS.layoutLayer(layer,doc).overflow) issues.push({item,index,label:layer.name+" · "+T("Text overflow")});
+        if (missing(layer)) issues.push({item,index,label:layer.name+" · "+T("Missing fonts")});
+      }
+      return {layers};
+    });
+    if (issues.length) await report(issues);
+  }
+
   async function fromImage(subject) {
     const doc = app.doc, state = doc.state;
     const title = subject ? "Select Subject…" : "Load Channel…";
@@ -1215,7 +1274,7 @@ window.TypeRStudioTools = function (host) {
     smart: () => !host.maskPainting() && activeLayers().length === 1 && PS.isSmart(activeLayer()),
     view:[command("Guides and Grid…",guides),{...command("Rulers",() => { rulers = !rulers; host.redraw(); },hasDoc,"Cmd+R"),check:() => rulers}],
     file:[command("Preflight…",preflight)],
-    edit:[
+    edit:[command("Find and Replace…",replace,hasDoc,"Shift+Cmd+H"),
       {...command("Perspective",() => deform(false),canFilter),id:"perspectivePixels"},command("Warp…",() => deform(false,true),canFilter)],
     layer:[
       ...lettering.commands,
