@@ -822,6 +822,61 @@ window.TypeRStudioTools = function (host) {
 
   const texts = () => activeLayers().filter((layer) => layer.kind === "text" && !layer.locked && !layer.locks?.pixels);
   const boxes = () => texts().filter((layer) => layer.params.layerText.textShape?.[0]?.textType === "box");
+  // Inside a closed work path, retain the widest continuous span on each
+  // scanline. Coordinates relative to the frame also work after a resize.
+  const canFlow = () => {
+    const l = activeLayer();
+    return l?.kind === "text" && !l.locked && !l.rotated && !l.warp && !l.mesh &&
+      l.params.layerText.textShape?.[0]?.orientation !== "vertical" &&
+      (l.params.layerText.textShape?.[0]?.box?.flow || app.doc.state.workPath?.paths.some(p => !p.open));
+  };
+  async function flowText() {
+    const doc = app.doc, layer = activeLayer(), path = doc.state.workPath;
+    const params = structuredClone(layer.params), lt = params.layerText;
+    const prior = lt.textShape?.[0]?.box;
+    const v = await ask("Text Inside Path…",[number("margin","Margin",4,0,500),
+      ...(prior?.flow ? [check("remove","Remove",!path)] : [])]);
+    if (!v) return;
+    if (v.remove) delete prior.flow;
+    else {
+      const area = path && PS.pathAlpha(doc,{paths:path.paths.filter(p => !p.open)},true,0);
+      if (!area) return toast(T("Nothing found."));
+      const {canvas,x,y} = area;
+      const scale = Math.min(1,512/Math.max(canvas.width,canvas.height));
+      const w = Math.max(1,Math.round(canvas.width*scale)), h = Math.max(1,Math.round(canvas.height*scale));
+      const sample = newCanvas(w,h), ctx = sample.getContext("2d");
+      ctx.drawImage(canvas,0,0,w,h);
+      const data = ctx.getImageData(0,0,w,h).data;
+      const flow = [];
+      const pad = +v.margin*w/canvas.width;
+      const size = PS.sizePxOf(lt.textStyleRange[0].textStyle,doc.resolution);
+      let first = -1, last = -1;
+      for (let j=0;j<h;j++) {
+        let start = 0, left = 0, right = 0;
+        for (let i=0;i<=w;i++) {
+          if (i<w && data[(j*w+i)*4+3]>127) continue;
+          if (i-start > right-left) { left = start; right = i; }
+          start = i+1;
+        }
+        if (right-left-2*pad >= size*scale) {
+          if (first < 0) first = j;
+          last = j;
+        }
+        flow.push([Math.min(1,(left+pad)/w),Math.max(0,(right-pad)/w)]);
+      }
+      const width = canvas.width, step = canvas.height/h;
+      PS.releaseCanvas(sample);
+      PS.releaseCanvas(canvas);
+      if (first < 0 || last <= first) return toast(T("Nothing found."));
+      const inset = Math.min(Math.floor((last-first)/4),Math.ceil((+v.margin+size*0.4)/step));
+      first += inset; last -= inset;
+      lt.textClickPoint = {horizontal:100*x/doc.width,vertical:100*(y+first*step)/doc.height};
+      lt.textShape = [{textType:"box",orientation:"horizontal",box:{width,height:(last-first+1)*step,autoHeight:false,
+        verticalAlign:"top",flow:flow.slice(first,last+1)}}];
+    }
+    const layers = doc.state.layers.map(l => l === layer ? {...l,params,raster:null} : l);
+    PS.commitEdit(doc,named("Text Inside Path…"),{layers});
+  }
   async function paragraph() {
     const layers = boxes(), p = layers[0].params.layerText.paragraphStyleRange[0].paragraphStyle;
     const indent = (key,label) => number(key,label,Math.round((p[key] || 0)*10)/10,-30000,30000,0.1);
@@ -1164,6 +1219,7 @@ window.TypeRStudioTools = function (host) {
       {...command("Perspective",() => deform(false),canFilter),id:"perspectivePixels"},command("Warp…",() => deform(false,true),canFilter)],
     layer:[
       ...lettering.commands,
+      command("Text Inside Path…",flowText,canFlow),
       command("Paragraph",paragraph,() => boxes().length > 0),
       command("Convert to Smart Object",embed,canEmbed),
       command("Edit Contents",editContents,() => !!activeLayer()?.embedded),

@@ -4,6 +4,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Warp…": "Çarpıt…",
     "Save as Default": "Varsayılan olarak kaydet",
     "Edit Shape…": "Şekli düzenle…",
+    "Text Inside Path…": "Yol içinde metin…",
     "Space Before": "Önceki boşluk",
     "Space After": "Sonraki boşluk",
     "Edit Contents": "İçeriği düzenle",

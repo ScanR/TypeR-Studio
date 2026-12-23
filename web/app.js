@@ -24766,7 +24766,7 @@
       { label: "Hyphenate", home: "Layer", keys: "Alt+Shift+Cmd+H", anywhere: true, check: hyphenateShown, enabled: hasDoc, action: () => setHyphenate(!hyphenateShown()) },
       { label: "Link Leading to Size", home: "Layer", anywhere: true, check: () => Boolean(app.textDefaults.leadingFollowsSize), action: toggleLeadingLink },
       null,
-      ...["Paragraph"].map(layerTextItem),
+      ...["Paragraph", "Text Inside Path…"].map(layerTextItem),
       null,
       // Each text at the size its bubble and the chapter's other bubbles call for (harmonize.js)
       { label: "Harmonize Text Sizes", home: "Layer", keys: "Shift+A", title: harmonizeTitle, enabled: () => hasDoc() && Boolean(Harmonize) && app.docs.some((doc) => doc.state.layers.some((layer) => layer.kind === "text")), action: () => harmonizeTexts() },

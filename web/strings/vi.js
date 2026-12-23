@@ -4,6 +4,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Warp…": "Biến dạng…",
     "Save as Default": "Lưu làm mặc định",
     "Edit Shape…": "Chỉnh sửa hình dạng…",
+    "Text Inside Path…": "Văn bản trong đường dẫn…",
     "Space Before": "Khoảng cách trước",
     "Space After": "Khoảng cách sau",
     "Edit Contents": "Chỉnh sửa nội dung",

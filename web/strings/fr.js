@@ -4,6 +4,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Warp…": "Déformation…",
     "Save as Default": "Enregistrer par défaut",
     "Edit Shape…": "Modifier la forme…",
+    "Text Inside Path…": "Texte dans un tracé…",
     "Space Before": "Espace avant",
     "Space After": "Espace après",
     "Edit Contents": "Modifier le contenu",
