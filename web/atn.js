@@ -1578,6 +1578,7 @@
     invert: () => step("invert", null),
     unsharpMask: (o) => step("unsharpMask", { Amnt: pct(o.amount), "Rds ": px(o.radius), Thsh: int(o.threshold || 0) }),
     dustAndScratches: (o) => step("dustAndScratches", { "Rds ": int(o.radius), Thsh: int(o.threshold || 0) }),
+    addNoise: (o) => step("addNoise", { Amnt: pct(o.amount), Dstr: enumv("Dstr", "Unfr"), Mnch: bool(o.gray) }),
     median: (o) => step("median", { "Rds ": px(o.radius) }),
     surfaceBlur: (o) => step("surfaceBlur", { "Rds ": px(o.radius), Thsh: int(o.threshold) }),
     // { width, height } in px (or { unit: "%" }), { resolution } in ppi

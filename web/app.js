@@ -24826,6 +24826,7 @@
     ["Filter", [
       { label: "Last Filter", keys: "Alt+Cmd+F", enabled: () => hasDoc() && Boolean(lastFilter), action: runLastFilter },
       null,
+      ...studio.filter,
       // Filter > Blur, as Photoshop's
       { label: "Blur", title: () => TL("Blur (filter menu)", "Blur"), submenu: [
         { label: "Gaussian Blur…", enabled: hasDoc, action: () => studio.smart() ? studio.smartBlur("gaussianBlur") : showGaussianBlur() },
@@ -28099,6 +28100,7 @@
       applyLevels,
       showBrightnessContrast,
       applyBrightnessContrast,
+      studioFilter: studio.runFilter,
       showGaussianBlur,
       applyGaussianBlur,
       showMotionBlur,

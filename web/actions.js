@@ -416,7 +416,25 @@
 
   // Each event TypeR plays: plan(item) gives the function that plays the step, or null when
   // this step (in this shape) is beyond TypeR. Functions get the step and the run's context.
+  function filterPlan(item,mode) {
+    const value = key => get(item.descriptor,key)?.value;
+    const radius = pixels(get(item.descriptor,"Rds "));
+    const strength = value("Amnt"), threshold = value("Thsh") ?? 0;
+    if (mode !== "noise" && !(mode === "sharp" ? radius >= 0.1 && radius <= 100 : Number.isInteger(radius) && radius >= 1 && radius <= 32)) return null;
+    if (mode === "noise" && value("Dstr") && !same(value("Dstr"),"Unfr")) return null;
+    if (["noise","sharp"].includes(mode) && !(strength >= 1 && strength <= (mode === "noise" ? 100 : 500))) return null;
+    if (!(threshold >= 0 && threshold <= 255)) return null;
+    return async () => {
+      needDoc();
+      const ok = await host.studioFilter(mode,{radius,strength,threshold,gray:!!value("Mnch")},withDialog(item));
+      if (!ok) throw new Stopped();
+    };
+  }
   const PLAYERS = {
+    median: item => filterPlan(item,"median"),
+    dustAndScratches: item => filterPlan(item,"dust"),
+    addNoise: item => filterPlan(item,"noise"),
+    unsharpMask: item => filterPlan(item,"sharp"),
     levels(item) {
       const d = item.descriptor;
       if (!d) return null;
@@ -1694,6 +1712,10 @@
       })];
     },
     brightnessContrast: (values) => [ATN.make.brightnessContrast(values)],
+    studioFilter: ({mode,radius,threshold,strength,gray}) => {
+      const key = {median:"median",dust:"dustAndScratches",sharp:"unsharpMask",noise:"addNoise"}[mode];
+      return [ATN.make[key]({radius:+radius,threshold:+threshold,amount:+strength,gray})];
+    },
     gaussianBlur: ({ radius }) => [ATN.make.gaussianBlur({ radius })],
     motionBlur: ({ angle, distance }) => [ATN.make.motionBlur({ angle, distance })],
     transform: (t) => [ATN.make.transform({
@@ -1774,6 +1796,7 @@
     "Layer:Apply Last Gradient", "Layer:Blending Options…", "Layer:Stroke…", "Layer:Inner Shadow…", "Layer:Inner Glow…", "Layer:Colour Overlay…", "Layer:Gradient Overlay…", "Layer:Outer Glow…", "Layer:Drop Shadow…",
     "Edit:Fill with Foreground Colour", "Edit:Fill with Background Colour", "Edit:Content-Aware Fill…", "Edit:Clear", "Edit:Free Transform",
     "Filter:Gaussian Blur…", "Filter:Motion Blur…", "Filter:Last Filter",
+    "Filter:Median…", "Filter:Dust & Scratches…", "Filter:Unsharp Mask…", "Filter:Add Noise…",
   ]);
   // Commands never recorded: the files, the view, the windows, the settings, the tools
   const IGNORED_GROUPS = new Set(["File", "View", "Window", "Help", "Tools", "Mouse", "Actions"]);
