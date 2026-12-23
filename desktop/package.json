@@ -129,6 +129,23 @@
     },
     "dmg": {
       "sign": false,
+      "title": "${productName}",
+      "background": "build/background.png",
+      "iconSize": 112,
+      "iconTextSize": 13,
+      "contents": [
+        {
+          "x": 170,
+          "y": 236,
+          "type": "file"
+        },
+        {
+          "x": 490,
+          "y": 236,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ],
       "artifactName": "TypeR-Studio-${arch}.dmg"
     },
     "win": {

@@ -144,6 +144,10 @@ Pour un essai sur ce Mac seulement, sans certificat :
 npm run content && npx electron-builder --mac dmg --arm64 -c.mac.identity=- -c.mac.notarize=false -c.mac.hardenedRuntime=false --publish never
 ```
 
+La fenêtre du `.dmg` (deux cases de manga) est dessinée par `node scripts/dmg-background.js`, qui écrit
+`build/background.png` et `build/background@2x.png` ; la place des icônes est dans `build.dmg.contents`
+de `package.json`.
+
 ### Windows
 
 ```sh
