@@ -1,6 +1,7 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ru: {
+    "Select TypeR Clean": "Выбрать TypeR Clean",
     "Opening Zoom": "Масштаб при открытии",
     "Sync Zoom Across Tabs": "Синхронизировать масштаб вкладок",
     "After the first tile": "После первого блока",

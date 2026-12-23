@@ -10443,6 +10443,10 @@
       bar.appendChild(shapes);
       bar.appendChild(scrubbed(T("Tolerance"), numberInput(app.cleanTolerance, 0, 255, (value) => { app.cleanTolerance = Math.max(0, Math.min(255, value)); })));
       bar.appendChild(scrubbed(T("Margin"), numberInput(app.cleanMargin, 0, 20, (value) => { app.cleanMargin = Math.max(0, Math.min(20, value)); })));
+      bar.appendChild(checkbox(T("Select TypeR Clean"), settings.selectClean, (on) => {
+        settings.selectClean = on;
+        keepSettings();
+      }));
       if (TextMask) bar.appendChild(selectTextButton());
     }
     if (tool === "move") {
@@ -11051,7 +11055,7 @@
     cleanWith(where);
   };
   const cleanWith = (where) => {
-    const result = ops.cleanBubble(where);
+    const result = ops.cleanBubble(where, settings.selectClean);
     if (result.error && CLEAN_REFUSALS[result.error]) toast(T(CLEAN_REFUSALS[result.error]));
     else if (result.hidden) toast(T("Cleaned, but the TypeR Clean layer is hidden. Show it in the Layers panel to see the result."), true);
   };
@@ -27688,7 +27692,7 @@
       if (id === "batch") return batchSave();
       if (!app.doc) return { error: "doc" };
       if (editing) endEdit();
-      if (id === "white" || id === "black") return ops.cleanSelectedArea(id === "white" ? 255 : 0);
+      if (id === "white" || id === "black") return ops.cleanSelectedArea(id === "white" ? 255 : 0, settings.selectClean);
       if (id === "chapter") return harmonizeTexts(null, { whole: true });
       if (id === "page") return harmonizeTexts([app.doc], { page: true });
       const texts = activeTexts();

@@ -17434,7 +17434,7 @@
       commitState(doc, color ? "Fill" : "Clear", { layers: replaceLayer(doc, layer, { paint: (layer.paint || NONE).concat([op]) }) });
       return true;
     },
-    cleanSelectedArea(value) {
+    cleanSelectedArea(value, selectClean = false) {
       const doc = app.doc;
       const selection = doc && doc.state.selection;
       if (!selection) return { error: "selection" };
@@ -17442,11 +17442,12 @@
       const layers = paintOnCleanLayer(doc.state.layers, (layer) => ({
         t: "fill", color, clip: clipOf(selection, layer.dx || 0, layer.dy || 0),
       }));
-      commitState(doc, "Bubble Cleaner", { layers, selection: null });
+      commitState(doc, "Bubble Cleaner", { layers, selection: null, ...(selectClean && { activeIds: [layers.find(layer => layer.clean).id] }) });
+      if (selectClean) firePanelEvent(EVENT_SELECT);
       return { count: 1 };
     },
     // The Bubble Cleaner: a click in a bubble, or a box dragged around some text
-    cleanBubble(where) {
+    cleanBubble(where, selectClean = false) {
       const doc = app.doc;
       if (!doc) return { error: "doc" };
       const plan = planBubbleClean(doc, Object.assign({ tolerance: app.cleanTolerance, margin: app.cleanMargin }, where));
@@ -17454,8 +17455,6 @@
       const canvas = newCanvas(plan.width, plan.height);
       canvas.getContext("2d").putImageData(new ImageData(plan.pixels, plan.width, plan.height), 0, 0);
       const layers = paintOnCleanLayer(doc.state.layers, (layer) => ({ t: "image", canvas, x: plan.left - (layer.dx || 0), y: plan.top - (layer.dy || 0) }));
-      commitState(doc, "Bubble Cleaner", { layers });
-      // Painted on a hidden layer, or in a hidden folder, the clean happens but can't be seen
       const clean = layers.find((layer) => layer.clean);
       commitState(doc, "Bubble Cleaner", selectClean ? { layers, activeIds: [clean.id] } : { layers });
       if (selectClean) firePanelEvent(EVENT_SELECT);

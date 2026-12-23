@@ -1,6 +1,7 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   zh: {
+    "Select TypeR Clean": "选中 TypeR Clean",
     "Opening Zoom": "打开时的缩放比例",
     "Sync Zoom Across Tabs": "同步各标签页的缩放比例",
     "After the first tile": "首个分块处理后",
