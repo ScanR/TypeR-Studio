@@ -1,6 +1,9 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ru: {
+    "Other pages changed or closed. Apply only to this page?": "Другие страницы изменены или закрыты. Применить только к этой странице?",
+    "Edit Layers Across Pages…": "Изменить слои на нескольких страницах…",
+    "Visibility": "Видимость",
     "Warp…": "Деформация…",
     "Save as Default": "Сохранить по умолчанию",
     "Edit Shape…": "Редактировать фигуру…",

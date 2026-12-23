@@ -1,6 +1,9 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ko: {
+    "Other pages changed or closed. Apply only to this page?": "다른 페이지가 변경되거나 닫혔습니다. 이 페이지에만 적용할까요?",
+    "Edit Layers Across Pages…": "여러 페이지의 레이어 편집…",
+    "Visibility": "표시 여부",
     "Warp…": "뒤틀기…",
     "Save as Default": "기본값으로 저장",
     "Edit Shape…": "모양 편집…",

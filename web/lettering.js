@@ -435,8 +435,56 @@ window.TypeRLettering = function (host) {
     return b;
   };
   const pageSet = () => { const picked = host.pickedDocs(); return picked.length ? picked : app.docs; };
+  async function multi() {
+    const body = element("div","studio-list letter-layers");
+    const rows = [];
+    for (const doc of pageSet()) {
+      const layers = doc.state.layers.filter(l => ["text","raster"].includes(l.kind) && !l.isBackground && !l.adjustment &&
+        writable(l) && !PS.lockOf(l,"position") && !l.across && !l.warp && !l.mesh && !l.envelope && !l.group);
+      if (!layers.length) continue;
+      const title = element("strong","",doc.name);
+      const count = element("span","");
+      title.append(count);
+      const inputs = [];
+      const update = () => { count.textContent = inputs.filter(c=>c.checked).length+" / "+inputs.length; };
+      body.append(title);
+      for (const l of layers.slice().reverse()) {
+        const row = element("label","studio-choice"), input = element("input","");
+        input.type = "checkbox";
+        input.checked = doc === app.doc && doc.state.activeIds.includes(l.id);
+        row.append(input,element("span","",l.name));
+        rows.push({doc,l,input});
+        inputs.push(input);
+        input.onchange = update;
+        body.append(row);
+      }
+      update();
+    }
+    if (!rows.length) return toast(T("Nothing found."));
+    const v = await ask("Edit Layers Across Pages…",[
+      number("x","Δ X (px)",0,-30000,30000),number("y","Δ Y (px)",0,-30000,30000),
+      choice("visibility","Visibility",[["","—"],["on",T("Show")],["off",T("Hide")]]),
+    ],{body,ok:T("Apply")});
+    if (!v || (!+v.x && !+v.y && !v.visibility)) return;
+    const plan = new Map();
+    for (const {doc,l,input} of rows) if (input.checked && app.docs.includes(doc) && doc.state.layers.includes(l)) {
+      if (!plan.has(doc)) plan.set(doc,new Set());
+      plan.get(doc).add(l);
+    }
+    await host.editPages([...plan.keys()].map(doc=>({doc})),named("Edit Layers Across Pages…"),doc => ({
+      layers:doc.state.layers.map(l => {
+        if (!plan.get(doc).has(l)) return l;
+        const moved = +v.x || +v.y ? PS.shifted(l,+v.x,+v.y,doc) : l;
+        return v.visibility ? {...moved,visible:v.visibility==="on"} : moved;
+      }),
+    }));
+  }
+
+  // Flow can read the merged image and XMP without decoding each PSD layer.
+  // Files without a composite fall back to a single, short-lived document.
   const linkItem = command("Link Script Line…",linkLine,()=>texts().length===1,"Alt+Shift+Cmd+L");
-  return { cancelSample:()=>{}, quick, connect, watchPanel, group, step, bindPaste, linkItem,
+  const multiItem = command("Edit Layers Across Pages…",multi,()=>app.docs.length>1,"Alt+Shift+Cmd+U");
+  return { cancelSample:()=>{}, quick, connect, watchPanel, group, step, bindPaste, linkItem, multiItem,
     scriptItems:[linkItem,command("Update from Script…",updateLines,()=>!!app.doc && !!script()?.lines?.length,"Alt+Shift+Cmd+Y")],
-    commands:[] };
+    commands:[multiItem] };
 };

@@ -16170,6 +16170,7 @@
     const count = docs.length;
     openContextMenu(event.clientX, event.clientY, [
       ...(TextMask ? [{ label: "Remove Text on Several Pages…", title: () => (count > 1 ? fill(T("Remove Text on {count} Pages…"), { count }) : "Remove Text on Several Pages…"), enabled: () => !pixelsOnly(), action: () => startTextBatch(count > 1 ? docs : app.docs.slice()) }, null] : []),
+      studio.lettering.multiItem,
       { label: "Harmonize Text Sizes", title: () => (count > 1 ? fill(T("Harmonize Text Sizes on {count} Pages"), { count }) : "Harmonize Text Sizes"), enabled: () => Boolean(Harmonize), action: () => harmonizeTexts(docs) },
       null,
       { label: "Save", title: () => (count > 1 ? fill(T("Save {count} Pages"), { count }) : "Save"), action: () => (count > 1 ? saveMany(docs) : save(doc)) },
@@ -24751,6 +24752,7 @@
       null,
       { label: "Smart Object", submenu: ["Convert to Smart Object", "Edit Contents", "New Smart Object via Copy", "Convert to Layers"].map(layerItem) },
       { label: "Layer Comps", submenu: ["New Layer Comp…", "Layer Comps…"].map(layerItem) },
+      layerItem("Edit Layers Across Pages…"),
       null,
       { label: "Merge Down", keys: "Cmd+E", enabled: hasLayer, action: () => ops.mergeSelected() },
       { label: "Merge Visible", keys: "Shift+Cmd+E", enabled: hasDoc, action: () => ops.mergeVisible() },

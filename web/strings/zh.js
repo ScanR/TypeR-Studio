@@ -1,6 +1,9 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   zh: {
+    "Other pages changed or closed. Apply only to this page?": "其他页面已更改或关闭。仅应用于此页吗？",
+    "Edit Layers Across Pages…": "跨页编辑图层…",
+    "Visibility": "可见性",
     "Warp…": "变形…",
     "Save as Default": "保存为默认值",
     "Edit Shape…": "编辑形状…",
