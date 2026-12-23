@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   pl: {
     "Save as Default": "Zapisz jako domyślne",
+    "Edit Shape…": "Edytuj kształt…",
     "Save separate PSD copies": "Zapisz osobne kopie PSD",
     "Selected pages open in tabs. Save them after review. For large chapters, work in small batches.": "Wybrane strony otworzą się w kartach. Zapisz je po sprawdzeniu. Długie rozdziały podziel na mniejsze partie.",
     "Pencil curves are read-only.": "Krzywe ołówka są tylko do odczytu.",
@@ -23,6 +24,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Subtract": "Odejmowanie",
     "Divide": "Dzielenie",
     "Blend If…": "Mieszaj gdy…",
+    "Distribute": "Rozmieść",
     "Dodge Tool": "Rozjaśnianie",
     "Burn Tool": "Ściemnianie",
     "Guides and Grid…": "Linie pomocnicze i siatka…",

@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ja: {
     "Save as Default": "初期設定として保存",
+    "Edit Shape…": "シェイプを編集…",
     "Save separate PSD copies": "PSD のコピーを別に保存",
     "Selected pages open in tabs. Save them after review. For large chapters, work in small batches.": "選択ページはタブで開きます。確認後に保存してください。長い章は小分けに処理してください。",
     "Pencil curves are read-only.": "鉛筆のカーブは読み取り専用です。",
@@ -23,6 +24,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Subtract": "減算",
     "Divide": "除算",
     "Blend If…": "ブレンド条件…",
+    "Distribute": "分布",
     "Dodge Tool": "覆い焼きツール",
     "Burn Tool": "焼き込みツール",
     "Guides and Grid…": "ガイドとグリッド…",

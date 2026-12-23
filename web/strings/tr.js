@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   tr: {
     "Save as Default": "Varsayılan olarak kaydet",
+    "Edit Shape…": "Şekli düzenle…",
     "Save separate PSD copies": "Ayrı PSD kopyaları kaydet",
     "Selected pages open in tabs. Save them after review. For large chapters, work in small batches.": "Seçilen sayfalar sekmelerde açılır. İnceledikten sonra kaydedin. Uzun bölümleri küçük gruplarla işleyin.",
     "Pencil curves are read-only.": "Kalem eğrileri salt okunurdur.",
@@ -23,6 +24,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Subtract": "Çıkar",
     "Divide": "Böl",
     "Blend If…": "Karıştırma koşulu…",
+    "Distribute": "Dağıt",
     "Dodge Tool": "Soldurma aracı",
     "Burn Tool": "Yakma aracı",
     "Guides and Grid…": "Kılavuzlar ve ızgara…",

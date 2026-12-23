@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   th: {
     "Save as Default": "บันทึกเป็นค่าเริ่มต้น",
+    "Edit Shape…": "แก้ไขรูปร่าง…",
     "Save separate PSD copies": "บันทึกสำเนา PSD แยกต่างหาก",
     "Selected pages open in tabs. Save them after review. For large chapters, work in small batches.": "หน้าที่เลือกจะเปิดในแท็บ โปรดบันทึกหลังตรวจสอบ หากบทยาวให้ทำทีละชุดเล็ก ๆ",
     "Pencil curves are read-only.": "เส้นโค้งดินสออ่านได้อย่างเดียว",
@@ -23,6 +24,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Subtract": "ลบ",
     "Divide": "หาร",
     "Blend If…": "ผสมเมื่อ…",
+    "Distribute": "กระจาย",
     "Dodge Tool": "เครื่องมือเพิ่มแสง",
     "Burn Tool": "เครื่องมือลดแสง",
     "Guides and Grid…": "เส้นบอกแนวและตาราง…",

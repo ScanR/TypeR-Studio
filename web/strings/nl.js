@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   nl: {
     "Save as Default": "Opslaan als standaard",
+    "Edit Shape…": "Vorm bewerken…",
     "Save separate PSD copies": "Afzonderlijke PSD-kopieën opslaan",
     "Selected pages open in tabs. Save them after review. For large chapters, work in small batches.": "Gekozen pagina’s openen in tabbladen. Sla ze op na controle. Werk bij lange hoofdstukken in kleine groepen.",
     "Pencil curves are read-only.": "Potloodcurven zijn alleen-lezen.",
@@ -23,6 +24,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Subtract": "Aftrekken",
     "Divide": "Delen",
     "Blend If…": "Overvloeien als…",
+    "Distribute": "Verdelen",
     "Dodge Tool": "Tegenhouden",
     "Burn Tool": "Doordrukken",
     "Guides and Grid…": "Hulplijnen en raster…",

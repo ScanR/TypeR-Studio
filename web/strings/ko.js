@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ko: {
     "Save as Default": "기본값으로 저장",
+    "Edit Shape…": "모양 편집…",
     "Save separate PSD copies": "PSD 사본을 별도로 저장",
     "Selected pages open in tabs. Save them after review. For large chapters, work in small batches.": "선택한 페이지가 탭에서 열립니다. 검토 후 저장하세요. 긴 챕터는 나눠서 작업하세요.",
     "Pencil curves are read-only.": "연필 곡선은 읽기 전용입니다.",
@@ -23,6 +24,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Subtract": "빼기",
     "Divide": "나누기",
     "Blend If…": "혼합 조건…",
+    "Distribute": "분포",
     "Dodge Tool": "닷지 도구",
     "Burn Tool": "번 도구",
     "Guides and Grid…": "안내선 및 격자…",

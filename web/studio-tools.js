@@ -554,6 +554,140 @@ window.TypeRStudioTools = function (host) {
     PS.commitEdit(doc,named("Guides and Grid…"),{guides:{...old,guides,hidden:!v.show,step:+v.step}});
   }
 
+  const rgb = (hex) => {
+    const n = parseInt(hex.slice(1),16);
+    return {r:n>>16,g:n>>8&255,b:n&255};
+  };
+  const editableShape = () => {
+    const layer = activeLayer();
+    return layer?.raw?.vectorFill?.type === "color" && layer.vectorMask && !layer.locked && !layer.locks?.pixels;
+  };
+  async function editShape() {
+    const doc = app.doc, layer = activeLayer(), vm = layer.vectorMask;
+    const tail = vm.paths.length === 1 && vm.paths[0].knots.length === 6 && !vm.paths[0].knots.at(-1).linked
+      ? vm.paths[0].knots.at(-1).points : null;
+    const dx = layer.dx || 0, dy = layer.dy || 0;
+    const reply = await ask("Edit Shape…",[
+      {id:"color",type:"color",label:T("Fill"),value:toHex(layer.raw.vectorFill.color)},
+      number("stroke","Stroke",layer.stroke?.size || 0,0,5000,0.1),
+      {id:"outline",type:"color",label:T("Stroke"),value:toHex(layer.stroke?.color || app.fg)},
+      ...(tail ? [number("x","X",Math.round(tail[2]+dx),-doc.width,2*doc.width),
+        number("y","Y",Math.round(tail[3]+dy),-doc.height,2*doc.height)] : []),
+      ...(doc.state.workPath?.paths.length ? [check("path","Work Path",false)] : []),
+    ]);
+    if (!reply) return;
+    let paths = structuredClone(vm.paths);
+    if (reply.path) {
+      paths = structuredClone(doc.state.workPath.paths);
+      for (const p of paths) for (const knot of p.knots) knot.points = knot.points.map((n,i) => n-(i%2 ? dy : dx));
+    } else if (tail) {
+      const offset = [+reply.x-dx-tail[2],+reply.y-dy-tail[3]];
+      paths[0].knots.at(-1).points = tail.map((n,i) => n+offset[i%2]);
+    }
+    const vectorMask = {...vm,paths};
+    const b = PS.vectorBounds(vectorMask,0,0);
+    if (!b || !PS.canvasFits(b.right-b.left,b.bottom-b.top)) return toast(T("Nothing found."));
+    const bitmap = newCanvas(b.right-b.left,b.bottom-b.top), ctx = bitmap.getContext("2d");
+    ctx.fillStyle = reply.color;
+    ctx.fillRect(0,0,bitmap.width,bitmap.height);
+    const raw = {...layer.raw,vectorFill:{type:"color",color:rgb(reply.color)},canvas:bitmap,left:b.left,top:b.top,right:b.right,bottom:b.bottom};
+    const stroke = +reply.stroke ? {position:"outer",opacity:100,...layer.stroke,enabled:true,size:+reply.stroke,color:rgb(reply.outline)} : null;
+    const changed = {...layer,vectorMask,stroke,bitmap,raw,left:b.left,top:b.top,paint:[]};
+    PS.commitEdit(doc,named("Edit Shape…"),{layers:doc.state.layers.map(l => l === layer ? changed : l)});
+  }
+  async function shapes() {
+    const doc = app.doc, b = doc.state.selection?.bounds;
+    const paths = doc.state.workPath?.paths || [];
+    const modes = [["new",T("New Layer")],["path",T("Work Path")]];
+    if (paths.length) modes.push(["combine",T("Add")],["subtract",T("Subtract")],["intersect",T("Intersect Selection")],["exclude",T("Exclusion")]);
+    const v = await ask("Shapes",[
+      choice("type","Shapes",[["bubble",T("Bubble")],["oval",T("Elliptical Marquee")],["rect",T("Rectangular Marquee")],...(paths.length ? [["path",T("Work Path")]] : [])]),
+      choice("mode","Mode",modes),
+      number("x","X",b?.left ?? Math.floor(doc.width/4),0,doc.width),
+      number("y","Y",b?.top ?? Math.floor(doc.height/4),0,doc.height),
+      number("w","Width",b?.width ?? Math.max(1,Math.floor(doc.width/2)),1,doc.width),
+      number("h","Height",b?.height ?? Math.max(1,Math.floor(doc.height/3)),1,doc.height),
+      number("angle","Angle",60,-360,360),number("distance","Distance",Math.round((b?.height || doc.height/3)/3),0,Math.max(doc.width,doc.height)),
+      {id:"color",type:"color",label:T("Fill"),value:toHex(app.bg)},number("stroke","Stroke",2,0,250),
+    ]);
+    if (!v) return;
+    const cx = +v.x+v.w/2, cy = +v.y+v.h/2, rx = v.w/2, ry = v.h/2;
+    const point = (x,y) => ({linked:false,points:[x,y,x,y,x,y]});
+    const edge = (t) => [cx+rx*Math.cos(t),cy+ry*Math.sin(t)];
+    const operation = ["path","new"].includes(v.mode) ? "combine" : v.mode;
+    const knots = [];
+    if (v.type === "rect") {
+      for (const [dx,dy] of [[-1,-1],[1,-1],[1,1],[-1,1]]) knots.push(point(cx+rx*dx,cy+ry*dy));
+    } else {
+      const tail = v.type === "bubble" && +v.distance > 0;
+      const theta = +v.angle*Math.PI/180;
+      const opening = tail ? 0.18 : 0;
+      const da = (2*Math.PI-2*opening)/4;
+      const k = 4/3*Math.tan(da/4);
+      for (let i=0;i<(tail?5:4);i++) {
+        const a = theta+opening+i*da;
+        const [x,y] = edge(a);
+        const dx = -rx*k*Math.sin(a),dy = ry*k*Math.cos(a);
+        const prev = tail && i === 0 ? 0 : 1, next = tail && i === 4 ? 0 : 1;
+        knots.push({linked:Boolean(prev && next),points:[x-prev*dx,y-prev*dy,x,y,x+next*dx,y+next*dy]});
+      }
+      if (tail) {
+        const [x,y] = edge(theta);
+        knots.push(point(x+v.distance*Math.cos(theta),y+v.distance*Math.sin(theta)));
+      }
+    }
+    const sub = {operation,open:false,fillRule:"even-odd",knots};
+    const result = v.type === "path" ? paths : operation === v.mode ? [...paths,sub] : [sub];
+    if (v.mode !== "new") return ops.setWorkPath({paths:result},T("Shapes"));
+    let left = doc.width, top = doc.height, right = 0, bottom = 0;
+    for (const p of result) for (const knot of p.knots) for (let i=0;i<6;i+=2) {
+      left = Math.min(left,Math.floor(knot.points[i])); top = Math.min(top,Math.floor(knot.points[i+1]));
+      right = Math.max(right,Math.ceil(knot.points[i])); bottom = Math.max(bottom,Math.ceil(knot.points[i+1]));
+    }
+    left = Math.max(0,left); top = Math.max(0,top); right = Math.min(doc.width,right); bottom = Math.min(doc.height,bottom);
+    if (left >= right || top >= bottom) return toast(T("Nothing found."));
+    const bitmap = newCanvas(right-left,bottom-top);
+    const ctx = bitmap.getContext("2d");
+    ctx.fillStyle = v.color;
+    ctx.fillRect(0,0,bitmap.width,bitmap.height);
+    ops.newLayer(T(v.type === "bubble" ? "Bubble" : "Shapes"),undefined,{
+      bitmap,left,top,raw:{vectorFill:{type:"color",color:rgb(v.color)},canvas:bitmap,left,top,right,bottom},
+      vectorMask:{paths:result,fillStartsWithAllPixels:false},stroke:+v.stroke ? {enabled:true,position:"outer",size:+v.stroke,opacity:100,color:{...app.fg}} : null,
+    });
+  }
+
+  const movable = () => hasDoc() && activeLayers().length && activeLayers().every((l) => !l.adjustment && l.kind !== "group" && !l.isBackground && !PS.lockOf(l,"position"));
+  async function align() {
+    const doc = app.doc, list = activeLayers();
+    const options = [["left",T("Align left")],["cx",T("Centre")+" · "+T("Horizontal")],["right",T("Align right")],
+      ["top",T("Align top")],["cy",T("Centre")+" · "+T("Vertical")],["bottom",T("Align bottom")]];
+    if (list.length >= 3) options.push(["dx",T("Distribute")+" · "+T("Horizontal")],["dy",T("Distribute")+" · "+T("Vertical")]);
+    const answer = await ask("Align",[choice("mode","Align",options),choice("target","Position",[
+      ...(hasSelection() ? [["selection",T("Selection")]] : []),...(list.length > 1 ? [["layers",T("Layers")]] : []),["page",T("Page")],
+    ])]);
+    if (!answer) return;
+    const {mode,target} = answer;
+    const horizontal = ["left","right","cx","dx"].includes(mode);
+    const start = horizontal ? "left" : "top", end = horizontal ? "right" : "bottom";
+    const entries = list.map((l) => {
+      const box = PS.boxOf(l,doc);
+      return {id:l.id,lo:box[start],hi:box[end],size:box[end]-box[start]};
+    }).sort((a,b) => a.lo-b.lo);
+    const bounds = target === "selection" ? doc.state.selection.bounds : {left:0,top:0,right:doc.width,bottom:doc.height};
+    const min = target === "layers" ? entries[0].lo : bounds[start];
+    const max = target === "layers" ? Math.max(...entries.map((e) => e.hi)) : bounds[end];
+    const gap = (max-min-entries.reduce((s,e) => s+e.size,0))/Math.max(1,list.length-1);
+    let at = min;
+    const moves = new Map();
+    for (const e of entries) {
+      const amount = mode.startsWith("d") ? at-e.lo : mode === start ? min-e.lo : mode === end ? max-e.hi : (min+max-e.lo-e.hi)/2;
+      moves.set(e.id,Math.round(amount));
+      at += gap+e.size;
+    }
+    const layers = doc.state.layers.map((l) => !moves.get(l.id) ? l : PS.shifted(l,horizontal?moves.get(l.id):0,horizontal?0:moves.get(l.id),doc));
+    PS.commitEdit(doc,T("Align"),{layers});
+  }
+
   const texts = () => activeLayers().filter((layer) => layer.kind === "text" && !layer.locked && !layer.locks?.pixels);
   const boxes = () => texts().filter((layer) => layer.params.layerText.textShape?.[0]?.textType === "box");
   // An embedded PSB keeps the original layers even when the preview is filtered.
@@ -780,7 +914,7 @@ window.TypeRStudioTools = function (host) {
         ...command(label,() => adjustment(type),hasDoc,({curves:"Shift+Cmd+M","hue/saturation":"Cmd+U"})[type]),id:"adjustment:"+type,
       }))},
       command("Blend If…",blendIf,() => Boolean(activeLayer() && !activeLayer().locked)),
-      ...presets("comps",hasDoc),
+      command("Shapes",shapes),command("Edit Shape…",editShape,editableShape),command("Align",align,movable),...presets("comps",hasDoc),
     ],
     select:[
     ],

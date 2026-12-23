@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   zh: {
     "Save as Default": "保存为默认值",
+    "Edit Shape…": "编辑形状…",
     "Save separate PSD copies": "另存为独立的 PSD 副本",
     "Selected pages open in tabs. Save them after review. For large chapters, work in small batches.": "所选页面会在标签页中打开，请检查后保存。较长的章节建议分批处理。",
     "Pencil curves are read-only.": "铅笔曲线为只读。",
@@ -23,6 +24,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Subtract": "减去",
     "Divide": "划分",
     "Blend If…": "混合颜色带…",
+    "Distribute": "分布",
     "Dodge Tool": "减淡工具",
     "Burn Tool": "加深工具",
     "Guides and Grid…": "参考线和网格…",
