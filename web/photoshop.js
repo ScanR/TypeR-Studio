@@ -21715,12 +21715,6 @@
       return onNewCanvas({...nested,width:bitmap.width,height:bitmap.height,state:{layers}},doc.width,doc.height,dx,dy,"#fff");
     },
     textShapeRLayer, changedRect, vectorBounds, pathAlpha, sizePxOf, familyOf, paintAlone, releaseCanvas, selectionCanvas, maskAsGray, softSelection, blurAlpha, growSelection, shifted, withPixels, pageMask, rasterVisual, rangesAfterEdit,
-    // A group rebuilt by the SFX editor can have more or fewer letters.
-    // Styled folders may extend beyond the letters, so keep the full redraw for those.
-    groupChangeRect(doc,id,layers) {
-      const area = d=>turnedArea(d,{ids:familyOf(d.state.layers,id)});
-      return unionRect(doc,area(doc),area({...doc,state:{...doc.state,layers}}));
-    },
     previewLayers(doc, layers, rect) {
       if (doc.orderPreview === layers) return;
       doc.orderPreview = layers;

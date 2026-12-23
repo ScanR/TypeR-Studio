@@ -3283,8 +3283,6 @@
     }
 
     wordField(bar, recipe, group, 140);
-    const sample = A.lettering?.sampleItem;
-    if (sample && group) button(bar,A.T(sample.label),sample.action).title = A.T("Click an SFX or drag across its outline.")+" ("+A.setup.shortcut(sample.label)+")";
 
     // A selection: what to do with the original SFX under it
     if (selection()) {
@@ -3864,40 +3862,6 @@
   if (head) head.textContent = T("SFX");
 
   window.TypeRSFX = {
-    activeSfx,
-    async sampledLayers(target,point,sample) {
-      const doc = app.doc, state = doc.state;
-      if (!target || target.locked || state.layers.some(l=>l.group===target.id && (l.locked || l.locks?.pixels))) return;
-      const r = settled(doc,target).recipe;
-      let effects = target.effects, letterEffects, source;
-      if (point) {
-        const hit = ops.hitLayer(...point,true);
-        source = hit && sfxOf(doc,hit);
-        if (!source || source===target) return;
-        const ink = settled(doc,source).recipe;
-        for (const k of ["font","color","stroke","relief","echo","hollow","mode"]) r[k] = clone(ink[k]);
-        effects = structuredClone(source.effects);
-        const letter = hit.sfxPart?.role==="letter" ? hit : state.layers.find(l=>l.group===source.id && l.sfxPart?.role==="letter");
-        letterEffects = letter?.effects;
-      } else {
-        r.color = sample.color;
-        r.stroke = {...r.stroke,...sample.stroke,outer:{...r.stroke.outer,size:0}};
-        r.hollow = false;
-      }
-      for (const letter of r.letters) for (const overrides of [letter.o,letter.lock]) {
-        if (!overrides) continue;
-        delete overrides.color;
-        if (source) delete overrides.font;
-      }
-      if (!fontsReady(r)) await ensureFont(r);
-      if (app.doc!==doc || doc.state!==state || activeSfx()!==target) return;
-      const layers = laidLayers(doc,target,r);
-      for (const l of layers) {
-        if (l.id===target.id) l.effects = effects;
-        else if (source && l.group===target.id && l.sfxPart?.role==="letter") l.effects = structuredClone(letterEffects);
-      }
-      return layers;
-    },
     down,
     move,
     up,

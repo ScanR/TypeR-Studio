@@ -124,15 +124,7 @@ async function main() {
     await submit();
     assert.deepEqual(await page.evaluate(()=>[a.historyIndex,b.historyIndex]),[index[0],index[1]-1]);
     console.log("Undo with conflicting history stays local OK");
-    const sample = await page.evaluate(()=>{
-      const c=TypeRPhotoshop.newCanvas(100,50),ctx=c.getContext("2d");
-      ctx.fillStyle="#111";ctx.fillRect(0,0,100,50);
-      ctx.fillStyle="#fa5";ctx.fillRect(20,0,6,50);
-      return TypeRApp.lettering.sample(ctx,[5,10],[35,10]);
-    });
-    assert.deepEqual(sample.stroke,{size:6,color:{r:255,g:170,b:85},enabled:true});
     assert.deepEqual(errors,[]);
-    console.log("SFX sample OK");
   } finally {await browser.close();server.close();}
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

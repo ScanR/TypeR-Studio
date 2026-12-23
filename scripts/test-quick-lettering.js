@@ -30,10 +30,6 @@ async function main(){
       window.text = ()=>doc.state.layers.find(l=>l.id===line.id);
       TypeRApp.setTool("move");
       window.PS = TypeRPhotoshop;
-      window.screenOf = (x,y)=>{
-        const b = document.querySelector("#stage").getBoundingClientRect();
-        const p = TypeRApp.toScreen(x,y); return [b.x+p[0],b.y+p[1]];
-      };
     });
     const reshape = page.locator('.ctxbar [title*="Reshape this bubble"]');
     await reshape.click();
@@ -158,43 +154,18 @@ async function main(){
     assert.deepEqual(await page.evaluate(()=>positions()),from.map(y=>y-10));
     assert.deepEqual(await page.evaluate(()=>{PS.ops.undo();return positions();}),from);
     console.log("Similar layers, preview and grouped undo OK");
-    const hit = await page.evaluate(async()=>{
-      const S=TypeRSFX;
+    const sfx = await page.evaluate(async()=>{
       TypeRApp.setTool("sfx");
-      window.src = await S.newSfx({at:[235,375],text:"BAM",look:{size:52,color:{red:211,green:42,blue:55}}});
-      window.dest = await S.newSfx({at:[540,370],text:"POP",look:{size:48,color:{red:5,green:5,blue:5}}});
-      const box = PS.boxOf(two.state.layers.find(l=>l.group===src.id && l.sfxPart.role==="letter"),two);
-      window.defaults = JSON.stringify(S.defaultsSnapshot());
-      return screenOf(box.xMid,box.yMid);
+      const group = await TypeRSFX.newSfx({at:[235,375],text:"BAM",look:{size:52,color:{red:211,green:42,blue:55}}});
+      const word = () => TypeRSFX.activeSfx().sfx;
+      TypeRSFX.edit(recipe=>{ recipe.size = 64; }, null, "SFX");
+      const updated = word().size;
+      PS.ops.undo();
+      return [word().text,word().color.red,updated,word().size,TypeRSFX.activeSfx().id===group.id];
     });
-    await page.evaluate(()=>TypeRApp.lettering.sampleItem.action());
-    await page.mouse.click(...hit);
-    await page.waitForFunction(()=>TypeRSFX.activeSfx()?.sfx.color.red===211);
-    assert.deepEqual(await page.evaluate(()=>[TypeRSFX.activeSfx().sfx.text,JSON.stringify(TypeRSFX.defaultsSnapshot())===defaults]),["POP",true]);
-    console.log("SFX transfer preserves target and defaults OK");
-    const [start,end] = await page.evaluate(()=>{
-      const sample = PS.newCanvas(112,60),ctx=sample.getContext("2d");
-      ctx.fillStyle="#119944";ctx.fillRect(0,0,45,60);
-      ctx.fillStyle="#111111";ctx.fillRect(45,0,8,60);
-      ctx.fillStyle="white";ctx.fillRect(53,0,59,60);
-      const layer=PS.newRaster("Printed lettering",{bitmap:sample,left:255,top:195});
-      PS.commitEdit(two,"Printed sample",{layers:[...two.state.layers,layer]});
-      window.beforeSample=two.historyIndex;
-      return [screenOf(282,220),screenOf(339,220)];
-    });
-    for (const key of ["Escape","Enter"]) {
-      await page.evaluate(()=>TypeRApp.lettering.sampleItem.action());
-      await page.mouse.move(...start);await page.mouse.down();await page.mouse.move(...end,{steps:4});await page.mouse.up();
-      await page.locator(".letter-quick").waitFor();
-      assert.equal(await page.evaluate(()=>two.historyIndex===beforeSample && !!two.orderPreview),true);
-      await page.keyboard.press(key);
-      assert.equal(await page.evaluate(()=>!!two.orderPreview),false);
-    }
-    assert.deepEqual(await page.evaluate(()=>[TypeRSFX.activeSfx().sfx.stroke.size,two.historyIndex-beforeSample]),[8,1]);
-    console.log("Printed SFX preview, Escape and one-step apply OK");
-    await page.evaluate(()=>TypeRApp.lettering.sampleItem.action());
+    assert.deepEqual(sfx,["BAM",211,64,52,true]);
     await page.evaluate(()=>TypeRApp.setTool("move"));
-    assert.equal(await page.locator(".letter-sample").count(),0);
+    console.log("SFX creation, editing and undo OK");
     assert.deepEqual(errors,[]);
   } finally {await browser.close();server.close();}
 }

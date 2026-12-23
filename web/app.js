@@ -3618,10 +3618,7 @@
   };
 
   const setTool = (tool) => {
-    if (app.tool!==tool) {
-      window.TypeRApp?.lettering?.cancelSample();
-      window.TypeRApp?.lettering?.quick.cancel();
-    }
+    if (app.tool !== tool) window.TypeRApp?.lettering?.quick.cancel();
     if (!ui.editor.hidden && tool !== "text") endEdit();
     // A frame worked on is cropped on the way out. One that only opened on a selection isn't.
     commitTransform();
@@ -24821,7 +24818,6 @@
         { label: "Convert to SFX", enabled: () => Boolean(window.TypeRSFX && window.TypeRSFX.canConvert()), action: () => window.TypeRSFX.convert() },
         { label: "Separate SFX Letters", enabled: () => Boolean(window.TypeRSFX && window.TypeRSFX.activeSfx()), action: () => window.TypeRSFX.separate() },
         { label: "Keep in the bank…", enabled: () => Boolean(window.TypeRSFX && window.TypeRSFX.activeSfx()), action: () => window.TypeRSFX.keepInBank() },
-        layerTextItem("Sample SFX Style"),
       ] },
       { label: "Rasterize Type", home: "Layer", enabled: () => activeTexts().length > 0, action: () => activeTexts().forEach((layer) => ops.rasterizeText(layer.id)) },
       null,
