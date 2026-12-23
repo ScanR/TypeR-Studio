@@ -1,7 +1,7 @@
 // What's new since the last start. Two sources:
 // - whats-new.json: the notes of the feat(web) and fix(web) commits (written when the site is
 //   pushed, desktop/scripts/whats-new.js), newest first;
-// - whats-new/highlights.json, written by hand: the highlights, each with its demo (a short muted
+// - whats-new/highlights.json, written by hand: the highlights, some with a demo (a short muted
 //   video, played on hover), and the notes of changes that no commit of theirs describes.
 // The highlights come first; every note goes under "More details", folded, like a patch note.
 // Shown: what is newer than the newest one shown here last time. The very first start shows
@@ -22,7 +22,7 @@
   const HIGHLIGHT_DAYS = 14;
   const SHOWN = 40;
   const WAIT = 3000;
-  // A highlight without a demo stays this long before the next one comes
+  // Delay before skipping a demo whose video failed to load
   const STILL_MS = 6000;
   const MEDIA = "whats-new/";
   const App = () => window.TypeRApp;
@@ -123,7 +123,7 @@
 
   /* ------------------------------ the highlights ------------------------------ */
 
-  // A highlight without a demo: its icon, large, on the stage
+  // Fallback for a video that could not be loaded
   const illustration = (item) => {
     const box = el("div", "wn__art");
     const icon = el("span", "wn__art-icon", box);
@@ -136,9 +136,8 @@
   // them one after the other. Each demo is loaded when first shown, the next one just before.
   const highlightsBlock = (items, closed) => {
     const block = el("section", "wn__highlights");
-    const stage = el("div", "wn__stage", block);
-    const rows = el("div", "wn__rows", block);
-    rows.setAttribute("role", "list");
+    // Keep the text-only highlights in order, outside the video rotation.
+    let rows, stage;
     const slides = [];
     let current = -1;
     let hovering = false;
@@ -148,45 +147,43 @@
     const loadSlide = (index) => {
       const slide = slides[index];
       if (!slide || slide.media) return slide;
-      const item = items[index];
+      const { item } = slide;
       const media = el("div", "wn__media", stage);
-      if (item.demo) {
-        if (item.poster) {
-          const poster = el("img", "wn__poster", media);
-          poster.src = MEDIA + item.poster;
-          poster.alt = "";
-          poster.decoding = "async";
-        }
-        const video = el("video", "wn__video", media);
-        video.muted = true;
-        video.defaultMuted = true;
-        video.playsInline = true;
-        video.setAttribute("playsinline", "");
-        video.preload = "auto";
-        video.disablePictureInPicture = true;
-        video.setAttribute("aria-label", words(item.title));
-        video.addEventListener("loadeddata", () => media.classList.add("is-ready"));
-        video.addEventListener("error", () => {
-          // Offline or missing: the illustration instead
-          if (media.querySelector(".wn__art")) return;
-          media.textContent = "";
-          media.appendChild(illustration(item));
-          slide.video = null;
-          if (index === current) schedule();
-        });
-        video.addEventListener("timeupdate", () => {
-          if (index === current && video.duration) slide.bar.style.transform = `scaleX(${Math.min(1, video.currentTime / video.duration)})`;
-        });
-        video.addEventListener("ended", () => {
-          if (index !== current) return;
-          if (hovering || items.length < 2) {
-            video.currentTime = 0;
-            video.play().catch(() => {});
-          } else show((current + 1) % items.length);
-        });
-        video.src = MEDIA + item.demo;
-        slide.video = video;
-      } else media.appendChild(illustration(item));
+      if (item.poster) {
+        const poster = el("img", "wn__poster", media);
+        poster.src = MEDIA + item.poster;
+        poster.alt = "";
+        poster.decoding = "async";
+      }
+      const video = el("video", "wn__video", media);
+      video.muted = true;
+      video.defaultMuted = true;
+      video.playsInline = true;
+      video.setAttribute("playsinline", "");
+      video.preload = "auto";
+      video.disablePictureInPicture = true;
+      video.setAttribute("aria-label", words(item.title));
+      video.addEventListener("loadeddata", () => media.classList.add("is-ready"));
+      video.addEventListener("error", () => {
+        // Offline or missing: the illustration instead
+        if (media.querySelector(".wn__art")) return;
+        media.textContent = "";
+        media.appendChild(illustration(item));
+        slide.video = null;
+        if (index === current) schedule();
+      });
+      video.addEventListener("timeupdate", () => {
+        if (index === current && video.duration) slide.bar.style.transform = `scaleX(${Math.min(1, video.currentTime / video.duration)})`;
+      });
+      video.addEventListener("ended", () => {
+        if (index !== current) return;
+        if (hovering || slides.length < 2) {
+          video.currentTime = 0;
+          video.play().catch(() => {});
+        } else show((current + 1) % slides.length);
+      });
+      video.src = MEDIA + item.demo;
+      slide.video = video;
       slide.media = media;
       return slide;
     };
@@ -194,7 +191,7 @@
     const schedule = () => {
       clearTimeout(timer);
       const slide = slides[current];
-      if (calm || !slide || slide.video || items.length < 2) return;
+      if (calm || !slide || slide.video || slides.length < 2) return;
       slide.bar.style.transition = "none";
       slide.bar.style.transform = "scaleX(0)";
       // Start the fill on the next frame, so it animates from empty
@@ -203,7 +200,7 @@
         slide.bar.style.transform = "scaleX(1)";
       });
       timer = setTimeout(() => {
-        if (!hovering && !closed()) show((current + 1) % items.length);
+        if (!hovering && !closed()) show((current + 1) % slides.length);
         else schedule();
       }, STILL_MS);
     };
@@ -233,12 +230,20 @@
       }
       schedule();
       // The next demo loads meanwhile, so it's there when its turn comes
-      if (items.length > 1) loadSlide((index + 1) % items.length);
+      if (slides.length > 1) loadSlide((index + 1) % slides.length);
     };
 
-    items.forEach((item, index) => {
-      const row = el("button", "wn__row", rows);
-      row.type = "button";
+    items.forEach((item) => {
+      // Put the player directly above the first demo, after any newer text-only entries.
+      if (item.demo && !stage) {
+        stage = el("div", "wn__stage", block);
+        rows = null;
+      }
+      if (!rows) {
+        rows = el("div", "wn__rows", block);
+        rows.setAttribute("role", "list");
+      }
+      const row = el(item.demo ? "button" : "div", "wn__row", rows);
       row.setAttribute("role", "listitem");
       const icon = el("span", "wn__row-icon", row);
       icon.innerHTML = ICONS[item.icon] || ICONS.feat;
@@ -252,9 +257,12 @@
         credit.innerHTML = ICONS.heart;
         el("span", "", credit, words(item.credit));
       }
+      if (!item.demo) return;
+      row.type = "button";
+      const index = slides.length;
       const track = el("span", "wn__row-track", row);
       const bar = el("span", "wn__row-bar", track);
-      slides.push({ row, bar, media: null, video: null });
+      slides.push({ item, row, bar, media: null, video: null });
       // Hover or focus brings its demo; a tap too, where there is no hover
       row.addEventListener("pointerenter", (event) => { if (event.pointerType !== "touch") show(index); });
       row.addEventListener("focus", () => show(index));
@@ -267,6 +275,7 @@
         }
       });
     });
+    if (!stage) return { block, stop: () => {} };
     block.addEventListener("pointerenter", () => { hovering = true; });
     block.addEventListener("pointerleave", () => { hovering = false; });
     // Paused (reduced motion, or a refused autoplay): a click on the stage plays it
