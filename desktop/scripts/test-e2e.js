@@ -958,25 +958,33 @@ const main = async () => {
     });
     try {
       await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
-      const rotate = await page.evaluate(() => window.TypeRApp.T("Rotate"));
-      const button = page.locator(".tctx").getByRole("button", { name: rotate, exact: true });
+      const [more, rotate] = await page.evaluate(() => ["More", "Rotate"].map(label => window.TypeRApp.T(label)));
+      const extras = page.locator(".tctx").getByRole("button", { name: more, exact: true });
+      await extras.waitFor({ timeout: 5000 });
+      await tap(extras);
+      const button = page.getByRole("button", { name: rotate, exact: true }).and(page.locator(".trow"));
       await button.waitFor({ timeout: 5000 });
+      await button.scrollIntoViewIfNeeded();
       await tap(button);
       const slider = page.locator("#options input[type=range]");
       await slider.waitFor({ timeout: 5000 });
+      await slider.scrollIntoViewIfNeeded();
       const { x, y, width, height } = await slider.boundingBox();
       await touch("touchStart", { x: x + width / 2, y: y + height / 2 });
       await touch("touchMove", { x: x + width * 0.7, y: y + height / 2 });
       await touch("touchEnd");
+      await page.waitForFunction(() => document.querySelector("#options input[type=range]")?.valueAsNumber > 0, null, { timeout: 5000 });
       const degrees = Number(await slider.inputValue());
-      await tap(page.locator("#options .btn--main"));
+      await page.locator("#options .ttransform.btn--main").click({ timeout: 5000 });
+      await slider.waitFor({ state: "hidden", timeout: 5000 });
       const angle = () => page.evaluate((id) => {
         const { app, turnOf } = window.TypeRPhotoshop;
         return turnOf(app.doc.state.layers.find((layer) => layer.id === id)) * 180 / Math.PI;
       }, id);
       const turned = await angle();
       await page.evaluate(() => window.TypeRPhotoshop.ops.undo());
-      step("Free Transform: a finger turns the text and one undo restores it", degrees > 0 && Math.abs(turned - degrees) < 0.01 && await angle() === 0);
+      const restored = await angle();
+      step("Free Transform: a finger turns the text and one undo restores it", degrees > 0 && Math.abs(turned - degrees) < 0.01 && restored === 0, JSON.stringify({ degrees, turned, restored }));
     } finally {
       await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
       await cdp.detach();
@@ -1211,7 +1219,7 @@ const main = async () => {
       const c = window.TypeRApp.flattened(app.doc, "#fff");
       return { events: set.actions[0].items.map((item) => item.event), pixels: Array.from(c.getContext("2d").getImageData(0, 0, c.width, c.height).data.filter((v, i) => i % 97 === 0)) };
     });
-    // Played on the second page: the same pixels as by hand, each step a step of its history
+    // Played on the second page: the same pixels as by hand, one undo for the entire action by default
     const played = await page.evaluate(async (id) => {
       const A = window.TypeRActions;
       const { app, ops } = window.TypeRPhotoshop;
@@ -1226,9 +1234,8 @@ const main = async () => {
       return { pixels, steps, back: app.doc.historyIndex === start };
     }, pages[1]);
     const same = recorded.pixels.length === played.pixels.length && recorded.pixels.every((v, i) => v === played.pixels[i]);
-    step("Actions (Window, Alt+F9): New Action records Levels, Gaussian Blur and Select All from the menus and keys, not a dialog cancelled; played on another page it gives the same pixels, step by step, undone", shown && recording && recorded.events.join() === "levels,gaussianBlur,set" && same && played.steps === 3 && played.back, JSON.stringify({ shown, recording, events: recorded.events, same, steps: played.steps }));
-    // Saved as .atn and loaded back: the same bytes; a step Studio can't play is kept, greyed,
-    // and skipped on several pages with one summary
+    step("Actions (Window, Alt+F9): New Action records Levels, Gaussian Blur and Select All from the menus and keys, not a dialog cancelled; played on another page it gives the same pixels, undone in one step", shown && recording && recorded.events.join() === "levels,gaussianBlur,set" && same && played.steps === 1 && played.back, JSON.stringify({ shown, recording, events: recorded.events, same, steps: played.steps }));
+    // An unsupported step blocks playback on every page until disabled.
     const files = await page.evaluate(async () => {
       const A = window.TypeRActions;
       const ATN = window.TypeRATN;
@@ -1244,11 +1251,17 @@ const main = async () => {
       const greyed = document.querySelectorAll(".actions__row--step.is-unsupported").length;
       const docs = app.docs.filter((doc) => /^actions [AB]\.png$/.test(doc.name));
       const starts = docs.map((doc) => doc.historyIndex);
+      const blocked = A.playOnPages(mixed, docs);
+      const modal = document.getElementById("modal");
+      if (!modal.open || !A.unplayable(mixed)) throw Error("Missing unsupported step warning");
+      modal.querySelector(".modal__foot .btn--main").click();
+      if (await blocked !== null || docs.some((doc, i) => doc.historyIndex !== starts[i])) throw Error("Partial action played");
+      mixed.items[0].enabled = false;
       const report = await A.playOnPages(mixed, docs);
       const grew = docs.map((doc, i) => doc.historyIndex - starts[i]);
-      return { identical: bytes.length === again.length && bytes.every((v, i) => v === again[i]), greyed, done: report.done, skipped: report.summary.skipped.length, grew, modal: document.getElementById("modal").open };
+      return { identical: bytes.length === again.length && bytes.every((v, i) => v === again[i]), greyed, done: report.done, failed: report.failed.length, grew, modal: document.getElementById("modal").open };
     });
-    step("Actions: Save Actions gives back the bytes loaded; a step Studio can't play is greyed and skipped on all open pages, with no question and one summary", files.identical && files.greyed >= 1 && files.done === 2 && files.skipped === 2 && files.grew.every((n) => n === 2) && !files.modal, JSON.stringify(files));
+    step("Actions: Save Actions gives back the bytes loaded; disabled unsupported steps allow playback on all open pages", files.identical && files.greyed >= 1 && files.done === 2 && files.failed === 0 && files.grew.length === 2 && files.grew.every((n) => n === 1) && !files.modal, JSON.stringify(files));
     // Photoshop's own preset actions, where Photoshop is installed: they load, and saved untouched
     // give their bytes back; Rotate 90 CW plays
     const presets = ["/Applications/Adobe Photoshop 2026/Presets/Actions/Commands.atn", "C:\\Program Files\\Adobe\\Adobe Photoshop 2026\\Presets\\Actions\\Commands.atn"].find((file) => fs.existsSync(file));
@@ -2079,7 +2092,6 @@ const main = async () => {
   Object.entries(pluginFiles).forEach(([name, text]) => fs.writeFileSync(path.join(plugin, name), text));
   // A first start goes through the setup assistant (web/onboarding.js): its styles step offers them
   const offered = () => document.querySelector("dialog.onboard[open], #modal[open]") || (window.TypeRApp && window.TypeRApp.booted);
-  const modalText = (page) => page.evaluate(() => { const modal = document.querySelector("dialog.onboard[open], #modal[open]"); return modal ? modal.innerText : null; });
   const profile3 = path.join(WORK, "profile3");
   run = await launch(profile3, { TYPER_PHOTOSHOP_DIRS: plugin }, [], offered);
   await run.page.click("dialog.onboard .onboard__foot .btn--main").catch(() => {});
@@ -2109,7 +2121,12 @@ const main = async () => {
   step("Help → Setup Assistant… offers them again, saying they replace these", again.again && again.atStart === null);
   await close(run);
   run = await launch(profile3, { TYPER_PHOTOSHOP_DIRS: plugin }, [], offered);
-  step("and it's offered only once", (await modalText(run.page)) === null);
+  // The separate Flow invitation can appear on the second launch.
+  const offeredAgain = await run.page.evaluate(async () => {
+    if (document.querySelector("dialog.onboard[open], #modal[open]:not(.modal--flow-offer)")) return true;
+    return Boolean(await window.TypeRStudio.findPhotoshopSettings());
+  });
+  step("the Photoshop settings import is offered only once", !offeredAgain);
   await close(run);
 
   /* -------------------------------- Discord's Rich Presence --------------------------- */
