@@ -12417,7 +12417,10 @@
     const point = toDoc(event);
     const hit = ops.hitLayer(point[0], point[1]);
     if (hit && !app.doc.state.activeIds.includes(hit.id)) ops.selectLayer(hit.id);
-    openContextMenu(event.clientX, event.clientY, ["Deselect", "Reselect", "Inverse", null, "Cut", "Copy", "Fill with Foreground Colour", "Fill with Background Colour", "Content-Aware Fill…", "Generative Fill…", null, addMaskItem, addVectorMaskItem, "Create Clipping Mask", null, "Free Transform", null, "Blending Options…", null, "Duplicate Layer", "Group Layers", "Copy Layer", "Paste Layer", "Copy Layer Style", "Paste Layer Style", null, "Convert to Paragraph Text", "Convert to Point Text", "Split Text", "Text Across Pages", "Rasterize Type", null, "Convert to SFX", "Separate SFX Letters", "Keep in the bank…", null, "Merge Down", "Merge Visible"]);
+    openContextMenu(event.clientX, event.clientY, ["Deselect", "Reselect", "Inverse", null, "Cut", "Copy",
+      { ...pasteLayerHereItem, action: () => ops.pasteLayers(pasteOnPage(point)) },
+      { ...pasteTextHereItem, action: () => pasteTextHere(pasteOnPage(point)) },
+      "Fill with Foreground Colour", "Fill with Background Colour", "Content-Aware Fill…", "Generative Fill…", null, addMaskItem, addVectorMaskItem, "Create Clipping Mask", null, "Free Transform", null, "Blending Options…", null, "Duplicate Layer", "Group Layers", "Copy Layer", "Paste Layer", "Copy Layer Style", "Paste Layer Style", null, "Convert to Paragraph Text", "Convert to Point Text", "Split Text", "Text Across Pages", "Rasterize Type", null, "Convert to SFX", "Separate SFX Letters", "Keep in the bank…", null, "Merge Down", "Merge Visible"]);
   });
   ui.stage.addEventListener("dblclick", (event) => {
     const turning = transformOf();
@@ -21042,6 +21045,29 @@
     if (count) toast(fill(T("Text layers changed: {count}."), { count }));
   };
 
+  // Keep the layer clipboard independent from system text. Capture the
+  // destination before a permission prompt or a context menu moves focus.
+  const pasteOnPage = (point) => {
+    const doc = app.doc;
+    return point && point[0] >= 0 && point[0] < doc.width && point[1] >= 0 && point[1] < doc.height ? point : pastePoint(doc);
+  };
+  const cursorPoint = () => pasteOnPage(mouseAt && toDoc(mouseAt));
+  const pasteTextHere = async (point) => {
+    const doc = app.doc;
+    let text;
+    try {
+      text = await navigator.clipboard.readText();
+    } catch (error) {
+      toast(T("Cannot read text from the clipboard."), true);
+      return;
+    }
+    if (app.doc !== doc || !doc || ui.modal.open || !ui.editor.hidden || transformOf()) return;
+    if (!text) return toast(T("The clipboard is empty."), true);
+    ops.newText(point[0], point[1], text.replace(/\r\n?|\n/g, "\r"), null, null, null, true);
+  };
+  const pasteLayerHereItem = { label: "Paste Layer Here", keys: "Alt+Cmd+V", enabled: () => hasDoc() && Boolean(app.layerClipboard), action: () => ops.pasteLayers(cursorPoint()) };
+  const pasteTextHereItem = { label: "Paste Text Here", keys: "Alt+Shift+V", enabled: () => hasDoc(), action: () => pasteTextHere(cursorPoint()) };
+
   // Pasting: a picture becomes a layer, a line of text a text layer
   document.addEventListener("paste", (event) => {
     if (isText(document.activeElement)) return;
@@ -24406,6 +24432,9 @@
       { label: "Duplicate Layer", keys: "Cmd+J", enabled: hasLayer, action: duplicateLayer },
       // Edit > Clear's key deletes the layer when nothing is selected, as in Photoshop: said here
       { label: "Delete Layer", shownKeys: () => (clearKeys() ? keyLabel(clearKeys()) : ""), shownAccelerator: () => clearKeys().replace(/\bCmd\b/g, "CmdOrCtrl") || undefined, enabled: hasLayer, action: () => ops.deleteLayers() },
+      { label: "Copy Layer", keys: "Alt+Shift+Cmd+C", enabled: hasLayer, action: () => { if (ops.copyLayers()) toast(T("Copied.")); } },
+      { label: "Paste Layer", keys: "Alt+Shift+Cmd+V", enabled: () => hasDoc() && Boolean(app.layerClipboard), action: () => ops.pasteLayers() },
+      pasteLayerHereItem, pasteTextHereItem,
       null,
       { label: "Group Layers", keys: "Cmd+G", enabled: () => activeLayers().some((layer) => !layer.isBackground), action: () => ops.groupLayers(T("Group")) },
       { label: "Ungroup Layers", keys: "Shift+Cmd+G", enabled: () => activeLayers().some((layer) => layer.kind === "group"), action: () => ops.ungroupLayers() },

@@ -2,6 +2,9 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   vi: {
     "Select TypeR Clean": "Chọn TypeR Clean",
+    "Paste Layer Here": "Dán lớp tại đây",
+    "Paste Text Here": "Dán văn bản tại đây",
+    "Cannot read text from the clipboard.": "Không thể đọc văn bản từ bộ nhớ tạm.",
     "Opening Zoom": "Mức thu phóng khi mở",
     "Sync Zoom Across Tabs": "Đồng bộ thu phóng giữa các thẻ",
     "After the first tile": "Sau khối đầu tiên",

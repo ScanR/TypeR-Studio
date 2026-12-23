@@ -2,6 +2,9 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   zh: {
     "Select TypeR Clean": "选中 TypeR Clean",
+    "Paste Layer Here": "在此粘贴图层",
+    "Paste Text Here": "在此粘贴文本",
+    "Cannot read text from the clipboard.": "无法读取剪贴板中的文本。",
     "Opening Zoom": "打开时的缩放比例",
     "Sync Zoom Across Tabs": "同步各标签页的缩放比例",
     "After the first tile": "首个分块处理后",

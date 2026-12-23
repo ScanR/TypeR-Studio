@@ -12081,6 +12081,26 @@
     return layer;
   };
 
+  // Keep the relative positions of all members, including layer masks.
+  const placeCopies = (copies, place, doc, originals, moveAllMasks = false) => {
+    let dx = place.dx || 0;
+    let dy = place.dy || 0;
+    if (place.at) {
+      let bounds = null;
+      copies.forEach((layer, i) => {
+        if (layer.kind === "text") bounds = unionOf(bounds, boxOf(layer, doc));
+        if (layer.kind === "raster" && !layer.adjustment) bounds = unionOf(bounds, trimmedBox(layer, doc, originals[i]));
+      });
+      if (bounds) {
+        dx = place.at[0] - (bounds.left + bounds.right) / 2;
+        dy = place.at[1] - (bounds.top + bounds.bottom) / 2;
+      }
+    }
+    dx = Math.round(dx);
+    dy = Math.round(dy);
+    return dx || dy ? copies.map((layer) => shifted(layer, dx, dy, doc, moveAllMasks)) : copies;
+  };
+
   // A text at `factor` times its size: its letters, its leading and its box. The size of the
   // last run comes with it.
   const grownText = (base, factor) => {
@@ -16199,24 +16219,22 @@
       const chosen = new Set();
       doc.state.activeIds.forEach((id) => familyOf(doc.state.layers, id).forEach((member) => chosen.add(member)));
       const layers = doc.state.layers.filter((layer) => chosen.has(layer.id));
-      app.layerClipboard = { layers, width: doc.width, height: doc.height };
+      app.layerClipboard = { layers, width: doc.width, height: doc.height, resolution: doc.resolution };
       return layers.length;
     },
-    pasteLayers() {
+    pasteLayers(at) {
       const doc = app.doc;
       const held = app.layerClipboard;
       if (!doc || !held) return 0;
       const ids = new Map(held.layers.map((layer) => [layer.id, newId()]));
-      const copies = held.layers.map((layer) => {
-        const copy = Object.assign({}, layer, { id: ids.get(layer.id), group: ids.get(layer.group) || null, isBackground: false, clean: false, raw: layer.raw ? Object.assign({}, layer.raw) : undefined });
-        if (layer.kind === "text") {
-          copy.params = clone(layer.params);
-          const point = copy.params.layerText.textClickPoint;
-          point.horizontal = ((point.horizontal / 100) * held.width / doc.width) * 100;
-          point.vertical = ((point.vertical / 100) * held.height / doc.height) * 100;
-        }
+      const source = at ? held : { width: held.width, height: held.height, resolution: doc.resolution };
+      let copies = held.layers.map((layer) => {
+        const copy = Object.assign({}, layer, { id: ids.get(layer.id), scriptLine:undefined, group: ids.get(layer.group) || null, isBackground: false, clean: false, raw: layer.raw ? Object.assign({}, layer.raw) : undefined });
+        if (layer.kind === "text") copy.params = textParamsIn(layer, source, doc);
+        if (at) copy.link = undefined;
         return copy;
       });
+      if (at) copies = placeCopies(copies, { at }, doc, held.layers, true);
       commitState(doc, "Paste Layers", { layers: doc.state.layers.concat(copies), activeIds: copies.filter((layer) => !layer.group).map((layer) => layer.id) });
       firePanelEvent(EVENT_SELECT);
       return copies.length;
@@ -16421,18 +16439,7 @@
         if (layer.kind === "text") copy.params = textParamsIn(layer, source, doc);
         return copy;
       });
-      if (place) {
-        let dx = place.dx || 0;
-        let dy = place.dy || 0;
-        const boxes = place.at ? copies.filter((layer) => (layer.kind === "raster" && !layer.adjustment) || layer.kind === "text").map((layer) => (layer.kind === "text" ? boxOf(layer, doc) : trimmedBox(layer, doc))).filter(Boolean) : [];
-        if (boxes.length) {
-          dx = place.at[0] - (Math.min(...boxes.map((box) => box.left)) + Math.max(...boxes.map((box) => box.right))) / 2;
-          dy = place.at[1] - (Math.min(...boxes.map((box) => box.top)) + Math.max(...boxes.map((box) => box.bottom))) / 2;
-        }
-        dx = Math.round(dx);
-        dy = Math.round(dy);
-        if (dx || dy) copies = copies.map((layer) => shifted(layer, dx, dy, doc));
-      }
+      if (place) copies = placeCopies(copies, place, doc, held);
       const heads = copies.filter((layer) => !layer.group).map((layer) => layer.id);
       let layers = doc.state.layers.concat(copies);
       const target = targetId !== undefined && doc.state.layers.find((layer) => layer.id === targetId);
@@ -18533,7 +18540,7 @@
     // (x, y is then the top of its first line, or the top right of its box). Its lines start
     // at the top, as a Chinese or Japanese page sets them, where a horizontal text is centred.
     // `look` (from newTextLook): the style it takes instead of the Type tool's settings
-    newText(x, y, value, box, orientation, look) {
+    newText(x, y, value, box, orientation, look, centre = false) {
       const doc = app.doc;
       if (!doc) return null;
       const d = app.textDefaults;
@@ -18544,7 +18551,8 @@
       const paragraph = Object.assign({ alignment: way === "vertical" ? "left" : "center", autoLeadingPercentage: 1.2 }, look ? clone(look.paragraph) : d.hyphenate ? { hyphenate: true } : {});
       if (look && look.vertical !== (way === "vertical")) paragraph.alignment = way === "vertical" ? "left" : "center";
       const params = { layerText: { textKey: text, antiAlias: (look && look.antiAlias) || d.antiAlias || "antiAliasSmooth", textClickPoint: { horizontal: (x / doc.width) * 100, vertical: (y / doc.height) * 100 }, textStyleRange: [{ from: 0, to: text.length, textStyle: style }], paragraphStyleRange: [{ from: 0, to: text.length, paragraphStyle: paragraph }], textShape: [box ? { textType: "box", orientation: way, box: Object.assign({ verticalAlign: d.verticalAlign }, box) } : { textType: "point", orientation: way }] } };
-      const layer = newTextLayer(doc, params, look && look.stroke, text || "Text");
+      const made = newTextLayer(doc, params, look && look.stroke, text || "Text");
+      const layer = centre ? centredOn(made, doc, x, y) : made;
       commitState(doc, "Type Tool", { layers: addNewTexts(doc.state.layers, [layer], textSpotOf(doc)), activeIds: [layer.id] });
       firePanelEvent(EVENT_SELECT);
       return layer;

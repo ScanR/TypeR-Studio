@@ -2,6 +2,9 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ko: {
     "Select TypeR Clean": "TypeR Clean 선택",
+    "Paste Layer Here": "여기에 레이어 붙여넣기",
+    "Paste Text Here": "여기에 텍스트 붙여넣기",
+    "Cannot read text from the clipboard.": "클립보드의 텍스트를 읽을 수 없습니다.",
     "Opening Zoom": "열 때 확대율",
     "Sync Zoom Across Tabs": "탭 간 확대율 동기화",
     "After the first tile": "첫 타일 처리 후",

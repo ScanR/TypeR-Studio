@@ -2,6 +2,9 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   uk: {
     "Select TypeR Clean": "Вибрати TypeR Clean",
+    "Paste Layer Here": "Вставити шар тут",
+    "Paste Text Here": "Вставити текст тут",
+    "Cannot read text from the clipboard.": "Не вдалося прочитати текст із буфера обміну.",
     "Opening Zoom": "Масштаб під час відкриття",
     "Sync Zoom Across Tabs": "Синхронізувати масштаб вкладок",
     "After the first tile": "Після першого блока",
