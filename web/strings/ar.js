@@ -5,6 +5,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Paste Layer Here": "لصق الطبقة هنا",
     "Paste Text Here": "لصق النص هنا",
     "Cannot read text from the clipboard.": "تعذرت قراءة النص من الحافظة.",
+    "Centre Text on Last Layer (X)": "توسيط النص على آخر طبقة محددة (X)",
+    "Centre Text on Last Layer (Y)": "توسيط النص على آخر طبقة محددة (Y)",
     "Opening Zoom": "التكبير عند الفتح",
     "Sync Zoom Across Tabs": "مزامنة التكبير بين علامات التبويب",
     "After the first tile": "بعد أول جزء",

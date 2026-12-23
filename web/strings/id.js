@@ -5,6 +5,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Paste Layer Here": "Tempel lapisan di sini",
     "Paste Text Here": "Tempel teks di sini",
     "Cannot read text from the clipboard.": "Teks dari papan klip tidak dapat dibaca.",
+    "Centre Text on Last Layer (X)": "Pusatkan teks pada lapisan terakhir yang dipilih (X)",
+    "Centre Text on Last Layer (Y)": "Pusatkan teks pada lapisan terakhir yang dipilih (Y)",
     "Opening Zoom": "Zoom saat membuka",
     "Sync Zoom Across Tabs": "Sinkronkan zoom antar tab",
     "After the first tile": "Setelah blok pertama",

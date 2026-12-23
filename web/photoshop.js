@@ -16001,6 +16001,46 @@
       commitState(doc, "Move", { layers: doc.state.layers.map((layer) => (set.has(layer.id) ? shifted(layer, dx, dy, doc) : layer)) }, coalesce);
       firePanelEvent(EVENT_MOVE);
     },
+    // The last selected layer is the fixed reference. A single undo restores
+    // the whole selection, even when each text moved a different distance.
+    alignTextCentres(axis) {
+      const doc = app.doc;
+      if (!doc) return;
+      const { layers, activeIds } = doc.state;
+      const target = layers.find(layer => layer.id === activeIds[activeIds.length - 1]);
+      if (!target || target.kind === "group" || target.adjustment) return;
+      const box = target.kind === "text" ? boxOf(target, doc) : trimmedBox(target, doc);
+      if (!box) return;
+      const selected = new Set(activeIds);
+      const offsets = new Map();
+      const links = new Map();
+      const { baseOf } = clippingOf(layers);
+      for (const layer of layers) {
+        if (layer === target || !selected.has(layer.id) || layer.kind !== "text" || lockOf(layer, "position")) continue;
+        const bounds = boxOf(layer, doc);
+        const delta = axis === "x" ? box.xMid - bounds.xMid : box.yMid - bounds.yMid;
+        offsets.set(layer.id, delta);
+        if (layer.link && layer.link !== target.link) links.set(layer.link, delta);
+      }
+      // Explicitly selected texts have their own centres. Unselected linked
+      // artwork and clipped layers follow their text, never the reference.
+      const offsetOf = layer => offsets.get(layer.id) ?? links.get(layer.link);
+      let changed = false;
+      const aligned = layers.map(layer => {
+        if (layer === target || layer.isBackground || layer.kind === "group" || lockOf(layer, "position")) return layer;
+        const base = baseOf.get(layer.id);
+        let delta = offsetOf(layer) ?? (base && offsetOf(base));
+        if (delta == null) return layer;
+        if (layer.raster || layer.kind === "raster") delta = Math.round(delta);
+        if (Math.abs(delta) < 0.001) return layer;
+        changed = true;
+        return shifted(layer, axis === "x" ? delta : 0, axis === "y" ? delta : 0, doc);
+      });
+      if (changed) {
+        commitState(doc, "Move", { layers: aligned });
+        firePanelEvent(EVENT_MOVE);
+      }
+    },
     moveLayer(id, dx, dy) {
       ops.moveLayers([id], dx, dy);
     },

@@ -5,6 +5,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Paste Layer Here": "Katmanı buraya yapıştır",
     "Paste Text Here": "Metni buraya yapıştır",
     "Cannot read text from the clipboard.": "Panodaki metin okunamadı.",
+    "Centre Text on Last Layer (X)": "Metni son seçilen katmana göre ortala (X)",
+    "Centre Text on Last Layer (Y)": "Metni son seçilen katmana göre ortala (Y)",
     "Opening Zoom": "Açılış yakınlaştırması",
     "Sync Zoom Across Tabs": "Sekmeler arasında yakınlaştırmayı eşitle",
     "After the first tile": "İlk bloktan sonra",

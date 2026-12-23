@@ -5,6 +5,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Paste Layer Here": "Ebene hier einfügen",
     "Paste Text Here": "Text hier einfügen",
     "Cannot read text from the clipboard.": "Text aus der Zwischenablage kann nicht gelesen werden.",
+    "Centre Text on Last Layer (X)": "Text an der zuletzt gewählten Ebene zentrieren (X)",
+    "Centre Text on Last Layer (Y)": "Text an der zuletzt gewählten Ebene zentrieren (Y)",
     "Opening Zoom": "Zoom beim Öffnen",
     "Sync Zoom Across Tabs": "Zoom zwischen Tabs synchronisieren",
     "After the first tile": "Nach dem ersten Block",

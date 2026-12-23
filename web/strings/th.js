@@ -5,6 +5,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Paste Layer Here": "วางเลเยอร์ที่นี่",
     "Paste Text Here": "วางข้อความที่นี่",
     "Cannot read text from the clipboard.": "ไม่สามารถอ่านข้อความจากคลิปบอร์ดได้",
+    "Centre Text on Last Layer (X)": "จัดข้อความกึ่งกลางตามเลเยอร์ที่เลือกล่าสุด (X)",
+    "Centre Text on Last Layer (Y)": "จัดข้อความกึ่งกลางตามเลเยอร์ที่เลือกล่าสุด (Y)",
     "Opening Zoom": "ระดับการซูมเมื่อเปิด",
     "Sync Zoom Across Tabs": "ซิงค์การซูมระหว่างแท็บ",
     "After the first tile": "หลังประมวลผลส่วนแรก",

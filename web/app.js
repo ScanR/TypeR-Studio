@@ -2213,7 +2213,7 @@
     if (!boxes.length) return { box: null };
     return {
       box: { left: Math.min(...boxes.map((b) => b.left)), top: Math.min(...boxes.map((b) => b.top)), right: Math.max(...boxes.map((b) => b.right)), bottom: Math.max(...boxes.map((b) => b.bottom)) },
-      targets: snapTargets(ids),
+      targets: snapTargets(ids), text: movesText(ids),
     };
   };
   const movesText = (ids) => app.doc.state.layers.some((layer) => layer.kind === "text" && ids.includes(layer.id));
@@ -2233,10 +2233,20 @@
     return best;
   };
   // How far to go for a box's edges or middle to land on something
-  const snapBox = (b, { xs, ys }) => [
-    nearestTarget([b.left, (b.left + b.right) / 2, b.right], xs),
-    nearestTarget([b.top, (b.top + b.bottom) / 2, b.bottom], ys),
-  ];
+  const snapBox = (b, { xs, ys }, drag) => {
+    // When snapping text, give the page centre priority over a nearby
+    // edge. Leave it a little farther out than where it was picked up.
+    const axis = (start, end, size, targets, held) => {
+      const mid = (start + end) / 2;
+      const gap = size / 2 - mid;
+      if (drag) {
+        drag[held] = Math.abs(gap) * view().zoom < (drag[held] ? 10 : SNAP_PIXELS);
+        if (drag[held]) return gap;
+      }
+      return nearestTarget([start, mid, end], targets);
+    };
+    return [axis(b.left, b.right, app.doc.width, xs, "heldX"), axis(b.top, b.bottom, app.doc.height, ys, "heldY")];
+  };
   // The lines to show: one for each edge or middle of the box that is on a target
   const showLinesFor = (b, { xs, ys }) => {
     const lines = [];
@@ -2550,7 +2560,7 @@
         base = { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys), width: f.width, height: f.height, xMid: f.center[0], yMid: f.center[1], frame: one.spin.slice(0, 4) };
       }
     }
-    transform = { doc, state: doc.state, ids, base, cx: base.xMid, cy: base.yMid, sx: 1, sy: 1, angle: 0, kh: 0, kv: 0, keep: true, targets: snapTargets(ids) };
+    transform = { doc, state: doc.state, ids, base, cx: base.xMid, cy: base.yMid, sx: 1, sy: 1, angle: 0, kh: 0, kv: 0, keep: true, targets: snapTargets(ids), movesText: movesText(ids) };
     showTransform();
     renderOptions();
     renderStatus();
@@ -3076,7 +3086,7 @@
       t.cx = from.cx + dx;
       t.cy = from.cy + dy;
       if (snapsOn(event, t.ids)) {
-        const [sx, sy] = snapBox(box(), t.targets);
+        const [sx, sy] = snapBox(box(), t.targets, settings.snapText && t.movesText ? current : null);
         if (!event.shiftKey || dx) t.cx += sx;
         if (!event.shiftKey || dy) t.cy += sy;
         showLinesFor(box(), t.targets);
@@ -11924,7 +11934,7 @@
         if (!current.snap) current.snap = movingSnap();
         if (current.snap.box) {
           const at = (x, y) => ({ left: current.snap.box.left + x, top: current.snap.box.top + y, right: current.snap.box.right + x, bottom: current.snap.box.bottom + y });
-          const [sx, sy] = snapBox(at(dx, dy), current.snap.targets);
+          const [sx, sy] = snapBox(at(dx, dy), current.snap.targets, settings.snapText && current.snap.text ? current : null);
           if (!event.shiftKey || dx) dx += sx;
           if (!event.shiftKey || dy) dy += sy;
           showLinesFor(at(dx, dy), current.snap.targets);
@@ -24292,6 +24302,14 @@
   };
 
   const DESKTOP = Boolean(window.TypeRDesktop);
+  const canAlignReference = () => {
+    if (!app.doc || app.doc.state.activeIds.length < 2) return false;
+    const { layers, activeIds } = app.doc.state;
+    const ref = layers.find(layer => layer.id === activeIds[activeIds.length - 1]);
+    if (!ref || ref.kind === "group" || ref.adjustment) return false;
+    const selected = new Set(activeIds);
+    return layers.some(layer => layer.kind === "text" && layer !== ref && selected.has(layer.id));
+  };
   const findItem = { label: "Find Layers", keys: "Alt+Shift+Cmd+F", enabled: hasDoc, action: () => openFind() };
   // Layer > Layer Style, as Photoshop's. Its first part is the fx button's menu too (Layers
   // panel). On a layer that can't take a style, each says why when picked.
@@ -24488,6 +24506,8 @@
     ["Text", [
       // Photoshop's Type > Orientation and its Vertical Type tool in one: Chinese and Japanese
       // pages are set from top to bottom
+      { label: "Centre Text on Last Layer (X)", keys: "Alt+Cmd+X", enabled: canAlignReference, action: () => ops.alignTextCentres("x") },
+      { label: "Centre Text on Last Layer (Y)", keys: "Alt+Cmd+Y", enabled: canAlignReference, action: () => ops.alignTextCentres("y") },
       { label: "Vertical Text", home: "Layer", keys: "Alt+Shift+T", anywhere: true, check: verticalShown, enabled: hasDoc, action: () => setVerticalText(!verticalShown()) },
       { label: "Convert to Paragraph Text", home: "Layer", enabled: () => activeTexts().some((layer) => !isParagraph(layer)), action: () => activeTexts().forEach((layer) => { if (!isParagraph(layer)) ops.convertText(layer.id); }) },
       { label: "Convert to Point Text", home: "Layer", enabled: () => activeTexts().some(isParagraph), action: () => activeTexts().forEach((layer) => { if (isParagraph(layer)) ops.convertText(layer.id); }) },
