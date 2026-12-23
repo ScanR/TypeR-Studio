@@ -1020,6 +1020,18 @@
         }
       });
       const at = [bestX ? bestX.to : x, bestY ? bestY.to : y];
+      // A third page may have left a vacant corner inside a spread.
+      // Only offer the join when the page snaps to both edges of that corner.
+      if (apart.size === 1 && joinable(slot)) {
+        for (const other of slots) {
+          if (other === slot || !other.shown || !other.doc || !joinable(other)) continue;
+          const dx = at[0] - other.x, dy = at[1] - other.y;
+          if ((dx !== 0 && dx !== other.w - slot.w) || (dy !== 0 && dy !== other.h - slot.h)) continue;
+          if (!host.cornerFits(other.doc, dx, dy, slot.w, slot.h)) continue;
+          if (slots.some((one) => one !== slot && one !== other && one.shown && one.x < at[0] + slot.w && one.x + one.w > at[0] && one.y < at[1] + slot.h && one.y + one.h > at[1])) continue;
+          return { at, guides: [], join: { other, side: "corner", dx, dy } };
+        }
+      }
       // Against the side of a page and level with it: let go there, the two are joined. Not
       // where a third page lies: the page was only passing over it.
       const beside = joinable(slot) && apart.size === 1 ? slots.find((other) => other !== slot && other.shown && joinable(other) && at[1] === other.y && (at[0] === other.x + other.w || at[0] + slot.w === other.x)) : null;
@@ -1132,7 +1144,7 @@
     // they stood. If it can't, the page goes back where it came from.
     const join = (held) => {
       const { slot } = held;
-      const { other, side, dx } = held.join;
+      const { other, side, dx, dy } = held.join;
       const w = world();
       if (!w || pending) return;
       const corner = [Math.min(slot.x, other.x), Math.min(slot.y, other.y)];
@@ -1140,7 +1152,7 @@
       const placed = Boolean(other.place);
       const entry = (one) => ({ key: one.key, name: one.name, doc: one.doc, page: one.page });
       pending = "join";
-      Promise.resolve().then(() => host.join({ moved: entry(slot), onto: entry(other), side, dx })).catch((error) => {
+      Promise.resolve().then(() => host.join({ moved: entry(slot), onto: entry(other), side, dx, dy })).catch((error) => {
         console.warn("TypeR web: two pages of Flow couldn't be joined", error);
         return null;
       }).then((key) => {

@@ -5504,6 +5504,7 @@
       fileOf: (page) => chapterFile(page),
       // Two pages dragged side to side become one, a spread (joinPages)
       join: (ask) => joinPages(ask),
+      cornerFits: (...args) => cornerFits(...args),
       joinHint: (join) => (join && (join.side === "top" || join.side === "bottom") ? T("Release to join into one long page") : T("Release to join as a spread")),
       opening: (name) => fill(T("Opening {name}…"), { name }),
       // Over the name of a page, which it is moved by, and while it is held
@@ -18088,7 +18089,7 @@
     }
     return null;
   };
-  const joinPages = async ({ moved, onto, side, dx = 0 }) => {
+  const joinPages = async ({ moved, onto, side, dx = 0, dy = 0 }) => {
     if (!ui.editor.hidden) endEdit();
     if (!settleTransform()) return null;
     const sources = [onto, moved];
@@ -18109,16 +18110,18 @@
       }
       // `side`: where the page moved was put, left or right of the other, or above or below it
       // (`dx`: how far right of the other it stands, the two in line as they were in Flow)
+      const corner = side === "corner";
+      if (corner && !cornerFits(docs[0], dx, dy, docs[1].width, docs[1].height)) return null;
       const stacked = side === "top" || side === "bottom";
       const left = side === "left" || side === "top" ? docs[1] : docs[0];
       const right = left === docs[1] ? docs[0] : docs[1];
       const shift = stacked ? Math.round(dx) : 0;
       const ontoX = Math.max(0, -shift);
       const movedX = Math.max(0, shift);
-      const width = stacked ? Math.max(ontoX + docs[0].width, movedX + docs[1].width) : left.width + right.width;
-      const height = stacked ? left.height + right.height : Math.max(left.height, right.height);
+      const width = corner ? left.width : stacked ? Math.max(ontoX + docs[0].width, movedX + docs[1].width) : left.width + right.width;
+      const height = corner ? left.height : stacked ? left.height + right.height : Math.max(left.height, right.height);
       // Where each page goes in the new one: side by side, or one under the other
-      const places = stacked ? [[left, left === docs[0] ? ontoX : movedX, 0], [right, right === docs[0] ? ontoX : movedX, left.height]] : [[left, 0, 0], [right, left.width, 0]];
+      const places = corner ? [[left, 0, 0], [right, dx, dy]] : stacked ? [[left, left === docs[0] ? ontoX : movedX, 0], [right, right === docs[0] ? ontoX : movedX, left.height]] : [[left, 0, 0], [right, left.width, 0]];
       if (!PS.canvasFits(width, height)) {
         toast(T("These two pages are too large to make one page."), true);
         return null;
@@ -18176,7 +18179,10 @@
       // Saved, it takes the place of the two pages' files (saveHome); `seam`: where the right
       // one starts, or the one below (`stacked`)
       spread.home = home && { folder: home.folder, dir: home.dir, replaces: () => home.files };
-      spread.seam = stacked ? left.height : left.width;
+      if (corner) {
+        // Text may extend beyond the page or across the seam after the join.
+        spread.corner = { folder: top, width, height, box: { left: dx, top: dy, right: dx + right.width, bottom: dy + right.height } };
+      } else spread.seam = stacked ? left.height : left.width;
       spread.stacked = stacked;
 
       // What brings the two pages back: their places in the chapter, and the documents that
@@ -18196,6 +18202,13 @@
         chapter.pages = chapter.pages.filter((one) => !members.some((part) => part.page === one));
         chapter.pages.splice(at, 0, page);
         chapter.at = at;
+      }
+      // Closing a spread to join it again is not undoing the previous join.
+      // Its undo record belongs to the nested page until it comes back.
+      for (const part of parts) {
+        if (!spreads.has(part.doc)) continue;
+        part.nested = spreads.get(part.doc);
+        spreads.delete(part.doc);
       }
       spreads.set(spread, { page, parts, saved: false });
       sources.forEach((entry) => {
@@ -18230,6 +18243,7 @@
     if (!record) return;
     spreads.delete(spread);
     pagesBack(record);
+    for (const part of record.parts) if (part.nested) spreads.set(part.doc, part.nested);
     // Their tabs where the spread had its own, in the order they were in
     const tabs = record.parts.filter((part) => part.doc && !app.docs.includes(part.doc)).sort((a, b) => a.tab - b.tab).map((part) => part.doc);
     app.docs.splice(app.docs.includes(spread) ? app.docs.indexOf(spread) : app.docs.length, 0, ...tabs);
@@ -18309,9 +18323,9 @@
     return out;
   };
   // Where a layer, or what a folder holds, shows on its page
-  const shownBox = (doc, layer) => {
+  const shownBox = (doc, layer, skipText = false) => {
     const family = familyIds(doc.state.layers, layer.id);
-    const boxes = doc.state.layers.filter((one) => family.has(one.id) && one.kind !== "group").map((one) => ops.pixelBox(one, doc)).filter((box) => box && box.right > box.left);
+    const boxes = doc.state.layers.filter((one) => family.has(one.id) && one.kind !== "group" && !(skipText && one.kind === "text")).map((one) => ops.pixelBox(one, doc)).filter((box) => box && box.right > box.left);
     if (!boxes.length) return null;
     return { left: Math.min(...boxes.map((box) => box.left)), right: Math.max(...boxes.map((box) => box.right)), top: Math.min(...boxes.map((box) => box.top)), bottom: Math.max(...boxes.map((box) => box.bottom)) };
   };
@@ -18322,6 +18336,28 @@
     for (const a of tops) for (const b of tops) if (a !== b && a.name !== b.name && `${a.name}-${b.name}` === base) return [a, b];
     return null;
   };
+  // A vacant corner borders two joined pages. Check their actual bounds
+  // (also after reopening a PSD) and leave any added artwork untouched.
+  const cornerFits = (doc, x, y, w, h) => {
+    if (w >= doc.width || h >= doc.height || (x !== 0 && x + w !== doc.width) || (y !== 0 && y + h !== doc.height)) return false;
+    const folders = spreadFolders(doc);
+    if (!folders) return false;
+    // A scan a pixel or two narrower still fits. Never allow overlap.
+    const close = (a, b) => Math.abs(a - b) <= 2;
+    let beside = false, above = false;
+    for (const layer of doc.state.layers) {
+      if (layer.group) continue;
+      const b = shownBox(doc, layer);
+      if (!b) continue;
+      const across = b.left < x + w && b.right > x;
+      const along = b.top < y + h && b.bottom > y;
+      if (across && along) return false;
+      if (!folders.includes(layer)) continue;
+      if (along && (close(b.right, x) || close(b.left, x + w))) beside = true;
+      if (across && (close(b.bottom, y) || close(b.top, y + h))) above = true;
+    }
+    return beside && above;
+  };
   // Whether a page in Flow, open or not, may be a spread: the menu offers to separate it
   const maybeSpread = ({ doc, page }) => (doc ? spreads.has(doc) || Boolean(spreadFolders(doc)) : Boolean(page && /^[^-].*-.*[^-]$/.test(bareName(page.file.name))));
   // The two pages of a spread: their folders in reading order, which one is on the left, and the
@@ -18331,8 +18367,34 @@
   const spreadParts = (doc) => {
     const folders = spreadFolders(doc);
     if (!folders) return null;
+    const cornerParts = (i, box) => ({ folders, corner: box, left: folders[1 - i], right: folders[i] });
+    if (doc.corner) {
+      const i = folders.findIndex(folder => folder.id === doc.corner.folder);
+      if (i < 0 || doc.width !== doc.corner.width || doc.height !== doc.corner.height) return null;
+      return cornerParts(i, doc.corner.box);
+    }
     const boxes = folders.map((folder) => shownBox(doc, folder));
     if (boxes.some((box) => !box)) return null;
+    if (!doc.seam) {
+      // A reopened PSD has only its folders. Ignore lettering that can
+      // overhang the page and bound the artwork to integer canvas pixels.
+      const bounds = folders.map((folder, i) => {
+        const b = shownBox(doc, folder, true) || boxes[i];
+        return { left: Math.max(0, Math.floor(b.left)), top: Math.max(0, Math.floor(b.top)),
+          right: Math.min(doc.width, Math.ceil(b.right)), bottom: Math.min(doc.height, Math.ceil(b.bottom)) };
+      });
+      if (bounds.some(b => b.left >= b.right || b.top >= b.bottom)) return null;
+      const contains = (a, b) => a.left <= b.left + 1 && a.top <= b.top + 1 && a.right >= b.right - 1 && a.bottom >= b.bottom - 1;
+      const i = bounds.findIndex((b, index) => contains(bounds[1 - index], b));
+      if (i >= 0) {
+        // A straight cut through overlapping folders could discard an entire page.
+        const b = bounds[i];
+        const full = { left: 0, top: 0, right: doc.width, bottom: doc.height };
+        if (!contains(bounds[1 - i], full) || b.right - b.left >= doc.width - 1 || b.bottom - b.top >= doc.height - 1 ||
+            (b.left > 1 && b.right < doc.width - 1) || (b.top > 1 && b.bottom < doc.height - 1)) return null;
+        return cornerParts(i, b);
+      }
+    }
     const apart = (a, b, from, to) => a[to] <= b[from] + 1 || b[to] <= a[from] + 1;
     const stacked = doc.stacked !== undefined ? doc.stacked : apart(boxes[0], boxes[1], "top", "bottom") && !apart(boxes[0], boxes[1], "left", "right");
     const from = stacked ? "top" : "left";
@@ -18375,7 +18437,7 @@
       // they were PSDs: the pages are saved over them.
       const halves = parts.folders.map((folder) => {
         const was = record ? record.parts.find((part) => bareName(part.page ? part.page.file.name : part.doc ? part.doc.name : "") === folder.name) || null : null;
-        const own = was && was.page && /\.ps[db]$/i.test(was.page.file.name) ? was.page : null;
+        const own = was && !was.nested && was.page && /\.ps[db]$/i.test(was.page.file.name) ? was.page : null;
         return { folder, was, own, name: own ? own.file.name : `${folder.name}.psd` };
       });
       for (const half of halves) {
@@ -18402,6 +18464,12 @@
           if (layer.group || layer.id === other.id) return false;
           if (layer.id === half.folder.id) return true;
           const box = shownBox(source, layer);
+          if (parts.corner) {
+            const b = parts.corner;
+            if (!box) return true;
+            return isLeft ? box.left < b.left || box.right > b.right || box.top < b.top || box.bottom > b.bottom
+              : box.right > b.left && box.left < b.right && box.bottom > b.top && box.top < b.bottom;
+          }
           // A text across the line where the two pages meet goes with the upper one, and from
           // there on to the other (Across.check): on both, it would be two texts on each
           if (box && parts.stacked && !isLeft && Across && parts.folders[0] === parts.left && layer.kind === "text" && !layer.warp && !layer.sfx && box.top < from) return false;
@@ -18422,7 +18490,10 @@
           ops.ungroupLayers();
         }
         // One above the other, each page as wide as it was: its own pixels say where it is
-        if (parts.stacked) {
+        if (parts.corner) {
+          const own = parts.corner;
+          if (!isLeft) ops.crop(own.left, own.top, own.right, own.bottom, undefined, false);
+        } else if (parts.stacked) {
           const own = parts.boxes[parts.folders.indexOf(half.folder)];
           ops.crop(Math.max(0, Math.floor(own.left)), from, Math.min(width, Math.ceil(own.right)), to, undefined, false);
         } else ops.crop(from, 0, to, height, undefined, false);
@@ -18453,10 +18524,16 @@
       const at = page && chapter ? chapter.pages.indexOf(page) : -1;
       const pages = halves.map((half) => half.own || { file: new File([], half.name, { type: "image/vnd.adobe.photoshop" }), handle: null });
       if (at >= 0) chapter.pages.splice(at, 1, ...pages);
+      // An unsaved nested spread has an empty placeholder in the chapter.
+      // Only its original pages can be reopened when the split is discarded.
+      const originals = part => part.nested
+        ? part.nested.parts.slice().sort((a, b) => a.at - b.at).flatMap(originals)
+        : part.page ? [part.page] : [];
       made.forEach((one, index) => {
         // Closed without being saved, a page gives its place back: to the spread, or to the page
         // it was before the join
-        const back = halves[index].own ? null : record ? (halves[index].was && halves[index].was.page) || null : page;
+        const half = halves[index];
+        const back = half.own ? [] : half.was ? originals(half.was) : !record && page ? [page] : [];
         splits.set(one, { page: at >= 0 ? pages[index] : null, back });
       });
       if (doc && app.docs.includes(doc)) ops.closeDoc(doc);
@@ -18497,9 +18574,8 @@
       if (app.docs.includes(one)) return;
       splits.delete(one);
       const at = record.page && chapter ? chapter.pages.indexOf(record.page) : -1;
-      if (at < 0 || !record.back) return;
-      if (chapter.pages.includes(record.back)) chapter.pages.splice(at, 1);
-      else chapter.pages.splice(at, 1, record.back);
+      if (at < 0 || !record.back.length) return;
+      chapter.pages.splice(at, 1, ...record.back.filter(original => !chapter.pages.includes(original)));
       changed = true;
     });
     if (changed) {
