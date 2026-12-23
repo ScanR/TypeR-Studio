@@ -253,6 +253,7 @@
   const breaksUnspaced = (before, after) => unspaced(before) && unspaced(after) && !UNSPACED_NO_START.test(after[0]);
   // Whether a line can end between these two letters with nothing added: both of a script
   // written without spaces
+  const betweenDots = (before, after) => (before === "." || before === "…") && (after === "." || after === "…");
   const breaksBare = (before, after) => breaksUnspaced(before, after) || CJK.breaksBetween(before, after);
   // The places inside a text where a line can break without a space: null when it has none
   const softBreaksOf = (text) => {
@@ -11620,6 +11621,9 @@
   // A break between two words of a text written without spaces (see softBreaksOf) took nothing
   // away; one made at a space of such a text took the space, which comes back when the lines
   // are joined: the Line Breaks panel notes it, and so does the script TypeR pasted.
+  // Imported or typed lines between ellipses stand for a space. Only
+  // a cut placed inside a run of dots by this panel took nothing away.
+  const dotCut = index => "dots:" + index;
   const spaceKey = (left, right) => " " + hyphenKey(left, right);
   const spaceLost = (left, right, source, cuts) => {
     if (cuts && cuts.includes(spaceKey(left, right))) return true;
@@ -11662,7 +11666,9 @@
       };
       const following = rows[index + 1].map((run) => run.text).join("");
       if (runs.hyphenated) chars.pop();
-      else if (following && breaksBare(previous.ch, lettersOf(following.slice(0, 16))[0])) {
+      else if (betweenDots(previous.ch, following[0]) && layer.cuts?.includes(dotCut(chars.length))) {
+        // Keep the recorded break below, without adding a space.
+      } else if (following && breaksBare(previous.ch, lettersOf(following.slice(0, 16))[0])) {
         // Thai and the like: the next line follows with nothing between them, unless the
         // break was made at a space
         if (!runs.bare && spaceLost(wordBefore(), (/^[^\s]*/.exec(following) || [""])[0], layer.source, layer.cuts)) chars.push({ ch: " ", style: previous.style || base });
@@ -11713,6 +11719,8 @@
           out.pop();
           // The space of a text written without spaces is noted, to come back with the lines joined
           if (index > 1 && breaksBare(model.chars[index - 2].ch, item.ch)) cuts.push(spaceKey(wordAround(index - 2, -1), lineStartAt(index)));
+        } else if (betweenDots(previous.ch, item.ch)) {
+          cuts.push(dotCut(index));
         } else if (previous.ch !== "-" && !breaksBare(previous.ch, item.ch)) {
           out.push({ ch: "-", style: previous.style });
           cuts.push(hyphenKey(wordAround(index - 1, -1), wordAround(index, 1)));

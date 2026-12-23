@@ -95,18 +95,16 @@
       const found = new Set();
       const soft = PS.softBreaksOf(model.chars.map((item) => item.ch).join(""));
       let at = 0;
-      if (soft) {
-        model.chars.forEach((item, index) => {
-          if (soft.has(at)) found.add(index);
-          at += item.ch.length;
-        });
-      }
+      model.chars.forEach((item, index) => {
+        if (soft?.has(at) || (index && PS.betweenDots(model.chars[index - 1].ch, item.ch))) found.add(index);
+        at += item.ch.length;
+      });
       softSets.set(model, found);
     }
     return softSets.get(model);
   };
   // Whether a break after `previous` and before `next` adds no hyphen
-  const plainBreak = (previous, next) => previous.ch === " " || previous.ch === "-" || Boolean(next && PS.breaksBare(previous.ch, next.ch));
+  const plainBreak = (previous, next) => previous.ch === " " || previous.ch === "-" || Boolean(next && (PS.breaksBare(previous.ch, next.ch) || PS.betweenDots(previous.ch, next.ch)));
 
   // Punctuation, spaces and hyphens end a run of letters: "beaucoup," cuts like "beaucoup"
   const findSyllables = () => {
@@ -461,8 +459,13 @@
   const allGaps = () => {
     const out = [];
     const soft = softBreaks();
+    // A row of dots may be stacked. In dialogue, keep the punctuation
+    // together unless the user deliberately clicks between two dots.
+    const onlyDots = model.chars.every(item => item.ch === "." || item.ch === "…");
     model.chars.forEach((item, index) => {
-      if (index > 0 && index < model.chars.length && (model.chars[index - 1].ch === " " || model.chars[index - 1].ch === "-" || soft.has(index)) && item.ch !== " ") out.push(index);
+      if (!index || item.ch === " ") return;
+      const previous = model.chars[index - 1].ch;
+      if (previous === " " || previous === "-" || (soft.has(index) && (onlyDots || !PS.betweenDots(previous, item.ch)))) out.push(index);
     });
     return out;
   };
@@ -642,7 +645,7 @@
     if (!found) return;
     const previous = model.chars[found.at - 1];
     commit(Array.from(breakSet).concat(found.at));
-    tell({ mode: "break", cut: previous.ch !== " " && previous.ch !== "-", alt: event.altKey || cutAnywhere });
+    tell({ mode: "break", cut: !plainBreak(previous, model.chars[found.at]), alt: event.altKey || cutAnywhere });
   });
   lines.addEventListener("pointercancel", () => {
     stopPanning();
