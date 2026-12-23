@@ -24654,6 +24654,8 @@
       // Photoshop's Shift+Cmd+N opens a private window from a browser tab: it only arrives in the installed app or full screen
       { label: "New Layer", keys: DESKTOP ? "Shift+Cmd+N" : "Alt+Shift+Cmd+N", alias: DESKTOP ? undefined : "Shift+Cmd+N", enabled: hasDoc, action: () => ops.newLayer(nextLayerName()) },
       { label: "New Group", enabled: hasDoc, action: () => ops.newGroup(T("Group")) },
+      layerItem("New Adjustment Layer"),
+      null,
       { label: "Duplicate Layer", keys: "Cmd+J", enabled: hasLayer, action: duplicateLayer },
       // Edit > Clear's key deletes the layer when nothing is selected, as in Photoshop: said here
       { label: "Delete Layer", shownKeys: () => (clearKeys() ? keyLabel(clearKeys()) : ""), shownAccelerator: () => clearKeys().replace(/\bCmd\b/g, "CmdOrCtrl") || undefined, enabled: hasLayer, action: () => ops.deleteLayers() },

@@ -2,6 +2,16 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   id: {
     "Save as Default": "Simpan sebagai bawaan",
+    "Save separate PSD copies": "Simpan salinan PSD terpisah",
+    "Selected pages open in tabs. Save them after review. For large chapters, work in small batches.": "Halaman terpilih dibuka di tab. Simpan setelah ditinjau. Bagi bab panjang menjadi beberapa bagian kecil.",
+    "Pencil curves are read-only.": "Kurva pensil hanya bisa dibaca.",
+    "New Adjustment Layer": "Lapisan penyesuaian baru",
+    "Curves…": "Kurva…",
+    "Threshold…": "Ambang…",
+    "Hue/Saturation…": "Rona/Saturasi…",
+    "Exposure…": "Pencahayaan…",
+    "Posterize…": "Posterisasi…",
+    "Gradient Map…": "Peta gradasi…",
     "Dodge Tool": "Alat terangkan",
     "Burn Tool": "Alat gelapkan",
     "Select TypeR Clean": "Pilih TypeR Clean",

@@ -2,6 +2,16 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   uk: {
     "Save as Default": "Зберегти як типове",
+    "Save separate PSD copies": "Зберегти окремі копії PSD",
+    "Selected pages open in tabs. Save them after review. For large chapters, work in small batches.": "Вибрані сторінки відкриються у вкладках. Збережіть їх після перевірки. Довгі розділи опрацьовуйте частинами.",
+    "Pencil curves are read-only.": "Криві олівця доступні лише для читання.",
+    "New Adjustment Layer": "Новий коригувальний шар",
+    "Curves…": "Криві…",
+    "Threshold…": "Поріг…",
+    "Hue/Saturation…": "Тон/Насиченість…",
+    "Exposure…": "Експозиція…",
+    "Posterize…": "Постеризація…",
+    "Gradient Map…": "Карта градієнта…",
     "Dodge Tool": "Освітлювач",
     "Burn Tool": "Випалювач",
     "Select TypeR Clean": "Вибрати TypeR Clean",

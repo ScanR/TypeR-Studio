@@ -2,6 +2,16 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ko: {
     "Save as Default": "기본값으로 저장",
+    "Save separate PSD copies": "PSD 사본을 별도로 저장",
+    "Selected pages open in tabs. Save them after review. For large chapters, work in small batches.": "선택한 페이지가 탭에서 열립니다. 검토 후 저장하세요. 긴 챕터는 나눠서 작업하세요.",
+    "Pencil curves are read-only.": "연필 곡선은 읽기 전용입니다.",
+    "New Adjustment Layer": "새 조정 레이어",
+    "Curves…": "곡선…",
+    "Threshold…": "한계값…",
+    "Hue/Saturation…": "색조/채도…",
+    "Exposure…": "노출…",
+    "Posterize…": "포스터화…",
+    "Gradient Map…": "그레이디언트 맵…",
     "Dodge Tool": "닷지 도구",
     "Burn Tool": "번 도구",
     "Select TypeR Clean": "TypeR Clean 선택",

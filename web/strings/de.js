@@ -2,6 +2,16 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   de: {
     "Save as Default": "Als Standard speichern",
+    "Save separate PSD copies": "Separate PSD-Kopien speichern",
+    "Selected pages open in tabs. Save them after review. For large chapters, work in small batches.": "Die gewählten Seiten öffnen sich in Tabs. Nach der Prüfung speichern. Große Kapitel in kleinen Gruppen bearbeiten.",
+    "Pencil curves are read-only.": "Bleistiftkurven sind schreibgeschützt.",
+    "New Adjustment Layer": "Neue Einstellungsebene",
+    "Curves…": "Gradationskurven…",
+    "Threshold…": "Schwellenwert…",
+    "Hue/Saturation…": "Farbton/Sättigung…",
+    "Exposure…": "Belichtung…",
+    "Posterize…": "Tontrennung…",
+    "Gradient Map…": "Verlaufsumsetzung…",
     "Dodge Tool": "Abwedler",
     "Burn Tool": "Nachbelichter",
     "Select TypeR Clean": "TypeR Clean auswählen",
