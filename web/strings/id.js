@@ -2,6 +2,8 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   id: {
     "Save as Default": "Simpan sebagai bawaan",
+    "Dodge Tool": "Alat terangkan",
+    "Burn Tool": "Alat gelapkan",
     "Select TypeR Clean": "Pilih TypeR Clean",
     "Paste Layer Here": "Tempel lapisan di sini",
     "Paste Text Here": "Tempel teks di sini",

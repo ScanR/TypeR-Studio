@@ -2,6 +2,8 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   zh: {
     "Save as Default": "保存为默认值",
+    "Dodge Tool": "减淡工具",
+    "Burn Tool": "加深工具",
     "Select TypeR Clean": "选中 TypeR Clean",
     "Paste Layer Here": "在此粘贴图层",
     "Paste Text Here": "在此粘贴文本",

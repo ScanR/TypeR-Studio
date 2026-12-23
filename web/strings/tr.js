@@ -2,6 +2,8 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   tr: {
     "Save as Default": "Varsayılan olarak kaydet",
+    "Dodge Tool": "Soldurma aracı",
+    "Burn Tool": "Yakma aracı",
     "Select TypeR Clean": "TypeR Clean katmanını seç",
     "Paste Layer Here": "Katmanı buraya yapıştır",
     "Paste Text Here": "Metni buraya yapıştır",

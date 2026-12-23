@@ -40,7 +40,7 @@
 
   const STORE = "typer.web.retouch";
   const prefs = (() => {
-    const out = { healAll: true, colors: "fgbg", custom: null, type: "linear", method: "perceptual", opacity: 100, reverse: false, dither: true, blurStrength: 50, sharpenStrength: 50, smudgeStrength: 50, blurAll: false, sharpenAll: false, smudgeAll: false, finger: false };
+    const out = { healAll: true, colors: "fgbg", custom: null, type: "linear", method: "perceptual", opacity: 100, reverse: false, dither: true, dodgeStrength: 50, burnStrength: 50, blurStrength: 50, sharpenStrength: 50, smudgeStrength: 50, blurAll: false, sharpenAll: false, smudgeAll: false, finger: false };
     try {
       Object.assign(out, JSON.parse(window.localStorage.getItem(STORE)) || {});
     } catch (error) {
@@ -142,13 +142,13 @@
 
   // Their strokes are app.js's, as the Brush's, painted by photoshop.js (beginRetouch): here are
   // their options, each tool its own, as in Photoshop
-  const BRUSHES = new Set(["blur", "sharpen", "smudge"]);
+  const BRUSHES = new Set(["blur", "sharpen", "smudge", "dodge", "burn"]);
   // What a stroke of `tool` does. Alt held: the Blur sharpens and the Sharpen blurs, the Smudge
   // turns Finger Painting on or off.
   const brush = (tool, alt) => {
-    const used = alt && tool === "blur" ? "sharpen" : alt && tool === "sharpen" ? "blur" : tool;
+    const used = alt && tool === "dodge" ? "burn" : alt && tool === "burn" ? "dodge" : alt && tool === "blur" ? "sharpen" : alt && tool === "sharpen" ? "blur" : tool;
     const finger = tool === "smudge" && prefs.finger !== Boolean(alt);
-    return { tool: used, strength: prefs[`${tool}Strength`] / 100, finger: finger ? Object.assign({}, app.fg) : null, sampleAll: Boolean(prefs[`${tool}All`]) };
+    return { tool: used, range:prefs[tool+"Range"] || "midtones", strength: prefs[`${tool}Strength`] / 100, finger: finger ? Object.assign({}, app.fg) : null, sampleAll: Boolean(prefs[`${tool}All`]) };
   };
   const brushOptions = (bar, tool) => {
     const key = `${tool}Strength`;
@@ -157,7 +157,16 @@
       keepPrefs();
     });
     strength.id = "retouch-strength";
-    bar.appendChild(App().scrubbed(T("Strength"), strength));
+    const tonal = tool === "burn" || tool === "dodge";
+    if (tonal) {
+      const select = document.createElement("select");
+      select.title = T("Range");
+      for (const name of ["Shadows","Midtones","Highlights"]) select.add(new Option(T(name),name.toLowerCase()));
+      select.value = prefs[tool+"Range"] || "midtones";
+      select.onchange = () => { prefs[tool+"Range"] = select.value; keepPrefs(); };
+      bar.appendChild(select);
+    }
+    bar.appendChild(App().scrubbed(tonal ? T("Exposure…").replace(/…$/,"") : T("Strength"), strength));
     bar.appendChild(App().checkbox(T("Sample all layers"), prefs[`${tool}All`], (on) => {
       prefs[`${tool}All`] = on;
       keepPrefs();

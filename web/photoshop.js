@@ -4336,6 +4336,26 @@
     const n = gw * gh * 4;
     const L = rtBuffer(rt, "buf", n);
     rtCopy(rt, L, gl, gt, gw, gh, false);
+    if (rt.tool === "dodge" || rt.tool === "burn") {
+      const out = rtBuffer(rt, "out", width * height * 4);
+      const dodge = rt.tool === "dodge";
+      for (let y = 0; y < height; y++) {
+        for (let x = 0, o = y * width, g = ((top + y - gt) * gw + left - gl) * 4; x < width; x++, o++, g += 4) {
+          const a = L[g + 3];
+          const light = a > 0 ? (L[g]*0.2126+L[g+1]*0.7152+L[g+2]*0.0722)/a : 0;
+          const weight = rt.range === "shadows" ? (1-light)**2 : rt.range === "highlights" ? light**2 : 4*light*(1-light);
+          const k = kw[o] * weight * (dodge ? 1 : -1);
+          for (let c = 0; c < 3; c++) {
+            const v = L[g + c];
+            out[o * 4 + c] = a > 0 ? v + k * v * (1 - v / a) : 0;
+          }
+          out[o * 4 + 3] = a;
+        }
+      }
+      rtCopy(rt, out, left, top, width, height, true);
+      if (rt.all) rtTouch(rt, left, top, width, height);
+      return true;
+    }
     const B = rtBuffer(rt, "blurred", n);
     const T = rtBuffer(rt, "tmp", n);
     B.set(L.subarray(0, n));
@@ -4495,7 +4515,7 @@
   const beginRetouch = (doc, layerId, fields) => {
     const { tool, strength, finger, sampleAll } = fields.retouch;
     const size = Math.max(1, Number(fields.size) || 1);
-    const rt = { doc, tool, layerId, target: fields.target || null, tiles: new Map(), carry: null, last: null, rest: 0, before: null };
+    const rt = { doc, tool, layerId, range:fields.retouch.range, target: fields.target || null, tiles: new Map(), carry: null, last: null, rest: 0, before: null };
     const live = { retouch: rt, box: null };
     if (rt.target) {
       const holder = maskHolder(doc, rt.target, layerId);
@@ -4550,7 +4570,7 @@
     // The Blur's reach grows with the brush, within a few pixels; the Sharpen looks close by
     const sigma = tool === "blur" ? Math.max(1.5, Math.min(5, size * 0.06)) : 1;
     rt.radius = Math.max(1, Math.round((Math.sqrt(6 * sigma * sigma + 1) - 1) / 2));
-    rt.halo = rt.radius * 2 + 1;
+    rt.halo = tool === "dodge" || tool === "burn" ? 0 : rt.radius * 2 + 1;
     if (finger && smudge) {
       const gray = grayOf(finger);
       rt.finger = rt.gray ? [gray, gray, gray, 255] : [finger.r, finger.g, finger.b, 255];
@@ -4587,7 +4607,7 @@
     });
     if (area) rtShow(rt, live, area);
   };
-  const RETOUCH_NAMES = { smudge: "Smudge Tool", blur: "Blur Tool", sharpen: "Sharpen Tool" };
+  const RETOUCH_NAMES = { dodge: "Dodge Tool", burn: "Burn Tool", smudge: "Smudge Tool", blur: "Blur Tool", sharpen: "Sharpen Tool" };
   // The tiles the stroke changed, side by side in a row as one picture each: one step of history
   const endRetouch = (doc, live) => {
     const rt = live.retouch;

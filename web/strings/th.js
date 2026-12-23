@@ -2,6 +2,8 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   th: {
     "Save as Default": "บันทึกเป็นค่าเริ่มต้น",
+    "Dodge Tool": "เครื่องมือเพิ่มแสง",
+    "Burn Tool": "เครื่องมือลดแสง",
     "Select TypeR Clean": "เลือก TypeR Clean",
     "Paste Layer Here": "วางเลเยอร์ที่นี่",
     "Paste Text Here": "วางข้อความที่นี่",

@@ -112,6 +112,8 @@
     patch: SVG('<path d="M3 9V5a2 2 0 0 1 2-2h4" stroke-dasharray="2 2.5"/><path d="M13 3h2" stroke-dasharray="2 2.5"/><path d="M3 13v2" stroke-dasharray="2 2.5"/><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M11 11h7v7h-7z" stroke-dasharray="1.5 1.5" stroke-width="1.5"/>'),
     // Photoshop's three: Lucide's droplet, a narrow cone on its grid, and its pointer, turned
     blur: SVG('<path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 10.1 5 12 5 15a7 7 0 0 0 7 7z"/>'),
+    dodge: SVG('<circle cx="14" cy="9" r="6"/><path d="M10 14 4 21"/>'),
+    burn: SVG('<path d="M12 2c1 6-7 8-7 13a7 7 0 0 0 14 0c0-3-1-6-3-8l-1 5Z"/>'),
     sharpen: SVG('<path d="M11.1 3.6a1 1 0 0 1 1.8 0l5.6 16a1 1 0 0 1-.9 1.4H6.4a1 1 0 0 1-.9-1.4z"/>'),
     smudge: SVG('<g transform="rotate(-20 12 12)"><path d="M22 14a8 8 0 0 1-8 8"/><path d="M18 11v-1a2 2 0 0 0-2-2a2 2 0 0 0-2 2"/><path d="M14 10V9a2 2 0 0 0-2-2a2 2 0 0 0-2 2v1"/><path d="M10 9.5V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v10"/><path d="M18 11a2 2 0 1 1 4 0v3a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></g>'),
     // A square whose diagonals fade from one corner to the other, on Lucide's grid
@@ -3489,6 +3491,8 @@
     ["blur", "Blur Tool", ""],
     ["sharpen", "Sharpen Tool", ""],
     ["smudge", "Smudge Tool", ""],
+    ["dodge", "Dodge Tool", "O"],
+    ["burn", "Burn Tool", "Alt+O"],
     null,
     ["brush", "Brush", "B"],
     ["eraser", "Eraser", "E"],
@@ -3510,7 +3514,7 @@
   ];
   // The Smudge, Blur and Sharpen tools: they rework the pixels there are (photoshop.js
   // beginRetouch), with options of their own (retouch.js)
-  const RETOUCH_BRUSHES = new Set(["blur", "sharpen", "smudge"]);
+  const RETOUCH_BRUSHES = new Set(["blur", "sharpen", "smudge", "dodge", "burn"]);
   // While a text is typed in: what the handles and the edges of its box do
   const TYPING_HINT = "Handles: text box · Cmd + handle: size · Outside: rotate · Esc / Cmd+Enter: done.";
   const TRANSFORM_HINT = "Handle: scale · Outside: rotate · Shift: free / 15° · Alt: from centre · Cmd + handle: skew / perspective · Enter: apply · Esc: cancel.";
@@ -3657,7 +3661,7 @@
   // Each place shows one tool of its group, the last one used. A drag moves a place, or one
   // tool out of its group's list; dropped on another place, it joins that group.
   const STORE_TOOLBAR = "typer.web.toolbar";
-  const TOOL_GROUPS = [["rectangle", "ellipse"], ["lasso", "polygon"], ["wand", "quickSelect"], ["clean", "heal", "patch", "reshape"], ["eraser", "magicEraser"], ["gradient", "paintBucket"], ["blur", "sharpen", "smudge"]];
+  const TOOL_GROUPS = [["rectangle", "ellipse"], ["lasso", "polygon"], ["wand", "quickSelect"], ["clean", "heal", "patch", "reshape"], ["eraser", "magicEraser"], ["gradient", "paintBucket"], ["blur", "sharpen", "smudge"], ["dodge", "burn"]];
   const toolEntry = (id) => TOOLS.find((entry) => entry && entry[0] === id);
   // Tools that share a key, as in Photoshop: the first has the key, the second Shift + it. While
   // they keep these keys, Shift + the key goes from one to the other at each press; the plain key
@@ -10666,7 +10670,7 @@
   let multi = null;
   let penSeen = false;
   const drawWithFinger = () => window.TypeRTouch?.drawWithFinger?.() ?? !penSeen;
-  const DRAWN_TOOLS = new Set(["brush", "eraser", "rectangle", "ellipse", "lasso", "polygon", "quickSelect", "heal", "patch", "gradient", "blur", "sharpen", "smudge", "pen"]);
+  const DRAWN_TOOLS = new Set(["brush", "eraser", "rectangle", "ellipse", "lasso", "polygon", "quickSelect", "heal", "patch", "gradient", "blur", "sharpen", "smudge", "dodge", "burn", "pen"]);
   const isFinger = (event) => Shell.touch && event.pointerType !== "mouse";
 
   // While correcting a detection, drawing extends it without changing the saved tool mode.
@@ -10718,7 +10722,7 @@
   // Cmd on a Mac, Ctrl elsewhere, lends the Move tool while it is held, as in Photoshop: a drag
   // moves the layer, a click on another one picks it. Not to the tools Ctrl already means
   // something to (the Magic Wand, the Bubble Cleaner, the SFX), nor while a polygon is drawn.
-  const LENDS_MOVE = new Set(["rectangle", "ellipse", "lasso", "polygon", "quickSelect", "brush", "eraser", "magicEraser", "paintBucket", "stamp", "historyBrush", "heal", "patch", "blur", "sharpen", "smudge", "gradient", "eyedropper", "text"]);
+  const LENDS_MOVE = new Set(["rectangle", "ellipse", "lasso", "polygon", "quickSelect", "brush", "eraser", "magicEraser", "paintBucket", "stamp", "historyBrush", "heal", "patch", "blur", "sharpen", "smudge", "dodge", "burn", "gradient", "eyedropper", "text"]);
   // Ctrl + click with the Type tool (Alt elsewhere than on a Mac, where Ctrl lends the Move
   // tool) makes a text in the other style than Settings > Style of new text says (see newTextLook)
   const swapLookHeld = (event) => (IS_MAC ? event.ctrlKey && !event.metaKey : event.altKey && !event.ctrlKey);
@@ -26182,7 +26186,7 @@
   // 1 gives 10 %, 5 gives 50 %, 0 gives 100 %; two keys within a moment give their number,
   // 4 then 5 for 45 %, 0 then 0 for 0 %. The painting tools keep the keys, as in Photoshop: the
   // Brush, the Eraser, the Clone Stamp and the History Brush for their Opacity.
-  const PAINTING_TOOLS = new Set(["brush", "eraser", "magicEraser", "paintBucket", "stamp", "historyBrush", "clean", "heal", "gradient", "blur", "sharpen", "smudge"]);
+  const PAINTING_TOOLS = new Set(["brush", "eraser", "magicEraser", "paintBucket", "stamp", "historyBrush", "clean", "heal", "gradient", "blur", "sharpen", "smudge", "dodge", "burn"]);
   let opacityKey = null;
   let opacityKeys = 0;
   // With Shift, Fill
@@ -27798,7 +27802,7 @@
   // unless the user would rather not, what is being done on it, where it is in the chapter.
   // Null: nothing shown. Moving around or zooming doesn't change what was being done.
   const TYPESETTING = new Set(["text", "sfx", "wand", "perspective"]);
-  const CLEANING = new Set(["brush", "eraser", "magicEraser", "paintBucket", "stamp", "historyBrush", "clean", "heal", "patch", "reshape", "blur", "sharpen", "smudge", "pen", "quickSelect"]);
+  const CLEANING = new Set(["brush", "eraser", "magicEraser", "paintBucket", "stamp", "historyBrush", "clean", "heal", "patch", "reshape", "blur", "sharpen", "smudge", "dodge", "burn", "pen", "quickSelect"]);
   let presenceWork = "";
   const presence = () => {
     if (settings.discord === "off") return null;
