@@ -1,6 +1,6 @@
 {"notes": [
+  {"id":"4a7cb6a40e9d","at":"2026-12-23T16:46:03+01:00","kind":"fix","text":"Play works in What’s New when reduced motion is on","lang":{"fr":"Le bouton Lire des Nouveautés fonctionne quand la réduction des animations est activée"}},
   {"id":"b3428c954774","at":"2026-12-23T16:11:40+01:00","kind":"feat","text":"Reshape a bubble and reflow its text in one go (Ctrl+Alt+Shift+B)","lang":{"fr":"Remodelez une bulle et recomposez son texte en un geste (Ctrl+Alt+Maj+B)"}},
-  {"id":"b0ee3b837861","at":"2026-12-23T16:11:32+01:00","kind":"feat","text":"Sample the colour and outline of an SFX on the page (Ctrl+Alt+J)","lang":{"fr":"Prélevez la couleur et le contour d’une SFX sur la planche (Ctrl+Alt+J)"}},
   {"id":"b6bae31f10c2","at":"2026-12-23T16:11:28+01:00","kind":"feat","text":"Apply a script correction directly to the linked bubble (Alt+Enter)","lang":{"fr":"Appliquez une correction du script à la bulle liée (Alt+Entrée)"}},
   {"id":"f9e999aa41cb","at":"2026-12-23T16:11:26+01:00","kind":"feat","text":"Preview TextShapeR layouts on the page with the arrow keys (Ctrl+Alt+Shift+X)","lang":{"fr":"Parcourez les propositions TextShapeR sur la planche avec les flèches (Ctrl+Alt+Maj+X)"}},
   {"id":"801291cb8839","at":"2026-12-23T16:11:17+01:00","kind":"feat","text":"Drag on the page to adjust strokes, shadows and glows","lang":{"fr":"Réglez les contours, les ombres et les lueurs en faisant glisser sur la planche"}},
