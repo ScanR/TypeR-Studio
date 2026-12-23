@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   zh: {
     "Select similar layers": "选择相似图层",
+    "Drag to adjust": "拖动调整",
     "Approve and continue": "确认并继续",
     "Double-click text to edit it.": "双击文字进行编辑。",
     "Other pages changed or closed. Apply only to this page?": "其他页面已更改或关闭。仅应用于此页吗？",
@@ -11,6 +12,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Click the page to add a note.": "点击页面添加批注。",
     "Note": "批注",
     "Approved": "本页已通过",
+    "Drag on the page to adjust. Alt: eyedropper.": "在页面上拖动调整。按 Alt 使用吸管。",
     "Warp…": "变形…",
     "Save as Default": "保存为默认值",
     "Edit Shape…": "编辑形状…",

@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   tr: {
     "Select similar layers": "Benzer katmanları seç",
+    "Drag to adjust": "Ayarlamak için sürükle",
     "Approve and continue": "Onayla ve devam et",
     "Double-click text to edit it.": "Düzenlemek için metne çift tıkla.",
     "Other pages changed or closed. Apply only to this page?": "Diğer sayfalar değiştirildi veya kapatıldı. Yalnızca bu sayfaya uygulansın mı?",
@@ -11,6 +12,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Click the page to add a note.": "Not eklemek için sayfaya tıklayın.",
     "Note": "Not",
     "Approved": "Sayfa onaylandı",
+    "Drag on the page to adjust. Alt: eyedropper.": "Ayarlamak için sayfada sürükleyin. Alt damlalığı açar.",
     "Warp…": "Çarpıt…",
     "Save as Default": "Varsayılan olarak kaydet",
     "Edit Shape…": "Şekli düzenle…",

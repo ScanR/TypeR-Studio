@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ja: {
     "Select similar layers": "類似レイヤーを選択",
+    "Drag to adjust": "ドラッグして調整",
     "Approve and continue": "承認して次へ",
     "Double-click text to edit it.": "テキストをダブルクリックして編集します。",
     "Other pages changed or closed. Apply only to this page?": "ほかのページは変更または閉じられました。このページだけに適用しますか？",
@@ -11,6 +12,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Click the page to add a note.": "ページをクリックしてメモを追加します。",
     "Note": "メモ",
     "Approved": "承認済み",
+    "Drag on the page to adjust. Alt: eyedropper.": "ページ上でドラッグして調整します。Alt でスポイトに切り替えます。",
     "Warp…": "ワープ…",
     "Save as Default": "初期設定として保存",
     "Edit Shape…": "シェイプを編集…",

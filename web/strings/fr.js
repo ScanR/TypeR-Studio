@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   fr: {
     "Select similar layers": "Sélectionner les calques similaires",
+    "Drag to adjust": "Faire glisser pour régler",
     "Approve and continue": "Valider et continuer",
     "Double-click text to edit it.": "Double-cliquez sur un texte pour le modifier.",
     "Other pages changed or closed. Apply only to this page?": "D’autres planches ont changé ou ont été fermées. Appliquer uniquement à cette planche ?",
@@ -11,6 +12,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Click the page to add a note.": "Cliquez sur la planche pour ajouter une note.",
     "Note": "Note",
     "Approved": "Planche validée",
+    "Drag on the page to adjust. Alt: eyedropper.": "Glissez sur la planche pour régler l’effet. Alt active la pipette.",
     "Warp…": "Déformation…",
     "Save as Default": "Enregistrer par défaut",
     "Edit Shape…": "Modifier la forme…",

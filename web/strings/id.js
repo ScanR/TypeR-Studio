@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   id: {
     "Select similar layers": "Pilih lapisan serupa",
+    "Drag to adjust": "Seret untuk menyesuaikan",
     "Approve and continue": "Setujui dan lanjutkan",
     "Double-click text to edit it.": "Klik dua kali pada teks untuk mengedit.",
     "Other pages changed or closed. Apply only to this page?": "Halaman lain diubah atau ditutup. Terapkan hanya ke halaman ini?",
@@ -11,6 +12,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Click the page to add a note.": "Klik halaman untuk menambahkan catatan.",
     "Note": "Catatan",
     "Approved": "Halaman disetujui",
+    "Drag on the page to adjust. Alt: eyedropper.": "Seret di halaman untuk menyesuaikan. Alt mengaktifkan pipet.",
     "Warp…": "Lengkungkan…",
     "Save as Default": "Simpan sebagai bawaan",
     "Edit Shape…": "Edit bentuk…",

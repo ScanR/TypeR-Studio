@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   de: {
     "Select similar layers": "Ähnliche Ebenen auswählen",
+    "Drag to adjust": "Zum Anpassen ziehen",
     "Approve and continue": "Bestätigen und weiter",
     "Double-click text to edit it.": "Text zum Bearbeiten doppelklicken.",
     "Other pages changed or closed. Apply only to this page?": "Andere Seiten wurden geändert oder geschlossen. Nur auf diese Seite anwenden?",
@@ -11,6 +12,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Click the page to add a note.": "Auf die Seite klicken, um eine Notiz hinzuzufügen.",
     "Note": "Notiz",
     "Approved": "Seite freigegeben",
+    "Drag on the page to adjust. Alt: eyedropper.": "Zum Anpassen auf der Seite ziehen. Alt aktiviert die Pipette.",
     "Warp…": "Verformen…",
     "Save as Default": "Als Standard speichern",
     "Edit Shape…": "Form bearbeiten…",

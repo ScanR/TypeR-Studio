@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ko: {
     "Select similar layers": "비슷한 레이어 선택",
+    "Drag to adjust": "드래그하여 조정",
     "Approve and continue": "승인하고 계속",
     "Double-click text to edit it.": "텍스트를 두 번 클릭하여 편집하세요.",
     "Other pages changed or closed. Apply only to this page?": "다른 페이지가 변경되거나 닫혔습니다. 이 페이지에만 적용할까요?",
@@ -11,6 +12,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Click the page to add a note.": "페이지를 클릭하여 메모를 추가하세요.",
     "Note": "메모",
     "Approved": "페이지 승인됨",
+    "Drag on the page to adjust. Alt: eyedropper.": "페이지에서 드래그하여 조절하세요. Alt로 스포이드를 사용합니다.",
     "Warp…": "뒤틀기…",
     "Save as Default": "기본값으로 저장",
     "Edit Shape…": "모양 편집…",

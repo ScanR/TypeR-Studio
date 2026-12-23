@@ -7184,6 +7184,11 @@
     // Harmonize Text Sizes, a click away from any text: the page's texts, or these ones when
     // several are selected
     if (window.TypeRHarmonize) taskBar.append(separator(), iconButton("harmonize", harmonizeHint(), false, () => runMenuItem(harmonizeItem(), "toolbar")));
+    const q = studio.lettering.quick;
+    if (q.bubble.enabled()) {
+      const effects = quickEffects(c.layer);
+      q.fxControls(taskBar,c.layer,effects.map(name=>[name,fxLabel(name),FX_GLYPHS[name],()=>styleFrom(name)]));
+    }
     taskBar.append(separator(), hide);
   };
   const placeTaskBar = () => {
@@ -23522,8 +23527,9 @@
     // As in Photoshop, a click on the page while the window is open takes the colour there for
     // the colour field in use: the effect's, the stroke's, or the gradient's chosen colour. The
     // field clicked or focused last is the one; with two in sight, it is ringed.
-    let pickTarget = null;
-    const aimAt = (input) => {
+    let pickTarget = null, pickArmed = false;
+    const aimAt = (input, armed = true) => {
+      pickArmed = armed;
       pickTarget = input;
       const all = Array.from(pane.querySelectorAll('input[type="color"]'));
       all.forEach((other) => other.classList.toggle("is-target", other === input));
@@ -23863,10 +23869,12 @@
       hint(fields, T("Drag on the page to move the pattern."));
     };
 
+    const directFx = () => ["dropShadow","innerShadow","outerGlow","innerGlow","stroke"].includes(current);
     const buildPane = () => {
       if (blendMenu && blendMenu.own) closeBlendMenu();
       flush();
       pane.textContent = "";
+      yes.disabled = false;
       dlg.classList.toggle("is-pattern", current === "patternOverlay");
       pickTarget = null;
       const top = make("div", "fxdlg__top", pane);
@@ -23893,6 +23901,7 @@
         buildPane();
       });
       fields = make("div", "fxdlg__fields", pane);
+      if (directFx()) hint(fields,T("Drag on the page to adjust. Alt: eyedropper.")).classList.add("letter-fx-hint");
       const more = make("div", "fxdlg__fields fxdlg__advanced");
       const name = current;
       // A row of choices, one on at a time (a stroke's Position, its Fill Type)
@@ -24101,7 +24110,7 @@
         shown();
         pane.appendChild(more);
       }
-      if (!pickTarget || !pickTarget.isConnected) aimAt(pane.querySelector('input[type="color"]'));
+      if (!pickTarget || !pickTarget.isConnected) aimAt(pane.querySelector('input[type="color"]'),false);
       showOff();
     };
     // An effect that is off shows its settings faded: changing one turns it on
@@ -24208,12 +24217,25 @@
       if (event.target !== dlg || event.button !== 0 || !onPage(event)) return;
       event.preventDefault();
       const pattern = current === "patternOverlay";
-      if (!pattern && !pickTarget) return;
+      const direct = directFx() && !event.altKey && !(pickArmed && pickTarget?.isConnected);
+      const base = direct && shownOf(current);
+      if (!direct && !pattern && !pickTarget) return;
       if (blendMenu && blendMenu.own) closeBlendMenu();
       dlg.setPointerCapture(event.pointerId);
-      const [x, y] = pattern ? toDoc(event) : [];
+      const [x, y] = pattern || direct ? toDoc(event) : [];
       const phase = pattern && shownOf(current).phase;
+      let previous;
+      const dragEffect = patch => {
+        if (previous && Object.keys(patch).every(k => previous[k] === patch[k])) return;
+        previous = patch;
+        setFx(current,patch);
+      };
       const move = (e) => soon("pick", () => {
+        if (direct) {
+          const [u,v] = toDoc(e), dx = u-x, dy = v-y;
+          dragEffect(studio.lettering.quick.fxDelta(current,base,dx,dy));
+          return;
+        }
         if (!pattern) return pickAt(e);
         const [u, v] = toDoc(e);
         setFx("patternOverlay", { phase: { x: Math.round(u - x + (phase?.x || 0)), y: Math.round(v - y + (phase?.y || 0)) } });
@@ -24223,12 +24245,12 @@
         dlg.removeEventListener("pointerup", stop);
         dlg.removeEventListener("pointercancel", stop);
         flush();
-        if (pattern) buildPane();
+        if (pattern || direct) buildPane();
       };
       dlg.addEventListener("pointermove", move);
       dlg.addEventListener("pointerup", stop);
       dlg.addEventListener("pointercancel", stop);
-      if (!pattern) pickAt(event);
+      if (!pattern && !direct) pickAt(event);
     });
     dlg.addEventListener("pointermove", (event) => {
       if (event.target === dlg) dlg.classList.toggle("is-over-page", onPage(event));
@@ -24236,7 +24258,7 @@
 
     let finished = false;
     const finish = (keep) => {
-      if (finished) return;
+      if (finished || (keep && yes.disabled)) return;
       finished = true;
       if (blendMenu && blendMenu.own) closeBlendMenu();
       flush();

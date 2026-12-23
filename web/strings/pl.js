@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   pl: {
     "Select similar layers": "Zaznacz podobne warstwy",
+    "Drag to adjust": "Przeciągnij, aby dostosować",
     "Approve and continue": "Zatwierdź i kontynuuj",
     "Double-click text to edit it.": "Kliknij tekst dwukrotnie, aby go edytować.",
     "Other pages changed or closed. Apply only to this page?": "Inne strony zostały zmienione lub zamknięte. Zastosować tylko do tej strony?",
@@ -11,6 +12,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Click the page to add a note.": "Kliknij stronę, aby dodać notatkę.",
     "Note": "Notatka",
     "Approved": "Strona zatwierdzona",
+    "Drag on the page to adjust. Alt: eyedropper.": "Przeciągnij na stronie, aby dostosować. Alt włącza kroplomierz.",
     "Warp…": "Wypaczenie…",
     "Save as Default": "Zapisz jako domyślne",
     "Edit Shape…": "Edytuj kształt…",

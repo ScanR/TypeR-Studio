@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   vi: {
     "Select similar layers": "Chọn các lớp tương tự",
+    "Drag to adjust": "Kéo để điều chỉnh",
     "Approve and continue": "Duyệt và tiếp tục",
     "Double-click text to edit it.": "Nhấp đúp vào văn bản để chỉnh sửa.",
     "Other pages changed or closed. Apply only to this page?": "Các trang khác đã thay đổi hoặc đã đóng. Chỉ áp dụng cho trang này?",
@@ -11,6 +12,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Click the page to add a note.": "Nhấp vào trang để thêm ghi chú.",
     "Note": "Ghi chú",
     "Approved": "Đã duyệt trang",
+    "Drag on the page to adjust. Alt: eyedropper.": "Kéo trên trang để điều chỉnh. Alt bật ống hút màu.",
     "Warp…": "Biến dạng…",
     "Save as Default": "Lưu làm mặc định",
     "Edit Shape…": "Chỉnh sửa hình dạng…",
