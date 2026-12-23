@@ -901,7 +901,8 @@
   // - Thai, Lao, Khmer and Burmese, written without spaces, also break between two words
   //   (see softBreaksOf), with no hyphen.
   // - A letter is never cut from the marks it carries (see lettersOf).
-  const wrapRuns = (runs, width, resolution, hyphenRules, hanging) => {
+  const wrapRuns = (runs, width, resolution, hyphenRules, hanging, indent = 0, insets = null) => {
+    const room = (from) => Math.max(1,width - (from === 0 ? indent : 0) - (insets ? insets(lines.length).total : 0));
     const text = runs.map((run) => run.text).join("");
     const isGap = (ch) => ch === " " || ch === "\t";
     const soft = softBreaksOf(text);
@@ -919,10 +920,10 @@
       const [hangLeft, hangRight] = hangsOf(m);
       return advance - hangLeft - hangRight;
     };
-    const fits = (from, to) => setWidth(sliceRuns(runs, from, to)) <= width;
+    const fits = (from, to) => setWidth(sliceRuns(runs, from, to)) <= room(from);
     // Between two letters of a word, nothing hangs, and the letter that ends the line keeps
     // the kerning it has with the next one
-    const fitsInside = (from, to) => measureRuns(sliceRuns(runs, from, to + 1), resolution).advance - measureRuns(sliceRuns(runs, to, to + 1), resolution).advance - trailingTracking(measureRuns(sliceRuns(runs, to - 1, to), resolution)) <= width;
+    const fitsInside = (from, to) => measureRuns(sliceRuns(runs, from, to + 1), resolution).advance - measureRuns(sliceRuns(runs, to, to + 1), resolution).advance - trailingTracking(measureRuns(sliceRuns(runs, to - 1, to), resolution)) <= room(from);
     const withHyphen = (from, to) => {
       const out = sliceRuns(runs, from, to);
       const last = out[out.length - 1];
@@ -964,7 +965,7 @@
       cuts.sort((a, b) => b - a);
       for (const cut of cuts) {
         if (cut <= lineStart || cut <= at || lettersIn(start, cut) < hyphenRules.pre || lettersIn(cut, end) < hyphenRules.post) continue;
-        if (setWidth(withHyphen(lineStart, cut)) <= width) return cut;
+        if (setWidth(withHyphen(lineStart, cut)) <= room(lineStart)) return cut;
       }
       return -1;
     };
@@ -979,7 +980,7 @@
           // without it, and goes whole to the next line otherwise
           let head = i;
           while (head > lineStart && isGap(text[head - 1])) head--;
-          const cut = hyphenRules && width - setWidth(sliceRuns(runs, lineStart, head)) >= hyphenRules.zone ? hyphenCut(lineStart, i, end) : -1;
+          const cut = hyphenRules && room(lineStart) - setWidth(sliceRuns(runs, lineStart, head)) >= hyphenRules.zone ? hyphenCut(lineStart, i, end) : -1;
           if (cut > 0) lines.push(withHyphen(lineStart, cut));
           else pushLine(lineStart, i);
           lineStart = cut > 0 ? cut : i;
@@ -1158,26 +1159,52 @@
     const wrapped = [];
     // `fit`: how much wider than its box Photoshop let this text's lines be (see fitOf).
     // A vertical text's lines are as long as its box is high.
-    const width = (verticalOf(lt) ? shape.box.height : shape.box.width) * (shape.box.fit || 1);
+    const width = (verticalOf(lt) ? shape.box.height : shape.box.width) * (shape.box.fit || 1) - (paragraph.startIndent || 0) - (paragraph.endIndent || 0);
+    const indent = paragraph.firstLineIndent || 0;
     const hyphenRules = hyphenRulesOf(paragraph);
     const hanging = Boolean(paragraph.hangingRoman);
-    const prefix = `${Fonts.generation}|${resolution}|${width}|${hanging ? 1 : 0}|${hyphenRules ? JSON.stringify(hyphenRules) : ""}|`;
-    lines.forEach((runs) => {
+    const prefix = `${Fonts.generation}|${resolution}|${width}|${indent}|${hanging ? 1 : 0}|${hyphenRules ? JSON.stringify(hyphenRules) : ""}|`;
+    const flow = !verticalOf(lt) && shape.box.flow;
+    const first = lt.textStyleRange?.[0]?.textStyle || {};
+    const size = sizePxOf(first,resolution);
+    const lead = first.autoLeading === false && first.leading > 0 ? first.leading*resolution/72 : size*(paragraph.autoLeadingPercentage || 1.2);
+    let offset = 0;
+    lines.forEach((runs,paragraphIndex) => {
+      if (paragraphIndex) offset += (paragraph.spaceBefore || 0)+(paragraph.spaceAfter || 0);
+      const margins = new Map(), baseLine = wrapped.length;
+      const insets = !flow ? null : (index) => {
+        if (margins.has(index)) return margins.get(index);
+        const y = lead*(baseLine+index)+offset;
+        const row = value => Math.max(0,Math.min(flow.length-1,Math.floor(value*flow.length/shape.box.height)));
+        const end = row(y+size*0.95);
+        let left = 0, right = 1;
+        for (let k=row(y);k<=end;k++) {
+          left = Math.max(left,flow[k][0]);
+          right = Math.min(right,flow[k][1]);
+        }
+        const result = {left:left*shape.box.width,right:(1-right)*shape.box.width,total:(1-right+left)*shape.box.width};
+        margins.set(index,result);
+        return result;
+      };
       if (!runs.length) {
+        runs.firstInParagraph = runs.lastInParagraph = true;
         wrapped.push(runs);
         return;
       }
       const key = prefix + runs.map((run) => `${run.vertical ? 1 : 0}:${styleKeyOf(run.style)}:${run.text}`).join("\0");
-      let out = wrapCache.get(key);
+      let out = !flow && wrapCache.get(key);
       if (!out) {
         if (wrapCache.size > 1500) wrapCache.clear();
-        out = wrapRuns(runs, width, resolution, hyphenRules, hanging);
-        wrapCache.set(key, out);
+        out = wrapRuns(runs, width, resolution, hyphenRules, hanging, indent, insets);
+        if (!flow) wrapCache.set(key, out);
       }
       // Fresh array identity per line so caretLines's Map(line.runs -> line) never collides on repeated paragraphs
       for (let i = 0; i < out.length; i++) {
         const line = out[i];
         const copy = line.slice();
+        if (insets) copy.insets = insets(i);
+        copy.firstInParagraph = i === 0;
+        copy.lastInParagraph = i === out.length - 1;
         if (line.bare) copy.bare = true;
         if (line.hyphenated) copy.hyphenated = true;
         wrapped.push(copy);
@@ -1218,7 +1245,10 @@
     let overflow = false;
     let contentBottom = 0;
     lines.forEach((runs, index) => {
-      const m = measureRuns(runs, resolution);
+      const justify = frame && !vertical && paragraph.justify && (!runs.lastInParagraph || paragraph.justify === "all") &&
+        !runs.some((r) => r.text.includes("\t"));
+      const pieces = justify ? runs.flatMap((run) => run.text.split(/( +)/).filter(Boolean).map((text) => ({...run,text}))) : runs;
+      const m = measureRuns(pieces, resolution);
       let lead = 0;
       runs.forEach((run) => {
         const size = sizePxOf(run.style, resolution);
@@ -1228,7 +1258,7 @@
         const base = (lt.textStyleRange && lt.textStyleRange[0] && lt.textStyleRange[0].textStyle) || {};
         lead = out.length ? out[out.length - 1].lead : sizePxOf(base, resolution) * (paragraph.autoLeadingPercentage || 1.2);
       }
-      if (index > 0) baseline += lead;
+      if (index > 0) baseline += lead + (frame && runs.firstInParagraph ? (paragraph.spaceBefore || 0)+(paragraph.spaceAfter || 0) : 0);
       else if (frame) baseline = firstOffset;
       // A vertical point text has the middle of its first line on its anchor, as Photoshop's
       else if (vertical) baseline = (uprightBaseOf(firstStyle, CJK.has(firstRuns ? firstRuns[0].text : "")).base - 0.5) * firstSize;
@@ -1255,17 +1285,38 @@
       // Roman Hanging Punctuation: what hangs is left out of the line's width. In a box only:
       // Photoshop sets a point text as if it were off (measured in Photoshop 2026)
       const [hangLeft, hangRight] = paragraph.hangingRoman && frame ? hangsOf(shown) : [0, 0];
-      const set = shown.advance - trailingTracking(shown) - hangLeft - hangRight;
+      let set = shown.advance - trailingTracking(shown) - hangLeft - hangRight;
+      const start = (paragraph.startIndent || 0) + (runs.firstInParagraph ? paragraph.firstLineIndent || 0 : 0) + (runs.insets?.[rtl ? "right" : "left"] || 0);
+      const end = (paragraph.endIndent || 0) + (runs.insets?.[rtl ? "left" : "right"] || 0);
+      const available = frame ? frame.width - start - end : 0;
+      // Stretch only spaces between words. Caret positions use the same increments.
+      let extra = 0, firstGap = 0;
+      if (justify && available > set) {
+        firstGap = lineText.length - lineText.trimStart().length;
+        const gaps = lineText.trim().split(" ").length - 1;
+        if (gaps) {
+          extra = (available - set) / gaps;
+          let pos = 0, shift = 0;
+          for (const item of m.placed) {
+            item.x += shift;
+            if (pos >= firstGap && pos < lineText.length - spaces && item.text.startsWith(" ")) shift += extra * item.text.length;
+            pos += item.text.length;
+          }
+          m.inkRight += shift;
+          m.advance += shift;
+          set += shift;
+        }
+      }
       let x;
-      if (frame) x = align === "left" ? 0 : align === "right" ? frame.width - set : (frame.width - set) / 2;
+      if (frame) x = (rtl ? end : start) + (align === "left" ? 0 : align === "right" ? available - set : (available - set) / 2);
       else x = align === "left" ? 0 : align === "right" ? -set : -set / 2;
       x -= hangLeft;
       // In a box, what comes before a line's last tab stays on the left, as in Photoshop: only
       // what follows it is centred or set right, and the tab takes up the room
       // Its pieces where they show, when it reads from right to left in part or whole (a line
       // with a tab keeps them in reading order)
-      const ordered = vertical || lineText.includes("\t") ? m : showInOrder(m, rtl, m.advance - shown.advance);
-      let line = { runs, m: ordered, x, baseline, lead };
+      const ordered = vertical || lineText.includes("\t") ? m : showInOrder(m, rtl, spaces ? m.advance - shown.advance - extra * (lineText.trim().split(" ").length - 1) : 0);
+      let line = { runs, m: ordered, x, baseline, lead, extra, firstGap, lastGap:lineText.length-spaces };
       const lastTab = frame && align !== "left" ? lineText.lastIndexOf("\t", lineText.length - spaces - 1) : -1;
       if (lastTab >= 0) {
         const from = measureRuns(sliceRuns(runs, 0, lastTab + 1), resolution).advance - 1e-6;
@@ -1629,7 +1680,16 @@
             // (typing only inspects the single line holding the caret, not all lines of a huge block)
             let cachedXs = null;
             const getXs = () => {
-              if (!cachedXs) cachedXs = computeLineXs(runs, line, piece, len, resolution);
+              if (!cachedXs) {
+                cachedXs = computeLineXs(runs, line, piece, len, resolution);
+                if (line.extra) {
+                  let delta = 0;
+                  for (let k = 0; k < len; k++) {
+                    if (k >= line.firstGap && k < line.lastGap && piece[k] === " ") delta += line.extra;
+                    cachedXs[k+1] += delta;
+                  }
+                }
+              }
               return cachedXs;
             };
             rel.push({ start, end, getXs, baseline: line.baseline, top: line.baseline - ascent, bottom: line.baseline + descent, size, hyphen: Boolean(runs.hyphenated) });
@@ -12729,6 +12789,10 @@
     if (sx === 1 && sy === 1) return next;
     const shape = boxShape(lt);
     if (shape) {
+      for (const {paragraphStyle:p} of lt.paragraphStyleRange) {
+        for (const key of ["spaceBefore","spaceAfter"]) if (p[key]) p[key] *= verticalOf(lt) ? sx : sy;
+        for (const key of ["startIndent","endIndent","firstLineIndent"]) if (p[key]) p[key] *= verticalOf(lt) ? sy : sx;
+      }
       shape.box.width = Math.max(1, shape.box.width * sx);
       shape.box.height = Math.max(1, shape.box.height * sy);
     }

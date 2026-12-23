@@ -822,6 +822,20 @@ window.TypeRStudioTools = function (host) {
 
   const texts = () => activeLayers().filter((layer) => layer.kind === "text" && !layer.locked && !layer.locks?.pixels);
   const boxes = () => texts().filter((layer) => layer.params.layerText.textShape?.[0]?.textType === "box");
+  async function paragraph() {
+    const layers = boxes(), p = layers[0].params.layerText.paragraphStyleRange[0].paragraphStyle;
+    const indent = (key,label) => number(key,label,Math.round((p[key] || 0)*10)/10,-30000,30000,0.1);
+    const v = await ask("Paragraph",[
+      choice("justify","Justify",[["off",T("Off")],["on",T("Justify")],["all",T("All")]],p.justify === "all" ? "all" : p.justify ? "on" : "off"),
+      indent("startIndent","Start Indent"),indent("endIndent","End Indent"),indent("firstLineIndent","First Line Indent"),
+      indent("spaceBefore","Space Before"),indent("spaceAfter","Space After"),
+    ]);
+    if (!v) return;
+    ops.setTextStyle(layers.map(l => l.id),null,{
+      justify:v.justify === "all" ? "all" : v.justify === "on",
+      startIndent:+v.startIndent,endIndent:+v.endIndent,firstLineIndent:+v.firstLineIndent,spaceBefore:+v.spaceBefore,spaceAfter:+v.spaceAfter,
+    });
+  }
   // An embedded PSB keeps the original layers even when the preview is filtered.
   // Restoring its layers is explicit, so the active document never loses the
   // original by painting through a filter.
@@ -1150,6 +1164,7 @@ window.TypeRStudioTools = function (host) {
       {...command("Perspective",() => deform(false),canFilter),id:"perspectivePixels"},command("Warp…",() => deform(false,true),canFilter)],
     layer:[
       ...lettering.commands,
+      command("Paragraph",paragraph,() => boxes().length > 0),
       command("Convert to Smart Object",embed,canEmbed),
       command("Edit Contents",editContents,() => !!activeLayer()?.embedded),
       command("New Smart Object via Copy",independentCopy,() => !!activeLayer()?.embedded),

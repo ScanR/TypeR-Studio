@@ -159,7 +159,7 @@
   /* --------------------------- text, PSD to TypeR --------------------------- */
 
   const JUSTIFY = (value) => {
-    if (value === "right") return "right";
+    if (value === "right" || value === "justify-right") return "right";
     if (value === "center" || value === "justify-center") return "center";
     return "left";
   };
@@ -504,6 +504,12 @@
     if (!ranges.length) ranges.push({ from: 0, to: value.length, textStyle: styleFromPsd(base, scale, doc.resolution, vertical) });
     if (blockStyles(ranges, value, block)) saidByBlock.add(ranges);
     const alignment = JUSTIFY(text.paragraphStyle && text.paragraphStyle.justification);
+    const margins = {};
+    for (const key of ["startIndent","endIndent","firstLineIndent","spaceBefore","spaceAfter"]) {
+      if (Number.isFinite(text.paragraphStyle?.[key]) && text.paragraphStyle[key]) margins[key] = text.paragraphStyle[key] * scale;
+    }
+    const justify = text.paragraphStyle?.justification;
+    if (justify?.startsWith("justify-")) margins.justify = justify === "justify-all" ? "all" : true;
     // Its direction, which only the block says: without it, the text's first letter decides
     // (see directionOf in photoshop.js)
     const direction = block && block.direction && blockHas(block.text, value) ? { directionType: block.direction === "rtl" ? "dirRightToLeft" : "dirLeftToRight" } : {};
@@ -521,7 +527,7 @@
         antiAlias: ANTI_ALIAS_IN[text.antiAlias] || "antiAliasSmooth",
         textClickPoint: { horizontal: (originX / doc.width) * 100, vertical: (originY / doc.height) * 100 },
         textStyleRange: ranges,
-        paragraphStyleRange: [{ from: 0, to: value.length, paragraphStyle: Object.assign({ alignment, autoLeadingPercentage: (text.paragraphStyle && text.paragraphStyle.autoLeading) || 1.2 }, direction, text.paragraphStyle && text.paragraphStyle.hanging ? { hangingRoman: true } : {}, bounds && text.paragraphStyle && text.paragraphStyle.autoHyphenate === true ? Object.assign({ hyphenate: true }, hyphenationFromPsd(text.paragraphStyle, scale)) : {}) }],
+        paragraphStyleRange: [{ from: 0, to: value.length, paragraphStyle: Object.assign({ alignment, autoLeadingPercentage: (text.paragraphStyle && text.paragraphStyle.autoLeading) || 1.2 }, margins, direction, text.paragraphStyle && text.paragraphStyle.hanging ? { hangingRoman: true } : {}, bounds && text.paragraphStyle && text.paragraphStyle.autoHyphenate === true ? Object.assign({ hyphenate: true }, hyphenationFromPsd(text.paragraphStyle, scale)) : {}) }],
         textShape: [bounds
           ? { textType: "box", orientation: vertical ? "vertical" : "horizontal", box: { width: (bounds[2] - bounds[0]) * scale, height: (bounds[3] - bounds[1]) * scale, autoHeight: false } }
           : { textType: "point", orientation: vertical ? "vertical" : "horizontal" }],
@@ -1507,7 +1513,12 @@
   // What a text's lines hang on, written as it is set here: Photoshop sets the lines again from
   // these when it updates the text. Left out, Photoshop takes its own (an Auto Leading of 120%).
   const paragraphToPsd = (paragraph) => Object.assign({
-    justification: JUSTIFY_OUT[paragraph && paragraph.alignment] || "center",
+    justification: paragraph?.justify === "all" ? "justify-all" : (paragraph?.justify ? "justify-" : "") + (JUSTIFY_OUT[paragraph?.alignment] || "center"),
+    startIndent: paragraph?.startIndent || 0,
+    endIndent: paragraph?.endIndent || 0,
+    firstLineIndent: paragraph?.firstLineIndent || 0,
+    spaceBefore: paragraph?.spaceBefore || 0,
+    spaceAfter: paragraph?.spaceAfter || 0,
     autoLeading: (paragraph && paragraph.autoLeadingPercentage) || 1.2,
     // Photoshop hyphenates unless told not to: it would cut words TypeR keeps whole
     autoHyphenate: Boolean(paragraph && paragraph.hyphenate),
@@ -1715,7 +1726,7 @@
   const BLOCK_STYLE = { fontSize: [1, "real"], fauxBold: [2], fauxItalic: [3], autoLeading: [4], leading: [5, "real"], horizontalScale: [6, "real"], verticalScale: [7, "real"], tracking: [8], baselineShift: [9, "real"], fontCaps: [12], fontBaseline: [13], strikethrough: [15, "flag"], underline: [16, "flag"], ligatures: [18], dLigatures: [19], baselineDirection: [35], fillColor: [53, "paint"], strokeColor: [54, "paint"], strokeFlag: [57], fillFirst: [58], outlineWidth: [63, "real"] };
   const BLOCK_STYLE_ALSO = ["font", "autoKerning", "kerning", "language"];
   const BLOCK_PARAGRAPH = { justification: "left", firstLineIndent: 0, startIndent: 0, endIndent: 0, spaceBefore: 0, spaceAfter: 0, autoHyphenate: true, hyphenatedWordSize: 6, preHyphen: 2, postHyphen: 2, consecutiveHyphens: 8, zone: 36, autoLeading: 1.2, leadingType: 0, hanging: false };
-  const BLOCK_JUSTIFY = { left: 0, right: 1, center: 2 };
+  const BLOCK_JUSTIFY = { left: 0, right: 1, center: 2, "justify-left":3, "justify-right":4, "justify-center":5, "justify-all":6 };
   const BLOCK_TEXT = ["text", "transform", "antiAlias", "shapeType", "orientation", "style", "paragraphStyle", "boxBounds", "warp", "styleRuns"];
   // The anti-aliasing has a key in an entry too, but for Smooth (seen in the files of three
   // versions of Photoshop for these four, and of Photoshop 2026 for None)
