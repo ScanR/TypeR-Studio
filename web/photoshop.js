@@ -17318,7 +17318,7 @@
       }
       // Smoothing: the stroke goes where the steadied pen does
       if (live.steady && pen !== STEADIED) {
-        live.steady.feed({ x, y, pressure: 1, tilt: null, time: pen && pen.time ? pen.time : performance.now() }, extendSteadied);
+        live.steady.feed({ x, y, pressure: 1, tilt: null, time: pen?.time ?? performance.now() }, extendSteadied);
         return;
       }
       const point = [x - live.dx, y - live.dy];
@@ -17326,7 +17326,7 @@
       live.op.points.push(point);
       const segment = previous ? [previous, point] : [point];
       const from = previous || point;
-      const reach = (live.op.size || 1) + 2;
+      const reach = (live.op.size || 1) / 2 + 2;
       // In the layer's (or the mask's) own pixels
       const area = { left: Math.min(from[0], point[0]) - reach, top: Math.min(from[1], point[1]) - reach, right: Math.max(from[0], point[0]) + reach, bottom: Math.max(from[1], point[1]) + reach };
       const onCanvas = (entry, x0, y0) => withinCanvas({ left: area.left - x0, top: area.top - y0, right: area.right - x0, bottom: area.bottom - y0 }, entry.canvas);

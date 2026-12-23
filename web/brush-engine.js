@@ -212,38 +212,46 @@
 
   /* --------------------------------- steadying --------------------------------- */
 
-  // The pointer steadied (Smoothing): the pen follows it a little behind, the more the steadier
-  // (`amount`, 0 to 100), and comes out smooth. The pointer stays where it last said it was
-  // until it says otherwise, and the pen closes in on it by the time gone meanwhile, not by the
-  // points: as far behind with a pen that says where it is two hundred times a second as with a
-  // mouse that says it sixty times, and caught up with where the pointer stood still. At the end
-  // it goes to where the pointer was let go. `feed(point, out)` and `end(out)` give `out` the
-  // pen's points: { x, y, pressure, tilt, time }.
-  const STEADY_MS = 8;
+  // Two short, time-based low-pass filters. Both use the current sample:
+  // a slow mouse never has to wait for the following event to start drawing.
+  // Their delays add, while their attenuation of pen jitter multiplies.
   const steadier = (amount) => {
-    // How much of the way is still to go after STEADY_MS
-    const stay = 1 - 1 / (1 + clamp(amount || 0, 0, 100) * 0.12);
-    const logStay = stay > 0 ? Math.log(stay) / STEADY_MS : 0;
-    let pen = null;
+    const strength = clamp(amount || 0, 0, 100);
+    // Each stage contributes a quarter millisecond per percent at constant speed.
+    const delay = strength * 0.25;
     let pointer = null;
+    let first = null;
+    let pen = null;
+    const advance = (to, ms) => {
+      const t = ms / (ms + delay);
+      first.x += (to.x - first.x) * t;
+      first.y += (to.y - first.y) * t;
+      first.pressure += (to.pressure - first.pressure) * t;
+      pen = {
+        x: pen.x + (first.x - pen.x) * t,
+        y: pen.y + (first.y - pen.y) * t,
+        pressure: pen.pressure + (first.pressure - pen.pressure) * t,
+        tilt: to.tilt, time: to.time,
+      };
+    };
     return {
       feed(point, out) {
-        if (!pen || !(stay > 0)) {
-          pen = Object.assign({}, point);
-          pointer = point;
-          out(pen);
-          return;
+        if (!pointer || !delay) {
+          if (delay) first = { ...point };
+          pen = point;
+        } else {
+          // A pause belongs to the old position. A mouse starting again
+          // after a stop should not jump straight to its next sample.
+          const ms = point.time > pointer.time ? point.time - pointer.time : 8;
+          if (ms > 50) advance(pointer, ms - 16);
+          advance(point, ms > 50 ? 16 : ms);
         }
-        // Points that don't say when they were (or all at once) are a step apart
-        const ms = point.time > pointer.time ? point.time - pointer.time : STEADY_MS;
-        const reach = 1 - Math.exp(logStay * ms);
-        pen = { x: pen.x + (pointer.x - pen.x) * reach, y: pen.y + (pointer.y - pen.y) * reach, pressure: pen.pressure + (pointer.pressure - pen.pressure) * reach, tilt: pointer.tilt, time: point.time };
         pointer = point;
         out(pen);
       },
       end(out) {
         if (!pen || (pen.x === pointer.x && pen.y === pointer.y)) return;
-        pen = Object.assign({}, pointer);
+        pen = pointer;
         out(pen);
       },
     };
@@ -272,7 +280,8 @@
     let tiles = new Map();
     let bounds = null;
     let random = mulberry(seed);
-    const inputs = [];
+    // Only a taper redrawn at lift-off needs the original samples.
+    const inputs = redrawn ? [] : null;
 
     const tileAt = (tx, ty) => {
       const key = (ty + 16384) * KEY + tx + 16384;
@@ -884,7 +893,7 @@
       // `tilt`: 0 upright to 1 lying flat, or null when the pointer doesn't say
       add(x, y, pressure = 1, time = 0, tilt = null) {
         const point = { x, y, pressure: clamp(pressure, 0, 1), tilt: tilt === null || tilt === undefined ? null : clamp(tilt, 0, 1), time };
-        inputs.push(point);
+        if (inputs) inputs.push(point);
         steady.feed(point, walk);
         return taken();
       },

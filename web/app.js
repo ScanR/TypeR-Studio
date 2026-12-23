@@ -11062,8 +11062,10 @@
     const tilt = Math.min(1, Math.hypot(event.tiltX || 0, event.tiltY || 0) / 90);
     return { pressure: event.pressure > 0 ? event.pressure : 0.01, tilt, time: event.timeStamp };
   };
-  const strokeTo = (current, point, event) => {
-    ops.extendStroke(point[0], point[1], penOf(event));
+  const strokeTo = (current, point, event, more = false) => {
+    const pen = penOf(event);
+    if (more && pen) pen.more = true;
+    ops.extendStroke(point[0], point[1], pen);
     current.drawn = point;
   };
   const beginStrokeAt = (current, point, shift, event) => {
@@ -11575,7 +11577,8 @@
       if (!layer) return;
       const ok = ops.beginStroke(layer.id, handStroke(tool, event.altKey));
       if (!ok) return;
-      gesture = Object.assign(base, { kind: "stroke" });
+      // The first dab is already down. Even a one-pixel pen movement counts.
+      gesture = Object.assign(base, { kind: "stroke", slop: 0 });
       // Its first dab redraws the part of the page it touched, not the whole page
       beginStrokeAt(gesture, point, event.shiftKey, event);
       ui.stage.setPointerCapture(event.pointerId);
@@ -11985,9 +11988,9 @@
       const events = event.getCoalescedEvents ? event.getCoalescedEvents() : [event];
       const rect = stageRectOf(event);
       const v = view();
-      (events.length ? events : [event]).forEach((item) => {
+      (events.length ? events : [event]).forEach((item, index, samples) => {
         const pt = [(item.clientX - rect.left - v.x) / v.zoom, (item.clientY - rect.top - v.y) / v.zoom];
-        strokeTo(current, straightStroke(current, pt, event.shiftKey), item);
+        strokeTo(current, straightStroke(current, pt, event.shiftKey), item, index + 1 < samples.length);
       });
     } else if (current.kind === "moveSelection") {
       const dx = point[0] - current.start[0];
