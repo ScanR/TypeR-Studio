@@ -754,10 +754,118 @@ window.TypeRLettering = function (host) {
       focus = null;
     }
   }
+  // A stroke from inside a printed letter through its outline. Use the first
+  // contrasting colour run and its width in image pixels, skipping antialiasing.
+  function sample(ctx,start,end) {
+    const [x,y] = start, dx=end[0]-x, dy=end[1]-y;
+    const length = Math.hypot(dx,dy);
+    if (!length || length < 3 || start.some((v,i)=>v<0 || v>=[ctx.canvas.width,ctx.canvas.height][i])) return;
+    const n = Math.min(256,Math.floor(length));
+    const points = Array.from({length:n+1},(_,i)=>[Math.floor(x+i*dx/length),Math.floor(y+i*dy/length)]);
+    const left = Math.min(points[0][0],points[n][0]), top = Math.min(points[0][1],points[n][1]);
+    const w = Math.abs(points[0][0]-points[n][0])+1, h = Math.abs(points[0][1]-points[n][1])+1;
+    const sample = PS.newCanvas(w,h);
+    const read = sample.getContext("2d",{willReadFrequently:true});
+    let data;
+    try {
+      read.drawImage(ctx.canvas,left,top,w,h,0,0,w,h);
+      data = read.getImageData(0,0,w,h).data;
+    } finally { PS.releaseCanvas(sample); }
+    const colors = points.map(([u,v])=>{
+      const i = ((v-top)*w+u-left)*4;
+      return {r:data[i],g:data[i+1],b:data[i+2],a:data[i+3]};
+    });
+    const ink = colors[0];
+    if (ink.a<128) return;
+    const diff = (a,b) => Math.hypot(a.r-b.r,a.g-b.g,a.b-b.b);
+    const startAt = colors.findIndex(c=>c.a>=128 && diff(c,ink)>70);
+    if (startAt<1) return;
+    const edge = colors.slice(startAt,startAt+3).reduce((a,b)=>b.a>=128 && diff(b,ink)>diff(a,ink) ? b : a);
+    let count = 0;
+    for (let i=startAt;i<colors.length;i++) {
+      if (colors[i].a<128 || (count && diff(colors[i],edge)>70)) break;
+      if (diff(colors[i],edge)<=70) count++;
+    }
+    if (!count || startAt+count >= colors.length) return;
+    return {color:{red:ink.r,green:ink.g,blue:ink.b},stroke:{enabled:true,size:Math.min(count,100),color:{r:edge.r,g:edge.g,b:edge.b}}};
+  }
+  let cancelSample;
+  function sampleSfx() {
+    cancelSample?.();
+    const sfx = window.TypeRSFX, doc = app.doc, group = sfx.activeSfx();
+    if (!group) return;
+    const stage = host.stage, stop = new AbortController();
+    const options = {capture:true,signal:stop.signal};
+    const cursor = stage.style.cursor;
+    const hint = element("div","letter-sample",T("Click an SFX or drag across its outline.")+" · Esc");
+    stage.append(hint);
+    stage.style.cursor="crosshair";
+    let origin, pointer, down, preview, bar, area;
+    const unbind = PS.on(type=>{ if (["history","active","document"].includes(type)) cancelSample?.(); });
+    cancelSample = () => {
+      unbind();
+      stop.abort();
+      bar?.remove();
+      if (preview && doc.orderPreview===preview) PS.previewLayers(doc,null,area);
+      hint.remove(); stage.style.cursor=cursor;
+      if (pointer!=null && stage.hasPointerCapture(pointer)) stage.releasePointerCapture(pointer);
+      cancelSample=null;
+    };
+    const accept = () => {
+      if (!preview || doc.orderPreview!==preview || doc!==app.doc || group!==sfx.activeSfx()) return;
+      cancelSample();
+      ops.setLayers(preview,"Sample SFX Style");
+    };
+    window.addEventListener("keydown",e=>{
+      if (e.key!=="Escape" && !(preview && e.key==="Enter")) return;
+      e.stopImmediatePropagation(); e.preventDefault();
+      if (e.key==="Escape") cancelSample(); else accept();
+    },options);
+    window.addEventListener("blur",()=>cancelSample?.(),{signal:stop.signal});
+    window.addEventListener("pointerdown",e=>{
+      if (bar?.contains(e.target)) return;
+      if (preview || !stage.contains(e.target) || e.button !== 0 || doc!==app.doc) return cancelSample();
+      down = e;
+      e.preventDefault(); e.stopImmediatePropagation();
+      pointer = e.pointerId;
+      origin = host.toDoc(e);
+      stage.setPointerCapture(pointer);
+    },options);
+    window.addEventListener("pointercancel",()=>cancelSample(),options);
+    window.addEventListener("pointerup",async e=>{
+      if (e.pointerId!==pointer) return;
+      e.stopImmediatePropagation();
+      pointer = null;
+      const click = Math.hypot(e.clientX-down.clientX,e.clientY-down.clientY)<4;
+      try {
+        const result = !click && host.composed(doc) && sample(host.canvas().getContext("2d"),origin,host.toDoc(e));
+        const layers = (click || result) && await sfx.sampledLayers(group,click?origin:null,result);
+        if (stop.signal.aborted) return;
+        if (!layers) {
+          cancelSample();
+          return toast(T("Drag from the ink across its outline."),true);
+        }
+        preview = layers;
+        if (click) { cancelSample(); ops.setLayers(layers,"Sample SFX Style"); return; }
+        hint.remove(); stage.style.cursor = cursor;
+        area = PS.groupChangeRect(doc,group.id,preview);
+        PS.previewLayers(doc,preview,area);
+        bar = element("div","letter-quick");
+        bar.append(element("span","",T("Stroke")+" · "+result.stroke.size+" px"),btn(T("Cancel"),cancelSample),btn(T("Apply"),accept,"btn btn--main"));
+        bar.onpointerdown = ev=>ev.stopPropagation();
+        bar.tabIndex = -1;
+        stage.append(bar);
+        bar.focus({preventScroll:true});
+      } catch (error) {
+        if (!stop.signal.aborted) { cancelSample(); toast(error.message,true); }
+      }
+    },options);
+  }
   const linkItem = command("Link Script Line…",linkLine,()=>texts().length===1,"Alt+Shift+Cmd+L");
   const multiItem = command("Edit Layers Across Pages…",multi,()=>app.docs.length>1,"Alt+Shift+Cmd+U");
-  return { cancelSample:()=>{}, quick, connect, watchPanel, group, step, bindPaste, linkItem, multiItem,
+  const sampleItem = command("Sample SFX Style",sampleSfx,()=>!!app.doc && !!window.TypeRSFX && !!window.TypeRSFX.activeSfx(),"Alt+Cmd+J");
+  return { cancelSample:()=>cancelSample?.(), quick, connect, watchPanel, group, step, bindPaste, sample, linkItem, multiItem, sampleItem,
     review:command("Reading View…",reviewPages,host.hasDoc,"Alt+Shift+Cmd+R"),
     scriptItems:[linkItem,command("Update from Script…",updateLines,()=>!!app.doc && !!script()?.lines?.length,"Alt+Shift+Cmd+Y")],
-    commands:[multiItem,quick.similar] };
+    commands:[multiItem,quick.similar,sampleItem] };
 };
