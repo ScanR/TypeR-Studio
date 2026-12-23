@@ -1185,6 +1185,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Adobe lost this generation on its side, often for a moment. Try again, or choose fal.ai or Google in Generative Fill's settings.": "Adobe втратив цю генерацію на своєму боці, часто ненадовго. Спробуйте ще раз або виберіть fal.ai чи Google у налаштуваннях генеративної заливки.",
     "The page was closed meanwhile.": "Тим часом сторінку закрили.",
     "Leave the prompt empty to take the text out and redraw what it hid.": "Залиште запит порожнім, щоб прибрати текст і домалювати те, що він закривав.",
+    "Shift+click to use the model even on plain backgrounds.": "Утримуйте Shift і клацніть, щоб використати модель навіть на однотонному тлі.",
     "Generate": "Створити",
     "Prompt": "Запит",
     "Back": "Назад",

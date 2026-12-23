@@ -1185,6 +1185,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Adobe lost this generation on its side, often for a moment. Try again, or choose fal.ai or Google in Generative Fill's settings.": "Adobe zgubił to generowanie po swojej stronie, często tylko na chwilę. Spróbuj ponownie albo wybierz fal.ai lub Google w ustawieniach generatywnego wypełnienia.",
     "The page was closed meanwhile.": "W międzyczasie strona została zamknięta.",
     "Leave the prompt empty to take the text out and redraw what it hid.": "Zostaw prompt pusty, aby usunąć tekst i dorysować to, co zasłaniał.",
+    "Shift+click to use the model even on plain backgrounds.": "Kliknij z wciśniętym klawiszem Shift, aby użyć modelu także na jednolitym tle.",
     "Generate": "Generuj",
     "Prompt": "Prompt",
     "Back": "Wstecz",

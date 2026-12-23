@@ -8045,7 +8045,7 @@
     schedule(false);
     return true;
   };
-  const runGenerative = async () => {
+  const runGenerative = async (forceModel = false) => {
     if (generationHidden() || pixelsOnly()) return;
     const doc = app.doc;
     const selection = doc && doc.state.selection;
@@ -8057,12 +8057,12 @@
     // rest goes to the model.
     let plain = [];
     let targets = [selection];
-    const described = Gen.takesPrompt(account) && gen.prompt.trim();
+    const useModel = forceModel || (Gen.takesPrompt(account) && gen.prompt.trim());
     if (Mask && oneGeneration(account)) {
-      if (!described) ({ plain, targets } = onePageTargets(doc, selection));
+      if (!useModel) ({ plain, targets } = onePageTargets(doc, selection));
     } else if (Mask) {
       const full = ops.selectionFullMask(selection);
-      const areas = described ? Mask.split(full, doc.width, doc.height, textLink(doc)) : selectionAreas(doc, full, ops.reshapePage());
+      const areas = useModel ? Mask.split(full, doc.width, doc.height, textLink(doc)) : selectionAreas(doc, full, ops.reshapePage());
       plain = areas.filter((area) => area.plain);
       const art = areas.filter((area) => !area.plain);
       // A single part keeps the selection as it was drawn
@@ -8077,7 +8077,7 @@
       const ready = await generativeSettings();
       if (!ready || !Gen.ready(ready) || app.doc !== doc || doc.state.selection !== selection) return;
       // The service or the way it sees the selection may have changed in Settings.
-      return runGenerative();
+      return runGenerative(forceModel);
     }
     if (!(await agreeToDownload(account)) || app.doc !== doc || doc.state.selection !== selection) return;
     // A paid model, several parts: what it will cost, asked first
@@ -9000,7 +9000,7 @@
       if (event.key === "Enter" && !event.isComposing) {
         event.preventDefault();
         input.blur();
-        runGenerative();
+        runGenerative(event.shiftKey);
       } else if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -9014,7 +9014,8 @@
     go.type = "button";
     go.className = "btn btn--main btn--small";
     go.textContent = T("Generate");
-    go.addEventListener("click", runGenerative);
+    go.title = T("Shift+click to use the model even on plain backgrounds.");
+    go.addEventListener("click", (event) => runGenerative(event.shiftKey));
     const settingsButton = iconButton("settings", T("Generative Fill settings"), false, () => generativeSettings());
     taskBar.append(back, ...generationControls(), input, go, settingsButton, separator(), deselect, separator(), hide);
     if (gen.focus) {

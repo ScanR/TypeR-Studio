@@ -1185,6 +1185,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Adobe lost this generation on its side, often for a moment. Try again, or choose fal.ai or Google in Generative Fill's settings.": "Adobe 쪽에서 이 생성이 유실되었습니다. 대개 잠시뿐입니다. 다시 시도하거나 생성형 채우기 설정에서 fal.ai 또는 Google을 선택하세요.",
     "The page was closed meanwhile.": "그사이 페이지가 닫혔습니다.",
     "Leave the prompt empty to take the text out and redraw what it hid.": "프롬프트를 비워 두면 글자를 지우고 가려진 부분을 다시 그립니다.",
+    "Shift+click to use the model even on plain backgrounds.": "Shift 키를 누른 채 클릭하면 단색 배경에도 모델을 사용합니다.",
     "Generate": "생성",
     "Prompt": "프롬프트",
     "Back": "뒤로",

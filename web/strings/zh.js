@@ -1185,6 +1185,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Adobe lost this generation on its side, often for a moment. Try again, or choose fal.ai or Google in Generative Fill's settings.": "Adobe 在其服务端丢失了这次生成，通常只是暂时的。请重试，或在创成式填充设置中选择 fal.ai 或 Google。",
     "The page was closed meanwhile.": "页面在此期间已关闭。",
     "Leave the prompt empty to take the text out and redraw what it hid.": "提示词留空即可去除文字并重绘被遮住的部分。",
+    "Shift+click to use the model even on plain backgrounds.": "按住 Shift 点击，即使是纯色背景也使用模型。",
     "Generate": "生成",
     "Prompt": "提示词",
     "Back": "返回",

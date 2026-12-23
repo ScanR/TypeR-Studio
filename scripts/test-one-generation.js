@@ -5,7 +5,7 @@ const { boot } = require("./whats-new-demos/harness");
 
 async function main() {
   process.env.PORT = "0";
-  const { browser, server, page } = await boot({ profile: "once-" + process.pid });
+  const { browser, server, page } = await boot({ temporary: true });
   try {
     // The web build has no desktop Gemini bridge, but the shortcut must still work.
     await page.keyboard.press("Alt+Shift+g");
@@ -349,6 +349,16 @@ async function main() {
     await advanced.getByRole("button", { name: "Reset to Default" }).click();
     await saveSettings();
     assert.equal(await page.evaluate(() => TypeRGenerative.load().oneGenerationPrompt), "");
+    // An empty prompt can explicitly bypass the local shortcut.
+    await page.evaluate(async () => {
+      await fixture("force.png", 620, 840, true);
+      TypeRPhotoshop.ops.lasso([[60,60],[100,60],[100,100],[60,100]], "new");
+    });
+    if (await button("Generative Fill").isVisible()) await button("Generative Fill").click();
+    await page.locator("#ctxbar .ctxbar__prompt").fill("");
+    await button("Generate").click({ modifiers: ["Shift"] });
+    await done();
+    assert.equal(await page.evaluate(() => requests.length), 9);
     // Check every built-in model, including switches within Adobe and fal.ai.
     await openSettings();
     const pane = settings.locator(".gensettings");
@@ -377,7 +387,7 @@ async function main() {
     await page.evaluate(() => remember());
     await button("Remove Text").click();
     await done();
-    const fal = await page.evaluate(() => { verify(); return requests.slice(8); });
+    const fal = await page.evaluate(() => { verify(); return requests.slice(9); });
     assert.equal(fal.length, 1);
     assert.deepEqual([fal[0].service, fal[0].model, fal[0].width, fal[0].height, fal[0].prompt, fal[0].ratio, fal[0].size],
       ["fal", "fal-ai/nano-banana-pro/edit", 620, 840, custom, "3:4", "2K"]);
@@ -399,7 +409,7 @@ async function main() {
     await batchOnce.check();
     await modal.getByRole("button", { name: "Start Now" }).click();
     await done();
-    assert.deepEqual(await page.evaluate(() => requests.slice(9).map(r => [r.service, r.model, r.width, r.height, r.prompt])),
+    assert.deepEqual(await page.evaluate(() => requests.slice(10).map(r => [r.service, r.model, r.width, r.height, r.prompt])),
       [["adobe", "gemini-3.1-flash-image", 620, 840, custom]]);
 
     // A missing API key can be supplied later. Retry must still use the chosen Google
@@ -416,7 +426,7 @@ async function main() {
     await saveSettings();
     await failed.getByRole("button", { name: "Try again" }).click();
     await done();
-    assert.deepEqual(await page.evaluate(() => requests.slice(10).map(r => [r.service, r.model, r.width, r.height, r.prompt, r.ratio])),
+    assert.deepEqual(await page.evaluate(() => requests.slice(11).map(r => [r.service, r.model, r.width, r.height, r.prompt, r.ratio])),
       [["google-api", "gemini-2.5-flash-image", 620, 840, custom, "3:4"]]);
     // A Moji block and a mask from a different detector, both already clipped
     // to the lasso. Changing the extra margin cannot fill the hole or leak out.
