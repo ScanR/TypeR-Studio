@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   it: {
     "Link Script Line…": "Collega battuta…",
+    "Reshape this bubble": "Rimodella questo fumetto",
     "Cycle TextShapeR layouts": "Scorri le proposte di TextShapeR",
     "Select similar layers": "Seleziona livelli simili",
     "Drag to adjust": "Trascina per regolare",
@@ -21,6 +22,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Sample SFX Style": "Campiona stile SFX",
     "Drag from the ink across its outline.": "Trascina dall’interno della lettera oltre il contorno.",
     "Drag on the page to adjust. Alt: eyedropper.": "Trascina sulla pagina per regolare. Alt attiva il contagocce.",
+    "Reflow text": "Ricomponi testo",
     "Warp…": "Altera…",
     "Save as Default": "Salva come predefinito",
     "Edit Shape…": "Modifica forma…",

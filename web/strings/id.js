@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   id: {
     "Link Script Line…": "Tautkan dialog…",
+    "Reshape this bubble": "Ubah bentuk balon ini",
     "Cycle TextShapeR layouts": "Telusuri saran TextShapeR",
     "Select similar layers": "Pilih lapisan serupa",
     "Drag to adjust": "Seret untuk menyesuaikan",
@@ -21,6 +22,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Sample SFX Style": "Ambil sampel gaya SFX",
     "Drag from the ink across its outline.": "Seret dari dalam huruf melewati garis luar.",
     "Drag on the page to adjust. Alt: eyedropper.": "Seret di halaman untuk menyesuaikan. Alt mengaktifkan pipet.",
+    "Reflow text": "Atur ulang baris teks",
     "Warp…": "Lengkungkan…",
     "Save as Default": "Simpan sebagai bawaan",
     "Edit Shape…": "Edit bentuk…",

@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   th: {
     "Link Script Line…": "เชื่อมโยงบทพูด…",
+    "Reshape this bubble": "ปรับรูปทรงกรอบคำพูดนี้",
     "Cycle TextShapeR layouts": "เลื่อนดูตัวเลือก TextShapeR",
     "Select similar layers": "เลือกเลเยอร์ที่คล้ายกัน",
     "Drag to adjust": "ลากเพื่อปรับ",
@@ -21,6 +22,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Sample SFX Style": "เก็บตัวอย่างสไตล์ SFX",
     "Drag from the ink across its outline.": "ลากจากในตัวอักษรผ่านเส้นขอบ",
     "Drag on the page to adjust. Alt: eyedropper.": "ลากบนหน้าเพื่อปรับ กด Alt เพื่อใช้หลอดดูดสี",
+    "Reflow text": "จัดบรรทัดใหม่",
     "Warp…": "บิดรูป…",
     "Save as Default": "บันทึกเป็นค่าเริ่มต้น",
     "Edit Shape…": "แก้ไขรูปร่าง…",

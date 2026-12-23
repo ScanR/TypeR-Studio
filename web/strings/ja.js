@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ja: {
     "Link Script Line…": "セリフをリンク…",
+    "Reshape this bubble": "この吹き出しを変形",
     "Cycle TextShapeR layouts": "TextShapeRの候補を切り替え",
     "Select similar layers": "類似レイヤーを選択",
     "Drag to adjust": "ドラッグして調整",
@@ -21,6 +22,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Sample SFX Style": "効果音のスタイルを採取",
     "Drag from the ink across its outline.": "文字の内側から縁取りを横切るようにドラッグします。",
     "Drag on the page to adjust. Alt: eyedropper.": "ページ上でドラッグして調整します。Alt でスポイトに切り替えます。",
+    "Reflow text": "テキストを再配置",
     "Warp…": "ワープ…",
     "Save as Default": "初期設定として保存",
     "Edit Shape…": "シェイプを編集…",

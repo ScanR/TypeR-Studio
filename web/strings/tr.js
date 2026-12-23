@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   tr: {
     "Link Script Line…": "Repliği bağla…",
+    "Reshape this bubble": "Bu balonu yeniden şekillendir",
     "Cycle TextShapeR layouts": "TextShapeR önerilerine göz at",
     "Select similar layers": "Benzer katmanları seç",
     "Drag to adjust": "Ayarlamak için sürükle",
@@ -21,6 +22,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Sample SFX Style": "SFX stilini örnekle",
     "Drag from the ink across its outline.": "Harfin içinden konturun dışına sürükleyin.",
     "Drag on the page to adjust. Alt: eyedropper.": "Ayarlamak için sayfada sürükleyin. Alt damlalığı açar.",
+    "Reflow text": "Metni yeniden akıt",
     "Warp…": "Çarpıt…",
     "Save as Default": "Varsayılan olarak kaydet",
     "Edit Shape…": "Şekli düzenle…",

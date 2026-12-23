@@ -7186,6 +7186,7 @@
     if (window.TypeRHarmonize) taskBar.append(separator(), iconButton("harmonize", harmonizeHint(), false, () => runMenuItem(harmonizeItem(), "toolbar")));
     const q = studio.lettering.quick;
     if (q.bubble.enabled()) {
+      taskBar.append(iconButton("reshape",T(q.bubble.label)+" ("+keyLabel(q.bubble.keys)+")",false,q.bubble.action));
       const effects = quickEffects(c.layer);
       q.fxControls(taskBar,c.layer,effects.map(name=>[name,fxLabel(name),FX_GLYPHS[name],()=>styleFrom(name)]));
     }
@@ -24800,7 +24801,7 @@
       { label: "Hyphenate", home: "Layer", keys: "Alt+Shift+Cmd+H", anywhere: true, check: hyphenateShown, enabled: hasDoc, action: () => setHyphenate(!hyphenateShown()) },
       { label: "Link Leading to Size", home: "Layer", anywhere: true, check: () => Boolean(app.textDefaults.leadingFollowsSize), action: toggleLeadingLink },
       null,
-      studio.lettering.quick.shaper,
+      studio.lettering.quick.bubble, studio.lettering.quick.shaper,
       ...["Paragraph", "Text Inside Path…"].map(layerTextItem),
       null,
       // Each text at the size its bubble and the chapter's other bubbles call for (harmonize.js)

@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   zh: {
     "Link Script Line…": "关联台词…",
+    "Reshape this bubble": "调整此对话气泡",
     "Cycle TextShapeR layouts": "切换 TextShapeR 排版方案",
     "Select similar layers": "选择相似图层",
     "Drag to adjust": "拖动调整",
@@ -21,6 +22,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Sample SFX Style": "吸取音效字样式",
     "Drag from the ink across its outline.": "从字内向外拖动，穿过描边。",
     "Drag on the page to adjust. Alt: eyedropper.": "在页面上拖动调整。按 Alt 使用吸管。",
+    "Reflow text": "重新排文",
     "Warp…": "变形…",
     "Save as Default": "保存为默认值",
     "Edit Shape…": "编辑形状…",

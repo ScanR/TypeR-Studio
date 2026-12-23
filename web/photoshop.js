@@ -17684,7 +17684,7 @@
       emit("render", area ? pageRect(doc, area.left, area.top, area.right, area.bottom) : undefined);
     },
     // The bubble becomes a layer: a new one under the texts, or the one it was shaped from
-    reshapeCommit({ canvas, left, top, bubble, replaces, name }) {
+    reshapeCommit({ canvas, left, top, bubble, replaces, name, text, keepSelection }) {
       const doc = app.doc;
       if (!doc) return null;
       doc.extra = null;
@@ -17711,7 +17711,8 @@
         }
         layers.splice(at < 0 ? layers.length : at, 0, made);
       }
-      commitState(doc, "Bubble Reshaper", { layers, activeIds: [id] });
+      if (text) layers = layers.map(l => l.id === text.id ? text : l);
+      commitState(doc, "Bubble Reshaper", { layers, activeIds: keepSelection ? doc.state.activeIds : [id] });
       firePanelEvent(EVENT_HISTORY);
       return id;
     },

@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ko: {
     "Link Script Line…": "대사 연결…",
+    "Reshape this bubble": "이 말풍선 모양 변경",
     "Cycle TextShapeR layouts": "TextShapeR 제안 전환",
     "Select similar layers": "비슷한 레이어 선택",
     "Drag to adjust": "드래그하여 조정",
@@ -21,6 +22,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Sample SFX Style": "효과음 스타일 추출",
     "Drag from the ink across its outline.": "글자 안쪽에서 테두리를 가로질러 드래그하세요.",
     "Drag on the page to adjust. Alt: eyedropper.": "페이지에서 드래그하여 조절하세요. Alt로 스포이드를 사용합니다.",
+    "Reflow text": "텍스트 재배치",
     "Warp…": "뒤틀기…",
     "Save as Default": "기본값으로 저장",
     "Edit Shape…": "모양 편집…",

@@ -2,6 +2,7 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   vi: {
     "Link Script Line…": "Liên kết lời thoại…",
+    "Reshape this bubble": "Chỉnh hình bóng thoại này",
     "Cycle TextShapeR layouts": "Duyệt gợi ý TextShapeR",
     "Select similar layers": "Chọn các lớp tương tự",
     "Drag to adjust": "Kéo để điều chỉnh",
@@ -21,6 +22,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Sample SFX Style": "Lấy mẫu kiểu SFX",
     "Drag from the ink across its outline.": "Kéo từ trong chữ qua đường viền.",
     "Drag on the page to adjust. Alt: eyedropper.": "Kéo trên trang để điều chỉnh. Alt bật ống hút màu.",
+    "Reflow text": "Dàn lại văn bản",
     "Warp…": "Biến dạng…",
     "Save as Default": "Lưu làm mặc định",
     "Edit Shape…": "Chỉnh sửa hình dạng…",

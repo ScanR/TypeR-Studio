@@ -78,7 +78,7 @@
     small: "This bubble is too small to reshape.",
   };
 
-  const begin = (x, y) => {
+  const begin = (x, y, target) => {
     const doc = app.doc;
     if (!doc) return false;
     const layer = ops.reshapedAt(x, y);
@@ -105,6 +105,18 @@
     }
     const replaced = replaces && doc.state.layers.find((item) => item.id === replaces);
     session = { doc, state: doc.state, model, params, start: clone(params), replaces, group: replaced ? replaced.group : null, before: replaces ? null : firstAbove(doc), cleared, shape: null, result: null, area: null };
+    const hits = textsOver(session,true);
+    if (hits.length === 1 && window.TypeRHarmonize) {
+      session.type = window.TypeRHarmonize.read(doc,hits,true).items[0];
+      if (session.type?.text.words.length > 100) session.type = null;
+    }
+    if (target && session.type?.layer !== target) {
+      session = null;
+      App().toast(T("Click a bubble to reshape it."));
+      return false;
+    }
+    session.quick = !!target;
+    session.reflow = !!target || !!settings.reflow;
     show();
     App().renderOptions();
     return true;
@@ -121,20 +133,57 @@
       redraw(frameQuick);
     });
   };
+  // Intersect each edge with the rows it crosses. Measure words once at
+  // pickup, then use the same fitting rules as Harmonize on every new shape.
+  const reflow = s => {
+    if (!s.reflow || !s.type || !changed(s) || !s.doc.state.layers.includes(s.type.layer)) return null;
+    const {x,y,n} = s.shape, b = s.params.box, top = Math.floor(b.top);
+    const cx = (b.left+b.right)/2, cy = (b.top+b.bottom)/2;
+    const half = new Float32Array(Math.max(1,Math.ceil(b.bottom)-top)).fill((b.right-b.left)/2);
+    for (let i=0,j=n-1;i<n;j=i++) {
+      const first = Math.max(top,Math.ceil(Math.min(y[i],y[j])-0.5));
+      const last = Math.min(top+half.length,Math.ceil(Math.max(y[i],y[j])-0.5));
+      for (let row=first;row<last;row++) {
+        const at = x[i]+(row+0.5-y[i])*(x[j]-x[i])/(y[j]-y[i]);
+        half[row-top] = Math.min(half[row-top],Math.abs(at-cx));
+      }
+    }
+    const room = {half,top,cx,cy}, {layer,text,stops} = s.type;
+    const core = window.TypeRHarmonize.core;
+    let ratio=1, best=core.bestAt(text,room,ratio);
+    while (!best.n && ratio>0.76) {
+      ratio -= 0.05;
+      best = core.bestAt(text,room,ratio);
+    }
+    if (!best.n) return null;
+    const lines = core.breaksFor(text,room,ratio,best.n,best.clear*0.8);
+    if (!lines) return null;
+    return PS.harmonized(layer,s.doc,{x:cx,y:cy,ratio,breaks:lines.ends.slice(0,-1).map(i=>stops[i-1])});
+  };
+  const fitPreviewText = (s,quick) => {
+    if (!s.reflow || !s.type) { s.fitKey = null; return null; }
+    const key = JSON.stringify(s.params);
+    if (key === s.fitKey || (quick && performance.now()-s.fitTime < 55)) return s.previewText;
+    s.fitKey = key;
+    s.fitTime = performance.now();
+    return reflow(s);
+  };
   const redraw = (quick) => {
     const s = session;
     if (!s || app.doc !== s.doc) return;
     s.shape = R.shapeOf(s.model, s.params);
     s.result = R.render(s.model, s.shape, { cleared: s.cleared, quick });
-    if (!s.result) return;
+    if (!s.result) return end();
     const canvas = pictureOf(s.result, true);
     const r = s.result;
     const area = { left: r.left, top: r.top, right: r.left + r.width, bottom: r.top + r.height };
     const both = s.area ? { left: Math.min(area.left, s.area.left), top: Math.min(area.top, s.area.top), right: Math.max(area.right, s.area.right), bottom: Math.max(area.bottom, s.area.bottom) } : null;
     s.area = area;
     const layer = PS.newRaster("", { id: "reshape-preview", bitmap: canvas, left: r.left, top: r.top, group: s.group });
+    const text = fitPreviewText(s,quick);
+    if (text !== s.previewText) ops.previewLayers(text ? new Map([[text.id,text]]) : null,s.doc,true);
+    s.previewText = text;
     ops.reshapeShow({ layer, before: s.before, replaces: s.replaces }, both);
-    drawOverlay();
   };
 
   // The picture as a canvas. On screen, what will still need filling is striped, and the same
@@ -143,7 +192,10 @@
   const pictureOf = (result, onScreen) => {
     let canvas;
     if (onScreen) {
-      if (!preview || preview.width !== result.width || preview.height !== result.height) preview = PS.newCanvas(result.width, result.height);
+      if (!preview || preview.width !== result.width || preview.height !== result.height) {
+        PS.releaseCanvas(preview);
+        preview = PS.newCanvas(result.width, result.height);
+      }
       canvas = preview;
     } else canvas = PS.newCanvas(result.width, result.height);
     const ctx = canvas.getContext("2d");
@@ -167,15 +219,24 @@
     return canvas;
   };
 
+  const restoreTool = s => {
+    if (s?.previous && app.tool==="reshape" && s.previous!=="reshape" ) App().setTool(s.previous);
+  };
   const end = () => {
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
+    PS.releaseCanvas(preview);
     preview = null;
     const s = session;
     session = null;
-    if (s && s.doc.extra) ops.reshapeShow(null);
+    if (s?.previewText) ops.previewLayers(null,s.doc);
+    if (s && s.doc.extra) {
+      if (app.doc===s.doc) ops.reshapeShow(null);
+      else s.doc.extra = null;
+    }
     drawOverlay();
     if (App()) App().renderOptions();
+    restoreTool(s);
   };
   const cancel = () => end();
 
@@ -191,13 +252,16 @@
     }
     s.shape = R.shapeOf(s.model, s.params);
     s.result = R.render(s.model, s.shape, { cleared: s.cleared });
-    session = null;
     const result = s.result;
     if (!result) return end();
+    session = null;
+    PS.releaseCanvas(preview);
+    preview = null;
     const canvas = pictureOf(result, false);
-    const id = ops.reshapeCommit({ canvas, left: result.left, top: result.top, bubble: { model: s.model, params: clone(s.params), cleared: s.cleared }, replaces: s.replaces, name: T("Bubble") });
+    const id = ops.reshapeCommit({ keepSelection:s.quick, text:fitPreviewText(s,false), canvas, left: result.left, top: result.top, bubble: { model: s.model, params: clone(s.params), cleared: s.cleared }, replaces: s.replaces, name: T("Bubble") });
     drawOverlay();
     App().renderOptions();
+    restoreTool(s);
     if (id && !s.cleared && result.gapCount > 40) fillBehind(result, id, s.model);
   };
 
@@ -274,7 +338,7 @@
   /* ------------------------------ text inside ------------------------------ */
 
   // The texts over the bubble: the box that holds them all
-  const textsOver = (s) => {
+  const textsOver = (s, layers = false) => {
     const doc = s.doc;
     const b = s.params.box;
     const hits = doc.state.layers.filter((layer) => {
@@ -285,6 +349,7 @@
       const iy = Math.min(f.bottom, b.bottom) - Math.max(f.top, b.top);
       return ix > 0 && iy > 0 && ix * iy >= (f.right - f.left) * (f.bottom - f.top) * 0.3;
     });
+    if (layers) return hits;
     if (!hits.length) return null;
     const frames = hits.map((layer) => PS.frameOf(layer, doc));
     return { left: Math.min(...frames.map((f) => f.left)), top: Math.min(...frames.map((f) => f.top)), right: Math.max(...frames.map((f) => f.right)), bottom: Math.max(...frames.map((f) => f.bottom)) };
@@ -442,6 +507,7 @@
     const over = s && app.doc === s.doc ? hit(event, point) : null;
     if (!over) {
       if (s) commit();
+      if (s?.quick) return null;
       begin(point[0], point[1]);
       return null;
     }
@@ -553,7 +619,7 @@
       s.params.box = { left: cx - hw, right: cx + hw, top: cy - hh, bottom: cy + hh };
     }
     show(true);
-    if (mode === "rotate") App().renderOptions();
+    if (mode === "rotate" && s.angleInput) s.angleInput.value = Math.round(s.params.angle * 1800 / Math.PI) / 10;
   };
   const up = (current, event, point, cancelled) => {
     const s = session;
@@ -619,7 +685,7 @@
     }));
     // The turn, in degrees, as Free Transform's
     const degrees = Math.round(((s.params.angle || 0) * 180) / Math.PI * 10) / 10;
-    bar.appendChild(App().scrubbed(T("Angle"), App().numberInput(degrees, -180, 180, (value) => {
+    bar.appendChild(App().scrubbed(T("Angle"), s.angleInput = App().numberInput(degrees, -180, 180, (value) => {
       if (!session) return;
       session.params.angle = (Math.max(-180, Math.min(180, Number(value) || 0)) * Math.PI) / 180;
       show();
@@ -627,6 +693,17 @@
     const fit = button("Fit to text", fitText);
     fit.disabled = !textsOver(s);
     bar.appendChild(fit);
+    if (s.type) {
+      const flow = button("Reflow text",() => {
+        s.reflow = !s.reflow;
+        if (!s.quick) { settings.reflow = s.reflow; keepSettings(); }
+        flow.classList.toggle("btn--main",s.reflow);
+        flow.setAttribute("aria-pressed",String(s.reflow));
+        show();
+      },s.reflow);
+      flow.setAttribute("aria-pressed",String(s.reflow));
+      bar.appendChild(flow);
+    }
     bar.appendChild(choice("Uncovered page", Gen?.load().enabled ? BEHIND : BEHIND.slice(1), behind(), (value) => {
       settings.behind = value;
       keepSettings();
@@ -656,15 +733,9 @@
     const s = session;
     if (!s) return;
     // Another page, or a change made meanwhile (an undo): the shaping stops
-    if (type === "document" && app.doc !== s.doc) {
-      if (s.doc.extra) s.doc.extra = null;
-      session = null;
-      if (App()) App().renderOptions();
-    } else if (type === "history" && s.doc.state !== s.state) {
-      if (s.doc.extra) s.doc.extra = null;
-      session = null;
-      PS.announce("render");
-      if (App()) App().renderOptions();
+    if ((type === "document" && app.doc !== s.doc) || (type === "history" && s.doc.state !== s.state)) {
+      end();
+      return;
     }
     if (type === "render" || type === "view" || type === "document" || type === "history") drawOverlay();
   });
@@ -695,6 +766,14 @@
     commit,
     cancel,
     fitText,
+    fromText(layer) {
+      if (session) return;
+      const b = PS.boxOf(layer,app.doc);
+      const previous = app.tool;
+      App().setTool("reshape");
+      if (begin(b.xMid,b.yMid,layer) && session) session.previous = previous;
+      else if (previous !== "reshape") App().setTool(previous);
+    },
     setBehind(value) {
       settings.behind = value;
       keepSettings();
