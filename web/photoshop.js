@@ -15699,11 +15699,12 @@
       }
       return final;
     },
-    // Color Range reads what the Magic Wand reads with all layers: the page, never the text
-    colorRangeSource(maxSide) {
+    // The preview, eyedropper and final selection share one snapshot. On an
+    // isolated layer transparent pixels must not turn into white highlights.
+    colorRangeSource(maxSide, layer = null) {
       const doc = app.doc;
       if (!doc) return null;
-      const data = sampleData(doc, true);
+      const data = layer ? layerPixels(doc, layer) : sampleData(doc, true);
       const scale = Math.min(1, maxSide / Math.max(doc.width, doc.height));
       const width = Math.max(1, Math.round(doc.width * scale));
       const height = Math.max(1, Math.round(doc.height * scale));
@@ -15723,26 +15724,26 @@
           for (let x = 0; x < width; x++) inside[y * width + x] = selectionContains(selection, (x + 0.5) / scale, (y + 0.5) / scale) ? 1 : 0;
         }
       }
-      return { image, width, height, scale, inside };
+      return { image, width, height, scale, inside, data };
     },
     colorRangePreview(source, settings) {
       const cover = rangeCoverage(source.image.data, source.width, source.height, settings, source.scale);
       if (source.inside) for (let i = 0; i < cover.length; i++) if (!source.inside[i]) cover[i] = 0;
       return cover;
     },
-    colorAt(x, y) {
+    colorAt(x, y, source) {
       const doc = app.doc;
       if (!doc) return null;
       const px = Math.floor(x);
       const py = Math.floor(y);
       if (px < 0 || py < 0 || px >= doc.width || py >= doc.height) return null;
-      const data = sampleData(doc, true);
+      const data = source?.data || sampleData(doc, true);
       const i = (py * doc.width + px) * 4;
-      return [data[i], data[i + 1], data[i + 2]];
+      return data[i + 3] ? [data[i], data[i + 1], data[i + 2]] : null;
     },
     // What belongs half or more becomes the selection, within the one there was.
     // Returns false when no pixel does, and the selection stays as it was.
-    colorRange(settings) {
+    colorRange(settings, source) {
       const doc = app.doc;
       if (!doc) return false;
       const cover = rangeCoverage(source?.data || sampleData(doc, true), doc.width, doc.height, settings);

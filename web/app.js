@@ -23991,7 +23991,9 @@
     if (!doc) return;
     if (!ui.editor.hidden) endEdit();
     commitTransform();
-    const source = ops.colorRangeSource(320);
+    const layer = activeLayer();
+    const canIsolate = layer && (layer.kind === "raster" || layer.kind === "text");
+    let source = ops.colorRangeSource(320);
     if (!source) return;
     const kept = colorRangeKept || {};
     const settings = {
@@ -24025,6 +24027,17 @@
       option.value = value;
     });
     select.value = settings.mode;
+    if (canIsolate) {
+      const row = make("label", "crange__check", body);
+      const current = make("input", null, row);
+      current.type = "checkbox";
+      make("span", null, row, T("Current Layer"));
+      current.addEventListener("change", () => {
+        source = ops.colorRangeSource(320, current.checked ? layer : null);
+        settings.points = [];
+        refresh();
+      });
+    }
     const clusters = make("label", "crange__check", body);
     const clustersBox = make("input", null, clusters);
     clustersBox.type = "checkbox";
@@ -24142,7 +24155,7 @@
 
     // A colour picked at (x, y) on the page
     const pick = (x, y, how) => {
-      const rgb = ops.colorAt(x, y);
+      const rgb = ops.colorAt(x, y, source);
       if (!rgb || settings.mode !== "sampled") return;
       if (how === "add") settings.range = PS.labRange.add(settings.range, rgb);
       else if (how === "subtract") settings.range = PS.labRange.subtract(settings.range, rgb, settings.fuzziness);
@@ -24202,7 +24215,7 @@
     await new Promise((resolve) => setTimeout(resolve, 30));
     let done = false;
     try {
-      done = ops.colorRange(judged());
+      done = ops.colorRange(judged(), source);
     } finally {
       working("");
     }
