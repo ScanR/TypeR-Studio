@@ -1,6 +1,7 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   uk: {
+    "Cycle TextShapeR layouts": "Переглянути варіанти TextShapeR",
     "Select similar layers": "Виділити схожі шари",
     "Drag to adjust": "Потягніть для налаштування",
     "Approve and continue": "Схвалити й продовжити",

@@ -1,6 +1,7 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   vi: {
+    "Cycle TextShapeR layouts": "Duyệt gợi ý TextShapeR",
     "Select similar layers": "Chọn các lớp tương tự",
     "Drag to adjust": "Kéo để điều chỉnh",
     "Approve and continue": "Duyệt và tiếp tục",

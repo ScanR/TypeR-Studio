@@ -32,6 +32,75 @@ window.TypeRQuickLettering = function(host, shared) {
   }
   const eligible = ()=>texts().length===1 && app.doc.state.activeIds.length===1 && !ops.splitTextRefusal(activeLayer(),app.doc);
   const bubble = command("Reshape this bubble",()=>window.TypeRReshapeTool.fromText(activeLayer()),eligible,"Alt+Shift+Cmd+B");
+  function cycle() {
+    stop?.();
+    const doc = app.doc, layer = activeLayer();
+    const read = button=>[...button.querySelectorAll(".preview-textshaper-line")].map(el=>el.textContent).join("\r");
+    const variants = panel=>[...panel.querySelectorAll(".preview-textshaper-choice")]
+      .filter(b=>!b.disabled).map(button=>({button,value:read(button)}))
+      .filter(c=>c.value && clean(c.value)===clean(textOf(layer)));
+    let choices = [];
+    for (const panel of panels) {
+      choices = variants(panel);
+      if (choices.length) break;
+    }
+    if (!choices.length) return toast("TextShapeR · "+T("Nothing found."));
+    const bar = element("div","letter-quick");
+    const count = element("span","");
+    const before = element("button","btn","←"), after = element("button","btn","→");
+    const ok = element("button","btn btn--main",T("Apply")), no = element("button","btn",T("Cancel"));
+    bar.append(before,count,after,no,ok);
+    bar.tabIndex = -1;
+    stage.append(bar);
+    bar.focus({preventScroll:true});
+    let at = -1, layers;
+    const cache = new Map();
+    const panel = choices[0].button.ownerDocument;
+    function show(i) {
+      if (i<0 || i>=choices.length) {
+        // Use the panel's own pager so its current selection and generated layouts agree.
+        const page = panel.querySelector(".preview-textshaper-pager > span:last-of-type");
+        const arrow = i<0 ? page?.previousElementSibling : page?.nextElementSibling;
+        if (arrow?.tagName==="BUTTON" && !arrow.disabled) {
+          arrow.click();
+          const next = variants(panel);
+          if (!next.length) return finish();
+          choices = next;
+        }
+        i = i<0 ? choices.length-1 : 0;
+      }
+      at = i;
+      const choice = choices[at];
+      const page = panel.querySelector(".preview-textshaper-pager > span:last-of-type")?.textContent;
+      count.textContent = "TextShapeR   "+(at+1)+" / "+choices.length+(page && page!=="1/1"?"   ·   "+page:"");
+      if (!cache.has(choice.value)) cache.set(choice.value,PS.textShapeRLayer(layer,doc,{text:choice.value,direction:script()?.direction}));
+      layers = new Map([[layer.id,cache.get(choice.value)]]);
+      ops.previewLayers(layers,doc);
+    }
+    function accept() {
+      const choice = choices[at];
+      const valid = doc===app.doc && activeLayer()===layer && choice.button.isConnected && !choice.button.disabled &&
+        read(choice.button)===choice.value;
+      finish();
+      if (valid) choice.button.click();
+    }
+    const {finish,options} = gesture(doc,e=>{
+      if (e.key==="Enter") accept();
+      else if (["ArrowRight","ArrowDown"].includes(e.key)) show(at+1);
+      else if (["ArrowLeft","ArrowUp"].includes(e.key)) show(at-1);
+      else return false;
+      return true;
+    },()=>{
+      if (doc.stylePreview?.layers===layers) ops.previewLayers(null,doc);
+      bar.remove();
+    });
+    bar.onpointerdown = e=>{e.stopPropagation();e.preventDefault();};
+    window.addEventListener("pointerdown",e=>{ if (!bar.contains(e.target)) finish(); },options);
+    before.onclick = ()=>show(at-1); after.onclick = ()=>show(at+1);
+    ok.onclick = accept; no.onclick = finish;
+    show(0);
+  }
+  const shaper = command("Cycle TextShapeR layouts",cycle,eligible,"Alt+Shift+Cmd+X");
 
 
   // A click opens the full editor. Only a deliberate drag edits the effect.
@@ -176,6 +245,6 @@ window.TypeRQuickLettering = function(host, shared) {
     ok.onclick = accept; no.onclick = finish;
     show();
   },()=>!!app.doc && host.pickedDocs().length>1 && app.doc.state.activeIds.length===1 && ["text","raster"].includes(activeLayer()?.kind),"Alt+Shift+Cmd+K");
-  return {cancel:()=>stop?.(),watch,fxDelta,fxControls,bubble,similar};
+  return {cancel:()=>stop?.(),watch,fxDelta,fxControls,bubble,shaper,similar};
 };
 

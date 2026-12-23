@@ -24797,6 +24797,7 @@
       { label: "Hyphenate", home: "Layer", keys: "Alt+Shift+Cmd+H", anywhere: true, check: hyphenateShown, enabled: hasDoc, action: () => setHyphenate(!hyphenateShown()) },
       { label: "Link Leading to Size", home: "Layer", anywhere: true, check: () => Boolean(app.textDefaults.leadingFollowsSize), action: toggleLeadingLink },
       null,
+      studio.lettering.quick.shaper,
       ...["Paragraph", "Text Inside Path…"].map(layerTextItem),
       null,
       // Each text at the size its bubble and the chapter's other bubbles call for (harmonize.js)
