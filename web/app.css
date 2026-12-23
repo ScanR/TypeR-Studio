@@ -2011,7 +2011,7 @@ html.touch .levels__values input { width: 72px; height: 40px; }
 .modal__body .wn__art-icon { display: grid; place-items: center; width: 72px; height: 72px; color: var(--blue-text); background: rgb(var(--blue-rgb) / 0.16); border: 1px solid rgb(var(--blue-text-rgb) / 0.3); border-radius: 18px; }
 .modal__body .wn__art-icon svg { width: 38px; height: 38px; }
 .modal__body .wn__art-title { max-width: 80%; font-size: 17px; font-weight: 700; line-height: 1.3; }
-.modal__body .wn__play { position: absolute; left: 50%; top: 50%; display: none; place-items: center; width: 56px; height: 56px; margin: -28px 0 0 -28px; padding: 0; color: #fff; background: rgba(0, 0, 0, 0.55); border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 50%; cursor: pointer; }
+.modal__body .wn__play { position: absolute; z-index: 1; left: 50%; top: 50%; display: none; place-items: center; width: 56px; height: 56px; margin: -28px 0 0 -28px; padding: 0; color: #fff; background: rgba(0, 0, 0, 0.55); border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 50%; cursor: pointer; }
 .modal__body .wn__play svg { width: 26px; height: 26px; margin-left: 3px; }
 .modal__body .wn__play:hover { background: var(--blue); }
 .modal__body .wn__stage.is-paused .wn__play { display: grid; }

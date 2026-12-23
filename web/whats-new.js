@@ -225,7 +225,7 @@
       slide.row.classList.add("is-active");
       slide.row.setAttribute("aria-current", "true");
       slide.media.classList.add("is-shown");
-      stage.classList.toggle("is-paused", calm);
+      stage.classList.toggle("is-paused", calm && Boolean(slide.video));
       if (slide.video) {
         slide.bar.style.transition = "transform 0.25s linear";
         slide.video.currentTime = 0;
