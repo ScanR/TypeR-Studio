@@ -80,7 +80,10 @@ window.TypeRUpscale = (T, keys) => {
     estimate();
   }
   async function chooseOutput() {
-    output = await showDirectoryPicker({ id: "upscale-output", mode: "readwrite" });
+    // Older desktop builds still use their browser's directory handles.
+    const picked = api.output ? await api.output() : await showDirectoryPicker({ id: "upscale-output", mode: "readwrite" });
+    if (!picked) throw new DOMException("Cancelled", "AbortError");
+    output = picked;
     subfolder = false;
   }
   button(dest, "Choose a folder…", () => work(chooseOutput));
@@ -441,9 +444,17 @@ window.TypeRUpscale = (T, keys) => {
   }
   function rate(page) { return Number(localStorage.getItem(rateKey(page))) || 0; }
 
+  // A slash in a Finder name comes through as a colon. Use the same
+  // portable stem for duplicate detection and for both output methods.
+  const outputStem = file => file.name.replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|\x00-\x1f]/g, "_");
   async function save(dir, file, blob) {
-    const base = file.name.replace(/\.[^.]+$/, "") + " ×" + outputFactor();
+    const base = outputStem(file) + " ×" + outputFactor();
     let name = base + ".png";
+    if (dir.id && api.savePng) {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      controller.signal.throwIfAborted();
+      return api.savePng(dir.id, name, bytes);
+    }
     for (let n = 2; ; n++) {
       try { await dir.getFileHandle(name); }
       catch (e) { if (e.name === "NotFoundError") break; throw e; }
@@ -473,7 +484,7 @@ window.TypeRUpscale = (T, keys) => {
     const queue = pending();
     // Reuse one loaded network across a mixed chapter. Preserve the order
     // of colliding output names so numbered copies remain predictable.
-    const stems = queue.map(p => p.file.name.replace(/\.[^.]+$/, "").toLowerCase());
+    const stems = queue.map(p => outputStem(p.file).toLowerCase());
     if (!selected && new Set(stems).size === queue.length) {
       const keys = [...new Set(queue.map(p => p.key))];
       queue.sort((a, b) => keys.indexOf(a.key) - keys.indexOf(b.key));
@@ -582,7 +593,7 @@ window.TypeRUpscale = (T, keys) => {
     message.textContent = (fallback ? (wantsTrt() ? "TensorRT" : "CUDA") + " → " + fallback + " · " : "") + T("Done") + " · " + (queue.length - failed) + "/" + queue.length + " · " + duration(performance.now() - started);
   }
   dlg.oncancel = e => { if (controller) { e.preventDefault(); stop.click(); } };
-  dlg.onclose = () => { off(); dlg.remove(); };
+  dlg.onclose = () => { if (output?.id) api.closeOutput(output.id); off(); dlg.remove(); };
   dlg.onkeydown = e => {
     e.stopPropagation();
     if (e.key === "Enter" && !controller && e.target === dlg) { e.preventDefault(); start.click(); }

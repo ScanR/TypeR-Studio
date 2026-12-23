@@ -150,15 +150,18 @@ async function install(dir, signal, tell, runtimeOnly = false) {
 }
 
 function register({ fromEditor, window }) {
-  let job, engine, gpu;
+  let job, engine, gpu, output;
   const stop = () => { engine?.stop(); engine = null; };
   const cancel = () => { job?.abort(); stop(); };
   const describe = dir => ({ ...status(dir), runtime: status(dir, true), cuda: cuda.status(dir, gpu),
     torch: torch.status(dir, false), torchGpu: torch.status(dir, true),
     models: library().map(({ id, name, size }) => ({ id, name, size })) });
+  ipcMain.on("upscale-output-close", (event, id) => {
+    if (fromEditor(event) && output?.id === id) output = null;
+  });
   ipcMain.on("upscale-stop", event => { if (fromEditor(event)) stop(); });
   app.on("render-process-gone", (_, contents) => {
-    if (contents === window()?.webContents) cancel();
+    if (contents === window()?.webContents) { output = null; cancel(); }
   });
   app.on("before-quit", cancel);
   ipcMain.on("upscale-cancel", event => { if (fromEditor(event)) cancel(); });
@@ -183,6 +186,18 @@ function register({ fromEditor, window }) {
     };
     job = new AbortController();
     try {
+      if (action === "output") {
+        const pick = await dialog.showOpenDialog(window(), { properties: ["openDirectory", "createDirectory"] });
+        if (pick.canceled) return null;
+        const folder = await fs.promises.realpath(pick.filePaths[0]);
+        job.signal.throwIfAborted();
+        output = { folder, id: crypto.randomUUID() };
+        return { name: path.basename(folder) || folder, id: output.id };
+      }
+      if (action === "save-png") {
+        if (!output || output.id !== key?.id) throw Error("No output folder");
+        return await require("./upscale-output").savePng(output.folder, key.name, key.bytes, job.signal);
+      }
       if (action === "cuda-load" || action === "trt-load") {
         if (typeof key !== "string" || !Object.hasOwn(files, key) || !files[key].name.endsWith(".onnx")) throw Error("Model");
         const bytes = await verified(path.join(dir, files[key].name), files[key]);

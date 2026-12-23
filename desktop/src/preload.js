@@ -130,6 +130,9 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
     },
   },
   upscale: {
+    output: () => ipcRenderer.invoke("upscale", "output"),
+    savePng: (id, name, bytes) => ipcRenderer.invoke("upscale", "save-png", { id, name, bytes }),
+    closeOutput: id => ipcRenderer.send("upscale-output-close", id),
     status: () => ipcRenderer.invoke("upscale", "status"),
     choose: () => ipcRenderer.invoke("upscale", "choose"),
     install: () => ipcRenderer.invoke("upscale", "install"),
