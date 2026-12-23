@@ -13083,15 +13083,14 @@
   const endEdit = () => {
     if (ui.editor.hidden || !editing) return;
     const { id, isNew } = editing;
-    const value = ui.editor.value;
     editing = null;
     ui.editor.hidden = true;
     ui.editor.blur();
     ops.showTyped(null);
     const doc = app.doc;
-    if (doc && !value.trim()) {
+    if (doc && isNew) {
       const layer = doc.state.layers.find((item) => item.id === id);
-      if (layer && isNew) {
+      if (layer && layer.kind === "text" && !String(layer.params.layerText.textKey || "").trim()) {
         ops.selectLayer(id);
         ops.deleteLayers();
       }
@@ -13192,14 +13191,12 @@
     const delta = (direction * (large ? 10 : 2)) / typePixelsPerPoint();
     const range = editRange();
     const layers = range ? app.doc.state.layers.filter((layer) => layer.id === editing.id) : activeTexts();
-    layers.forEach((layer) => {
+    const change = (style,layer) => {
       const paragraph = layer.params.layerText.paragraphStyleRange[0].paragraphStyle || {};
-      const change = (style) => {
-        const from = style.autoLeading === false && style.leading > 0 ? style.leading : (style.impliedFontSize || style.size || 12) * (paragraph.autoLeadingPercentage || 1.2);
-        return { autoLeading: false, leading: Math.max(0.1, Math.min(5000, roundInTypeUnit(from + delta))) };
-      };
-      ops.setTextStyle([layer.id], change, null, "leading", range || undefined);
-    });
+      const from = style.autoLeading === false && style.leading > 0 ? style.leading : (style.impliedFontSize || style.size || 12) * (paragraph.autoLeadingPercentage || 1.2);
+      return { autoLeading: false, leading: Math.max(0.1, Math.min(5000, roundInTypeUnit(from + delta))) };
+    };
+    if (layers.length) ops.setTextStyle(layers.map(l=>l.id), change, null, "leading", range || undefined);
     characterKey = "";
     renderCharacter();
     if (!ui.editor.hidden) placeEditor();
@@ -13219,11 +13216,27 @@
     if (!ui.editor.hidden && event.target.closest("button")) event.preventDefault();
   }));
 
+  ui.editor.addEventListener("beforeinput", () => {
+    if (editing) editing.replaced = editRange();
+  });
   ui.editor.addEventListener("input", () => {
     if (!editing) return;
-    ops.setText(editing.id, ui.editor.value.replace(/\n/g, "\r"), "typing");
+    const replaced = editing.replaced;
+    editing.replaced = null;
+    ops.setText(editing.id, ui.editor.value.replace(/\n/g, "\r"), "typing", replaced);
     placeEditor();
   });
+  // The panel can paste into the active layer while the Type tool is open.
+  // Keep the next keystroke from replacing that paste with the old input.
+  const syncEditedText = () => {
+    const layer = typedLayer();
+    if (!layer || layer.kind !== "text") return;
+    const text = String(layer.params.layerText.textKey || "").replace(/\r/g, "\n");
+    if (ui.editor.value === text) return;
+    const at = ui.editor.value ? Math.min(ui.editor.selectionEnd, text.length) : text.length;
+    ui.editor.value = text;
+    ui.editor.setSelectionRange(at, at);
+  };
   // Undo and Redo while typing go through the page's history, as in Photoshop: the letters
   // typed, and the frame's handles, its turn, a style. The box's own undo only knew the letters.
   // Never further back than this edit's first step: a new text stays.
@@ -13240,12 +13253,6 @@
       cancelEdit();
       return;
     }
-    const text = String(layer.params.layerText.textKey || "").replace(/\r/g, "\n");
-    if (ui.editor.value !== text) {
-      const at = Math.min(ui.editor.selectionEnd, text.length);
-      ui.editor.value = text;
-      ui.editor.setSelectionRange(at, at);
-    }
     characterKey = "";
     placeEditor();
     renderCharacter();
@@ -13256,7 +13263,7 @@
     event.stopPropagation();
     // While an input method composes a character (Chinese, Japanese, Korean), every key is
     // its own: the arrows go through its candidates, Enter takes one, Esc gives it up
-    if (event.isComposing || event.keyCode === 229) return;
+    if (event.isComposing || event.keyCode === 229 || cancelMove(event)) return;
     if (TURN_KEYS.has(event.key)) showTypingTurn(event);
     const letter = event.key.toLowerCase();
     if (isCommand(event) && !event.altKey && (letter === "z" || (!IS_MAC && letter === "y" && !event.shiftKey))) {
@@ -26746,6 +26753,7 @@
     refreshOptions();
   };
   PS.on((type, detail) => {
+    if (type === "history" && editing) syncEditedText();
     if (type === "history" || type === "quickSelectionDone") syncTextStep(type === "quickSelectionDone");
     if (type === "saved" || type === "history" || type === "document") watchSpreads(type, detail);
     if (type === "saved" || type === "document") watchSplits(type, detail);

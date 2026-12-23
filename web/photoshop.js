@@ -18575,7 +18575,7 @@
       }
       return null;
     },
-    setText(id, value, coalesce) {
+    setText(id, value, coalesce, selection) {
       const doc = app.doc;
       const layer = doc && doc.state.layers.find((item) => item.id === id && item.kind === "text");
       if (!layer) return;
@@ -18586,11 +18586,11 @@
       // Typed in, a text from a PSD keeps breaking its lines as Photoshop did (see fitOf)
       const fit = layer.raster && boxShape(params.layerText) ? fitOf(layer, doc) : 0;
       if (fit) boxShape(params.layerText).box.fit = fit;
-      if (layer.params.layerText.textStyleRange.length > 1) params.layerText.textStyleRange = rangesAfterEdit(layer.params.layerText, params.layerText.textKey);
+      if (layer.params.layerText.textStyleRange.length > 1) params.layerText.textStyleRange = rangesAfterEdit(layer.params.layerText, params.layerText.textKey, selection);
       const name = String(value).replace(/[\r\n]+/g, " ").substring(0, 60) || layer.name;
       // Typing redraws where the text was and where it is, not the whole page
       // (a styled folder draws its stroke around all it holds: the whole page then)
-      const styled = layer.group && styledParentOf(layer, new Map(doc.state.layers.map((item) => [item.id, item])), doc.state.layers);
+      const styled = layer.group && styledParentOf(layer, layerIndex(doc), doc.state.layers);
       const next = Object.assign({}, layer, { params, raster: null, name, source: null });
       // A letter typed may be drawn quickly, and drawn again once the typing pauses (see
       // drawTextFrom): that pause starts again with each letter
@@ -20214,14 +20214,12 @@
     });
     return ranges.length ? ranges : [{ from: 0, to: 0, textStyle: clone(fallback) }];
   };
-  // A typed change keeps the style of the text around it. What's new takes the style of
-  // the letter before it, or of the first one at the very start.
-  const rangesAfterEdit = (lt, after) => {
+  // A selected range also tells identical letters on either side of the edit apart.
+  const rangesAfterEdit = (lt, after, selection) => {
     const before = String(lt.textKey || "");
     const ranges = lt.textStyleRange;
     const styleAt = (index) => (ranges.find((range) => index >= range.from && index < range.to) || ranges[index < 0 ? 0 : ranges.length - 1]).textStyle;
     let start = 0;
-    while (start < before.length && start < after.length && before[start] === after[start]) start++;
     let end = 0;
     if (selection && after.startsWith(before.slice(0, selection[0])) && after.endsWith(before.slice(selection[1])) &&
         after.length >= before.length - (selection[1] - selection[0])) {
@@ -21270,6 +21268,9 @@
       const clicked = !!trigger && ((trigger.source === "wand" && typeof trigger.x === "number") ||
         (trigger.source === "manual" && trigger.lastSource === "wand" && !!trigger.lastClick));
       const local = data && Array.isArray(data.local) && data.local.length >= 3 ? data.local : null;
+      // A manual Smart Paste claims this selection just like a classic paste.
+      // A later click during measurement will queue its own notification.
+      if (trigger?.source === "manual" && !local) waitingSelectionEvent = null;
       let read = selection;
       if (!local && clicked && trigger.source !== "rectangle" && leaksIntoPage(doc, b)) {
         // Through a gap in the bubble's outline: the bubble itself is read, as if it were
