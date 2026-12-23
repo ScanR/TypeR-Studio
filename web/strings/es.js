@@ -41,6 +41,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Find and Replace…": "Buscar y reemplazar…",
     "Match Case": "Distinguir mayúsculas",
     "Whole Words": "Palabras completas",
+    "Preflight…": "Comprobación preliminar…",
+    "Text overflow": "Texto desbordado",
     "Save Selection…": "Guardar selección…",
     "Save Path…": "Guardar trazado…",
     "Select and Mask…": "Seleccionar y aplicar máscara…",

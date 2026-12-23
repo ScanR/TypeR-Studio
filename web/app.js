@@ -20124,6 +20124,10 @@
     // A dropped folder can be read, not yet written to
     if (root && root.queryPermission && (await root.queryPermission({ mode: "readwrite" })) !== "granted" && (await root.requestPermission({ mode: "readwrite" })) !== "granted") return;
     const formats = BATCH_FORMATS.filter((format) => settings.formats[format.id]);
+    // A straight copy of a closed PSD needs no rendering. Check everything
+    // else before the first write, while it is still possible to stop the lot.
+    const check = items.filter(item => item.doc || action || formats.some(format => format.id !== "psd"));
+    if (check.length && !(await studio.preflight(check))) return;
     // Each format's subfolder, or none. Two formats given one name share its folder, written
     // as the first one has it: Windows and macOS see "Export" and "export" as one folder.
     const spelt = new Map();
@@ -24592,6 +24596,7 @@
       { label: "New…", keys: DESKTOP ? "Cmd+N" : "Alt+Cmd+N", action: newDocument },
       { label: "New from Clipboard", keys: "Shift+Cmd+V", action: newFromClipboard },
       { label: "Open…", keys: "Cmd+O", action: openDialog },
+      ...studio.file,
       { label: "Open a Chapter…", id: "Open Folder…", keys: "Shift+Cmd+O", action: openPages },
       { label: "Open Recent…", enabled: () => Recent.available, action: showRecentFiles },
       // Photoshop has no key for it either: one can be given in Keyboard Shortcuts

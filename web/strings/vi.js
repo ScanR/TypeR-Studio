@@ -41,6 +41,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Find and Replace…": "Tìm và thay thế…",
     "Match Case": "Phân biệt hoa thường",
     "Whole Words": "Nguyên từ",
+    "Preflight…": "Kiểm tra trước khi xuất…",
+    "Text overflow": "Văn bản tràn khung",
     "Save Selection…": "Lưu vùng chọn…",
     "Save Path…": "Lưu đường dẫn…",
     "Select and Mask…": "Chọn và tạo mặt nạ…",
