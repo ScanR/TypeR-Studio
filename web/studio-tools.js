@@ -404,6 +404,36 @@ window.TypeRStudioTools = function (host) {
     const name = lt.textKey.replace(/[\r\n]+/g," ").slice(0,60) || layer.name;
     return { ...layer, params:{ ...layer.params, layerText:lt }, name, raster:null, source:null };
   }
+  async function fromImage(subject) {
+    const doc = app.doc, state = doc.state;
+    const title = subject ? "Select Subject…" : "Load Channel…";
+    const channel = choice("channel","Colour",[["rgb","RGB"],["0",T("Red")],["1",T("Green")],["2",T("Blue")],["3","Alpha"]]);
+    const v = await ask(title,[...(subject ? [number("tolerance","Tolerance",25,0,255)] : [channel,check("inverse","Inverse",false)]),
+      check("all","Sample all layers",true)]);
+    if (!v || doc !== app.doc || doc.state !== state) return;
+    const box = state.selection?.bounds || {left:0,top:0,width:doc.width,height:doc.height};
+    const worker = new Worker("studio-worker.js");
+    working(named(title));
+    try {
+      const composed = PS.paintAlone(doc,v.all ? state.layers : [{...activeLayer(),visible:true,blend:"normal"}]);
+      const {left,top,width,height} = box;
+      const pixels = composed.getContext("2d").getImageData(left,top,width,height);
+      PS.releaseCanvas(composed);
+      const result = await runWorker(worker,subject ? "subject" : "channel",v,pixels);
+      if (doc !== app.doc || doc.state !== state) return;
+      const canvas = newCanvas(width,height);
+      const ctx = canvas.getContext("2d");
+      ctx.putImageData(result,0,0);
+      if (state.selection) {
+        ctx.globalCompositeOperation = "destination-in";
+        ctx.drawImage(PS.selectionCanvas(state.selection),0,0);
+      }
+      const next = PS.softSelection({canvas,x:left,y:top});
+      PS.releaseCanvas(canvas);
+      if (next) ops.quietSelection(next,named(title));
+      else toast(T("Nothing found."));
+    } finally { worker.terminate(); working(null); }
+  }
   function runWorker(worker,mode,v,pixels,mask) {
     return new Promise((resolve,reject) => {
       worker.onmessage = (e) => resolve(e.data);
@@ -412,6 +442,108 @@ window.TypeRStudioTools = function (host) {
     });
   }
 
+  async function refine(transform) {
+    const doc = app.doc, sel = doc.state.selection, b = sel.bounds;
+    const name = transform ? "Transform Selection…" : "Select and Mask…";
+    const fields = transform ? [
+      number("x","X",Math.round(b.left),-doc.width,doc.width),number("y","Y",Math.round(b.top),-doc.height,doc.height),
+      number("w","Width",Math.round(b.width),1,doc.width*4),number("h","Height",Math.round(b.height),1,doc.height*4),number("angle","Angle",0,-360,360,0.1),
+    ] : [
+      number("smooth","Smooth",0,0,100),number("blur","Feather",1,0,250,0.1),number("contrast","Contrast",0,0,100),
+      number("grow","Offset",0,-100,100),check("mask","Layer Mask",false),
+      choice("bg","Preview",[["black",T("Black")],["white",T("White")],["mask",T("Mask")]]),
+    ];
+    let frame, preview, source, extras;
+    if (!transform) {
+      const pad = Math.max(12,Math.round(Math.max(b.width,b.height)/8));
+      const x = Math.max(0,Math.floor(b.left)-pad), y = Math.max(0,Math.floor(b.top)-pad);
+      const width = Math.min(doc.width,b.right+pad)-x, height = Math.min(doc.height,b.bottom+pad)-y;
+      const scale = Math.min(1,340/width,230/height);
+      preview = newCanvas(Math.max(1,Math.round(width*scale)),Math.max(1,Math.round(height*scale)));
+      preview.className = "studio-mask-preview";
+      const picture = PS.paintAlone(doc,doc.state.layers);
+      source = newCanvas(preview.width,preview.height);
+      source.getContext("2d").drawImage(picture,x,y,width,height,0,0,preview.width,preview.height);
+      PS.releaseCanvas(picture);
+      const cut = newCanvas(preview.width,preview.height);
+      cut.getContext("2d").drawImage(PS.selectionCanvas(sel),(b.left-x)*scale,(b.top-y)*scale,b.width*scale,b.height*scale);
+      const selection = PS.softSelection({canvas:cut,x:0,y:0});
+      PS.releaseCanvas(cut);
+      const ctx = preview.getContext("2d");
+      const size = {width:preview.width,height:preview.height};
+      const ready = (inputs,form) => {
+        const redraw = () => {
+          cancelAnimationFrame(frame);
+          frame = requestAnimationFrame(() => {
+            if (!form.checkValidity() || !selection) return;
+            const v = {grow:Math.round(inputs.grow.value*scale),blur:inputs.blur.value*scale,
+              smooth:inputs.smooth.value*scale,contrast:inputs.contrast.value};
+            const mask = refineSelection(size,selection,false,v);
+            ctx.clearRect(0,0,size.width,size.height);
+            ctx.save();
+            if (mask) {
+              ctx.drawImage(PS.selectionCanvas(mask),mask.bounds.left,mask.bounds.top);
+              ctx.globalCompositeOperation = "source-in";
+              if (inputs.bg.value === "mask") {
+                ctx.fillStyle = "white";
+                ctx.fillRect(0,0,size.width,size.height);
+              } else ctx.drawImage(source,0,0);
+            }
+            ctx.restore();
+            preview.style.backgroundColor = inputs.bg.value === "white" ? "white" : "black";
+          });
+        };
+        form.addEventListener("input",redraw);
+        redraw();
+      };
+      extras = {body:preview,ready};
+    }
+    const v = await ask(name,fields,extras);
+    cancelAnimationFrame(frame);
+    if (preview) { PS.releaseCanvas(preview); PS.releaseCanvas(source); }
+    if (!v || app.doc !== doc || doc.state.selection !== sel) return;
+    const next = refineSelection(doc,sel,transform,v);
+    if (!next) return toast(T("Nothing found."));
+    ops.quietSelection(next,named(name));
+    if (v.mask) ops.addMask("revealSelection");
+  }
+  function refineSelection(doc,sel,transform,v) {
+    const s = +v.grow ? PS.growSelection(doc,sel,+v.grow) : sel;
+    if (!s) return null;
+    const r = s.bounds;
+    const w = +v.w || r.width, h = +v.h || r.height;
+    const angle = (+v.angle || 0)*Math.PI/180;
+    const cx = (transform ? +v.x : r.left)+w/2, cy = (transform ? +v.y : r.top)+h/2;
+    const half = (a,b) => Math.abs(Math.cos(angle)*a/2)+Math.abs(Math.sin(angle)*b/2)+(transform ? 0 : 3*(+v.blur + +v.smooth));
+    const x = Math.max(0,Math.floor(cx-half(w,h))), y = Math.max(0,Math.floor(cy-half(h,w)));
+    const width = Math.min(doc.width,Math.ceil(cx+half(w,h)))-x, height = Math.min(doc.height,Math.ceil(cy+half(h,w)))-y;
+    if (width < 1 || height < 1) return null;
+    let canvas = newCanvas(width,height);
+    const ctx = canvas.getContext("2d");
+    ctx.translate(cx-x,cy-y);
+    ctx.rotate(angle);
+    ctx.drawImage(PS.selectionCanvas(s),-w/2,-h/2,w,h);
+    const blur = (radius) => {
+      const old = canvas;
+      canvas = PS.blurAlpha(old,radius);
+      PS.releaseCanvas(old);
+    };
+    const contrast = (factor) => {
+      const context = canvas.getContext("2d");
+      const image = context.getImageData(0,0,width,height);
+      for (let i=3;i<image.data.length;i+=4) image.data[i] = 127.5+(image.data[i]-127.5)*factor;
+      context.putImageData(image,0,0);
+    };
+    if (+v.smooth) { blur(+v.smooth/2); contrast(256); }
+    if (+v.blur) blur(+v.blur);
+    if (+v.contrast) contrast(100/Math.max(0.1,100-v.contrast));
+    const next = PS.softSelection({canvas,x,y});
+    PS.releaseCanvas(canvas);
+    return next;
+  }
+
+  // Saved selections store a cropped alpha PNG. Comp entries refer to stable
+  // layer identifiers and never keep snapshots of the layer's pixels or text.
   function capture(doc,kind) {
     if (kind === "paths") return doc.state.workPath;
     if (kind === "selections") {
@@ -917,6 +1049,10 @@ window.TypeRStudioTools = function (host) {
       command("Shapes",shapes),command("Edit Shape…",editShape,editableShape),command("Align",align,movable),...presets("comps",hasDoc),
     ],
     select:[
+      command("Select Subject…",() => fromImage(true)),command("Load Channel…",() => fromImage(false)),
+      command("Select and Mask…",() => refine(false),hasSelection,"Alt+Cmd+R"),
+      command("Transform Selection…",() => refine(true),hasSelection),
+      ...presets("selections",hasSelection),...presets("paths",() => Boolean(app.doc?.state.workPath)),
     ],
     filter:[...Object.entries(filters).map(([mode,label]) => command(label,() => filter(mode),canRetouch))],
   };

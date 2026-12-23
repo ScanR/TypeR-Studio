@@ -24805,6 +24805,7 @@
       { label: "Colour Range…", id: "Color Range…", enabled: hasDoc, action: () => openColorRange() },
       ...(TextMask ? [selectTextItem, { label: "Detection engine", submenu: engineItems }] : []),
       null,
+      ...studio.select,
       { label: "Expand…", enabled: hasSelection, action: () => askRadius(T("Expand selection"), (r) => ops.grow(r)) },
       { label: "Contract…", enabled: hasSelection, action: () => askRadius(T("Contract selection"), (r) => ops.grow(-r)) },
       null,
