@@ -17,8 +17,8 @@
 //              Photoshop records them (actions.js).
 //   files      Export Styles… writes TypeR's own .json (every setting kept) or Photoshop's .asl;
 //              Import Styles… reads both, with their groups; a file without any comes in as a
-//              group of its name, as in Photoshop. From an .asl, what TypeR doesn't draw (Bevel &
-//              Emboss, Satin, Pattern Overlay…) is left out and said (asl.js).
+//              group of its name, as in Photoshop. From an .asl, what TypeR doesn't draw (Pattern Overlay,
+//              unsupported bevels…) is left out and said (asl.js).
 //   thumbnails "Aa" drawn by photoshop.js itself with the style, its sizes brought down when
 //              they would not fit
 
@@ -70,7 +70,7 @@
     out.reverse = Boolean(given.reverse);
     return out;
   };
-  const cleanEffect = (name, given) => {
+  const cleanEffect = (name, given, nested = false) => {
     if (!given || typeof given !== "object") return null;
     const out = PS.fxDefault(name);
     out.enabled = given.enabled !== false;
@@ -80,6 +80,20 @@
     ["angle"].forEach((key) => { if (key in out) out[key] = finite(given[key], -360, 360, out[key]); });
     ["distance", "size"].forEach((key) => { if (key in out) out[key] = finite(given[key], 0, 5000, out[key]); });
     ["spread", "choke"].forEach((key) => { if (key in out) out[key] = finite(given[key], 0, 100, out[key]); });
+    if (!nested && Array.isArray(given.additional) && ["dropShadow","innerShadow","colorOverlay","gradientOverlay"].includes(name)) {
+      out.additional = given.additional.slice(0,9).map((child) => cleanEffect(name,child,true)).filter(Boolean);
+    }
+    if (name === "satin") out.invert = Boolean(given.invert);
+    if (name === "bevel") {
+      out.down = Boolean(given.down);
+      out.strength = finite(given.strength,1,1000,100);
+      out.altitude = finite(given.altitude,0,90,30);
+      for (const key of ["shadow","highlight"]) {
+        out[key+"Opacity"] = finite(given[key+"Opacity"],0,100,75);
+        out[key+"Blend"] = blendOf(given[key+"Blend"],out[key+"Blend"]);
+        out[key+"Color"] = colorOf(given[key+"Color"],out[key+"Color"]);
+      }
+    }
     if (name === "dropShadow" && given.knockout === false) out.knockout = false;
     if (name === "patternOverlay") {
       const tile = given.pattern;
@@ -103,6 +117,7 @@
     };
     if (given.fill === "gradient" && given.gradient && typeof given.gradient === "object") Object.assign(out, { fill: "gradient", gradient: cleanGradient(given.gradient) });
     if (given.outer && typeof given.outer === "object" && finite(given.outer.size, 0, 5000, 0) > 0) {
+      if (finite(given.third?.size,0,5000,0) > 0) out.third = { size:finite(given.third.size,0,5000,1), opacity:finite(given.third.opacity,0,100,100), color:colorOf(given.third.color,out.color) };
       out.outer = { size: finite(given.outer.size, 0, 5000, 0), color: colorOf(given.outer.color, { r: 0, g: 0, b: 0 }) };
       if (finite(given.outer.opacity, 0, 100, 100) < 100) out.outer.opacity = finite(given.outer.opacity, 0, 100, 100);
     }
@@ -120,7 +135,7 @@
     const stroke = cleanStroke(given.stroke);
     if (stroke) style.stroke = stroke;
     const b = given.blending;
-    if (b && typeof b === "object") style.blending = { blend: blendOf(b.blend), opacity: finite(b.opacity, 0, 100, 100), fill: finite(b.fill, 0, 100, 100) };
+    if (b && typeof b === "object") style.blending = { blend: Object.hasOwn(window.TypeRComposite.modes,b.blend) ? b.blend : blendOf(b.blend), opacity: finite(b.opacity, 0, 100, 100), fill: finite(b.fill, 0, 100, 100) };
     if (typeof given.group === "string" && given.group) style.group = given.group.slice(0, 64);
     return style;
   };
@@ -270,7 +285,7 @@
       if (Object.keys(effects).length) style.effects = effects;
       if (layer.stroke && layer.stroke.size > 0) style.stroke = clone(layer.stroke);
     }
-    if (withBlending) style.blending = { blend: blendOf(layer.blend), opacity: Math.round(finite(layer.opacity, 0, 1, 1) * 1000) / 10, fill: Math.round(PS.fillOf(layer) * 1000) / 10 };
+    if (withBlending) style.blending = { blend: Object.hasOwn(window.TypeRComposite.modes,layer.blend) ? layer.blend : blendOf(layer.blend), opacity: Math.round(finite(layer.opacity, 0, 1, 1) * 1000) / 10, fill: Math.round(PS.fillOf(layer) * 1000) / 10 };
     return style;
   };
   // The layer with the style given: its effects and stroke replaced (with `add`, the style's go
@@ -346,7 +361,7 @@
   const REACH = 15;
   const reachOf = (style) => {
     const fx = style.effects || {};
-    const s = style.stroke && style.stroke.enabled !== false ? style.stroke.size + ((style.stroke.outer && style.stroke.outer.size) || 0) : 0;
+    const s = style.stroke && style.stroke.enabled !== false ? PS.strokeReach(style.stroke) : 0;
     const shown = (one) => one && one.enabled !== false;
     return Math.max(s, shown(fx.outerGlow) ? fx.outerGlow.size : 0, shown(fx.dropShadow) ? fx.dropShadow.distance + fx.dropShadow.size : 0);
   };
@@ -354,13 +369,16 @@
     if (k >= 1) return style;
     const out = clone(style);
     const fx = out.effects || {};
-    ["dropShadow", "innerShadow", "outerGlow", "innerGlow"].forEach((name) => {
+    ["dropShadow", "innerShadow", "outerGlow", "innerGlow", "satin", "bevel"].forEach((name) => {
       if (!fx[name]) return;
-      ["distance", "size"].forEach((key) => { if (key in fx[name]) fx[name][key] *= k; });
+      for (const item of [fx[name],...(fx[name].additional || [])]) {
+        for (const key of ["distance","size"]) if (key in item) item[key] *= k;
+      }
     });
     if (out.stroke) {
       out.stroke.size *= k;
       if (out.stroke.outer) out.stroke.outer.size *= k;
+      if (out.stroke.third) out.stroke.third.size *= k;
     }
     return out;
   };
@@ -461,9 +479,9 @@
       Object.keys(missing).forEach((label) => { leftOut[label] = (leftOut[label] || 0) + missing[label]; });
       const typerEffects = PSD.effectsFromPsd(effects, undefined);
       const stroke = PSD.strokeFromEffects(effects);
-      // Two shown strokes TypeR can't make its stroke and the one around it: one is left out
+      // Report strokes that could not be nested around the first.
       const shownStrokes = (effects.stroke || []).filter((s) => s.enabled !== false && s.fillType !== "pattern" && s.size.value > 0).length;
-      if (shownStrokes > (stroke ? (stroke.outer ? 2 : 1) : 0)) leftOut["More than one effect of a kind"] = (leftOut["More than one effect of a kind"] || 0) + 1;
+      if (shownStrokes > (stroke ? (stroke.third ? 3 : stroke.outer ? 2 : 1) : 0)) leftOut["More than one effect of a kind"] = (leftOut["More than one effect of a kind"] || 0) + 1;
       const style = cleanStyle({ name: one.name || fill(T("Style {n}"), { n: at + 1 }), effects: typerEffects, stroke, blending, group: groupAt.get(at) });
       // Photoshop's "Default Style (None)" and the styles TypeR draws nothing of are left out
       const plain = !style.blending || (style.blending.blend === "normal" && style.blending.opacity === 100 && style.blending.fill === 100);
@@ -610,7 +628,7 @@
     const d = doc();
     if (!d) return null;
     const id = d.state.activeIds[d.state.activeIds.length - 1];
-    return d.state.layers.find((layer) => layer.id === id) || null;
+    return PS.layerIndex(d).get(id) || null;
   };
   // New Style…: the current layer's style (or the Layer Style dialog's, as it stands), as
   // Photoshop's dialog asks for it
@@ -775,6 +793,21 @@
   // Photoshop's grid (or its list)
   const itemOf = new WeakMap();
   const groupOf = new WeakMap();
+  // Reserve the space immediately, but only rasterize thumbnails near the
+  // visible part of the list. A closed panel does no text or effects work.
+  const drawThumb = (picture) => {
+    const style = itemOf.get(picture.closest(".styles__item"));
+    if (style) picture.getContext("2d").drawImage(thumbOf(style), 0, 0);
+  };
+  const previews = typeof IntersectionObserver === "function" && new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting || !list.contains(target)) continue;
+      previews.unobserve(target);
+      drawThumb(target);
+    }
+  }, { rootMargin: "80px" });
+  let fontsReady = false;
+  const watchThumb = (picture) => previews ? previews.observe(picture) : drawThumb(picture);
   const styleItem = (style, into) => {
     const item = make("button", "styles__item", into);
     item.type = "button";
@@ -790,9 +823,9 @@
     const picture = make("canvas", "", thumb);
     picture.width = SAMPLE;
     picture.height = SAMPLE;
-    picture.getContext("2d").drawImage(thumbOf(style), 0, 0);
     if (view === "list") make("span", "styles__name", item, style.name);
     itemOf.set(item, style);
+    if (fontsReady) watchThumb(picture);
   };
   const fillIn = (parent, into) => {
     stylesIn(parent).forEach((style) => styleItem(style, into));
@@ -819,6 +852,7 @@
   };
   const render = () => {
     const scroll = list.scrollTop;
+    if (previews) previews.disconnect();
     list.textContent = "";
     list.className = `styles styles--${view}`;
     const none = make("button", "styles__item styles__item--none", list);
@@ -1099,12 +1133,11 @@
     if (type === "document" || type === "history" || type === "select" || type === "render") renderFoot();
   });
   // The thumbnails' letters come once their font does
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => {
-    thumbs.clear();
-    sampleBase = null;
-    render();
-  });
   render();
+  Promise.resolve(document.fonts?.ready).then(() => {
+    fontsReady = true;
+    list.querySelectorAll(".styles__thumb canvas").forEach(watchThumb);
+  });
 
   window.TypeRStyles = {
     // app.js: New Style… of the Layer Style dialog, an .asl opened or dropped
@@ -1123,7 +1156,7 @@
     moveStyle: (style, where) => moveStyle(style, where),
     moveGroup,
     apply: (nameOrStyle, options) => apply(typeof nameOrStyle === "string" ? styles.find((one) => one.name === nameOrStyle) : nameOrStyle, options),
-    styleOfLayer,
+    styleOfLayer, cleanStyle,
     fromAsl,
     jsonOf,
     aslOf,

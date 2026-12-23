@@ -1,6 +1,7 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   nl: {
+    "Save as Default": "Opslaan als standaard",
     "Select TypeR Clean": "TypeR Clean selecteren",
     "Paste Layer Here": "Laag hier plakken",
     "Paste Text Here": "Tekst hier plakken",

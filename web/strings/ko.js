@@ -1,6 +1,7 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ko: {
+    "Save as Default": "기본값으로 저장",
     "Select TypeR Clean": "TypeR Clean 선택",
     "Paste Layer Here": "여기에 레이어 붙여넣기",
     "Paste Text Here": "여기에 텍스트 붙여넣기",

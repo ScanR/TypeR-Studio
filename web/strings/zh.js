@@ -1,6 +1,7 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   zh: {
+    "Save as Default": "保存为默认值",
     "Select TypeR Clean": "选中 TypeR Clean",
     "Paste Layer Here": "在此粘贴图层",
     "Paste Text Here": "在此粘贴文本",

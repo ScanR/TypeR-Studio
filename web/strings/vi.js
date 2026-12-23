@@ -1,6 +1,7 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   vi: {
+    "Save as Default": "Lưu làm mặc định",
     "Select TypeR Clean": "Chọn TypeR Clean",
     "Paste Layer Here": "Dán lớp tại đây",
     "Paste Text Here": "Dán văn bản tại đây",

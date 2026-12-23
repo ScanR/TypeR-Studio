@@ -542,9 +542,7 @@
 
   // A layer style's stroke, drawn around Photoshop's pixels. Two strokes, as TypeR saves a
   // stroke around the stroke: the stroke itself, and a wider one outside, around it
-  // The file's own entries TypeR takes in as its stroke (`stroke`) and the stroke around it
-  // (`around`), or null. The others (a third, a hidden one, a gradient's or a pattern's) it
-  // doesn't draw, and leaves in the file as they are.
+  // Keep unsupported and hidden strokes in their original records.
   // A stroke with Fill Type Gradient is taken in (a noise gradient drawn black to white, as
   // Gradient Overlay's); the stroke around it is always one colour.
   const strokeFillable = (stroke) => !stroke.fillType || stroke.fillType === "color" || (stroke.fillType === "gradient" && Boolean(stroke.gradient));
@@ -555,14 +553,16 @@
     // Both outside: the narrower one is the stroke. Otherwise, the one inside or centred.
     const [stroke, around] = usable.length < 2 ? usable : usable.slice().sort((a, b) => (strokePositionOf(a) === "outer") - (strokePositionOf(b) === "outer") || a.size.value - b.size.value);
     const edge = PS().strokeOutside({ size: stroke.size.value, position: strokePositionOf(stroke) });
-    return { stroke, around: around && around.fillType !== "gradient" && strokePositionOf(around) === "outer" && around.size.value > edge ? around : null, edge };
+    const outer = around && around.fillType !== "gradient" && strokePositionOf(around) === "outer" && around.size.value > edge ? around : null;
+    const third = effects.stroke[2];
+    return { stroke, around:outer, edge, third: outer && third && third.enabled !== false && (!third.fillType || third.fillType === "color") && strokePositionOf(third) === "outer" && third.size?.value > outer.size.value ? third : null };
   };
   const strokePositionOf = (stroke) => POSITION_IN[stroke.position] || "outer";
   const percentOf = (opacity) => (opacity === undefined ? 100 : round(opacity * 100, 2));
   const strokeFromEffects = (effects) => {
     const taken = strokesTakenIn(effects);
     if (!taken) return null;
-    const { stroke, around, edge } = taken;
+    const { stroke, around, edge, third } = taken;
     const rgb = rgbFromPsd;
     const out = { enabled: true, size: stroke.size.value, opacity: percentOf(stroke.opacity), position: strokePositionOf(stroke), color: rgb(stroke.color) };
     // Fill Type Gradient: its gradient, as Gradient Overlay's (the colour stays for Color)
@@ -573,6 +573,7 @@
       out.fill = "gradient";
       out.gradient = { stops, style: g.style || "linear", angle: round(typeof g.angle === "number" ? g.angle : 90, 2), scale: percentOf(g.scale), reverse: Boolean(g.reverse) };
     }
+    if (third) out.third = { size:third.size.value, color:rgb(third.color), opacity:percentOf(third.opacity) };
     if (around) {
       out.outer = { size: around.size.value - edge, color: rgb(around.color) };
       // Its own Opacity, kept only when it isn't 100%
@@ -591,7 +592,8 @@
     const canvas = engine.newCanvas(bitmap.width + pad * 2, bitmap.height + pad * 2);
     const ctx = canvas.getContext("2d");
     // Each at its Opacity, laid whole
-    if (stroke.outer && stroke.outer.size > 0) engine.ringOf(bitmap, pad, engine.strokeReach(stroke), stroke.outer.color, canvas, engine.strokeAlpha(stroke.outer));
+    if (stroke.third) engine.ringOf(bitmap, pad, stroke.third.size, stroke.third.color, canvas, engine.strokeAlpha(stroke.third));
+    if (stroke.outer && stroke.outer.size > 0) engine.ringOf(bitmap, pad, engine.secondReach(stroke), stroke.outer.color, canvas, engine.strokeAlpha(stroke.outer));
     if (outside > 0) engine.ringOf(bitmap, pad, outside, engine.strokePaint(stroke), canvas, engine.strokeAlpha(stroke));
     if (amount < 1) {
       ctx.globalCompositeOperation = "destination-out";
@@ -642,8 +644,8 @@
 
   // A text's Drop Shadow, Outer Glow, Inner Shadow, Inner Glow, Colour Overlay and Gradient
   // Overlay, as TypeR draws them (see FX_DEFAULTS in photoshop.js). The rest of a layer style
-  // (bevel, satin, contours, noise) stays in the file as it was, and isn't drawn.
-  const FX_IN_FILE = { dropShadow: "dropShadow", outerGlow: "outerGlow", innerShadow: "innerShadow", innerGlow: "innerGlow", colorOverlay: "solidFill", gradientOverlay: "gradientOverlay", patternOverlay: "patternOverlay" };
+  // (custom contours, noise) stays in the file as it was, and isn't drawn.
+  const FX_IN_FILE = { bevel:"bevel", satin:"satin", dropShadow: "dropShadow", outerGlow: "outerGlow", innerShadow: "innerShadow", innerGlow: "innerGlow", colorOverlay: "solidFill", gradientOverlay: "gradientOverlay", patternOverlay: "patternOverlay" };
   const FX_LISTS = new Set(["dropShadow", "innerShadow", "solidFill", "gradientOverlay"]);
   const FX_NAMES = Object.keys(FX_IN_FILE);
   const round = (value, places) => Math.round(value * 10 ** places) / 10 ** places;
@@ -698,7 +700,13 @@
       const fx = fxFirst(effects, name);
       if (!fx || typeof fx !== "object") return;
       const common = { enabled: !off && fx.enabled !== false, blend: fxBlendIn(fx.blendMode) };
-      if (name === "dropShadow") out[name] = Object.assign(common, { color: color(fx), opacity: percent(fx.opacity), angle: angle(fx), distance: length(fx.distance), spread: round(unitValue(fx.choke), 2), size: length(fx.size) }, fx.layerConceals === false ? { knockout: false } : null);
+      if (name === "bevel" && (fx.style !== "inner bevel" || (fx.technique && fx.technique !== "smooth"))) return;
+      if (name === "bevel") out[name] = { ...PS().fxDefault(name), enabled:common.enabled, size:length(fx.size), angle:angle(fx), altitude:fx.altitude ?? 30,
+        strength:percent(fx.strength), highlightOpacity:percent(fx.highlightOpacity ?? 0.75), shadowOpacity:percent(fx.shadowOpacity ?? 0.75),
+        highlightColor:rgbFromPsd(fx.highlightColor || {r:255,g:255,b:255}), shadowColor:rgbFromPsd(fx.shadowColor || {r:0,g:0,b:0}),
+        highlightBlend:fxBlendIn(fx.highlightBlendMode || "screen"), shadowBlend:fxBlendIn(fx.shadowBlendMode || "multiply"), down:fx.direction === "down" };
+      else if (name === "satin") out[name] = { ...common, size:length(fx.size), distance:length(fx.distance), angle:angle(fx), color:color(fx), opacity:percent(fx.opacity), invert:Boolean(fx.invert) };
+      else if (name === "dropShadow") out[name] = Object.assign(common, { color: color(fx), opacity: percent(fx.opacity), angle: angle(fx), distance: length(fx.distance), spread: round(unitValue(fx.choke), 2), size: length(fx.size) }, fx.layerConceals === false ? { knockout: false } : null);
       else if (name === "outerGlow") out[name] = Object.assign(common, { color: color(fx), opacity: percent(fx.opacity), spread: round(unitValue(fx.choke), 2), size: length(fx.size) });
       else if (name === "innerShadow") out[name] = Object.assign(common, { color: color(fx), opacity: percent(fx.opacity), angle: angle(fx), distance: length(fx.distance), choke: round(unitValue(fx.choke), 2), size: length(fx.size) });
       else if (name === "innerGlow") out[name] = Object.assign(common, { color: color(fx), opacity: percent(fx.opacity), choke: round(unitValue(fx.choke), 2), size: length(fx.size) });
@@ -709,6 +717,10 @@
           phase: { x: fx.phase?.x || 0, y: fx.phase?.y || 0 }, pattern: { id: fx.pattern.id, name: fx.pattern.name },
         });
       } else out[name] = Object.assign(common, { opacity: percent(fx.opacity), stops: stopsFromPsd(fx.gradient), style: fx.type || "linear", angle: round(typeof fx.angle === "number" ? fx.angle : 90, 2), scale: percent(fx.scale), reverse: Boolean(fx.reverse) });
+      const key = FX_IN_FILE[name];
+      if (FX_LISTS.has(key) && effects[key]?.length > 1) {
+        out[name].additional = effects[key].slice(1).map((entry) => effectsFromPsd({scale, disabled:off, [key]:[entry]},globalAngle)?.[name]).filter(Boolean);
+      }
     });
     return Object.keys(out).length ? out : undefined;
   };
@@ -1931,7 +1943,8 @@
   // wider one under it, at its own Opacity. `taken`: the file's entries they came from.
   const strokesToPsd = (stroke, taken) => {
     const list = [strokeToPsd(stroke, stroke.size, stroke.color, undefined, stroke.opacity, taken && taken.stroke, stroke.fill === "gradient" && stroke.gradient ? stroke.gradient : null)];
-    if (stroke.outer && stroke.outer.size > 0) list.push(strokeToPsd(stroke, PS().strokeReach(stroke), stroke.outer.color, "outside", stroke.outer.opacity === undefined ? 100 : stroke.outer.opacity, taken && taken.around));
+    if (stroke.outer && stroke.outer.size > 0) list.push(strokeToPsd(stroke, PS().secondReach(stroke), stroke.outer.color, "outside", stroke.outer.opacity === undefined ? 100 : stroke.outer.opacity, taken && taken.around));
+    if (stroke.third) list.push(strokeToPsd(stroke, stroke.third.size, stroke.third.color, "outside", stroke.third.opacity, taken?.third));
     return list;
   };
 
@@ -1945,7 +1958,7 @@
     if (sameValue(strokeFromEffects(effects), now)) return;
     const list = (effects && effects.stroke) || [];
     const taken = strokesTakenIn(effects);
-    const mine = taken ? [taken.stroke, taken.around].filter(Boolean) : [];
+    const mine = taken ? [taken.stroke, taken.around, taken.third].filter(Boolean) : [];
     const others = list.filter((entry) => !mine.includes(entry));
     const at = mine.length ? Math.min(...mine.map((entry) => list.indexOf(entry))) : 0;
     const strokes = others.slice(0, at).concat(now ? strokesToPsd(now, taken) : [], others.slice(at));
@@ -1958,6 +1971,8 @@
   // What Photoshop's dialog sets in an effect TypeR adds where the file had none
   const LINEAR = { name: "Linear", curve: [{ x: 0, y: 0 }, { x: 255, y: 255 }] };
   const FX_FRESH = {
+    bevel: { style:"inner bevel", technique:"smooth", useGlobalLight:false, contour:LINEAR, soften:{units:"Pixels",value:0} },
+    satin: { contour:LINEAR },
     dropShadow: { useGlobalLight: false, antialiased: false, contour: LINEAR, noise: 0, layerConceals: true },
     innerShadow: { useGlobalLight: false, antialiased: false, contour: LINEAR, noise: 0 },
     outerGlow: { technique: "softer", range: 0.5, jitter: 0, antialiased: false, contour: LINEAR, noise: 0 },
@@ -1983,12 +1998,29 @@
     const out = Object.assign({}, entry || FX_FRESH[name]);
     const changed = (field) => !theirs || !sameValue(ours[field], theirs[field]);
     out.enabled = ours.enabled !== false;
+    if (name === "bevel") {
+      if (changed("angle")) { out.angle = ours.angle; out.useGlobalLight = false; }
+      if (changed("altitude")) out.altitude = ours.altitude;
+      if (changed("direction") || changed("down")) out.direction = ours.down ? "down" : "up";
+      if (changed("size")) out.size = pixels(ours.size/scale);
+      for (const key of ["strength","highlightOpacity","shadowOpacity"]) if (changed(key)) out[key] = ours[key]/100;
+      for (const key of ["highlightColor","shadowColor"]) if (changed(key)) out[key] = ours[key];
+      for (const key of ["highlightBlend","shadowBlend"]) if (changed(key)) out[key+"Mode"] = ours[key];
+      return out;
+    }
     if (changed("blend")) out.blendMode = ours.blend || "normal";
     if ("color" in fxDefaultsOf(name) && changed("color")) {
       const color = ours.color || { r: 0, g: 0, b: 0 };
       out.color = { r: color.r, g: color.g, b: color.b };
     }
     if (changed("opacity")) out.opacity = (ours.opacity === undefined ? 100 : ours.opacity) / 100;
+    if (name === "satin") {
+      if (changed("invert")) out.invert = ours.invert;
+      if (changed("size")) out.size = pixels(ours.size/scale);
+      if (changed("angle")) out.angle = ours.angle;
+      if (changed("distance")) out.distance = pixels(ours.distance/scale);
+      return out;
+    }
     if (name === "patternOverlay") {
       if (changed("pattern")) out.pattern = { id: ours.pattern.id, name: ours.pattern.name };
       if (changed("scale")) out.scale = (ours.scale ?? 100) / 100;
@@ -2059,7 +2091,14 @@
       if (ours) next = fxEntryOut(name, ours, theirs, entry, scale);
       else if (entry) next = Object.assign({}, entry, { enabled: false });
       if (!next) return;
-      effects[key] = list ? [next].concat(entries ? entries.slice(1) : []) : next;
+      if (!list) effects[key] = next;
+      else {
+        const more = (ours?.additional || []).map((fx,i) => {
+          const old = theirs?.additional?.[i], record = entries?.[i+1];
+          return record && sameValue(fx,old) ? record : fxEntryOut(name,fx,old,record,scale);
+        });
+        effects[key] = [next,...more];
+      }
     });
     node.effects = effects;
     const shown = PS().effectsOn(layer);

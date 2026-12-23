@@ -214,7 +214,8 @@
   /* ------------------------------ values of a descriptor ------------------------------ */
 
   // Photoshop's blend modes, TypeR's names (photoshop.js BLENDS). The others are drawn in Normal.
-  const BLENDS = { Nrml: "normal", Dslv: "dissolve", Mltp: "multiply", Scrn: "screen", Ovrl: "overlay", Drkn: "darken", Lghn: "lighten", CDdg: "color dodge", CBrn: "color burn", linearDodge: "linear dodge", HrdL: "hard light", SftL: "soft light", Dfrn: "difference", Xclu: "exclusion", "H   ": "hue", Strt: "saturation", "Clr ": "color", Lmns: "luminosity", passThrough: "pass through" };
+  const BLENDS = { linearBurn:"linear burn", darkerColor:"darker color", lighterColor:"lighter color", vividLight:"vivid light",
+    linearLight:"linear light", pinLight:"pin light", hardMix:"hard mix", blendSubtraction:"subtract", blendDivide:"divide", Nrml: "normal", Dslv: "dissolve", Mltp: "multiply", Scrn: "screen", Ovrl: "overlay", Drkn: "darken", Lghn: "lighten", CDdg: "color dodge", CBrn: "color burn", linearDodge: "linear dodge", HrdL: "hard light", SftL: "soft light", Dfrn: "difference", Xclu: "exclusion", "H   ": "hue", Strt: "saturation", "Clr ": "color", Lmns: "luminosity", passThrough: "pass through" };
   const blendIn = (v) => {
     if (!v || v.type !== "enum") return { blend: "normal", known: true };
     const found = Object.keys(BLENDS).find((id) => same(id, v.value));
@@ -325,8 +326,6 @@
 
   // What TypeR doesn't draw, by the words the Styles panel says it with
   const LEFT_OUT = {
-    ebbl: "Bevel & Emboss",
-    ChFX: "Satin",
     patternFill: "Pattern Overlay",
   };
   const KINDS = [
@@ -386,11 +385,28 @@
           list.forEach((fx) => { if (shows(fx)) note(label); });
           return;
         }
-        // TypeR has one of each effect, and two strokes (the stroke and one around it)
-        const keep = single === "FrFX" ? 2 : 1;
+        const keep = single === "FrFX" ? 3 : multi ? 10 : 1;
         list.slice(keep).forEach((fx) => { if (shows(fx)) note("More than one effect of a kind"); });
         const kept = list.slice(0, keep);
-        if (single === "DrSh" || single === "IrSh") {
+        if (single === "ebbl") {
+          const fx = kept[0];
+          const style = get(fx,"bvlS"), technique = get(fx,"bvlT");
+          if ((style && !same(style.value,"InrB")) || (technique && !same(technique.value,"SfBL"))) {
+            if (shows(fx)) note("Bevel & Emboss");
+            return;
+          }
+          effects.bevel = { enabled:flag(fx,"enab",true), style:"inner bevel", technique:"smooth",
+            angle:angleOf(fx), altitude:n(fx,"Lald",30), strength:n(fx,"srgR",100)/100, size:units(n(fx,"blur",5)),
+            direction:same(get(fx,"bvlD")?.value || "In  ","Out ") ? "down" : "up",
+            highlightColor:colorIn(get(fx,"hglC")), shadowColor:colorIn(get(fx,"sdwC")),
+            highlightBlendMode:get(fx,"hglM") && blendIn(get(fx,"hglM")).blend,
+            shadowBlendMode:get(fx,"sdwM") && blendIn(get(fx,"sdwM")).blend,
+            highlightOpacity:n(fx,"hglO",75)/100, shadowOpacity:n(fx,"sdwO",75)/100 };
+        } else if (single === "ChFX") {
+          const fx = kept[0];
+          effects.satin = {...common(fx), color:colorIn(get(fx,"Clr ")) || {r:0,g:0,b:0}, angle:n(fx,"Angl",angleOf(fx)),
+            size:units(n(fx,"blur",14)),distance:units(n(fx,"Dstn",11)),invert:flag(fx,"Invr",false)};
+        } else if (single === "DrSh" || single === "IrSh") {
           effects[single === "DrSh" ? "dropShadow" : "innerShadow"] = kept.map((fx) => Object.assign(common(fx), {
             color: colorIn(get(fx, "Clr ")) || { r: 0, g: 0, b: 0 },
             angle: angleOf(fx),
@@ -482,15 +498,39 @@
       ["TrnS", contour()],
       ["Inpr", ATN.pct(50)],
     ], inner ? [["glwS", ATN.enumv("IGSr", "SrcE")]] : []));
-    if (fx.dropShadow) entries.push(["DrSh", shadow(fx.dropShadow, false)]);
-    if (fx.innerShadow) entries.push(["IrSh", shadow(fx.innerShadow, true)]);
+    const stack = (key,one,make) => {
+      if (!one) return;
+      const more = one.additional || [];
+      if (more.length) entries.push([KINDS.find(([single]) => single === key)[1],ATN.list([one,...more].map(make))]);
+      else entries.push([key,make(one)]);
+    };
+    if (fx.bevel) {
+      const b = fx.bevel;
+      entries.push(["ebbl",ATN.obj("ebbl",[
+        ["enab",ATN.bool(b.enabled !== false)],["present",ATN.bool(true)],["showInDialog",ATN.bool(true)],
+        ["bvlS",ATN.enumv("BESl","InrB")],["bvlT",ATN.enumv("bvlT","SfBL")],["bvlD",ATN.enumv("BESs",b.down ? "Out " : "In  ")],
+        ["uglg",ATN.bool(false)],["lagl",ATN.angle(b.angle ?? 120)],["Lald",ATN.angle(b.altitude ?? 30)],
+        ["blur",ATN.px(b.size ?? 5)],["srgR",ATN.pct(b.strength ?? 100)],["TrnS",contour()],
+        ["hglM",blendOut(b.highlightBlend || "screen")],["sdwM",blendOut(b.shadowBlend || "multiply")],
+        ["hglC",colorOut(b.highlightColor || {r:255,g:255,b:255})],["sdwC",colorOut(b.shadowColor || {r:0,g:0,b:0})],
+        ["hglO",ATN.pct(b.highlightOpacity ?? 75)],["sdwO",ATN.pct(b.shadowOpacity ?? 75)],
+      ])]);
+    }
+    if (fx.satin) {
+      const t = fx.satin;
+      entries.push(["ChFX",ATN.obj("ChFX",head(t).concat(colored(t,{r:0,g:0,b:0}),[
+        ["Angl",ATN.angle(t.angle ?? 19)],["Dstn",ATN.px(t.distance ?? 11)],["blur",ATN.px(t.size ?? 14)],
+        ["Invr",ATN.bool(t.invert)],["MpgS",contour()],
+      ]))]);
+    }
+    stack("DrSh",fx.dropShadow,one => shadow(one,false));
+    stack("IrSh",fx.innerShadow,one => shadow(one,true));
     if (fx.outerGlow) entries.push(["OrGl", glow(fx.outerGlow, false)]);
     if (fx.innerGlow) entries.push(["IrGl", glow(fx.innerGlow, true)]);
-    if (fx.colorOverlay) entries.push(["SoFi", ATN.obj("SoFi", head(fx.colorOverlay).concat(colored(fx.colorOverlay, { r: 255, g: 0, b: 0 })))]);
-    if (fx.gradientOverlay) {
-      const g = fx.gradientOverlay;
+    stack("SoFi",fx.colorOverlay,one => ATN.obj("SoFi",head(one).concat(colored(one,{r:255,g:0,b:0}))));
+    stack("GrFl",fx.gradientOverlay,g => {
       const type = Object.keys(GRADIENT_TYPES).find((id) => GRADIENT_TYPES[id] === g.style) || "Lnr ";
-      entries.push(["GrFl", ATN.obj("GrFl", head(g).concat([
+      return ATN.obj("GrFl", head(g).concat([
         ["Opct", ATN.pct(g.opacity === undefined ? 100 : g.opacity)],
         ["Grad", gradientOut(g.stops)],
         ["Angl", ATN.angle(g.angle === undefined ? 90 : g.angle)],
@@ -500,8 +540,8 @@
         ["Algn", ATN.bool(true)],
         ["Scl ", ATN.pct(g.scale === undefined ? 100 : g.scale)],
         ["Ofst", ATN.obj("Pnt ", [["Hrzn", ATN.pct(0)], ["Vrtc", ATN.pct(0)]])],
-      ]))]);
-    }
+      ]));
+    });
     if (stroke && stroke.size > 0) {
       // `g`: Fill Type Gradient, with Gradient Overlay's settings
       const one = (size, color, position, opacity, enabled, g = null) => ATN.obj("FrFX", [
@@ -529,7 +569,9 @@
       if (stroke.outer && stroke.outer.size > 0) {
         // The stroke around the stroke: wider, outside, under it (Photoshop draws the first on top)
         const edge = stroke.position === "inner" ? 0 : stroke.position === "center" ? stroke.size / 2 : stroke.size;
-        entries.push(["frameFXMulti", ATN.list([main, one(edge + stroke.outer.size, stroke.outer.color, "outer", stroke.outer.opacity, stroke.enabled !== false)])]);
+        const outlines = [main, one(edge + stroke.outer.size, stroke.outer.color, "outer", stroke.outer.opacity, stroke.enabled !== false)];
+        if (stroke.third?.size > 0) outlines.push(one(stroke.third.size, stroke.third.color, "outer", stroke.third.opacity, stroke.enabled !== false));
+        entries.push(["frameFXMulti", ATN.list(outlines)]);
       } else entries.push(["FrFX", main]);
     }
     const items = [["documentMode", ATN.obj("documentMode", [])], ["Lefx", ATN.obj("Lefx", entries)]];

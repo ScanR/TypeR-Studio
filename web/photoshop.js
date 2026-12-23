@@ -2244,8 +2244,10 @@
     (x, y) => (x < 6) !== (y < 6),
   ];
   const patternPresets = screens.map((_, i) => ({ id: "4ee7be35-f188-4f75-bbea-81bc93a1260" + i, name: "TypeR " + (i + 1) }));
-  const FX_ORDER = ["dropShadow", "outerGlow", "innerShadow", "innerGlow", "colorOverlay", "gradientOverlay", "patternOverlay"];
+  const FX_ORDER = ["bevel", "satin", "dropShadow", "outerGlow", "innerShadow", "innerGlow", "colorOverlay", "gradientOverlay", "patternOverlay"];
   const FX_DEFAULTS = {
+    bevel: { enabled: true, size: 5, strength: 100, angle: 120, altitude: 30, highlightOpacity: 75, shadowOpacity: 75, highlightColor: {r:255,g:255,b:255}, shadowColor: {r:0,g:0,b:0}, highlightBlend:"screen", shadowBlend:"multiply" },
+    satin: { enabled: true, blend: "multiply", color: {r:0,g:0,b:0}, angle: 19, distance: 11, size: 14, opacity: 50, invert: false },
     dropShadow: { enabled: true, blend: "normal", color: { r: 0, g: 0, b: 0 }, opacity: 75, angle: 120, distance: 5, spread: 0, size: 5 },
     outerGlow: { enabled: true, blend: "normal", color: { r: 255, g: 255, b: 255 }, opacity: 100, spread: 0, size: 8 },
     innerShadow: { enabled: true, blend: "normal", color: { r: 0, g: 0, b: 0 }, opacity: 75, angle: 120, distance: 5, choke: 0, size: 5 },
@@ -2261,7 +2263,7 @@
   const effectsOn = (layer) => {
     const effects = layer && FX_KINDS.has(layer.kind) && !layer.adjustment && layer.effects;
     if (!effects) return null;
-    return FX_ORDER.some((name) => effects[name] && effects[name].enabled !== false) ? effects : null;
+    return FX_ORDER.some((name) => effects[name] && (effects[name].enabled !== false || effects[name].additional?.some(fxShown))) ? effects : null;
   };
   // A file's patterns, by their id: RGBA, as the file has them. Taken from the open documents'
   // files, so that a document opened again from the session still finds its own.
@@ -2318,11 +2320,12 @@
   const strokeOutside = (stroke) => (!stroke ? 0 : stroke.position === "inner" ? 0 : stroke.position === "center" ? stroke.size / 2 : stroke.size);
   // How far a stroke reaches past the letters: its part outside them, plus the stroke around it
   // if any, which goes around its outer edge
-  const strokeReach = (stroke) => (stroke ? strokeOutside(stroke) + (stroke.outer && stroke.outer.size > 0 ? stroke.outer.size : 0) : 0);
+  const secondReach = (stroke) => (stroke ? strokeOutside(stroke) + (stroke.outer && stroke.outer.size > 0 ? stroke.outer.size : 0) : 0);
+  const strokeReach = (stroke) => Math.max(secondReach(stroke), stroke?.third?.size || 0);
   // A stroke's Opacity, the stroke's or the stroke around it's (`stroke.outer`), 0 to 1. As in
   // Photoshop, each is laid as one shape at that much: where letters overlap, it isn't darker.
   const strokeAlpha = (stroke) => (!stroke || stroke.opacity === undefined ? 1 : Math.max(0, Math.min(1, stroke.opacity / 100)));
-  const strokeFaded = (stroke) => Boolean(stroke) && (strokeAlpha(stroke) < 1 || Boolean(stroke.outer && stroke.outer.size > 0 && strokeAlpha(stroke.outer) < 1));
+  const strokeFaded = (stroke) => Boolean(stroke) && (strokeAlpha(stroke) < 1 || Boolean(stroke.outer && stroke.outer.size > 0 && strokeAlpha(stroke.outer) < 1) || Boolean(stroke.third && strokeAlpha(stroke.third) < 1));
 
   const drawLines = (ctx, lines, stroke, layer) => {
     const antiAlias = layer.params.layerText.antiAlias || "antiAliasSmooth";
@@ -2382,8 +2385,16 @@
             const bold = outlineOf(weight, item);
             g.lineWidth = Math.max(0.1, reach * 2 + (inside ? -bold : bold));
             const copies = copiesOf(weight, item);
-            g.strokeText(item.shown, ...copies[0]);
-            if (copies.length > 1) g.strokeText(item.shown, ...copies[copies.length - 1]);
+            // A stroke wider than a round dot can fold back into a ring in
+            // Canvas. Fill the intervening radii without splitting the run
+            // (which would change its kerning and contextual alternates).
+            const width = g.lineWidth;
+            const steps = /[.…:;!?·。]/.test(item.shown) ? Math.min(20, Math.ceil(width / (item.size * 0.075))) : 1;
+            for (let i = 1; i <= steps; i++) {
+              g.lineWidth = width * i / steps;
+              g.strokeText(item.shown, ...copies[0]);
+              if (copies.length > 1) g.strokeText(item.shown, ...copies[copies.length - 1]);
+            }
           });
         });
       });
@@ -2459,7 +2470,8 @@
     const outside = strokeOutside(stroke);
     const inside = stroke ? stroke.size - outside : 0;
     // The stroke around the stroke first, as wide as both, then the stroke over it
-    if (stroke && stroke.outer && stroke.outer.size > 0) ringAt(stroke.outer.color, strokeReach(stroke), strokeAlpha(stroke.outer));
+    if (stroke && stroke.third && stroke.third.size > 0) ringAt(stroke.third.color, stroke.third.size, strokeAlpha(stroke.third));
+    if (stroke && stroke.outer && stroke.outer.size > 0) ringAt(stroke.outer.color, secondReach(stroke), strokeAlpha(stroke.outer));
     if (outside > 0) ringAt(strokePaint(stroke), outside, strokeAlpha(stroke));
     // Photoshop's Fill: the letters at that much, their stroke whole. At 0% (a hollow text)
     // the letters let the page through the stroke.
@@ -5704,7 +5716,8 @@
     const canvas = newCanvas(letters.width, letters.height);
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     const bolder = emboldenOf(layer.params.layerText.antiAlias || "antiAliasSmooth");
-    if (stroke && stroke.outer && stroke.outer.size > 0) ringOf(letters, 0, strokeReach(stroke) + bolder, stroke.outer.color, canvas, strokeAlpha(stroke.outer));
+    if (stroke && stroke.third && stroke.third.size > 0) ringOf(letters, 0, stroke.third.size + bolder, stroke.third.color, canvas, strokeAlpha(stroke.third));
+    if (stroke && stroke.outer && stroke.outer.size > 0) ringOf(letters, 0, secondReach(stroke) + bolder, stroke.outer.color, canvas, strokeAlpha(stroke.outer));
     const outside = strokeOutside(stroke);
     if (outside > 0) ringOf(letters, 0, outside + bolder, strokePaint(stroke), canvas, strokeAlpha(stroke));
     if (fill < 1 && stroke) {
@@ -5994,8 +6007,9 @@
       const whole = (stroke) => textVisual(Object.assign({}, layer, { stroke }), doc);
       const parts = [];
       if (amount > 0) parts.push({ visual: whole(null), alpha: 1 });
-      if (faded.outer && faded.outer.size > 0) parts.push({ visual: whole({ enabled: true, size: strokeReach(faded), position: "outer", color: faded.outer.color }), alpha: strokeAlpha(faded.outer) });
-      parts.push({ visual: whole(Object.assign({}, faded, { opacity: 100, outer: undefined })), alpha: strokeAlpha(faded) });
+      if (faded.third) parts.push({ visual: whole({ enabled: true, size: faded.third.size, position: "outer", color: faded.third.color }), alpha: strokeAlpha(faded.third) });
+      if (faded.outer && faded.outer.size > 0) parts.push({ visual: whole({ enabled: true, size: secondReach(faded), position: "outer", color: faded.outer.color }), alpha: strokeAlpha(faded.outer) });
+      parts.push({ visual: whole(Object.assign({}, faded, { opacity: 100, outer: undefined, third: undefined })), alpha: strokeAlpha(faded) });
       const own = parts[parts.length - 1].visual;
       const kept = fadedTexts.get(own.canvas);
       if (kept && kept.parts.length === parts.length && kept.parts.every((part, i) => part.canvas === parts[i].visual.canvas && part.x === parts[i].visual.x && part.y === parts[i].visual.y && part.alpha === parts[i].alpha)) return { canvas: kept.canvas, x: kept.x, y: kept.y };
@@ -6120,13 +6134,13 @@
   const FX_MAX_SIZE = 250;
   const FX_MAX_BLUR = 512;
   const FX_MAX_DISTANCE = 2000;
-  const FX_INSIDE = ["patternOverlay", "gradientOverlay", "colorOverlay", "innerGlow", "innerShadow"];
+  const FX_INSIDE = ["bevel", "satin", "patternOverlay", "gradientOverlay", "colorOverlay", "innerGlow", "innerShadow"];
   const fxNumber = (value, low, high, fallback) => (Number.isFinite(value) ? Math.max(low, Math.min(high, value)) : fallback);
   // An effect that shows: on, and above 0%
   const fxShown = (effect) => Boolean(effect) && effect.enabled !== false && fxNumber(effect.opacity, 0, 100, 100) > 0;
   const fxBlendOf = (effect) => BLENDS[effect.blend] || "source-over";
   // A shadow or a glow drawn around the letters
-  const outerEffectsOn = (layer) => Boolean(effectsOn(layer) && (fxShown(layer.effects.dropShadow) || fxShown(layer.effects.outerGlow)));
+  const outerEffectsOn = (layer) => Boolean(effectsOn(layer) && (fxShown(layer.effects.dropShadow) || layer.effects.dropShadow?.additional?.some(fxShown) || fxShown(layer.effects.outerGlow)));
   // The effects that go on the letters only, kept as one object per layer style
   const insideKept = new WeakMap();
   const insideEffects = (effects) => {
@@ -6530,16 +6544,15 @@
     }
     if (box.right <= box.left) return null;
     const shown = (name) => (fxShown(effects[name]) ? effects[name] : null);
-    const shadow = shown("dropShadow");
+    const stack = (name) => [...(effects[name]?.additional || NONE)].reverse().concat(effects[name]).filter(fxShown);
+    const shadows = stack("dropShadow");
+    const satin = shown("satin");
+    const bevel = shown("bevel");
     const glow = shown("outerGlow");
-    const innerShadow = shown("innerShadow");
+    const innerShadows = stack("innerShadow");
     const innerGlow = shown("innerGlow");
-    const overlay = shown("colorOverlay");
-    const gradient = shown("gradientOverlay");
     const pattern = shown("patternOverlay");
     // Room around the letters for what reaches past them
-    const shadowAt = shadow ? fxOffset(shadow) : [0, 0];
-    const innerAt = innerShadow ? fxOffset(innerShadow) : [0, 0];
     let mL = 0;
     let mR = 0;
     let mT = 0;
@@ -6551,9 +6564,11 @@
       mT = Math.max(mT, reach + Math.max(0, -dy));
       mB = Math.max(mB, reach + Math.max(0, dy));
     };
-    if (shadow) room(shadow, shadowAt[0], shadowAt[1]);
+    for (const shadow of shadows) room(shadow, ...fxOffset(shadow));
+    if (satin) room(satin, 0, 0);
+    if (bevel) room(bevel, 0, 0);
     if (glow) room(glow, 0, 0);
-    if (innerShadow) room(innerShadow, 0, 0);
+    for (const inner of innerShadows) room(inner, 0, 0);
     if (innerGlow) room(innerGlow, 0, 0);
     const W = sw + mL + mR;
     const H = sh + mT + mB;
@@ -6562,7 +6577,7 @@
     for (let y = 0, o = 3; y < sh; y++) {
       for (let x = 0, m = (y + mT) * W + mL; x < sw; x++, m++, o += 4) shape[m] = alpha[o] / 255;
     }
-    const work = shadow || glow || innerShadow || innerGlow ? new Float32Array(N) : null;
+    const work = shadows.length || glow || innerShadows.length || innerGlow || satin || bevel ? new Float32Array(N) : null;
     let dist = null;
     // Shift, grow, blur: the effect's own shape in `work`
     const spread = (effect, amount, dx, dy, invert) => {
@@ -6579,7 +6594,7 @@
     // Under the layer. The letters knock it out: in Normal, as much as they let the page
     // through; in another mode, entirely.
     const outside = [];
-    const merged = !shadow || !glow || (fxBlendOf(shadow) === "source-over" && fxBlendOf(glow) === "source-over");
+    const merged = shadows.every((s) => fxBlendOf(s) === "source-over") && (!glow || fxBlendOf(glow) === "source-over");
     const around = (effect, amount, dx, dy, ranged) => {
       spread(effect, amount, dx, dy, false);
       // Layer Knocks Out Drop Shadow off (`knockout: false`): the shadow stays whole under them
@@ -6592,7 +6607,7 @@
       if (!outside.length || !merged) outside.push({ image: new ImageData(W, H), blend: fxBlendOf(effect) });
       fxPaint(outside[outside.length - 1].image.data, W, H, work, W, 0, 0, null, false, fxNumber(effect.opacity, 0, 100, 100) / 100, effect.color);
     };
-    if (shadow) around(shadow, shadow.spread, shadowAt[0], shadowAt[1], false);
+    for (const shadow of shadows) around(shadow, shadow.spread, ...fxOffset(shadow), false);
     if (glow) around(glow, glow.spread, 0, 0, true);
     // On the letters, bottom to top; those in Normal one after the other on the same picture
     const inside = [];
@@ -6608,15 +6623,43 @@
       const anchor = pattern.align === false ? origin : null;
       fxPattern(onLetters(pattern), sw, sh, shape, W, mL, mT, pattern, (part ? part.x : 0) + (anchor ? anchor.x : 0), (part ? part.y : 0) + (anchor ? anchor.y : 0));
     }
-    if (gradient) fxGradient(onLetters(gradient), sw, sh, shape, W, mL, mT, gradient, part ? part.box : box);
-    if (overlay) fxPaint(onLetters(overlay), sw, sh, null, W, mL, mT, shape, false, fxNumber(overlay.opacity, 0, 100, 100) / 100, overlay.color);
+    for (const gradient of stack("gradientOverlay")) fxGradient(onLetters(gradient), sw, sh, shape, W, mL, mT, gradient, part ? part.box : box);
+    for (const overlay of stack("colorOverlay")) fxPaint(onLetters(overlay), sw, sh, null, W, mL, mT, shape, false, fxNumber(overlay.opacity, 0, 100, 100) / 100, overlay.color);
     if (innerGlow) {
       spread(innerGlow, innerGlow.choke, 0, 0, true);
       fxPaint(onLetters(innerGlow), sw, sh, work, W, mL, mT, shape, true, fxNumber(innerGlow.opacity, 0, 100, 100) / 100, innerGlow.color);
     }
-    if (innerShadow) {
-      spread(innerShadow, innerShadow.choke, innerAt[0], innerAt[1], true);
+    if (satin) {
+      // The difference between two softened silhouettes, shifted in opposite directions.
+      const [dx,dy] = fxOffset(satin);
+      const soft = shape.slice();
+      fxBlur(soft,W,H,fxSize(satin));
+      const sample = (x,y) => x < 0 || y < 0 || x >= W || y >= H ? 0 : soft[y*W+x];
+      for (let y=mT; y<mT+sh; y++) for (let x=mL; x<mL+sw; x++) {
+        const d = Math.abs(sample(x+dx,y+dy)-sample(x-dx,y-dy));
+        work[y*W+x] = satin.invert ? 1-d : d;
+      }
+      fxPaint(onLetters(satin),sw,sh,work,W,mL,mT,shape,false,satin.opacity/100,satin.color);
+    }
+    for (const innerShadow of innerShadows) {
+      spread(innerShadow, innerShadow.choke, ...fxOffset(innerShadow), true);
       fxPaint(onLetters(innerShadow), sw, sh, work, W, mL, mT, shape, false, fxNumber(innerShadow.opacity, 0, 100, 100) / 100, innerShadow.color);
+    }
+    if (bevel && bevel.size > 0) {
+      // An inner bevel from the local slope of the softened height map.
+      const soft = shape.slice();
+      const size = fxSize(bevel);
+      fxBlur(soft,W,H,Math.min(FX_MAX_BLUR,size));
+      const angle = bevel.angle*Math.PI/180;
+      const scale = size * (bevel.strength/100) * Math.cos(bevel.altitude*Math.PI/180) * (bevel.down ? -1 : 1);
+      const dx = Math.cos(angle)*scale, dy = Math.sin(angle)*scale;
+      for (const sign of [-1,1]) {
+        for (let y=mT;y<mT+sh;y++) for (let i=y*W+mL;i<y*W+mL+sw;i++) {
+          work[i] = Math.max(0,sign*((soft[i-1]-soft[i+1])*dx+(soft[i+W]-soft[i-W])*dy));
+        }
+        const side = sign > 0 ? "highlight" : "shadow";
+        fxPaint(onLetters({blend:bevel[side+"Blend"]}),sw,sh,work,W,mL,mT,shape,false,bevel[side+"Opacity"]/100,bevel[side+"Color"]);
+      }
     }
     // One picture, or the layer and what goes under it
     const together = normal && outside.length > 0 && outside.every((item) => item.blend === "source-over");
@@ -6711,7 +6754,7 @@
   const styledTextVisual = (layer, doc) => {
     const base = textVisual(layer, doc);
     const effects = layer.effects;
-    if (!base || !FX_ORDER.some((name) => fxShown(effects[name]))) return base;
+    if (!base || !FX_ORDER.some((name) => fxShown(effects[name]) || effects[name]?.additional?.some(fxShown))) return base;
     const shape = textVisual(Object.assign(withoutStroke(layer), { fill: undefined, knockout: false, effects: undefined }), doc);
     if (!shape || !shape.canvas.width || !shape.canvas.height) return base;
     const fill = fillOf(layer);
@@ -6760,7 +6803,8 @@
   const drawStroked = (bitmap, pad, stroke, fill, canvas) => {
     const ctx = canvas.getContext("2d");
     const outside = strokeOutside(stroke);
-    if (stroke.outer && stroke.outer.size > 0) ringOf(bitmap, pad, strokeReach(stroke), stroke.outer.color, canvas, strokeAlpha(stroke.outer));
+    if (stroke.third && stroke.third.size > 0) ringOf(bitmap, pad, stroke.third.size, stroke.third.color, canvas, strokeAlpha(stroke.third));
+    if (stroke.outer && stroke.outer.size > 0) ringOf(bitmap, pad, secondReach(stroke), stroke.outer.color, canvas, strokeAlpha(stroke.outer));
     if (outside > 0) ringOf(bitmap, pad, outside, strokePaint(stroke), canvas, strokeAlpha(stroke));
     if (fill < 1) {
       ctx.globalCompositeOperation = "destination-out";
@@ -6826,7 +6870,7 @@
   // How far from a pixel of the letters their effects reach, and draw what they show from
   const fxReach = (effects) => {
     let reach = 0;
-    ["dropShadow", "outerGlow", "innerShadow", "innerGlow"].forEach((name) => {
+    ["dropShadow", "outerGlow", "innerShadow", "innerGlow", "bevel", "satin"].forEach((name) => {
       const effect = effects[name];
       if (effect?.additional) for (const extra of effect.additional) reach = Math.max(reach, fxReach({ [name]: extra }));
       if (!fxShown(effect)) return;
@@ -8413,7 +8457,8 @@
       out = newCanvas(fill.width, fill.height);
       const o = out.getContext("2d");
       if (stroke) {
-        if (stroke.outer && stroke.outer.size > 0) ringOf(shape || fill, 0, strokeReach(stroke), stroke.outer.color, out, strokeAlpha(stroke.outer));
+        if (stroke.third && stroke.third.size > 0) ringOf(shape || fill, 0, stroke.third.size, stroke.third.color, out, strokeAlpha(stroke.third));
+        if (stroke.outer && stroke.outer.size > 0) ringOf(shape || fill, 0, secondReach(stroke), stroke.outer.color, out, strokeAlpha(stroke.outer));
         if (strokeOutside(stroke) > 0) ringOf(shape || fill, 0, strokeOutside(stroke), strokePaint(stroke), out, strokeAlpha(stroke));
         // Only outside all of it: what passes over the page doesn't cover the inside
         if (shape) {
@@ -12664,6 +12709,7 @@
     }
     if (layer.stroke) {
       next.stroke = Object.assign({}, layer.stroke, { size: Math.round(layer.stroke.size * sy * 100) / 100 });
+      if (layer.stroke.third) next.stroke.third = { ...layer.stroke.third, size: layer.stroke.third.size * sy };
       if (layer.stroke.outer) next.stroke.outer = Object.assign({}, layer.stroke.outer, { size: Math.round(layer.stroke.outer.size * sy * 100) / 100 });
     }
     // Its effects' sizes and distances, as the stroke's

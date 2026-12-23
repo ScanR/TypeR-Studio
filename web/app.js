@@ -13832,7 +13832,7 @@
     return next;
   };
   // Layer Style's items, in its dialog's order: the layer's own blending, then the effects
-  const FX_PANES = [["blending", "Blending"], ["stroke", "Stroke"], ["dropShadow", "Drop Shadow"], ["outerGlow", "Outer Glow"], ["innerShadow", "Inner Shadow"], ["innerGlow", "Inner Glow"], ["colorOverlay", "Colour Overlay"], ["gradientOverlay", "Gradient Overlay"], ["patternOverlay", "Pattern Overlay"]];
+  const FX_PANES = [["blending", "Blending"], ["stroke", "Stroke"], ["bevel", "Bevel & Emboss"], ["satin", "Satin"], ["dropShadow", "Drop Shadow"], ["outerGlow", "Outer Glow"], ["innerShadow", "Inner Shadow"], ["innerGlow", "Inner Glow"], ["colorOverlay", "Colour Overlay"], ["gradientOverlay", "Gradient Overlay"], ["patternOverlay", "Pattern Overlay"]];
   const fxLabel = (name) => T((FX_PANES.find(([id]) => id === name) || [name, name])[1]);
   // What an effect starts from when it is turned on for a layer that doesn't have it, in Layer
   // Style or with the Character panel's Stroke: Photoshop's own, or those the user kept with
@@ -22988,6 +22988,8 @@
   // The pictures of the rail: a letter A and what the effect does to it
   const FX_A = '<path d="M6.5 19 12 5.5 17.5 19M8.7 14h6.6"/>';
   const FX_GLYPHS = {
+    bevel: '<path d="M3 5h18v14H3zM7 9h10v6H7zM3 5l4 4m10 6 4 4M3 19l4-4M17 9l4-4"/>',
+    satin: '<path d="M3 8q5-7 9 0t9 0M3 16q5-7 9 0t9 0"/>',
     blending: '<circle cx="9" cy="12" r="5.5"/><circle cx="15" cy="12" r="5.5"/>',
     stroke: `<g stroke-width="5.4">${FX_A}</g><g class="fxdlg__hole" stroke-width="2.2">${FX_A}</g>`,
     dropShadow: `<g transform="translate(2.4 2.4)" opacity=".38" stroke-width="2.6">${FX_A}</g>${FX_A}`,
@@ -23009,6 +23011,8 @@
   // What each effect shows, in its order: [field, label, under Advanced]. Sizes and distances go
   // further than their sliders when typed.
   const FX_FIELDS = {
+    bevel: [["size"], ["strength"], ["angle"], ["highlightOpacity","Highlights"], ["shadowOpacity","Shadows"]],
+    satin: [["color"], ["opacity"], ["angle"], ["distance"], ["size"], ["blend","Blend Mode",true]],
     dropShadow: [["color"], ["opacity"], ["angle"], ["distance"], ["size", "Blur"], ["spread", "Spread", true], ["blend", "Blend Mode", true]],
     outerGlow: [["color"], ["opacity"], ["size"], ["spread", "Spread"], ["blend", "Blend Mode", true]],
     innerShadow: [["color"], ["opacity"], ["angle"], ["distance"], ["size", "Blur"], ["choke", "Choke", true], ["blend", "Blend Mode", true]],
@@ -23016,7 +23020,7 @@
     colorOverlay: [["color"], ["opacity"], ["blend", "Blend Mode", true]],
   };
   // [label, min, max, slider's end, unit]
-  const FX_RANGES = { opacity: ["Opacity", 0, 100, 100, "%"], distance: ["Distance", 0, 300, 100, "px"], size: ["Size", 0, 250, 100, "px"], spread: ["Spread", 0, 100, 100, "%"], choke: ["Choke", 0, 100, 100, "%"], scale: ["Scale", 10, 150, 150, "%"] };
+  const FX_RANGES = { strength:["Strength",1,1000,250,"%"], highlightOpacity:["Highlights",0,100,100,"%"], shadowOpacity:["Shadows",0,100,100,"%"], opacity: ["Opacity", 0, 100, 100, "%"], distance: ["Distance", 0, 300, 100, "px"], size: ["Size", 0, 250, 100, "px"], spread: ["Spread", 0, 100, 100, "%"], choke: ["Choke", 0, 100, 100, "%"], scale: ["Scale", 10, 150, 150, "%"] };
   const sameStops = (a, b) => a.length === b.length && a.every((item, i) => ["at", "r", "g", "b", "a"].every((key) => Math.abs((item[key] === undefined ? 1 : item[key]) - (b[i][key] === undefined ? 1 : b[i][key])) < 1e-3));
 
   // From a row of the Layers panel: that layer, on that effect
@@ -23925,13 +23929,25 @@
         make("span", "fxdlg__subname", around, T("Around the stroke"));
         if (stroke.outer) {
           const remove = iconButton("trash", T("Remove the stroke around the stroke"), false, () => {
-            setFx("stroke", { outer: undefined });
+            setFx("stroke", { outer: undefined, third: undefined });
             buildPane();
           });
           around.appendChild(remove);
           const outerOf = (own, change) => ({ outer: Object.assign({}, own.outer || stroke.outer, change) });
           slider(fields, T("Size"), stroke.outer.size, [1, 100, 30, "px"], (v) => setFx("stroke", (own) => outerOf(own, { size: v })));
           colourRow(fields, T("Colour"), stroke.outer.color, T("Colour of the stroke around the stroke"), (c) => setFx("stroke", (own) => outerOf(own, { color: c })));
+          const third = make("div", "fxdlg__sub", fields);
+          make("span", "fxdlg__subname", third, T("Stroke")+" 3");
+          third.appendChild(iconButton(stroke.third ? "trash" : "plus", T(stroke.third ? "Delete" : "Add"), false, () => {
+            setFx("stroke", (own) => ({ third: stroke.third ? undefined : { size:PS.secondReach(own)+3, color:own.color, opacity:100 } }));
+            buildPane();
+          }));
+          if (stroke.third) {
+            const update = (patch) => setFx("stroke", (own) => ({third:{ ...(own.third || stroke.third),...patch }}));
+            slider(fields, T("Size"), stroke.third.size, [1,250,50,"px"], (size) => update({size}));
+            colourRow(fields, T("Colour"), stroke.third.color, T("Stroke")+" 3", (color) => update({color}));
+            slider(more, T("Opacity")+" 3", stroke.third.opacity, [0,100,100,"%"], (opacity) => update({opacity}));
+          }
         } else {
           const add = make("button", "fxdlg__add", around);
           add.type = "button";
@@ -23962,10 +23978,63 @@
           else if (key === "blend") blendRow(parent, fx.blend || "normal", (v) => setFx(name, { blend: v }), effectBlendPreview(name));
           else slider(parent, T(label || FX_RANGES[key][0]), fx[key], FX_RANGES[key].slice(1), (v) => setFx(name, { [key]: v }));
         });
+        if (name === "satin") switchRow(more, T("Invert"), Boolean(fx.invert), (invert) => setFx(name,{invert}));
         if (name === "dropShadow") {
           // Off, the shadow shows under letters at a Fill below 100%: how a text's blur is made
           switchRow(more, T("Layer Knocks Out Drop Shadow"), fx.knockout !== false, (on) => setFx(name, { knockout: on ? undefined : false }));
           if (ops.textBlur(lead())) hint(fields, T("This shadow is the text's Gaussian Blur (Filter menu), its letters at Fill 0%."));
+        }
+      }
+      if (["dropShadow","innerShadow","colorOverlay","gradientOverlay"].includes(name)) {
+        const extra = shownOf(name).additional || [];
+        extra.forEach((fx,index) => {
+          const sub = make("div","fxdlg__sub",fields);
+          make("span","fxdlg__subname",sub,fxLabel(name)+" "+(index+2));
+          const update = (patch) => setFx(name,(own) => {
+            const additional = (own.additional || extra).slice();
+            additional[index] = { ...(additional[index] || fx), ...patch };
+            return { additional };
+          });
+          const reorder = (to) => {
+            changeFx(name,({additional = [],...main}) => {
+              const stack = [main,...additional];
+              if (index+1 >= stack.length || to >= stack.length) return {};
+              stack.splice(to,0,stack.splice(index+1,1)[0]);
+              return {...Object.fromEntries(Object.keys(main).map(k => [k,undefined])),...stack[0],additional:stack.slice(1)};
+            },true);
+            buildPane();
+          };
+          const move = (to,label,glyph) => {
+            const button = make("button","fxdlg__add",sub,glyph);
+            button.type = "button";
+            button.title = T(label);
+            button.setAttribute("aria-label",button.title);
+            button.onclick = () => reorder(to);
+          };
+          move(index,"Bring Forward","↑");
+          if (index+1 < extra.length) move(index+2,"Send Backward","↓");
+          sub.appendChild(iconButton("trash",T("Delete"),false,() => {
+            setFx(name,(own) => ({ additional:(own.additional || []).filter((_,i) => i !== index) }));
+            buildPane();
+          }));
+          switchRow(fields,T("Show"),fx.enabled !== false,(enabled) => update({enabled}));
+          if (name === "gradientOverlay") gradientRows(fx,update,fxLabel(name));
+          else colourRow(fields,T("Colour"),fx.color,fxLabel(name),(color) => update({color}));
+          slider(fields,T("Opacity"),fx.opacity,[0,100,100,"%"],(opacity) => update({opacity}));
+          if (name.endsWith("Shadow")) {
+            angleRow(fields,fx.angle,(angle) => update({angle}));
+            slider(fields,T("Distance"),fx.distance,[0,300,100,"px"],(distance) => update({distance}));
+            slider(fields,T("Size"),fx.size,[0,250,100,"px"],(size) => update({size}));
+          }
+          blendRow(fields,fx.blend || "normal",(blend) => update({blend}),() => {});
+        });
+        if (extra.length < 9) {
+          const add = make("button","fxdlg__add",fields,T("Add")+" · "+fxLabel(name));
+          add.type = "button";
+          add.onclick = () => {
+            setFx(name,({additional = [],...base}) => ({additional:[...additional,{...base,enabled:true}]}));
+            buildPane();
+          };
         }
       }
       if (more.childNodes.length) {
