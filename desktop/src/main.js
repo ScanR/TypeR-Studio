@@ -155,7 +155,7 @@ const serve = async (request) => {
     return new Response(null, { status: 304, headers: { etag, "cache-control": "no-cache" } });
   }
   try {
-    let body = await fs.promises.readFile(full);
+    let body = await content.readFile(full);
     if (file === "web/index.html") body = Buffer.from(body.toString("utf8").replace("<head>", HEAD_TAGS), "utf8");
     const headers = { "content-type": contentType, "accept-ranges": "bytes", "cache-control": "no-cache" };
     if (etag) headers.etag = etag;

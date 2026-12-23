@@ -1989,6 +1989,13 @@ const main = async () => {
   const cssHasMark = (page2) => page2.evaluate(async (mark) => (await (await fetch("app.css")).text()).includes(mark), MARK);
 
   run = await launch(profile2, { TYPER_UPDATE_SITE: SITE });
+  // The protocol must apply ranges to the original bytes even for compressed JS.
+  const part = await run.page.evaluate(async () => {
+    const response = await fetch("app.js", { headers: { range: "bytes=17000-17499" } });
+    return { status: response.status, data: Array.from(new Uint8Array(await response.arrayBuffer())) };
+  });
+  const expectedPart = fs.readFileSync(path.join(REPO, "web", "app.js")).subarray(17000, 17500);
+  step("byte ranges use the original site bytes", part.status === 206 && Buffer.from(part.data).equals(expectedPart));
   const checkNow = (app) => app.evaluate(() => global.typerTest.content.check());
   step("the first version has no update in it", !(await cssHasMark(run.page)));
 

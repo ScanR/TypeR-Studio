@@ -6,6 +6,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const decompress = require("node:util").promisify(require("node:zlib").brotliDecompress);
 const { app, net } = require("electron");
 
 const SEED = path.join(__dirname, "..", "content");
@@ -65,7 +66,7 @@ const choose = () => {
     state.id = null;
     state.confirmed = true;
     state.tries = 0;
-    active = { root: SEED, info: seed };
+    active = { root: SEED, info: seed, compressed: new Set(seed.brotli) };
   }
   writeState(state);
   return active;
@@ -73,6 +74,15 @@ const choose = () => {
 
 const current = () => active;
 const isDownloaded = () => active.root !== SEED;
+
+// Both the protocol handler (including byte ranges) and the update verifier
+// read the exact bytes from the site. Downloaded versions stay ordinary files.
+const readFile = async (full) => {
+  if (active.compressed?.has(path.relative(active.root, full).split(path.sep).join("/"))) {
+    return decompress(await fs.promises.readFile(full + ".br"));
+  }
+  return fs.promises.readFile(full);
+};
 
 // The page came up: this version is good
 const confirm = () => {
@@ -140,7 +150,7 @@ const download = async () => {
             return;
           } catch (error) {}
         }
-        const data = await fs.promises.readFile(from);
+        const data = await readFile(from);
         if (sha256(data) !== wanted) throw new Error(`Not the published file: ${file}`);
         await fs.promises.writeFile(to, data);
         return;
@@ -171,4 +181,4 @@ const download = async () => {
   }
 };
 
-module.exports = { choose, current, isDownloaded, confirm, check, update };
+module.exports = { choose, current, readFile, isDownloaded, confirm, check, update };

@@ -66,7 +66,9 @@ chargement réel de la fenêtre Adobe et l'annulation de la connexion. Ils ne pr
 pas qu'un compte dispose des droits requis ni qu'une génération Adobe a réussi.
 Voir [le protocole et l'état de validation](../docs/research/firefly-personal-account.md).
 
-`npm start` et `npm test` copient d'abord les fichiers du site dans `content/`. Git décide de ce
+`npm start` et `npm test` copient d'abord les fichiers du site dans `content/`. Les fichiers
+compressibles y sont stockés en Brotli et décompressés à la lecture. Les mises à jour
+réutilisent les octets d’origine et conservent leurs empreintes. Git décide de ce
 qui est copié : les polices commerciales ignorées restent donc hors de l'app.
 
 ## Publier une mise à jour du site vers les apps installées
