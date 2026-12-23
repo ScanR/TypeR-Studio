@@ -914,6 +914,38 @@
     return [x * v.zoom + v.x, y * v.zoom + v.y];
   };
 
+  // Only the active tab needs a view update. Apply the last shared scale
+  // lazily on entry, preserving each tab's own centre and Flow's surface.
+  let sharedZoom = 0;
+  const rememberZoom = () => {
+    if (settings.syncZoom && !flowOn()) sharedZoom = view().zoom;
+  };
+  const enterView = (doc) => {
+    if (!doc) {
+      if (!app.docs.length) sharedZoom = 0;
+      viewChanged();
+      return;
+    }
+    // Resizing, cropping and returning from Flow ask for a fresh fit too.
+    const opening = !doc.view.opened;
+    doc.view.opened = true;
+    const first = !doc.view.seen;
+    doc.view.seen = true;
+    const zoom = !flowOn() && ((settings.syncZoom && sharedZoom) || (opening && settings.openingZoom));
+    if (zoom && first) {
+      doc.view.zoom = zoom;
+      doc.view.x = (stageW - doc.width * zoom) / 2;
+      doc.view.y = Math.max(0, (stageH - doc.height * zoom) / 2);
+      doc.view.fitted = false;
+      rememberZoom();
+      viewChanged();
+    } else if (zoom && zoom !== doc.view.zoom) zoomTo(zoom);
+    else if (first) fitView();
+    else {
+      rememberZoom();
+      viewChanged();
+    }
+  };
   const fitView = () => {
     const doc = app.doc;
     if (!doc) return;
@@ -923,6 +955,7 @@
     doc.view.x = (stageW - doc.width * doc.view.zoom) / 2;
     doc.view.y = (stageH - doc.height * doc.view.zoom) / 2;
     doc.view.fitted = true;
+    rememberZoom();
     viewChanged();
   };
   // The whole width of the page, from its top: how a webtoon strip is read
@@ -934,6 +967,7 @@
     doc.view.x = (stageW - doc.width * doc.view.zoom) / 2;
     doc.view.y = doc.height * doc.view.zoom < stageH ? (stageH - doc.height * doc.view.zoom) / 2 : margin;
     doc.view.fitted = false;
+    rememberZoom();
     viewChanged();
   };
   const zoomTo = (zoom, cx, cy) => {
@@ -947,6 +981,7 @@
     v.y = py - ((py - v.y) / v.zoom) * next;
     v.zoom = next;
     v.fitted = false;
+    rememberZoom();
     viewChanged();
   };
   const ZOOM_STEPS = [0.02, 0.03, 0.05, 0.0667, 0.0833, 0.125, 0.1667, 0.25, 0.3333, 0.5, 0.6667, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32];
@@ -5307,7 +5342,7 @@
   // How far a notch of a mouse's wheel scrolls or zooms, against the usual: some mice turn in
   // many small notches, and the page then runs away
   const WHEEL_SPEEDS = { verySlow: 0.25, slow: 0.5, normal: 1, fast: 2 };
-  const settings = { wheel: "pan", zoomSpeed: "normal", wheelSpeed: "normal", smartGuides: true, snapText: false, transformControls: true, bubbleRoom: true, spellcheck: true, taskBar: true, taskBarPlace: null, hiddenChars: false, discord: "page", sizeStep: 2, workspace: "solo", flowDirection: "rtl", flowGap: 80, flowGapDown: 0, flowPerRow: 0, flowPairs: false, flowPairsShift: 0, harmonizeRoom: 0, newTextStyle: "layer", placeAt: "page" };
+  const settings = { wheel: "pan", zoomSpeed: "normal", wheelSpeed: "normal", smartGuides: true, snapText: false, selectClean: false, openingZoom: 0, syncZoom: false, transformControls: true, bubbleRoom: true, spellcheck: true, taskBar: true, taskBarPlace: null, hiddenChars: false, discord: "page", sizeStep: 2, workspace: "solo", flowDirection: "rtl", flowGap: 80, flowGapDown: 0, flowPerRow: 0, flowPairs: false, flowPairsShift: 0, harmonizeRoom: 0, newTextStyle: "layer", placeAt: "page" };
   // What a text made with the Type tool looks like (see newTextLook): the selected text's style,
   // the style selected in TypeR, or the Type tool's own settings
   const NEW_TEXT_STYLES = ["layer", "typer", "tool"];
@@ -5339,6 +5374,9 @@
     if (saved.typeUnit === "pixels") app.textDefaults.typeUnit = "pixels";
     if (saved.smartGuides === false) settings.smartGuides = false;
     if (saved.snapText === true) settings.snapText = true;
+    settings.selectClean = saved.selectClean === true;
+    settings.syncZoom = saved.syncZoom === true;
+    if (ZOOM_STEPS.includes(saved.openingZoom)) settings.openingZoom = saved.openingZoom;
     if (saved.spellcheck === false) settings.spellcheck = false;
     if (saved.transformControls === false) settings.transformControls = false;
     if (saved.bubbleRoom === false) settings.bubbleRoom = false;
@@ -5372,7 +5410,7 @@
     const d = app.textDefaults;
     try {
       // A language nobody chose keeps following the interface
-      window.localStorage.setItem(STORE_SETTINGS, JSON.stringify({ spellcheck: settings.spellcheck ? undefined : false, wheel: settings.wheel, zoomSpeed: settings.zoomSpeed === "normal" ? undefined : settings.zoomSpeed, wheelSpeed: settings.wheelSpeed === "normal" ? undefined : settings.wheelSpeed, smartGuides: settings.smartGuides, snapText: settings.snapText || undefined, transformControls: settings.transformControls ? undefined : false, bubbleRoom: settings.bubbleRoom ? undefined : false, taskBar: settings.taskBar ? undefined : false, taskBarPlace: settings.taskBarPlace || undefined, hiddenChars: settings.hiddenChars || undefined, discord: settings.discord === "page" ? undefined : settings.discord, sizeStep: settings.sizeStep === 2 ? undefined : settings.sizeStep, workspace: settings.workspace === "flow" ? "flow" : undefined, flowDirection: settings.flowDirection === "rtl" ? undefined : settings.flowDirection, flowGap: settings.flowGap === 80 ? undefined : settings.flowGap, flowGapDown: settings.flowGapDown || undefined, flowPerRow: settings.flowPerRow || undefined, flowPairs: settings.flowPairs || undefined, flowPairsShift: settings.flowPairsShift || undefined, harmonizeRoom: settings.harmonizeRoom || undefined, newTextStyle: settings.newTextStyle === "layer" ? undefined : settings.newTextStyle, placeAt: settings.placeAt === "view" ? "view" : undefined, ligature: d.ligature, hyphenate: d.hyphenate || undefined, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : undefined, textOnTop: d.textOnTop || undefined, boxFollowsSize: d.boxFollowsSize || undefined, leadingFollowsSize: d.leadingFollowsSize || undefined, typeUnit: d.typeUnit === "pixels" ? "pixels" : undefined, language: d.language === PS.DEFAULT_TEXT_LANGUAGE ? undefined : d.language }));
+      window.localStorage.setItem(STORE_SETTINGS, JSON.stringify({ spellcheck: settings.spellcheck ? undefined : false, wheel: settings.wheel, zoomSpeed: settings.zoomSpeed === "normal" ? undefined : settings.zoomSpeed, wheelSpeed: settings.wheelSpeed === "normal" ? undefined : settings.wheelSpeed, smartGuides: settings.smartGuides, snapText: settings.snapText || undefined, selectClean: settings.selectClean, openingZoom: settings.openingZoom, syncZoom: settings.syncZoom, transformControls: settings.transformControls ? undefined : false, bubbleRoom: settings.bubbleRoom ? undefined : false, taskBar: settings.taskBar ? undefined : false, taskBarPlace: settings.taskBarPlace || undefined, hiddenChars: settings.hiddenChars || undefined, discord: settings.discord === "page" ? undefined : settings.discord, sizeStep: settings.sizeStep === 2 ? undefined : settings.sizeStep, workspace: settings.workspace === "flow" ? "flow" : undefined, flowDirection: settings.flowDirection === "rtl" ? undefined : settings.flowDirection, flowGap: settings.flowGap === 80 ? undefined : settings.flowGap, flowGapDown: settings.flowGapDown || undefined, flowPerRow: settings.flowPerRow || undefined, flowPairs: settings.flowPairs || undefined, flowPairsShift: settings.flowPairsShift || undefined, harmonizeRoom: settings.harmonizeRoom || undefined, newTextStyle: settings.newTextStyle === "layer" ? undefined : settings.newTextStyle, placeAt: settings.placeAt === "view" ? "view" : undefined, ligature: d.ligature, hyphenate: d.hyphenate || undefined, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : undefined, textOnTop: d.textOnTop || undefined, boxFollowsSize: d.boxFollowsSize || undefined, leadingFollowsSize: d.leadingFollowsSize || undefined, typeUnit: d.typeUnit === "pixels" ? "pixels" : undefined, language: d.language === PS.DEFAULT_TEXT_LANGUAGE ? undefined : d.language }));
     } catch (error) {
       console.warn("TypeR web: could not keep the settings", error);
     }
@@ -5623,9 +5661,9 @@
     if (!flowOn()) {
       app.docs.forEach((doc) => {
         doc.view.fitted = true;
-        doc.view.seen = doc === app.doc;
+        doc.view.seen = false;
       });
-      fitView();
+      enterView(app.doc);
     } else viewChanged();
     renderMenusState();
     if (!silent) toast(T(next === "flow" ? "Flow mode: every page on one surface." : "Solo mode: one page at a time."));
@@ -24497,6 +24535,18 @@
       { label: "Fit on Screen", keys: "Cmd+0", enabled: hasDoc, browserWhenOff: true, action: fitView },
       { label: "Fit Width", keys: "Alt+Cmd+0", enabled: hasDoc, action: fitWidth },
       { label: "100%", keys: "Cmd+1", enabled: hasDoc, browserWhenOff: true, action: () => zoomTo(1) },
+      { label: "Opening Zoom", enabled: () => !flowOn(), submenu: [0, ...ZOOM_STEPS].map(zoom => ({
+        label: zoom ? Math.round(zoom * 10000) / 100 + "%" : "Fit on Screen",
+        id: "openingZoom" + zoom,
+        check: () => settings.openingZoom === zoom,
+        enabled: () => !flowOn(),
+        action: () => { settings.openingZoom = zoom; keepSettings(); },
+      })) },
+      { label: "Sync Zoom Across Tabs", keys: "Shift+Z", check: () => settings.syncZoom, enabled: () => !flowOn(), action: () => {
+        settings.syncZoom = !settings.syncZoom;
+        sharedZoom = settings.syncZoom && app.doc ? view().zoom : 0;
+        keepSettings();
+      } },
       // Solo, one page at a time, or Flow, every page on one surface (flow.js)
       ...(Flow && !Shell.touch ? [
         null,
@@ -26792,10 +26842,7 @@
       historyKey = "";
       characterKey = "";
       if (flowTurn(detail)) viewChanged();
-      else if (detail && !detail.view.seen) {
-        detail.view.seen = true;
-        fitView();
-      } else viewChanged();
+      else enterView(detail);
       scriptToPage();
       savePageLeft(detail);
       if (Shell.touch && pageOf(detail) >= 0) {

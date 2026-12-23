@@ -1,6 +1,8 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   de: {
+    "Opening Zoom": "Zoom beim Öffnen",
+    "Sync Zoom Across Tabs": "Zoom zwischen Tabs synchronisieren",
     "After the first tile": "Nach dem ersten Block",
     "Cannot load this model. Check the file and its format.": "Das Modell konnte nicht geladen werden. Prüfe die Datei und ihr Format.",
     "Unavailable on this computer": "Auf diesem Computer nicht verfügbar",
