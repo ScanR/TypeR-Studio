@@ -19902,6 +19902,8 @@
       try {
         const doc = await ops.loadImage(url, name, key, handle, resolution);
         doc.stamp = stamp;
+        const practice = window.TypeRGuide?.pageNumberOf?.(file);
+        if (practice) doc.practicePage = practice;
         return doc;
       } finally {
         URL.revokeObjectURL(url);

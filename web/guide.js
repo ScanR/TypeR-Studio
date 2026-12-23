@@ -17,7 +17,9 @@
   const STORE = "typer.web.guide";
   const TAB_ID = "typer-guide-practice";
   const FILE = (n) => `typer-practice-0${n}.png`;
-  const PAGE_OF_PATH = /typer-practice-0(\d)\.png$/;
+  // A chapter can contain a user file with exactly the same name.
+  const practicePages = new WeakMap();
+  const pageNumberOf = (file) => practicePages.get(file);
   const STILL = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   /* --------------------------------- memory --------------------------------- */
@@ -347,7 +349,9 @@
   const pageFile = async (n) => {
     const canvas = drawPage(n);
     const blob = canvas.convertToBlob ? await canvas.convertToBlob({ type: "image/png" }) : await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
-    return new File([blob], FILE(n), { type: "image/png", lastModified: Date.now() });
+    const file = new File([blob], FILE(n), { type: "image/png", lastModified: Date.now() });
+    practicePages.set(file, n);
+    return file;
   };
   const practiceFiles = async () => {
     const files = [];
@@ -503,12 +507,12 @@
     App().startPanel();
   };
 
-  const practiceDocs = () => app.docs.filter((doc) => PAGE_OF_PATH.test(doc.path || ""));
-  const pageOf = (doc) => {
-    const found = doc && PAGE_OF_PATH.exec(doc.path || "");
-    return found ? Number(found[1]) : 0;
+  const pageOf = (doc) => doc?.practicePage && !doc.handle && doc.name === FILE(doc.practicePage) ? doc.practicePage : 0;
+  const practiceDocs = () => app.docs.filter(pageOf);
+  const docOfPage = (n) => {
+    const docs = practiceDocs().filter((doc) => pageOf(doc) === n);
+    return docs.find((doc) => doc.path === "web-file://" + FILE(n)) || docs[0] || null;
   };
-  const docOfPage = (n) => practiceDocs().find((doc) => pageOf(doc) === n) || null;
   let files = null;
   let chapterGiven = false;
   // The chapter, its script and its pages: opened once, then found again. A fresh practice tab,
@@ -528,8 +532,8 @@
     await waitFor(() => practiceDocs().length > 0, 8000);
   };
   const showPage = async (n) => {
-    if (pageOf(app.doc) === n) return;
     const open = docOfPage(n);
+    if (open && open === app.doc) return;
     if (open) App().switchDoc(open);
     else await App().goToPage(n - 1);
     await waitFor(() => pageOf(app.doc) === n, 5000);
@@ -553,7 +557,7 @@
       markSaved(doc);
       await App().closeDoc(doc);
     }
-    App().setPages([]);
+    if (App().chapter()?.pages.every((page) => !page.ref.handle && pageNumberOf(page.ref.file))) App().setPages([]);
     chapterGiven = false;
     if (panelStorage().tabs && panelStorage().tabs.some((tab) => tab.id === TAB_ID)) await closePracticeTab();
     else if (Kit().read(Kit().activeStoragePath()) && (Kit().read(Kit().activeStoragePath()) || "").indexOf(TAB_ID) !== -1) await closePracticeTab();
@@ -1719,5 +1723,5 @@
     go.focus();
   }
 
-  window.TypeRGuide = { show, start, end: endLesson, closePractice, active: () => Boolean(run), lessons: () => LESSONS.map((lesson) => lesson.id), drawPage, practiceFile, SPOTS };
+  window.TypeRGuide = { show, start, end: endLesson, closePractice, active: () => Boolean(run), lessons: () => LESSONS.map((lesson) => lesson.id), drawPage, practiceFile, pageNumberOf, pageOf, SPOTS };
 })();

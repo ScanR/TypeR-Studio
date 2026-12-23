@@ -17716,7 +17716,11 @@
         const key = pageKey(page);
         const stamp = ops.fileStamp(page.file);
         const named = app.docs.filter((doc) => ops.sharedPath(doc.path) === key);
-        const same = page.handle?.archive ? named.find((doc) => doc.handle === page.handle) :
+        // The guide redraws the same exercise with a new file date after
+        // reload. Reattach its restored document, including the user's text.
+        const exercise = !page.handle && window.TypeRGuide?.pageNumberOf?.(page.file);
+        const same = exercise ? named.find((doc) => window.TypeRGuide.pageOf(doc) === exercise) :
+          page.handle?.archive ? named.find((doc) => doc.handle === page.handle) :
           named.find((doc) => doc.path === key && (!doc.stamp || doc.stamp === stamp)) || named.find((doc) => doc.stamp === stamp) || null;
         if (exercise && same) same.stamp = stamp;
         named.forEach((doc) => {
@@ -19842,7 +19846,14 @@
     app.docs.forEach((doc) => {
       if (!taken.has(doc)) list.push({ doc, page: null, name: doc.name });
     });
-    return list;
+    // Keep Batch Save available during the tutorial. Once real pages
+    // join it, leave the guide's files out, including unopened pages.
+    const work = list.filter(({ doc, page }) => {
+      if (doc?.handle || page?.handle) return true;
+      if (doc ? window.TypeRGuide?.pageOf?.(doc) : window.TypeRGuide?.pageNumberOf?.(page?.file)) return false;
+      return !/^new:\/\/(?:flow|breaks|sfx|perspective)-practice-/.test(doc?.path);
+    });
+    return work.length ? work : list;
   };
   const handleForBatch = (item) => (item.doc ? item.doc.handle : item.page.handle) || null;
   // The folder opened or dropped here that holds every one of them, and where each one is in

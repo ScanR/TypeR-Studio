@@ -42,28 +42,29 @@
   const forget = (path) => {
     if (!seeded && kit.keeps(path) && upToDate()) kit.forget(path);
   };
-  let startingStorage = !seeded && kit.read(ROOT + "/storage");
   const shell = window.parent.TypeRShell;
-  if (!startingStorage) {
-    // A new user starts as in Photoshop: no styles, no script, and TypeR's own tutorial.
-    // On a touch screen the tutorial's gestures don't apply.
-    // TypeR Studio has its own tutorial (guide.js): the panel's isn't started here
-    startingStorage = JSON.stringify(seeded ? seed.storage(language) : shell.touch ? kit.freshTouchStorage(window.parent.TypeRApp.T("Dialogue")) : kit.freshStorage(!window.parent.TypeRGuide));
-  } else {
-    // The panel speaks the app's language: a language picked in its settings before they
-    // lost the choice would win over it
-    try {
-      const stored = JSON.parse(startingStorage);
-      delete stored.language;
-      if (params.get("tour")) stored.notFirstTime = false;
-      startingStorage = JSON.stringify(stored);
-    } catch (error) {
-      console.warn("TypeR web: could not read TypeR's settings", error);
+  const files = {};
+  if (seeded) files[ROOT + "/storage"] = JSON.stringify(seed.storage(language));
+  else {
+    kit.storedPaths().forEach((path) => { files[path] = kit.read(path); });
+    const guide = window.parent.TypeRGuide;
+    const path = kit.activeStoragePath();
+    if (!files[ROOT + "/storage"]) {
+      files[ROOT + "/storage"] = JSON.stringify(shell.touch ? kit.freshTouchStorage(window.parent.TypeRApp.T("Dialogue")) : kit.freshStorage(!guide));
+    }
+    // Apply startup overrides after reading the saved files. A profile imported
+    // from Photoshop may still be waiting for its own first-run walkthrough.
+    if (files[path]) {
+      try {
+        const stored = JSON.parse(files[path]);
+        delete stored.language;
+        if (guide || params.get("tour")) stored.notFirstTime = !params.get("tour");
+        files[path] = JSON.stringify(stored);
+      } catch (error) {
+        console.warn("TypeR web: could not read TypeR's settings", error);
+      }
     }
   }
-  const files = { [ROOT + "/storage"]: startingStorage };
-  // The other profiles, and the list of profiles
-  if (!seeded) kit.storedPaths().forEach((path) => { files[path] = kit.read(path); });
   const FS = { NO_ERROR: 0, ERR_UNKNOWN: 1, ERR_INVALID_PARAMS: 2, ERR_NOT_FOUND: 3, ERR_CANT_READ: 4, ERR_UNSUPPORTED_ENCODING: 5, ERR_CANT_WRITE: 6, ERR_OUT_OF_SPACE: 7, ERR_NOT_FILE: 8, ERR_NOT_DIRECTORY: 9, ERR_FILE_EXISTS: 10 };
 
   const parseProperties = (text) => {
