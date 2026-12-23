@@ -450,6 +450,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "When dragging sideways with Ctrl + Space or the Zoom tool.": "เมื่อลากไปด้านข้างด้วย Ctrl + Space หรือเครื่องมือซูม",
     "Handles: the text box. Cmd + handle: the text size. Just outside, or Cmd + drag around: turn. A little further: move. Esc or Cmd+Enter: done.": "จุดจับ: กรอบข้อความ Cmd + จุดจับ: ขนาดข้อความ ด้านนอกติดกรอบ หรือ Cmd + ลากรอบ ๆ: หมุน ไกลออกไปอีกนิด: ย้าย Esc หรือ Cmd+Enter: เสร็จ",
     "Mouse wheel speed": "ความเร็วล้อเมาส์",
+    "A quick press of Alt keeps the Bubble Cleaner's polygonal lasso": "กด Alt สั้น ๆ เพื่อคงบ่วงบาศหลายเหลี่ยมของตัวล้างบอลลูนคำพูดไว้",
+    "When off, press Alt twice to keep it.": "เมื่อปิด กด Alt สองครั้งเพื่อคงไว้",
     "Very slow": "ช้ามาก",
     "Slow": "ช้า",
     "How far each notch of a mouse's wheel scrolls or zooms. A trackpad keeps following the fingers.": "ระยะที่ล้อเมาส์เลื่อนหรือซูมในแต่ละจังหวะ แทร็กแพดยังคงเคลื่อนตามนิ้ว",
