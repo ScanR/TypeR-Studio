@@ -102,6 +102,80 @@ window.TypeRQuickLettering = function(host, shared) {
     }
   }
 
-  return {cancel:()=>stop?.(),watch,fxDelta,fxControls,bubble};
+  const similar = command("Select similar layers",()=>{
+    stop?.();
+    const source = activeLayer(), doc = app.doc;
+    const pages = host.pickedDocs();
+    if (!source || pages.length<2) return;
+    const numbered = l=>l.kind==="text" && /^\s*\d+\s*$/u.test(textOf(l));
+    const number = numbered(source), name = source.name?.trim();
+    if (!number && (!name || !/[\p{L}\p{N}]/u.test(name) || /^(layer|calque)\s*\d*$/i.test(name) ||
+        (app.names?.layer && name.replace(/\s*\d+$/,"")===app.names.layer))) return toast(T("Nothing found."));
+    const at = PS.boxOf(source,doc);
+    function valid(l,index) {
+      if (!writable(l) || l.isBackground || l.adjustment || l.warp || l.mesh || l.envelope || l.across) return false;
+      for (let item=l;item;item=index.get(item.group)) {
+        if (item.visible===false || PS.lockOf(item,"position") || item.sfx) return false;
+      }
+      return true;
+    }
+    const items = [], skipped = [];
+    for (const d of pages) {
+      const index = new Map(d.state.layers.map(l=>[l.id,l]));
+      const hits = d.state.layers.filter(l=>{
+        if (l.kind!==source.kind || (d===doc ? l!==source : number ? !numbered(l) : l.name?.trim()!==name)) return false;
+        if (!valid(l,index)) return false;
+        if (d===doc) return true;
+        const b = PS.boxOf(l,d), tolerance = number ? .05 : .10;
+        return Math.abs(b.xMid/d.width-at.xMid/doc.width)<tolerance && Math.abs(b.yMid/d.height-at.yMid/doc.height)<tolerance;
+      });
+      if (hits.length===1) items.push({doc:d,layer:hits[0]});
+      else skipped.push(d.name);
+    }
+    if (items.length<2 || !items.some(i=>i.doc===doc)) return toast(T("Nothing found."));
+    const bar = element("div","letter-quick letter-similar");
+    const count = element("span","",items.length+" "+T("Layers")+" · "+items.length+(skipped.length ? " / "+pages.length : "")+" "+T("Pages"));
+    const list = element("details",""), head = element("summary","",source.name);
+    list.append(head,...items.map(i=>element("div","",i.doc.name+" · "+i.layer.name)),
+      ...skipped.map(name=>element("div","",name+" · "+T("Nothing found."))));
+    const ok = element("button","btn btn--main",T("Apply")), no = element("button","btn",T("Cancel")), amount = element("span","");
+    bar.append(list,count,amount,no,ok);
+    bar.tabIndex = -1;
+    stage.append(bar);
+    bar.focus({preventScroll:true});
+    let dx = 0, dy = 0, shown;
+    const show = ()=>{
+      ok.disabled = !dx && !dy;
+      amount.textContent = "↔ "+dx+" px   ↕ "+dy+" px";
+      shown = new Map([[source.id,PS.shifted(source,dx,dy,doc)]]);
+      ops.previewLayers(shown,doc);
+    };
+    const accept = ()=>{
+      if (ok.disabled) return;
+      finish();
+      if (items.some(i=>!app.docs.includes(i.doc) || !i.doc.state.layers.includes(i.layer))) return;
+      const steps = [];
+      for (const {doc:d,layer} of items) {
+        PS.commitEdit(d,named("Edit Layers Across Pages…"),{layers:d.state.layers.map(l=>l===layer ? PS.shifted(l,Math.round(dx*d.width/doc.width),Math.round(dy*d.height/doc.height),d):l)});
+        steps.push([d,d.history[d.historyIndex]]);
+      }
+      group(steps);
+    };
+    const {finish,options} = gesture(doc,e=>{
+      if (e.key==="Enter") { accept(); return true; }
+      const delta = {ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]}[e.key];
+      if (!delta || e.altKey || e.ctrlKey || e.metaKey) return false;
+      dx+=delta[0]*(e.shiftKey?10:1); dy+=delta[1]*(e.shiftKey?10:1);
+      show(); return true;
+    },()=>{
+      if (doc.stylePreview?.layers===shown) ops.previewLayers(null,doc);
+      bar.remove();
+    });
+    bar.onpointerdown = e=>{e.stopPropagation();e.preventDefault();};
+    window.addEventListener("pointerdown",e=>{ if (!bar.contains(e.target)) finish(); },options);
+    ok.onclick = accept; no.onclick = finish;
+    show();
+  },()=>!!app.doc && host.pickedDocs().length>1 && app.doc.state.activeIds.length===1 && ["text","raster"].includes(activeLayer()?.kind),"Alt+Shift+Cmd+K");
+  return {cancel:()=>stop?.(),watch,fxDelta,fxControls,bubble,similar};
 };
 

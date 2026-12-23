@@ -1,6 +1,7 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   uk: {
+    "Select similar layers": "Виділити схожі шари",
     "Other pages changed or closed. Apply only to this page?": "Інші сторінки змінено або закрито. Застосувати лише до цієї сторінки?",
     "Edit Layers Across Pages…": "Змінити шари на кількох сторінках…",
     "Visibility": "Видимість",

@@ -486,5 +486,5 @@ window.TypeRLettering = function (host) {
   const multiItem = command("Edit Layers Across Pages…",multi,()=>app.docs.length>1,"Alt+Shift+Cmd+U");
   return { cancelSample:()=>{}, quick, connect, watchPanel, group, step, bindPaste, linkItem, multiItem,
     scriptItems:[linkItem,command("Update from Script…",updateLines,()=>!!app.doc && !!script()?.lines?.length,"Alt+Shift+Cmd+Y")],
-    commands:[multiItem] };
+    commands:[multiItem,quick.similar] };
 };
