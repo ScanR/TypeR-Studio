@@ -1,6 +1,7 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   zh: {
+    "Warp…": "变形…",
     "Save as Default": "保存为默认值",
     "Edit Shape…": "编辑形状…",
     "Edit Contents": "编辑内容",
@@ -10,6 +11,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Save separate PSD copies": "另存为独立的 PSD 副本",
     "Selected pages open in tabs. Save them after review. For large chapters, work in small batches.": "所选页面会在标签页中打开，请检查后保存。较长的章节建议分批处理。",
     "Pencil curves are read-only.": "铅笔曲线为只读。",
+    "Liquify…": "液化…",
     "Convert to Layers": "转换为图层",
     "New Adjustment Layer": "新建调整图层",
     "Curves…": "曲线…",

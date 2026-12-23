@@ -921,6 +921,118 @@ window.TypeRStudioTools = function (host) {
   const editable = (l) => l?.kind === "raster" && !l.adjustment && !l.raw?.placedLayer && !l.raw?.vectorFill && !PS.lockOf(l,"pixels");
   const canFilter = () => hasDoc() && editable(activeLayer()) && !host.maskPainting();
   const filters = { median:"Median…", dust:"Dust & Scratches…", noise:"Add Noise…", sharp:"Unsharp Mask…" };
+  async function deform(liquid,mesh = false) {
+    const doc = app.doc, state = doc.state, layer = activeLayer(), pic = PS.rasterVisual(layer,doc);
+    if (!pic) return toast(T("Nothing found."));
+    const {canvas,x,y} = pic, s = state.selection, box = s?.bounds;
+    const left = box ? Math.max(0,Math.floor(box.left-x)) : 0;
+    const top = box ? Math.max(0,Math.floor(box.top-y)) : 0;
+    const w = (box ? Math.min(canvas.width,Math.ceil(box.right-x)) : canvas.width)-left;
+    const h = (box ? Math.min(canvas.height,Math.ceil(box.bottom-y)) : canvas.height)-top;
+    if (w < 1 || h < 1) return toast(T("Nothing found."));
+    const title = liquid ? "Liquify…" : mesh ? "Warp…" : "Perspective";
+    const scale = Math.min(484/w,352/h,6);
+    const preview = newCanvas(Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)));
+    const ctx = preview.getContext("2d",{willReadFrequently:true});
+    const W = preview.width, H = preview.height;
+    const proxy = (source,l,t) => {
+      ctx.clearRect(0,0,W,H);
+      ctx.drawImage(source,l,t,w,h,0,0,W,H);
+      return ctx.getImageData(0,0,W,H);
+    };
+    const mask = s && proxy(PS.selectionCanvas(s),left+x-box.left,top+y-box.top);
+    const pixels = proxy(canvas,left,top);
+    const body = element("div","studio-deform");
+    const reset = element("button","btn",T("Reset"));
+    reset.type = "button";
+    body.append(preview,reset);
+    const D = window.TypeRDeform;
+    const corners = () => mesh ? Array.from({length:25},(_,i) => [(i%5)/4,Math.floor(i/5)/4]) : [[0,0],[1,0],[1,1],[0,1]];
+    const fixed = i => mesh && (i < 5 || i >= 20 || i%5 === 0 || i%5 === 4);
+    let points = corners(), map = liquid ? D.field(w,h) : null, last, handle, frame, edited = false;
+    const config = () => mesh ? {map:map ||= D.mesh(points)} : liquid ? {map} : {matrix:window.TypeRPerspective.squareTo(points)};
+    const draw = () => {
+      frame = null;
+      ctx.putImageData(edited ? D.render(pixels,config(),mask) : pixels,0,0);
+      if (liquid) return;
+      ctx.beginPath();
+      if (mesh) {
+        for (const axis of [0,1]) for (let i=1;i<4;i++) for (let j=0;j<=64;j++) {
+          const [u,v] = axis ? D.meshPoint(points,i/4,j/64) : D.meshPoint(points,j/64,i/4);
+          if (!j) ctx.moveTo(u*W,v*H);
+          else ctx.lineTo(u*W,v*H);
+        }
+      } else {
+        for (const [u,v] of points) ctx.lineTo(u*W,v*H);
+        ctx.closePath();
+      }
+      ctx.strokeStyle = "#349bff";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = "white";
+      for (const [i,[u,v]] of points.entries()) {
+        if (fixed(i)) continue;
+        ctx.fillRect(u*W-5,v*H-5,10,10);
+        ctx.strokeRect(u*W-5,v*H-5,10,10);
+      }
+    };
+    reset.onclick = () => {
+      map = liquid ? D.field(w,h) : null;
+      points = corners(); edited = false; draw();
+    };
+    const where = (event) => {
+      const rect = preview.getBoundingClientRect();
+      return [Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width)),Math.max(0,Math.min(1,(event.clientY-rect.top)/rect.height))];
+    };
+    preview.onpointerdown = (event) => {
+      if (event.button !== 0) return;
+      preview.setPointerCapture(event.pointerId);
+      last = where(event);
+      const distance = points.map(([u,v],i) => fixed(i) ? Infinity : Math.hypot((u-last[0])*W,(v-last[1])*H));
+      handle = distance.indexOf(Math.min(...distance));
+    };
+    preview.onpointerup = preview.onlostpointercapture = () => { last = null; };
+    draw();
+    const fields = liquid ? [
+      number("size","Brush Size",Math.max(4,Math.round(Math.min(w,h)/3)),1,10000),
+      number("strength","Strength",75,1,100),check("restore","Original",false),
+    ] : [];
+    const reply = await ask(title,fields,{body,ready(inputs) {
+      preview.onpointermove = (event) => {
+        if (!last || !preview.hasPointerCapture(event.pointerId)) return;
+        const [u,v] = where(event);
+        if (liquid) {
+          const radius = Math.max(0.5,+inputs.size.value/2);
+          const du = u-last[0], dv = v-last[1];
+          const steps = Math.min(128,Math.ceil(Math.hypot(du*w,dv*h)/(radius*0.25)));
+          for (let i=0;i<steps;i++) D.dab(map,last[0]+du*i/steps,last[1]+dv*i/steps,du/steps,dv/steps,
+            radius/w,radius/h,+inputs.strength.value/100,inputs.restore.checked || event.altKey);
+        } else if (mesh) {
+          const [x,y] = corners()[handle];
+          // Limit the gradient so adjacent handles cannot fold a cell over.
+          const scale = Math.max(1,Math.hypot(u-x,v-y)/0.07);
+          points[handle] = [x+(u-x)/scale,y+(v-y)/scale];
+          map = null;
+        } else {
+          const proposed = points.slice();
+          proposed[handle] = [u,v];
+          if (!proposed.every(([x,y],i) => {
+            const [a,b] = proposed[(i+1)%4], [c,d] = proposed[(i+2)%4];
+            return (a-x)*(d-y)-(c-x)*(b-y) > 0.001;
+          })) return;
+          points = proposed;
+        }
+        last = [u,v];
+        edited = true;
+        if (!frame) frame = requestAnimationFrame(draw);
+      };
+    }});
+    cancelAnimationFrame(frame);
+    PS.releaseCanvas(preview);
+    if (!reply || !edited || doc !== app.doc || doc.state !== state) return;
+    await applyFilter(doc,layer,pic,left,top,w,h,"deform",config(),title);
+  }
+
   const canRetouch = () => canFilter() || (hasDoc() && ops.gaussianBlurTarget().kind === "mask");
   const haloOf = (mode,v) => mode === "sharp" ? 3*(Math.ceil(+v.radius)+1) : +v.radius || 0;
   // A draggable 1:1 crop, using the same filter and halo as the final pass.
@@ -1035,7 +1147,7 @@ window.TypeRStudioTools = function (host) {
     view:[command("Guides and Grid…",guides),{...command("Rulers",() => { rulers = !rulers; host.redraw(); },hasDoc,"Cmd+R"),check:() => rulers}],
     file:[command("Preflight…",preflight)],
     edit:[
-      ],
+      {...command("Perspective",() => deform(false),canFilter),id:"perspectivePixels"},command("Warp…",() => deform(false,true),canFilter)],
     layer:[
       ...lettering.commands,
       command("Convert to Smart Object",embed,canEmbed),
@@ -1054,6 +1166,7 @@ window.TypeRStudioTools = function (host) {
       command("Transform Selection…",() => refine(true),hasSelection),
       ...presets("selections",hasSelection),...presets("paths",() => Boolean(app.doc?.state.workPath)),
     ],
-    filter:[...Object.entries(filters).map(([mode,label]) => command(label,() => filter(mode),canRetouch))],
+    filter:[...Object.entries(filters).map(([mode,label]) => command(label,() => filter(mode),canRetouch)),
+      command("Liquify…",() => deform(true),canFilter,"Shift+Cmd+X")],
   };
 };

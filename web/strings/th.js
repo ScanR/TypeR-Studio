@@ -1,6 +1,7 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   th: {
+    "Warp…": "บิดรูป…",
     "Save as Default": "บันทึกเป็นค่าเริ่มต้น",
     "Edit Shape…": "แก้ไขรูปร่าง…",
     "Edit Contents": "แก้ไขเนื้อหา",
@@ -10,6 +11,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Save separate PSD copies": "บันทึกสำเนา PSD แยกต่างหาก",
     "Selected pages open in tabs. Save them after review. For large chapters, work in small batches.": "หน้าที่เลือกจะเปิดในแท็บ โปรดบันทึกหลังตรวจสอบ หากบทยาวให้ทำทีละชุดเล็ก ๆ",
     "Pencil curves are read-only.": "เส้นโค้งดินสออ่านได้อย่างเดียว",
+    "Liquify…": "บิดพลิ้ว…",
     "Convert to Layers": "แปลงเป็นเลเยอร์",
     "New Adjustment Layer": "เลเยอร์ปรับแต่งใหม่",
     "Curves…": "เส้นโค้ง…",

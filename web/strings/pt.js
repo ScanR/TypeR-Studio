@@ -1,6 +1,7 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   pt: {
+    "Warp…": "Deformar…",
     "Save as Default": "Salvar como padrão",
     "Edit Shape…": "Editar forma…",
     "Edit Contents": "Editar conteúdo",
@@ -10,6 +11,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Save separate PSD copies": "Salvar cópias PSD separadas",
     "Selected pages open in tabs. Save them after review. For large chapters, work in small batches.": "As páginas escolhidas abrem em abas. Salve após revisar. Trabalhe em lotes pequenos para capítulos grandes.",
     "Pencil curves are read-only.": "Curvas a lápis são somente leitura.",
+    "Liquify…": "Dissolver…",
     "Convert to Layers": "Converter em camadas",
     "New Adjustment Layer": "Nova camada de ajuste",
     "Curves…": "Curvas…",
