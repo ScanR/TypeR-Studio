@@ -1,6 +1,66 @@
 {
   "highlights": [
     {
+      "id": "bubble-reflow",
+      "at": "2026-12-23T16:30:18+01:00",
+      "icon": "sparkles",
+      "title": {
+        "en": "Reshape a bubble with its text",
+        "fr": "Remodeler une bulle et son texte"
+      },
+      "text": {
+        "en": "Select the text, then drag a handle to resize the bubble. Hold Alt to resize from the centre. The lines reflow as you drag.",
+        "fr": "Sélectionnez le texte, puis tirez sur une poignée de la bulle. Les lignes se recomposent en direct. Maintenez Alt pour redimensionner la bulle depuis son centre."
+      },
+      "where": {
+        "en": "Text → Reshape this bubble (Ctrl+Alt+Shift+B)",
+        "fr": "Texte → Remodeler cette bulle (Ctrl+Alt+Maj+B)"
+      },
+      "covers": [
+        "b3428c954774"
+      ]
+    },
+    {
+      "id": "textshaper-layouts",
+      "at": "2026-12-23T16:30:18+01:00",
+      "icon": "text",
+      "title": {
+        "en": "Try TextShapeR layouts in the bubble",
+        "fr": "TextShapeR directement dans la bulle"
+      },
+      "text": {
+        "en": "Use the arrow keys to compare line breaks on the page. Press Enter to keep your favourite or Esc to go back.",
+        "fr": "Parcourez les propositions avec les flèches pour comparer les retours à la ligne sur la planche. Entrée valide votre choix, Échap rétablit le texte de départ."
+      },
+      "where": {
+        "en": "Text → Cycle TextShapeR layouts (Ctrl+Alt+Shift+X)",
+        "fr": "Texte → Parcourir les propositions TextShapeR (Ctrl+Alt+Maj+X)"
+      },
+      "covers": [
+        "f9e999aa41cb"
+      ]
+    },
+    {
+      "id": "script-correction",
+      "at": "2026-12-23T16:30:18+01:00",
+      "icon": "swap",
+      "title": {
+        "en": "Correct a bubble from the script",
+        "fr": "Corriger une bulle depuis le script"
+      },
+      "text": {
+        "en": "Edit a linked line in the TypeR panel. The bubble previews your changes as you type. Press Alt+Enter to apply them.",
+        "fr": "Modifiez une réplique liée dans le panneau TypeR. La bulle affiche la correction pendant la saisie. Validez avec Alt+Entrée."
+      },
+      "where": {
+        "en": "Script → Apply to bubble (Alt+Enter)",
+        "fr": "Script → Appliquer à la bulle (Alt+Entrée)"
+      },
+      "covers": [
+        "b6bae31f10c2"
+      ]
+    },
+    {
       "id": "moji",
       "at": "2026-12-14T12:35:37+01:00",
       "icon": "text",
