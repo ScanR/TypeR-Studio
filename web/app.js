@@ -20415,34 +20415,14 @@
     return null;
   };
 
+  // The window itself is new-document.js
   const newDocument = async () => {
-    const pictureSize = clipboardPictureSize();
-    const values = await dialog({
-      title: T("New document"),
-      ok: T("Create"),
-      // The dialog opens at once; the size arrives when the clipboard is read, unless already typed
-      ready: (inputs) => {
-        let typed = false;
-        [inputs.width, inputs.height].forEach((input) => input.addEventListener("input", () => { typed = true; }));
-        pictureSize.then((size) => {
-          if (!size || typed || !inputs.width.isConnected) return;
-          inputs.width.value = size.width;
-          inputs.height.value = size.height;
-        });
-      },
-      fields: [
-        { id: "name", label: T("Name"), value: T("Untitled") },
-        { id: "width", label: T("Width (px)"), value: 2000, type: "number", min: 1 },
-        { id: "height", label: T("Height (px)"), value: 2800, type: "number", min: 1 },
-        { id: "resolution", label: T("Resolution (ppi)"), value: 300, type: "number", min: 1 },
-        { id: "background", label: T("Background"), value: "#ffffff", options: [["#ffffff", T("White")], ["#000000", T("Black")], ["", T("Transparent")]] },
-      ],
+    const values = await window.TypeRNewDocument.ask({
+      clipboard: clipboardPictureSize(),
+      problem: (width, height, over) => (over || !PS.canvasFits(width, height) ? tooLargeText(width, height) : ""),
     });
-    if (!values) return;
-    const width = Math.max(1, Math.min(30000, Number(values.width) || 1));
-    const height = Math.max(1, Math.min(30000, Number(values.height) || 1));
-    if (!pageFits(width, height)) return;
-    ops.newDocument({ name: `${values.name || T("Untitled")}.psd`, width, height, resolution: Number(values.resolution) || 72, background: values.background });
+    if (!values || !pageFits(values.width, values.height)) return;
+    ops.newDocument(Object.assign(values, { name: `${values.name || T("Untitled")}.psd` }));
   };
 
   // A picture becomes a page of its own, of its size: the one on the clipboard (New from

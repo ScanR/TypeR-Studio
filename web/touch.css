@@ -660,6 +660,15 @@ html.touch .modal--form .modal__foot { gap: 8px; padding: 10px 12px; }
 html.touch .modal--form .modal__foot .btn { min-width: 0; min-height: 44px; padding: 6px; white-space: normal; overflow-wrap: anywhere; border-radius: 9px; }
 html.touch .modal--form .modal__body :is(.modal__body > .field, .field-pair > .field):not(.field--check, .field--slider) { grid-template-columns: minmax(0, 1fr); gap: 5px; }
 html.touch .modal--form .modal__body > .modal__hint { margin-inline-start: 0; }
+html.touch .modal--newdoc .newdoc__tab { min-height: 44px; font-size: 15px; }
+html.touch .newdoc__field > span:first-child, html.touch .newdoc__unit { font-size: 13px; }
+html.touch .newdoc .newdoc__icon { width: 44px; height: 44px; }
+html.touch .newdoc .newdoc__remove { width: 32px; height: 32px; opacity: 1; }
+html.touch .newdoc__pair { --field: 44px; }
+html.touch .newdoc__pair .newdoc__row { gap: 48px; }
+html.touch .newdoc .newdoc__swap { bottom: calc(var(--field) - 5px); inset-inline-start: calc(50% - 22px); background: linear-gradient(var(--ui), var(--ui)) center / 100% 24px no-repeat; }
+html.touch .newdoc__row--keep .btn { min-height: 44px; }
+html.touch .modal__body .newdoc__color { width: 52px; height: 44px; }
 html.touch .modal--generate .modal__head { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 4px 14px; }
 html.touch .modal--generate .generate-settings { width: 44px; height: 44px; }
 html.touch .modal--generate .generate-settings svg { width: 21px; height: 21px; }
