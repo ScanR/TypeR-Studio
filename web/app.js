@@ -287,14 +287,20 @@
     middle.method = "dialog";
     if (typeof body === "string") {
       const p = document.createElement("p");
+      if (fields && fields.length) p.className = "modal__lead";
       p.textContent = body;
       middle.appendChild(p);
     } else if (body) middle.appendChild(body);
     const inputs = {};
+    const sliders = [];
+    let pair = null;
     (fields || []).forEach((field) => {
       const label = document.createElement("label");
+      label.className = "field";
       const name = document.createElement("span");
-      name.textContent = field.label;
+      // "Width (px)": the unit goes at the end of the field
+      const unit = field.type === "number" && /^(.*\S)\s*[(（]([^()（）]+)[)）]$/.exec(field.label);
+      name.textContent = unit ? unit[1] : field.label.replace(/\s*(…|\.\.\.)$/, "");
       let input;
       if (field.options) {
         input = document.createElement("select");
@@ -314,8 +320,64 @@
       else input.value = field.value;
       inputs[field.id] = input;
       label.append(name, input);
-      middle.appendChild(label);
-      if (field.hint) {
+      if (field.type === "checkbox") label.classList.add("field--check");
+      if (unit) {
+        const end = document.createElement("span");
+        end.className = "field__unit";
+        end.textContent = unit[2];
+        end.setAttribute("aria-hidden", "true");
+        input.setAttribute("aria-label", field.label);
+        label.classList.add("field--unit");
+        label.appendChild(end);
+      }
+      // A number between two near bounds also has a slider. Tab goes from number to number.
+      if (field.type === "number" && field.min != null && field.max != null && field.max > field.min && field.max - field.min <= 720) {
+        const slider = document.createElement("input");
+        slider.type = "range";
+        slider.min = field.min;
+        slider.max = field.max;
+        slider.step = field.step || 1;
+        slider.tabIndex = -1;
+        slider.setAttribute("aria-hidden", "true");
+        const follow = () => {
+          slider.value = input.value;
+          showSliderFill(slider);
+        };
+        slider.addEventListener("input", (event) => {
+          event.stopPropagation();
+          input.value = slider.value;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        slider.addEventListener("change", (event) => {
+          event.stopPropagation();
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        sliders.push(follow);
+        // The name still leads to the number, not to the slider before it
+        input.id = `field-${field.id}`;
+        label.htmlFor = input.id;
+        label.classList.add("field--slider");
+        input.before(slider);
+      }
+      if (field.type === "range") {
+        const said = document.createElement("output");
+        const say = () => {
+          said.textContent = field.hint ? field.hint(input.value) : input.value;
+          showSliderFill(input);
+        };
+        sliders.push(say);
+        label.classList.add("field--slider");
+        label.appendChild(said);
+      }
+      // Two sizes that go together: a button of the dialog's can stand beside them
+      if (!field.pair) pair = null;
+      else if (!pair) {
+        pair = document.createElement("div");
+        pair.className = "field-pair";
+        middle.appendChild(pair);
+      }
+      (pair || middle).appendChild(label);
+      if (field.hint && field.type !== "range") {
         const hint = document.createElement("p");
         hint.className = "modal__hint";
         const refresh = () => { hint.textContent = field.hint(input.value); };
@@ -324,6 +386,10 @@
         middle.appendChild(hint);
       }
     });
+    const followSliders = () => sliders.forEach((follow) => follow());
+    followSliders();
+    middle.addEventListener("input", followSliders);
+    middle.addEventListener("change", followSliders);
     const foot = document.createElement("div");
     foot.className = "modal__foot";
     // Once only: a late call mustn't close the dialog shown after this one
@@ -332,6 +398,8 @@
       if (closed) return;
       closed = true;
       modal.close();
+      modal.oncancel = modal.onkeydown = modal.onpointerdown = modal.onpointermove = null;
+      modal.replaceChildren();
       resolve(value);
     };
     if (ready) ready(inputs, middle, done, head);
@@ -365,6 +433,7 @@
     yes.className = "btn btn--main";
     yes.textContent = ok || "OK";
     const collect = () => {
+      if (middle.dataset.validate && !middle.reportValidity()) return;
       const values = {};
       Object.keys(inputs).forEach((key) => { values[key] = inputs[key].type === "checkbox" ? inputs[key].checked : inputs[key].value; });
       done(values);
@@ -458,7 +527,9 @@
 
   // Tried out as it changes, as the browser's own picker did. Cancel takes all of it back.
   const openColorPicker = (input) => {
-    const modal = ui.modal;
+    // Over a dialog that asks for a colour (New Document), in a window of its own
+    const nested = ui.modal.open;
+    const modal = nested ? document.body.appendChild(document.createElement("dialog")) : ui.modal;
     const original = input.value;
     const historyAt = app.doc ? app.doc.historyIndex : -1;
     const make = (tag, className, parent, text) => {
@@ -559,6 +630,7 @@
       modal.onpointerdown = null;
       modal.onpointermove = null;
       modal.close();
+      if (nested) modal.remove();
       cancelAnimationFrame(frame);
       frame = 0;
       apply(keep ? hex() : original);
@@ -21177,8 +21249,8 @@
       title: T("Image Size"),
       body: currentSize(doc),
       fields: [
-        { id: "width", label: T("Width (px)"), value: doc.width, type: "number", min: 1 },
-        { id: "height", label: T("Height (px)"), value: doc.height, type: "number", min: 1 },
+        { id: "width", label: T("Width (px)"), value: doc.width, type: "number", min: 1, pair: true },
+        { id: "height", label: T("Height (px)"), value: doc.height, type: "number", min: 1, pair: true },
         { id: "resolution", label: T("Resolution (ppi)"), value: Math.round(doc.resolution), type: "number", min: 1 },
         { id: "resample", label: T("Resample"), type: "checkbox", checked: true },
       ],
