@@ -247,4 +247,3 @@ window.TypeRQuickLettering = function(host, shared) {
   },()=>!!app.doc && host.pickedDocs().length>1 && app.doc.state.activeIds.length===1 && ["text","raster"].includes(activeLayer()?.kind),"Alt+Shift+Cmd+K");
   return {cancel:()=>stop?.(),watch,fxDelta,fxControls,bubble,shaper,similar};
 };
-
