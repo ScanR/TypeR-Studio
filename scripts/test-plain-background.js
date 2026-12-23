@@ -42,6 +42,29 @@ const tilted = classify((x, y) => {
 });
 assert.ok(tilted.every(area => !area.plain), "angled screentone");
 
+// Faint dots hidden behind an eight-pixel white stroke, outside the
+// original sample band. A shallow genuine gradient still belongs here.
+const pale = classify((x, y) => {
+  if (x % 160 >= 22 && x % 160 < 138 && y >= 22 && y < 78) return white;
+  return x % 4 === 0 && y % 4 === 0 ? [238, 238, 238] : white;
+});
+assert.ok(pale.every(area => !area.plain));
+assert.ok(classify(x => [240 + x / 20, 230, 225]).every(area => area.plain && area.pixels));
+// Do not fit the flat paper to the grey art beyond a black frame.
+for (const gap of [4, 5, 6, 7]) {
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const d = Math.max(30 - x % 160, x % 160 - 129, 30 - y, y - 69);
+    const c = d <= gap ? [250, 240, 200] : d <= gap + 3 ? [0, 0, 0] : [120, 120, 120];
+    rgba.set([...c, 255], (y * w + x) * 4);
+  }
+  for (const grow of [3, 4, 6]) {
+    if (gap < Math.ceil(0.6 * Math.max(6, grow + 3))) continue;
+    const boxes = areasOf(full, rgba, w, h, 3, grow);
+    assert.equal(boxes.length, 2);
+    assert.ok(boxes.every(a => a.plain && !a.pixels && a.colour.b === 200), JSON.stringify({ gap, grow }));
+  }
+}
 let seed = 42;
 const dust = classify(() => {
   seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;

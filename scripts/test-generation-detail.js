@@ -5,8 +5,45 @@ const { boot } = require("./whats-new-demos/harness");
 
 async function main() {
   process.env.PORT = "0";
-  const { browser, server, page } = await boot({ profile: "generation-detail-" + process.pid });
+  const { browser, server, page } = await boot({ temporary: true });
   try {
+    // A very light screen mistaken for noise used to come back as one solid grey.
+    const pale = await page.evaluate(async () => {
+      const { ops, app } = TypeRPhotoshop;
+      const canvas = Object.assign(document.createElement("canvas"), { width: 200, height: 200 });
+      const ctx = canvas.getContext("2d");
+      const pixels = ctx.createImageData(200, 200);
+      const wave = v => Math.cos(2 * Math.PI * v / 3.2);
+      for (let y = 0; y < 200; y++) for (let x = 0; x < 200; x++) {
+        const v = 221 + 4 * (wave(x) + wave(y));
+        pixels.data.set([v, v, v, 255], 4 * (y * 200 + x));
+      }
+      ctx.putImageData(pixels, 0, 0);
+      await ops.openBlob(new File([await new Promise(resolve => canvas.toBlob(resolve))], "pale.png", { type: "image/png" }));
+      ops.rectangle(70, 50, 130, 150, "new");
+      await ops.generativeFill({
+        wholePage: true, inPlace: true, matchTones: false,
+        draw: async input => {
+          const output = input.cloneNode();
+          const c = output.getContext("2d");
+          c.fillStyle = "rgb(218,223,218)";
+          c.fillRect(0, 0, output.width, output.height);
+          return output;
+        },
+      });
+      const { data } = ops.reshapePage();
+      let error = 0, tint = 0, count = 0;
+      for (let y = 60; y < 140; y++) for (let x = 80; x < 120; x++) {
+        const i = 4 * (y * 200 + x);
+        error += Math.abs(data[i] - pixels.data[i]);
+        tint += Math.abs(data[i] - data[i + 1]);
+        count++;
+      }
+      ops.closeDoc(app.doc);
+      return { tint, error: error / count };
+    });
+    assert.equal(pale.tint, 0);
+    assert.ok(pale.error < 1, JSON.stringify(pale));
     const strip = await page.evaluate(async () => {
       const { ops, app } = TypeRPhotoshop;
       const width = 512, height = 5200;

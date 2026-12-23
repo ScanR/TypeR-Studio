@@ -567,7 +567,7 @@
   // Follow a white outline that crosses the inner edge of the selection.
   // Only extend short runs that end against darker art. A white page must
   // not grow the whole selection, and extensions cannot seed other runs.
-  const outlineReach = 5;
+  const outlineReach = 7;
   const includeOutlines = (page, inner, x, y, w, h, scope) => {
     const extended = inner.slice();
     const white = (p) => page.data[p] >= 230 && page.data[p + 1] >= 230 && page.data[p + 2] >= 230;
@@ -577,7 +577,13 @@
         const q = p + n * pixels;
         if (scope?.mask && !scope.mask[q / 4]) return;
         if (white(q)) continue;
-        for (let k = 1; k < n; k++) extended[i + k * step] = 1;
+        // The last antialiased pixel may be below the white threshold.
+        // Include it only on a short, fading edge, never past the lasso.
+        const next = q + pixels;
+        const fades = n <= outlineReach && n < room && (!scope?.mask || scope.mask[next / 4]) &&
+          page.data[q] >= 180 && page.data[q + 1] >= 180 && page.data[q + 2] >= 180 &&
+          page.data[q] + page.data[q + 1] + page.data[q + 2] > page.data[next] + page.data[next + 1] + page.data[next + 2] + 90;
+        for (let k = 1; k < n + (fades ? 1 : 0); k++) extended[i + k * step] = 1;
         return;
       }
     };
@@ -1133,15 +1139,18 @@
   // shading also gives `pixels`, RGBA over the area's bounds, the colour to paint at each.
   const plainOf = (area, rgba, w, h, all, band = 6, margin = band) => {
     const no = { plain: false, colour: null };
-    const left = Math.max(0, area.left - band);
-    const top = Math.max(0, area.top - band);
-    const right = Math.min(w, area.left + area.width + band);
-    const bottom = Math.min(h, area.top + area.height + band);
+    // A caption's white stroke can hide a screen. Look farther for
+    // repeating dots, without fitting the background to art across a frame.
+    const toneBand = Math.max(band, 12);
+    const left = Math.max(0, area.left - toneBand);
+    const top = Math.max(0, area.top - toneBand);
+    const right = Math.min(w, area.left + area.width + toneBand);
+    const bottom = Math.min(h, area.top + area.height + toneBand);
     const bw = right - left;
     const bh = bottom - top;
     const ax = area.left - left;
     const ay = area.top - top;
-    // How far each pixel of the window is from the area (ON on it, 0 further than `band`)
+    // How far each pixel of the window is from the area (ON on it, 0 further than `toneBand`)
     const ON = 255;
     const dist = new Uint8Array(bw * bh);
     const queue = new Int32Array(bw * bh);
@@ -1158,7 +1167,7 @@
     for (let head = 0; head < tail; head++) {
       const i = queue[head];
       const d = dist[i] === ON ? 0 : dist[i];
-      if (d >= band) continue;
+      if (d >= toneBand) continue;
       const x = i % bw;
       const y = (i - x) / bw;
       for (let ny = Math.max(0, y - 1); ny <= Math.min(bh - 1, y + 1); ny++) {
@@ -1196,18 +1205,22 @@
       colours[count * 3 + 2] = rgba[page * 4 + 2];
       count++;
     }
-    const use = new Uint8Array(count);
+    // The flood visits samples in order of distance. Only the screen
+    // check uses the outer ring. Keep the original band for all other tests.
+    const toneCount = count;
+    while (count && ds[count - 1] > band) count--;
+    const use = new Uint8Array(toneCount);
     let nearCount = 0;
     for (let s = 0; s < count; s++) if (ds[s] <= NEAR) { use[s] = 1; nearCount++; }
     if (nearCount < 12) return no;
     // The samples on a line along the letters (see LINE), left out of the judging
-    const line = new Uint8Array(count);
+    const line = new Uint8Array(toneCount);
     // How well a background explains the samples: the share of those near the letters, and of
     // the whole band, it explains, and how closely it explains those near the letters. Those it
     // explains (no further off than `tolerance`) are marked in `use`.
-    const judge = (bg, tolerance = TOLERANCE) => {
+    const judge = (bg, tolerance = TOLERANCE, samples = count) => {
       let near = 0, nearIn = 0, all = 0, inBand = 0, error = 0;
-      for (let s = 0; s < count; s++) {
+      for (let s = 0; s < samples; s++) {
         if (line[s]) {
           use[s] = 0;
           continue;
@@ -1319,14 +1332,18 @@
       }
     }
     let bg = null;
-    if (flat.ok && (!smooth || !smooth.ok || spread <= 6 || flat.error <= smooth.error + 1)) bg = flatAt;
+    if (flat.ok && (!smooth || !smooth.ok || spread <= 2 || flat.error <= smooth.error + 0.5)) bg = flatAt;
     else if (smooth && smooth.ok) bg = shading;
     if (!bg) return no;
-    // Which samples it explains, in `use`
-    judge(bg);
+    // A pale screen can be within the tolerance for ordinary scan noise.
+    // Test its repeating dots separately from the edges protected below.
+    judge(bg, 12, toneCount);
     // Reuse the sample map and the free end of the flood queue. Its first
     // inArea entries are still needed to find the inside edge below.
-    if (hasTone(at, count, use, line, bw, band, sampleAt, queue.subarray(inArea))) return no;
+    const work = queue.subarray(inArea);
+    if (hasTone(at, count, use, line, bw, band, sampleAt, work)) return no;
+    if (toneCount > count && hasTone(at, toneCount, use, line, bw, toneBand, sampleAt, work)) return no;
+    judge(bg);
     // What comes up to the area without being the background (`use` tells, for the chosen one):
     // followed into the area through the pixels that aren't the background either, no deeper
     // than its edge (but see below). The area's pixels, each with how deep in it it is.

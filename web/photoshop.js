@@ -13736,7 +13736,7 @@
         borderCnt++;
       }
     }
-    if (around < 6 && (!borderCnt || Math.sqrt(borderSq / borderCnt) < 5)) return;
+    if (around < 6 && (!borderCnt || Math.sqrt(borderSq / borderCnt) < 3.5)) return;
     const distOut = new Uint16Array(n).fill(65535);
     for (let p = 0; p < n; p++) if (insideBin[p]) distOut[p] = 0;
     for (let y = 0; y < height; y++) {
@@ -13796,7 +13796,7 @@
       }
       const hpMean = hpSum / ringList.length;
       const hpStd = Math.sqrt(Math.max(0, hpSq / ringList.length - hpMean * hpMean));
-      if (hpStd < 3.5) return null;
+      if (hpStd < 3) return null;
       for (let i = 0; i < ringList.length; i++) hp0[ringList[i]] -= hpMean;
       const stride = Math.max(1, Math.floor(ringList.length / 4500));
       const sampleRing = [];
@@ -14095,7 +14095,8 @@
     let mSq = 0;
     for (let i = 0; i < activeRing.length; i++) {
       const p = activeRing[i];
-      if (bEnergy[p] > 14 && bScore[p] / bEnergy[p] > 0.22) {
+      // Admit faint dots only if the repeat is stronger than for dark ones.
+      if (bEnergy[p] > 6 && bScore[p] / bEnergy[p] > (bEnergy[p] > 14 ? 0.22 : 0.45)) {
         member[p] = 1;
         toneLumas.push(pageBase[p]);
         mSq += hp[p] * hp[p];

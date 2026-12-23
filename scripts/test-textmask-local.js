@@ -296,7 +296,7 @@ Promise.all([checkChoice(), checkOnline(), checkExtraPass(), checkScopedMasks()]
 async function checkEditor() {
   const { boot } = require("./whats-new-demos/harness");
   process.env.PORT = "0";
-  const { browser, page, server, context } = await boot({ profile: "text-types-" + process.pid, dpr: 1 });
+  const { browser, page, server, context } = await boot({ temporary: true, dpr: 1 });
   try {
     await context.route("**/textmask-worker.js", (route) => route.fulfill({
       contentType: "text/javascript",
@@ -317,7 +317,7 @@ async function checkEditor() {
         }
         self.postMessage({ blocks: [
           { type: 0, left: 50, top: 50, right: 100, bottom: 100 },
-          { type: 2, left: 120, top: 140, right: 170, bottom: 200, mask: new Uint8Array(3000).fill(1, 1250, 1300) },
+          { type: 2, left: 120, top: 140, right: 170, bottom: 200, mask: new Uint8Array(3000).fill(1, 1250, 1300).fill(1, 1850, 1900) },
           { type: 3, left: 200, top: 200, right: 250, bottom: 240 }
         ] });
       };`,
@@ -332,6 +332,11 @@ async function checkEditor() {
       // background beyond it. On the left the white paper continues.
       ctx.fillStyle = "#888";
       ctx.fillRect(178, 145, 20, 40);
+      // A thicker stroke fading into the artwork below the previous row.
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(178, 176, 1, 4);
+      ctx.fillStyle = "#ccc";
+      ctx.fillRect(179, 176, 1, 4);
       ctx.fillStyle = "black";
       for (const [x, y] of [[70, 70], [140, 160], [220, 220]]) ctx.fillRect(x, y, 10, 10);
       const blob = await new Promise(resolve => canvas.toBlob(resolve));
@@ -359,7 +364,7 @@ async function checkEditor() {
     assert.deepEqual(await page.evaluate(() => { const { engine, chosen } = TypeRTextMask.load(); return [engine, chosen]; }), ["typer-online", true]);
     await page.evaluate(() => TypeRPhotoshop.ops.deselect());
     // The settings button changes it, without starting anything
-    await page.locator("#ctxbar .ctxbar__settings").click();
+    await page.locator("#ctxbar").getByRole("button", { name: /^Detect Text options/ }).click();
     await page.locator(".menu__list--context .menu__item").first().click();
     assert.equal(await page.evaluate(() => TypeRTextMask.load().engine), "typer");
     assert.equal(await page.locator(".text-block").count(), 0);
@@ -380,6 +385,10 @@ async function checkEditor() {
     const once = page.locator("#ctxbar .ctxbar__once input");
     await once.uncheck();
     assert.deepEqual(await sfxEdges(), [115, 179]);
+    assert.equal(await page.evaluate(() => {
+      const { ops, app } = TypeRPhotoshop;
+      return ops.selectionFullMask(app.doc.state.selection).subarray(177 * 300, 178 * 300).lastIndexOf(1);
+    }), 181);
     await once.check();
     assert.deepEqual(await sfxEdges(), [112, 182]);
     // The bar stays under the pointer when a type is ticked
