@@ -163,6 +163,20 @@ const train = async () => {
   return stores;
 };
 
+test("a local face shares one file read across instances, metrics, alternates and editing", async () => {
+  const local = start(new Map(), { css: true });
+  await local.restore.promise;
+  const F = local.fonts;
+  assert.equal(await F.ensure(name), true);
+  const font = F.get(name);
+  F.measuresOf(font);
+  F.variantOf(font, true, false, false);
+  const copy = await F.editingBuffer(name);
+  structuredClone(copy, { transfer: [copy] });
+  assert.deepEqual(new Uint8Array(await F.editingBuffer(name)), bytes);
+  assert.equal(local.counts.nativeReads, 1);
+});
+
 test("a warm startup keeps names and recovered bytes available while Chromium is pending", async () => {
   const warm = start(await train(), { held: true, names: [name] });
   try {

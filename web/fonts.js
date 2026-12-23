@@ -62,6 +62,66 @@
     return true;
   };
 
+  // Named instances can share a single file. Its fvar coordinates take
+  // precedence over weight names (Skia, for example, has Bold at 1.95).
+  const namedInstance = (buffer, ps, style) => {
+    const data = new DataView(buffer);
+    const count = data.getUint16(4);
+    for (let i = 0; i < count; i++) {
+      const row = 12 + i * 16;
+      if (data.getUint32(row) !== 0x66766172) continue; // fvar
+      const start = data.getUint32(row + 8);
+      const table = new DataView(buffer, start, data.getUint32(row + 12));
+      const axes = table.getUint16(4);
+      const n = table.getUint16(8);
+      const size = table.getUint16(10);
+      const instances = axes + n * size;
+      const total = table.getUint16(12);
+      const stride = table.getUint16(14);
+      if (table.getUint16(0) !== 1 || axes < 16 || !n || n > 64 || size < 20 || stride < 4 + n * 4 || instances + total * stride > table.byteLength) return null;
+      const names = readNames(buffer, true);
+      const suffix = normalize(ps.slice(ps.lastIndexOf("-") + 1));
+      const wanted = normalize(style);
+      let best = 0;
+      let match;
+      for (let j = 0; j < total; j++) {
+        const at = instances + j * stride;
+        const name = normalize(names[table.getUint16(at)]);
+        const post = stride >= 6 + n * 4 && names[table.getUint16(at + 4 + n * 4)];
+        const score = post && post === ps ? 3 : name && name === suffix ? 2 : name && name === wanted ? 1 : 0;
+        if (score > best) {
+          match = at;
+          best = score;
+        }
+      }
+      if (!best) return null;
+      const settings = [];
+      for (let j = 0; j < n; j++) {
+        const at = axes + j * size;
+        const tag = String.fromCharCode(...new Uint8Array(buffer, start + at, 4));
+        const value = table.getInt32(match + 4 + j * 4);
+        if (!/^[A-Za-z0-9 ]{4}$/.test(tag) || value < table.getInt32(at + 4) || value > table.getInt32(at + 12)) return null;
+        settings.push(`"${tag}" ${value / 65536}`);
+      }
+      return settings.join(", ");
+    }
+    return null;
+  };
+  const weights = new Map(Object.entries({ thin: 100, extralight: 200, ultralight: 200, light: 300, regular: 400, normal: 400, medium: 500, semibold: 600, demibold: 600, bold: 700, extrabold: 800, ultrabold: 800, black: 900, heavy: 900 }));
+  const instanceSettings = (ps, style, buffer) => {
+    if (buffer) {
+      try {
+        const settings = namedInstance(buffer, ps, style);
+        if (settings) return { variationSettings: settings };
+      } catch {
+        // A compressed or unreadable table still leaves the style name.
+      }
+    }
+    const weightOf = (name) => weights.get(String(name || "").toLowerCase().replace(/[\s_-]|italic|oblique/g, ""));
+    const weight = weightOf(ps.split("-").pop()) || weightOf(style);
+    return weight ? { variationSettings: `"wght" ${weight}` } : {};
+  };
+
   // A font known by name but not loaded yet: the browser looks it up on the computer.
   // family and style: what a text style calls it, when it says.
   const ensure = (ps, fullName, family, style) => {
@@ -107,10 +167,11 @@
     const local = names.map((name) => `local(${quote(name)})`).join(", ");
     const load = async () => {
       const windowsFile = installedData.get(ps)?.windowsFile;
+      let descriptors = instanceSettings(ps, known?.style || style, windowsFile);
       let src = windowsFile || local;
       let face;
       try {
-        face = await new FontFace(css, src).load();
+        face = await new FontFace(css, src, descriptors).load();
       } catch (error) {
         // Listing a font and loading it by name use different Chromium lookups.
         if (windowsFile) throw error;
@@ -118,17 +179,29 @@
         if (!installedData.has(ps) && pendingList) await pendingList;
         src = await bytesOf({ source: "local", postScriptName: ps });
         if (!src) throw error;
-        face = await new FontFace(css, src).load();
+        descriptors = instanceSettings(ps, known?.style || style, src);
+        face = await new FontFace(css, src, descriptors).load();
         // Registration can change while the file itself stays untouched.
         const entry = installedData.get(ps);
         if (!entry) throw error;
         if (entry.cached) entry.recovered = face;
       }
+      // A face available only by local() may also have a readable file
+      // once the user has granted font access. A cached list alone is
+      // insufficient and must not delay the first paint.
+      if (src === local && installedData.get(ps)?.blob) {
+        const bytes = await bytesOf({ source: "local", postScriptName: ps }).catch(() => null);
+        const exact = instanceSettings(ps, known?.style || style, bytes);
+        if (exact.variationSettings && exact.variationSettings !== descriptors.variationSettings) {
+          face.variationSettings = exact.variationSettings;
+          descriptors = exact;
+        }
+      }
       const listed = fonts.get(ps);
       if (listed?.ready) return true;
       document.fonts.add(face);
       const named = realName(family, ps);
-      put(ps, Object.assign({ name: fullName || ps, postScriptName: ps, family: named ? family : ps, style: (named && style) || "Regular", guessed: !named && !listed, source: "local", weight: 400, italic: false }, listed, { css, src, ready: true }));
+      put(ps, Object.assign({ name: fullName || ps, postScriptName: ps, family: named ? family : ps, style: (named && style) || "Regular", guessed: !named && !listed, source: "local", weight: 400, italic: false }, listed, { css, src, descriptors, ready: true }));
       missing.delete(ps);
       localFailures.delete(ps);
       return true;
@@ -328,12 +401,14 @@
   const twinOf = (font, suffix, source, features) => {
     const css = `${font.css}--${suffix}`;
     if (twins.has(css)) return twins.get(css) ? css : null;
+    if (typeof source === "function") source = source();
     if (!source) {
       twins.set(css, false);
       return null;
     }
     twins.set(css, null);
     const descriptors = { featureSettings: features };
+    if (font.source === "local") Object.assign(descriptors, font.descriptors || instanceSettings(font.postScriptName, font.style));
     if (font.source === "builtin") Object.assign(descriptors, { weight: String(font.weight), style: font.italic ? "italic" : "normal" });
     const face = new FontFace(css, source, descriptors);
     const entry = installedData.get(font.postScriptName);
@@ -351,6 +426,10 @@
     return null;
   };
 
+  // Share one read and collection split per live font entry. Hold the
+  // result weakly so browsing a long font list cannot pin all its files.
+  const fontReads = new WeakMap();
+
   // A font's file, when it can be read here: a font file kept in the browser, or an installed
   // font once the computer's fonts are listed
   const bytesOf = (font) => {
@@ -360,8 +439,12 @@
     const entry = font.source === "local" ? installedData.get(ps) : null;
     if (entry?.windowsFile) return Promise.resolve(entry.windowsFile);
     if (!entry?.cached && typeof entry?.blob !== "function") return null;
+    const previous = fontReads.get(entry);
+    if (previous instanceof Promise) return previous;
+    const bytes = previous?.deref();
+    if (bytes) return Promise.resolve(bytes);
     // A collection holds several fonts: this one is found by its name
-    return installedBytes(ps, entry).then((buffer) => {
+    const reading = installedBytes(ps, entry).then((buffer) => {
       const parts = splitCollection(buffer);
       if (parts.length === 1 && parts[0] === buffer) return buffer;
       const candidates = parts.flatMap((part) => {
@@ -377,6 +460,12 @@
       const matching = candidates.filter(({ name }) => loose(name) === loose(ps));
       return matching.length === 1 ? matching[0].part : null;
     });
+    fontReads.set(entry, reading);
+    reading.then((buffer) => {
+      if (buffer && typeof WeakRef === "function") fontReads.set(entry, new WeakRef(buffer));
+      else fontReads.delete(entry);
+    }, () => fontReads.delete(entry));
+    return reading;
   };
   // The sum a font file keeps of each of its tables, and of itself
   const sumOf = (data, from, length) => {
@@ -390,43 +479,51 @@
   };
   // Tags the browser applies to every text, spaced or not, in the order they are tried
   const KEPT_TAGS = ["rclt", "rlig", "ccmp", "locl"];
-  // Whether a font file has contextual alternates (`calt`) and, when it has, a copy of the
-  // file where they are filed under a tag the browser never drops (`kept`; null when every
-  // such tag is taken)
+  // Some comic fonts put a standalone I with crossbars in liga, others
+  // in calt. Tracking suppresses both in the browser. Retag only the
+  // features enabled on this run, keeping their lookup order intact.
   const readAlternates = (buffer) => {
     const data = new DataView(buffer);
     const tag = (at) => String.fromCharCode(data.getUint8(at), data.getUint8(at + 1), data.getUint8(at + 2), data.getUint8(at + 3));
     const count = data.getUint16(4);
     let entry = -1;
     for (let i = 0; i < count; i++) if (tag(12 + i * 16) === "GSUB") entry = 12 + i * 16;
-    if (entry < 0) return { calt: false, kept: null };
+    if (entry < 0) return NO_ALTERNATES;
     const gsub = data.getUint32(entry + 8);
     const list = gsub + data.getUint16(gsub + 6);
-    const records = [];
+    const records = { calt: [], liga: [] };
     const taken = new Set();
     for (let i = 0; i < data.getUint16(list); i++) {
       const at = list + 2 + i * 6;
-      if (tag(at) === "calt") records.push(at);
-      else taken.add(tag(at));
+      const name = tag(at);
+      if (name === "calt" || name === "liga") records[name].push(at);
+      else taken.add(name);
     }
-    if (!records.length) return { calt: false, kept: null };
-    const free = KEPT_TAGS.find((name) => !taken.has(name));
-    if (!free) return { calt: true, kept: null };
-    const kept = buffer.slice(0);
-    const out = new DataView(kept);
-    records.forEach((at) => {
-      for (let k = 0; k < 4; k++) out.setUint8(at + k, free.charCodeAt(k));
-    });
-    // The file's sums follow, as a font file's reader may check them
-    out.setUint32(entry + 4, sumOf(out, gsub, out.getUint32(entry + 12)));
-    for (let i = 0; i < count; i++) {
-      if (tag(12 + i * 16) !== "head") continue;
-      const head = out.getUint32(12 + i * 16 + 8);
-      out.setUint32(head + 8, 0);
-      out.setUint32(12 + i * 16 + 4, sumOf(out, head, out.getUint32(12 + i * 16 + 12)));
-      out.setUint32(head + 8, (0xb1b0afba - sumOf(out, 0, out.byteLength)) >>> 0);
-    }
-    return { calt: true, kept };
+    const free = KEPT_TAGS.filter((name) => !taken.has(name));
+    if (!free.length || (!records.calt.length && !records.liga.length)) return { calt: !!records.calt.length };
+    const kept = (contextual, ligatures) => {
+      const features = [];
+      if (contextual && records.calt.length) features.push(records.calt);
+      if (ligatures && records.liga.length) features.push(records.liga);
+      const copy = buffer.slice(0);
+      const out = new DataView(copy);
+      features.slice(0, free.length).forEach((records, index) => {
+        for (const at of records) {
+          for (let k = 0; k < 4; k++) out.setUint8(at + k, free[index].charCodeAt(k));
+        }
+      });
+      // The file's sums follow, as a font file's reader may check them
+      out.setUint32(entry + 4, sumOf(out, gsub, out.getUint32(entry + 12)));
+      for (let i = 0; i < count; i++) {
+        if (tag(12 + i * 16) !== "head") continue;
+        const head = out.getUint32(12 + i * 16 + 8);
+        out.setUint32(head + 8, 0);
+        out.setUint32(12 + i * 16 + 4, sumOf(out, head, out.getUint32(12 + i * 16 + 12)));
+        out.setUint32(head + 8, (0xb1b0afba - sumOf(out, 0, out.byteLength)) >>> 0);
+      }
+      return copy;
+    };
+    return { calt: !!records.calt.length, liga: !!records.liga.length, kept };
   };
   const NO_ALTERNATES = { calt: false, kept: null };
   const alternates = new Map(); // PostScript name -> what readAlternates found, null while the file is read
@@ -455,10 +552,14 @@
   const variantOf = (font, ligatures, contextual, spaced) => {
     if (!font || !font.ready || !font.postScriptName) return null;
     const plain = ligatures ? null : twinOf(font, "noliga", sourceOf(font), '"liga" 0');
-    // The browser does as asked already
-    if (contextual !== spaced) return plain;
+    if (spaced ? !contextual && !ligatures : contextual) return plain;
     const found = alternatesOf(font);
-    if (contextual) return (found && found.kept && twinOf(font, ligatures ? "calt" : "noliga-calt", found.kept, ligatures ? "normal" : '"liga" 0')) || plain;
+    if (spaced) {
+      if (!found?.kept || !((contextual && found.calt) || (ligatures && found.liga))) return plain;
+      const suffix = contextual ? (ligatures ? "calt-liga" : "noliga-calt") : "nocalt-liga";
+      const flags = !ligatures ? '"liga" 0' : !contextual ? '"calt" 0' : "normal";
+      return twinOf(font, suffix, () => found.kept(contextual, ligatures), flags) || plain;
+    }
     if (found && !found.calt) return plain;
     return twinOf(font, ligatures ? "nocalt" : "noliga-nocalt", sourceOf(font), ligatures ? '"calt" 0' : '"liga" 0, "calt" 0') || plain;
   };
@@ -975,7 +1076,8 @@
     const known = ps && fonts.get(ps);
     if (!ps || (known && known.ready)) return false;
     const css = cssNameOf(ps);
-    const face = new FontFace(css, buffer);
+    const descriptors = instanceSettings(ps, names.style, buffer);
+    const face = new FontFace(css, buffer, descriptors);
     try {
       await face.load();
     } catch (error) {
@@ -987,7 +1089,7 @@
     } catch (error) {
       measures.set(ps, null);
     }
-    put(ps, Object.assign({}, known, { name: names.full || ps, postScriptName: ps, family: names.family || ps, style: names.style || "Regular", source: "local", css, weight: 400, italic: false, ready: true, guessed: false, url: URL.createObjectURL(new Blob([buffer])) }));
+    put(ps, Object.assign({}, known, { name: names.full || ps, postScriptName: ps, family: names.family || ps, style: names.style || "Regular", source: "local", css, src: buffer, descriptors, weight: 400, italic: false, ready: true, guessed: false, url: URL.createObjectURL(new Blob([buffer])) }));
     fileNamed(ps, names);
     missing.delete(ps);
     return true;
@@ -1017,7 +1119,7 @@
   // A font not found before, looked for again by its name, as ensure does
   const lookAgain = (ps) => {
     const src = `local(${quote(ps)})`;
-    const face = new FontFace(cssNameOf(ps), src);
+    const face = new FontFace(cssNameOf(ps), src, instanceSettings(ps, fonts.get(ps)?.style));
     return face.load().then(() => {
       document.fonts.add(face);
       const known = fonts.get(ps);
@@ -1059,7 +1161,7 @@
   /* ------------------------- font files, kept in the browser ------------------------- */
 
   // The name table of a TrueType or OpenType file
-  const readNames = (buffer) => {
+  const readNames = (buffer, all = false) => {
     const data = new DataView(buffer);
     const tag = (at) => String.fromCharCode(data.getUint8(at), data.getUint8(at + 1), data.getUint8(at + 2), data.getUint8(at + 3));
     const count = data.getUint16(4);
@@ -1076,7 +1178,7 @@
         const id = data.getUint16(entry + 6);
         const length = data.getUint16(entry + 8);
         const offset = strings + data.getUint16(entry + 10);
-        if (![1, 2, 4, 6, 16, 17].includes(id)) continue;
+        if (!all && ![1, 2, 4, 6, 16, 17].includes(id)) continue;
         let text = "";
         if (platform === 1) {
           for (let c = 0; c < length; c++) text += String.fromCharCode(data.getUint8(offset + c));
@@ -1085,6 +1187,7 @@
         }
         if (!out[id] || platform === 3) out[id] = text;
       }
+      if (all) return out;
       return { family: out[16] || out[1], style: out[17] || out[2], full: out[4], ps: out[6] };
     }
     return {};
@@ -1381,7 +1484,7 @@
       // Font FixeR transfers ownership to a worker. Keep the renderer's copy
       // intact for subsequent edits, metrics and OpenType variants.
       const buffer = await bytesOf(font);
-      return buffer && (buffer === font.src || buffer === installedData.get(ps)?.windowsFile) ? buffer.slice(0) : buffer;
+      return buffer && buffer.slice(0);
     },
     canListInstalled,
     installedReady,
