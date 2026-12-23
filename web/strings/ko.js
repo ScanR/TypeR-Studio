@@ -5,6 +5,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Paste Layer Here": "여기에 레이어 붙여넣기",
     "Paste Text Here": "여기에 텍스트 붙여넣기",
     "Cannot read text from the clipboard.": "클립보드의 텍스트를 읽을 수 없습니다.",
+    "Preview Bubble Distances": "말풍선까지 거리 미리 보기",
     "Centre Text on Last Layer (X)": "마지막으로 선택한 레이어에 텍스트 가운데 정렬 (X)",
     "Centre Text on Last Layer (Y)": "마지막으로 선택한 레이어에 텍스트 가운데 정렬 (Y)",
     "Opening Zoom": "열 때 확대율",

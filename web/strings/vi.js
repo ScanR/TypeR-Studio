@@ -5,6 +5,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Paste Layer Here": "Dán lớp tại đây",
     "Paste Text Here": "Dán văn bản tại đây",
     "Cannot read text from the clipboard.": "Không thể đọc văn bản từ bộ nhớ tạm.",
+    "Preview Bubble Distances": "Xem trước khoảng cách đến mép bong bóng",
     "Centre Text on Last Layer (X)": "Căn giữa văn bản theo lớp được chọn cuối cùng (X)",
     "Centre Text on Last Layer (Y)": "Căn giữa văn bản theo lớp được chọn cuối cùng (Y)",
     "Opening Zoom": "Mức thu phóng khi mở",

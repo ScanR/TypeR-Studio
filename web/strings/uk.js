@@ -5,6 +5,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Paste Layer Here": "Вставити шар тут",
     "Paste Text Here": "Вставити текст тут",
     "Cannot read text from the clipboard.": "Не вдалося прочитати текст із буфера обміну.",
+    "Preview Bubble Distances": "Переглянути відстані до меж бульбашки",
     "Centre Text on Last Layer (X)": "Центрувати текст за останнім вибраним шаром (X)",
     "Centre Text on Last Layer (Y)": "Центрувати текст за останнім вибраним шаром (Y)",
     "Opening Zoom": "Масштаб під час відкриття",

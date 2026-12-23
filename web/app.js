@@ -2281,27 +2281,35 @@
   // The text the arrows last moved, while they keep it moving and a moment after
   const ROOM_AFTER_NUDGE = 1200;
   let nudged = null;
-  const roomAfterNudge = (doc) => {
+  const roomAfterNudge = (doc, preview = false) => {
     if (nudged) window.clearTimeout(nudged.timer);
     nudged = null;
     const ids = doc.state.activeIds;
-    if (!settings.bubbleRoom || !ids || ids.length !== 1) return;
+    if ((!settings.bubbleRoom && !preview) || !ids || ids.length !== 1) return;
     const timer = window.setTimeout(() => {
       nudged = null;
       schedule(false);
     }, ROOM_AFTER_NUDGE);
-    nudged = { doc, id: ids[0], timer };
+    nudged = { doc, id: ids[0], timer, preview };
+  };
+  let roomKey = null;
+  const releaseRoom = () => {
+    if (!roomKey) return;
+    roomKey = null;
+    schedule(false);
   };
   const roomFor = () => {
+    if (transform) return null;
     const doc = app.doc;
     const live = doc && doc.live;
     if (live) return live.ids.size === 1 && gesture && gesture.kind === "move" && gesture.moved ? { id: Array.from(live.ids)[0], dx: live.dx, dy: live.dy } : null;
+    if (!gesture && roomKey && doc && doc.state.activeIds.length === 1) return { id: doc.state.activeIds[0], dx: 0, dy: 0 };
     if (gesture || !nudged || nudged.doc !== doc) return null;
     const ids = doc.state.activeIds;
     return ids && ids.length === 1 && ids[0] === nudged.id ? { id: nudged.id, dx: 0, dy: 0 } : null;
   };
   const drawRoom = () => {
-    const moving = settings.bubbleRoom && roomFor();
+    const moving = (settings.bubbleRoom || roomKey || nudged?.preview) && roomFor();
     if (!moving) return;
     const rooms = ops.roomAround(moving.id, Math.round(moving.dx), Math.round(moving.dy));
     if (!rooms.length) return;
@@ -5732,6 +5740,7 @@
   // its shortcut
   const setBubbleRoom = (on) => {
     if (settings.bubbleRoom === on) return;
+    if (!on) releaseRoom();
     settings.bubbleRoom = on;
     keepSettings();
     renderOptions();
@@ -24310,6 +24319,10 @@
     const selected = new Set(activeIds);
     return layers.some(layer => layer.kind === "text" && layer !== ref && selected.has(layer.id));
   };
+  const roomItem = { label: "Preview Bubble Distances", keys: "Shift+R", enabled: () => !transform && hasDoc() && app.doc.state.activeIds.length === 1 && hasText(), action: () => {
+    roomAfterNudge(app.doc, true);
+    schedule(false);
+  } };
   const findItem = { label: "Find Layers", keys: "Alt+Shift+Cmd+F", enabled: hasDoc, action: () => openFind() };
   // Layer > Layer Style, as Photoshop's. Its first part is the fx button's menu too (Layers
   // panel). On a layer that can't take a style, each says why when picked.
@@ -24617,6 +24630,7 @@
       { label: "Snap Text", check: () => settings.snapText, enabled: () => settings.smartGuides, action: () => { settings.snapText = !settings.snapText; keepSettings(); } },
       // No keys of its own, as in Photoshop: one can be given in the Shortcuts tab
       { label: "Show Transform Controls", check: () => settings.transformControls, enabled: () => !Shell.touch, action: () => setTransformControls(!settings.transformControls) },
+      roomItem,
       { label: "Show Bubble Distances", check: () => settings.bubbleRoom, action: () => setBubbleRoom(!settings.bubbleRoom) },
       { label: "Show Hidden Characters", keys: "Alt+Shift+Cmd+I", anywhere: true, check: () => settings.hiddenChars, action: () => setHiddenChars(!settings.hiddenChars) },
     ]],
@@ -26186,6 +26200,13 @@
           return;
         }
         event.preventDefault();
+        if (item === roomItem && !fromPanel) {
+          if (!event.repeat) {
+            roomKey = event.code || event.key;
+            schedule(false);
+          }
+          return;
+        }
         // Held, a tool's key repeats: the tool is already there
         if (item.entry && event.repeat) return;
         const before = app.tool;
@@ -26280,6 +26301,7 @@
     PS.setKeys({ meta: event.metaKey, ctrl: event.ctrlKey, alt: event.altKey, shift: event.shiftKey, key: PS.keyName(event) });
   });
   document.addEventListener("keyup", (event) => {
+    if (roomKey && (roomKey === (event.code || event.key) || event.key === "Meta")) releaseRoom();
     releaseSpring(event);
     releaseCleanShape(event);
     // While Cmd is down a Mac never says Space was let go: both go together
@@ -26315,6 +26337,7 @@
   };
   watchMouseButtons(window);
   window.addEventListener("blur", () => {
+    releaseRoom();
     spacing = false;
     spring = null;
     // Cmd+Tab never lets go of Cmd here: a lent shape goes back

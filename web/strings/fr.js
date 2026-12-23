@@ -5,6 +5,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Paste Layer Here": "Coller le calque ici",
     "Paste Text Here": "Coller le texte ici",
     "Cannot read text from the clipboard.": "Impossible de lire le texte du presse-papiers.",
+    "Preview Bubble Distances": "Aperçu des distances à la bulle",
     "Centre Text on Last Layer (X)": "Centrer le texte sur le dernier calque sélectionné (X)",
     "Centre Text on Last Layer (Y)": "Centrer le texte sur le dernier calque sélectionné (Y)",
     "Opening Zoom": "Zoom à l’ouverture",
