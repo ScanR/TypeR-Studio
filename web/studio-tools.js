@@ -526,6 +526,34 @@ window.TypeRStudioTools = function (host) {
       }
     }
   }
+  async function guides() {
+    const doc = app.doc, old = layout(doc);
+    let preset = {};
+    try { preset = JSON.parse(localStorage.getItem("typer.web.margins")) || {}; } catch {}
+    const list = (axis) => (old.guides || []).filter((g) => g.direction === axis).map((g) => g.location).join(", ");
+    const v = await ask("Guides and Grid…",[
+      text("vertical","X · "+T("Vertical"),list("vertical")),text("horizontal","Y · "+T("Horizontal"),list("horizontal")),
+      number("margin","Margin",old.guides ? 0 : Math.min(preset.margin || 0,Math.floor(Math.min(doc.width,doc.height)/2)),0,Math.floor(Math.min(doc.width,doc.height)/2)),
+      number("step","Grid",old.step ?? preset.step ?? 0,0,10000),
+      check("show","Show",!old.hidden),check("keep","Save as Default",false),
+    ]);
+    if (!v) return;
+    const guides = [];
+    for (const direction of ["vertical","horizontal"]) {
+      const limit = direction === "vertical" ? doc.width : doc.height;
+      const coords = v[direction].split(/[,\s]+/).filter(Boolean).map(Number);
+      if (+v.margin) coords.push(+v.margin,limit-v.margin);
+      for (const location of new Set(coords)) {
+        if (!Number.isFinite(location) || Math.abs(location) > 1e6) return toast(T("Position")+" · "+v[direction]);
+        guides.push(old.guides?.find((g) => g.direction === direction && g.location === location) || {direction,location});
+      }
+    }
+    if (v.keep) {
+      try { localStorage.setItem("typer.web.margins",JSON.stringify({margin:+v.margin,step:+v.step})); } catch {}
+    }
+    PS.commitEdit(doc,named("Guides and Grid…"),{guides:{...old,guides,hidden:!v.show,step:+v.step}});
+  }
+
   const texts = () => activeLayers().filter((layer) => layer.kind === "text" && !layer.locked && !layer.locks?.pixels);
   const boxes = () => texts().filter((layer) => layer.params.layerText.textShape?.[0]?.textType === "box");
   // An embedded PSB keeps the original layers even when the preview is filtered.
@@ -738,6 +766,7 @@ window.TypeRStudioTools = function (host) {
     isContents: (doc) => contents.has(doc),
     detachContents: (doc) => contents.delete(doc),
     smart: () => !host.maskPainting() && activeLayers().length === 1 && PS.isSmart(activeLayer()),
+    view:[command("Guides and Grid…",guides),{...command("Rulers",() => { rulers = !rulers; host.redraw(); },hasDoc,"Cmd+R"),check:() => rulers}],
     file:[command("Preflight…",preflight)],
     edit:[
       ],

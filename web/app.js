@@ -1954,6 +1954,7 @@
     ui.overDoc.setAttribute("transform", `translate(${v.x} ${v.y}) scale(${v.zoom})`);
     drawGenAreas();
     ui.handles.textContent = "";
+    studio.drawGuides(doc, ui.handles, v, svgEl);
     handleBoxes = [];
     drawHiddenChars();
     drawTypeMarks();
@@ -2205,6 +2206,11 @@
       const b = layer.kind === "raster" ? ops.pixelBox(layer) : PS.frameOf(layer, doc);
       if (b && (b.right > b.left || b.bottom > b.top)) add(b);
     });
+    const layout = studio.layout(doc);
+    if (!layout.hidden) for (const { direction, location } of layout.guides || []) {
+      const vertical = direction === "vertical";
+      (vertical ? xs : ys).push({ at: location, from: 0, to: vertical ? doc.height : doc.width });
+    }
     return { xs, ys };
   };
   // What the move tool has in hand: its layers' box, and what it can land on
@@ -24797,6 +24803,7 @@
       ] },
     ]],
     ["View", [
+      ...studio.view,
       { label: "Zoom In", keys: "Cmd+=", enabled: hasDoc, browserWhenOff: true, action: () => zoomStep(1) },
       { label: "Zoom Out", keys: "Cmd+-", enabled: hasDoc, browserWhenOff: true, action: () => zoomStep(-1) },
       { label: "Fit on Screen", keys: "Cmd+0", enabled: hasDoc, browserWhenOff: true, action: fitView },
