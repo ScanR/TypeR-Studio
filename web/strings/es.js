@@ -2,9 +2,15 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   es: {
     "Select similar layers": "Seleccionar capas similares",
+    "Approve and continue": "Aprobar y continuar",
+    "Double-click text to edit it.": "Haz doble clic en el texto para editarlo.",
     "Other pages changed or closed. Apply only to this page?": "Otras páginas cambiaron o se cerraron. ¿Aplicar solo a esta página?",
     "Edit Layers Across Pages…": "Editar capas de varias páginas…",
     "Visibility": "Visibilidad",
+    "Reading View…": "Modo de lectura…",
+    "Click the page to add a note.": "Haz clic en la página para añadir una nota.",
+    "Note": "Nota",
+    "Approved": "Página aprobada",
     "Warp…": "Deformar…",
     "Save as Default": "Guardar como predeterminado",
     "Edit Shape…": "Editar forma…",

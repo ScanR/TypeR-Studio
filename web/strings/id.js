@@ -2,9 +2,15 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   id: {
     "Select similar layers": "Pilih lapisan serupa",
+    "Approve and continue": "Setujui dan lanjutkan",
+    "Double-click text to edit it.": "Klik dua kali pada teks untuk mengedit.",
     "Other pages changed or closed. Apply only to this page?": "Halaman lain diubah atau ditutup. Terapkan hanya ke halaman ini?",
     "Edit Layers Across Pages…": "Edit lapisan di beberapa halaman…",
     "Visibility": "Visibilitas",
+    "Reading View…": "Mode baca…",
+    "Click the page to add a note.": "Klik halaman untuk menambahkan catatan.",
+    "Note": "Catatan",
+    "Approved": "Halaman disetujui",
     "Warp…": "Lengkungkan…",
     "Save as Default": "Simpan sebagai bawaan",
     "Edit Shape…": "Edit bentuk…",

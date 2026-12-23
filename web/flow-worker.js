@@ -29,16 +29,21 @@ const psdParts = async (file) => {
 };
 
 // Photoshop says in the file whether its picture is the page (resource 1057, its fifth byte)
-const psdHasPicture = async (file, parts) => {
+const psdHasPicture = async (file, parts, reading) => {
   const data = new Uint8Array(await file.slice(parts.resources + 4, parts.resources + 4 + parts.resourcesSize).arrayBuffer());
   const bytes = new DataView(data.buffer);
+  let present = true;
   let at = 0;
   while (at + 12 <= data.length) {
     const id = bytes.getUint16(at + 4);
     const name = data[at + 6] + 1;
     at += 6 + name + (name % 2);
     const size = bytes.getUint32(at);
-    if (id === 1057) return size < 5 || data[at + 4 + 4] !== 0;
+    if (id === 1057) {
+      present = size < 5 || data[at + 8] !== 0;
+      if (!reading) return present;
+    }
+    if (reading && id === 1060) reading.xmp = new TextDecoder().decode(data.subarray(at+4,at+4+size));
     at += 4 + size + (size % 2);
   }
   return present;
@@ -415,12 +420,13 @@ const imagePicture = async (file, longest) => {
   return { width, height, bitmap, tones };
 };
 
-const picture = async (file, longest) => {
+const picture = async (file, longest, reading) => {
   if (!/\.ps[db]$/i.test(file.name || "")) return imagePicture(file, longest);
   const parts = await psdParts(file);
   if (!parts) throw new Error("Not a PSD");
   const { width, height } = parts;
-  if (!(await psdHasPicture(file, parts))) return { width, height, whole: true };
+  if (!(await psdHasPicture(file, parts, reading))) return { width, height, whole: true };
+  if (reading) longest = Math.min(12000, Math.round(1500*Math.max(1,height/width)));
   const made = await psdPicture(file, parts, longest);
   return made ? { width, height, bitmap: made.bitmap, tones: made.tones } : { width, height, whole: true };
 };

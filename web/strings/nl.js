@@ -2,9 +2,15 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   nl: {
     "Select similar layers": "Vergelijkbare lagen selecteren",
+    "Approve and continue": "Goedkeuren en doorgaan",
+    "Double-click text to edit it.": "Dubbelklik op tekst om deze te bewerken.",
     "Other pages changed or closed. Apply only to this page?": "Andere pagina’s zijn gewijzigd of gesloten. Alleen op deze pagina toepassen?",
     "Edit Layers Across Pages…": "Lagen op meerdere pagina’s bewerken…",
     "Visibility": "Zichtbaarheid",
+    "Reading View…": "Leesweergave…",
+    "Click the page to add a note.": "Klik op de pagina om een notitie toe te voegen.",
+    "Note": "Notitie",
+    "Approved": "Goedgekeurd",
     "Warp…": "Verdraaien…",
     "Save as Default": "Opslaan als standaard",
     "Edit Shape…": "Vorm bewerken…",

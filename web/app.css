@@ -2106,3 +2106,63 @@ html.touch .levels__values input { width: 72px; height: 40px; }
 .themes__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .themes__actions:empty { display: none; }
 .modal__body .themes__hint { margin: 12px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+
+.studio-list { display: grid; gap: 5px; max-height: 48vh; overflow: auto; max-width: min(580px, 72vw); }
+.studio-list .btn, .studio-list .studio-choice { display: flex; justify-content: flex-start; text-align: start; white-space: normal; gap: 8px; overflow-wrap: anywhere; height: auto; padding: 6px; }
+.studio-list .studio-choice input { flex: none; width: auto; }
+.studio-curve { display: block; width: min(240px, 36vh); height: auto; margin: auto; background: #80808020; border: 1px solid #8886; cursor: crosshair; touch-action: none; }
+.studio-deform { display: grid; justify-items: center; gap: 10px; padding: 8px; }
+.studio-deform canvas { max-width: min(76vw,484px); max-height: 48vh; object-fit: contain; touch-action: none; cursor: crosshair;
+  background: repeating-conic-gradient(#888 0 25%,#bbb 0 50%) 0/16px 16px; }
+.studio-mask-preview { display: block; margin: 0 auto 10px; width: min(320px,64vw); max-height: 28vh; object-fit: contain; border-radius: 4px; }
+.studio-filter-preview { display: block; margin: 0 auto 10px; cursor: grab; touch-action: none; background: repeating-conic-gradient(#888 0 25%,#bbb 0 50%) 0/16px 16px; }
+.studio-filter-preview:active { cursor: grabbing; }
+
+/* Lettering and reading share the editor theme, buttons and modal focus rules. */
+.modal:has(.letter-read) { width: min(1120px,96vw); max-height: 96dvh; }
+.modal__body:has(.letter-read) { display: block; padding: 0; }
+.letter-read { display: grid; grid-template-columns: minmax(0,1fr) clamp(240px,24vw,310px); height: min(76dvh,950px); }
+.letter-scroll { background: var(--stage); overflow: auto; overscroll-behavior: contain; padding: 16px; }
+.letter-page { margin: auto; position: relative; }
+.letter-page canvas { display: block; width: 100%; height: auto; cursor: crosshair; }
+.letter-side { display: flex; flex-direction: column; min-height: 0; padding: 16px; gap: 12px; }
+.letter-side strong { overflow-wrap: anywhere; }
+.letter-side p { color: var(--muted); line-height: 1.45; }
+.fxdlg__fields .letter-fx-hint { padding-inline-start: 0; margin-top: 0; }
+.letter-nav { display: flex; gap: 8px; align-items: center; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.letter-nav .btn:last-child { margin-inline-start: auto; }
+.letter-nav .btn { padding-inline: 9px; }
+.letter-notes { flex: 1; min-height: 0; overflow-y: auto; }
+.letter-note { display: grid; grid-template-columns: 19px 1fr 16px; gap: 5px; align-items: start; padding: 6px 0; }
+.letter-note textarea { width: 100%; resize: vertical; font: inherit; background: var(--ui-dark); color: var(--text); line-height: 1.45; border: 1px solid var(--line); border-radius: 5px; padding: 7px; }
+.letter-remove { font-size: 17px; color: var(--muted); }
+.letter-pin, .letter-note b { background: var(--blue-dark); color: white; border-radius: 50%; min-width: 20px; line-height: 20px; text-align: center; }
+.letter-pin { position: absolute; transform: translate(-50%,-50%); box-shadow: 0 0 0 2px #fff,0 1px 6px #0009; cursor: pointer; }
+.letter-pin.is-on { background: #d25516; }
+.letter-layers strong { display: flex; justify-content: space-between; gap: 8px; position: sticky; top: 0; z-index: 1; margin-top: 6px; padding: 6px 9px; background: var(--ui-dark); overflow-wrap: anywhere; }
+.letter-layers strong span { color: var(--muted); font-weight: 400; white-space: nowrap; }
+.letter-layers { scroll-padding-top: 36px; }
+.letter-layers label:hover { background: var(--ui-2); }
+.letter-sample { position: absolute; z-index: 20; left: 50%; top: 20px; transform: translateX(-50%); pointer-events: none; background: var(--ui-dark); color: var(--text); padding: 9px 14px; border-radius: 6px; box-shadow: 0 3px 14px #0006; }
+@media (max-width: 680px) {
+  .letter-read { grid-template-columns: 1fr; grid-template-rows: minmax(0,1fr) 215px; }
+  .letter-side { padding: 8px; gap: 5px; }
+  .letter-nav { padding-bottom: 5px; }
+}
+.modal:has(.letter-layers) { width: min(500px,94vw); }
+.modal__body .letter-layers label { padding: 3px 8px; }
+.letter-side > button[aria-pressed=false] { color: var(--muted); }
+
+.letter-quick { position:absolute; inset-block-start:18px; inset-inline-start:50%; transform:translateX(-50%); display:flex; align-items:center; gap:8px; max-width:calc(100% - 24px); width:max-content; z-index:21; padding:7px 10px; background:var(--ui-dark); color:var(--text); box-shadow:0 3px 14px #0006; border-radius:8px; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.letter-quick details { max-width:180px; overflow:auto; max-height:220px; }
+.letter-quick summary { cursor:pointer; overflow:hidden; text-overflow:ellipsis; }
+.letter-quick details div { margin-block:7px; color:var(--muted); }
+.letter-quick .btn { flex:none; }
+.letter-quick span { overflow:hidden; text-overflow:ellipsis; }
+.ctxbar .letter-fx { cursor:ew-resize; touch-action:none; }
+.ctxbar .letter-fx[data-effect=dropShadow] { cursor:move; }
+.ctxbar .letter-fx .fxdlg__hole { stroke:var(--ui-dark); }
+.letter-edit { position:absolute; z-index:3; min-width:0; width:min(270px,98%); background:var(--ui-dark); border:1px solid var(--blue); border-radius:7px; padding:6px; box-shadow:0 3px 12px #0006; }
+.letter-edit textarea { width:100%; min-height:70px; resize:vertical; background:var(--ui-2); color:var(--text); border:none; padding:6px; font:15px/1.3 system-ui; }
+.letter-edit div { display:flex; justify-content:flex-end; gap:4px; margin-top:5px; }
+.letter-side .letter-next { width:100%; }

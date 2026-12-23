@@ -2,9 +2,15 @@
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ru: {
     "Select similar layers": "Выделить похожие слои",
+    "Approve and continue": "Утвердить и продолжить",
+    "Double-click text to edit it.": "Дважды щёлкните по тексту для правки.",
     "Other pages changed or closed. Apply only to this page?": "Другие страницы изменены или закрыты. Применить только к этой странице?",
     "Edit Layers Across Pages…": "Изменить слои на нескольких страницах…",
     "Visibility": "Видимость",
+    "Reading View…": "Режим чтения…",
+    "Click the page to add a note.": "Нажмите на страницу, чтобы добавить заметку.",
+    "Note": "Заметка",
+    "Approved": "Страница одобрена",
     "Warp…": "Деформация…",
     "Save as Default": "Сохранить по умолчанию",
     "Edit Shape…": "Редактировать фигуру…",

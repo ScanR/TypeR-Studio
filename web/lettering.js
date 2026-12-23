@@ -482,9 +482,282 @@ window.TypeRLettering = function (host) {
 
   // Flow can read the merged image and XMP without decoding each PSD layer.
   // Files without a composite fall back to a single, short-lived document.
+  const reading = doc => doc.state.resources?.find(r=>r.kind==="reading")?.data || {notes:[],approved:false};
+  async function readPage(item) {
+    let doc = item.doc && app.docs.includes(item.doc) ? item.doc : null;
+    const detached = !doc;
+    let made, image, full;
+    try {
+      if (!doc) {
+        host.working(item.name);
+        const file = await host.chapterFile(item.page);
+        if (/\.ps[db]$/i.test(item.name)) {
+          try { made = await host.readPage(file); } catch { /* decode without Flow */ }
+        }
+        if (!made?.bitmap) doc = await ops.readDetached(file,item.name);
+      }
+      const {width,height} = doc || made;
+      const scale = Math.min(1,1500/width,12000/height);
+      image = PS.newCanvas(Math.max(1,Math.round(width*scale)),Math.max(1,Math.round(height*scale)));
+      const ctx = image.getContext("2d");
+      let source = made?.bitmap;
+      if (!source && doc===app.doc && host.composed(doc)) source = host.canvas();
+      if (!source) {
+        full = scale === 1 ? image : PS.newCanvas(width,height);
+        PS.paintDoc(doc,full.getContext("2d"));
+        source = full;
+      }
+      if (source !== image) ctx.drawImage(source,0,0,image.width,image.height);
+      const data = doc ? reading(doc) : window.TypeRPSD.readingOfXmp(made.xmp) || {notes:[],approved:false};
+      return {image,data};
+    } catch (error) {
+      if (image) PS.releaseCanvas(image);
+      throw error;
+    } finally {
+      made?.bitmap?.close();
+      if (full && full!==image) PS.releaseCanvas(full);
+      if (detached) {
+        if (doc) ops.dropDetached(doc);
+        host.working(null);
+      }
+    }
+  }
+  const readPositions = new WeakMap();
+  let phone = false;
+  async function reviewPages() {
+    const chapter = host.chapterPages();
+    const pages = chapter.some(p=>p.doc===app.doc) ? chapter : host.pagesFor("open");
+    let at = pages.findIndex(p=>p.doc===app.doc), focus = null;
+    while (at >= 0 && at < pages.length) {
+      const item = pages[at];
+      const {image,data} = await readPage(item);
+      const notes = data.notes.map(n=>({...n}));
+      let approved = data.approved;
+      const body = element("div","letter-read");
+      const pane = element("div","letter-scroll"), paper = element("div","letter-page");
+      paper.append(image);
+      pane.append(paper);
+      const side = element("div","letter-side"), list = element("div","letter-notes");
+      body.append(pane,side);
+      const nav = element("div","letter-nav");
+      const key = item.page || item.doc;
+      const changeWidth = () => {
+        paper.style.maxWidth = phone ? "390px" : "";
+        size.classList.toggle("btn--main",phone);
+        size.setAttribute("aria-pressed",String(phone));
+      };
+      const size = btn("390 px",()=>{
+        const fraction = (pane.scrollTop+pane.clientHeight/2)/pane.scrollHeight;
+        phone=!phone;changeWidth();
+        pane.scrollTop = fraction*pane.scrollHeight-pane.clientHeight/2;
+      });
+      size.title = T("Width");
+      changeWidth();
+      const approve = btn("✓  "+T("Approved"),()=>{approved=!approved;showApproval();});
+      const showApproval = () => {
+        approve.classList.toggle("btn--main",approved);
+        approve.setAttribute("aria-pressed",String(approved));
+      };
+      const draw = () => {
+        list.replaceChildren();
+        paper.querySelectorAll(".letter-pin").forEach(n=>n.remove());
+        showApproval();
+        notes.forEach((note,i) => {
+          const pin = btn(String(i+1),()=>field.focus(),"letter-pin");
+          pin.style.left = note.x*100+"%";
+          pin.style.top = note.y*100+"%";
+          const row = element("div","letter-note");
+          const field = element("textarea","");
+          field.rows = 2;
+          field.maxLength = 2048;
+          field.value = note.text;
+          field.placeholder = T("Note");
+          field.setAttribute("aria-label",T("Note")+" "+(i+1));
+          field.onfocus = () => {
+            focus = note;
+            pin.scrollIntoView({block:"nearest"});
+            pin.classList.add("is-on");
+          };
+          field.onblur = () => pin.classList.remove("is-on");
+          field.oninput = () => { note.text = field.value; approved=false; showApproval(); };
+          const remove = btn("×",()=>{if (focus===note) focus=null;notes.splice(i,1);draw();},"letter-remove");
+          remove.title = T("Remove");
+          row.append(element("b","",String(i+1)),field,remove);
+          list.append(row);
+          paper.append(pin);
+        });
+      };
+      let editor, timer, pendingNote, loading = false;
+      const noteAt = (x,y) => {
+        if (notes.length >= 1000 || editor || loading) return;
+        pendingNote = {x,y,text:""};
+        notes.push(pendingNote);
+        draw();
+        list.lastElementChild.querySelector("textarea").focus();
+      };
+      image.onclick = e => {
+        if (editor || loading) return;
+        const b = image.getBoundingClientRect();
+        const x = (e.clientX-b.left)/b.width, y = (e.clientY-b.top)/b.height;
+        clearTimeout(timer);
+        if (e.detail<2) {
+          pendingNote = null;
+          timer = setTimeout(()=>noteAt(x,y),275);
+        }
+      };
+      image.ondblclick = async e=>{
+        clearTimeout(timer);
+        if (editor || loading) return;
+        const b = image.getBoundingClientRect();
+        const x = (e.clientX-b.left)/b.width, y = (e.clientY-b.top)/b.height;
+        if (pendingNote && !pendingNote.text && notes.at(-1)===pendingNote) {
+          if (focus===pendingNote) focus=null;
+          notes.pop(); draw();
+        }
+        loading = true;
+        let temp, file;
+        try {
+          let doc = item.doc && app.docs.includes(item.doc) ? item.doc : app.docs.find(d=>item.page && d.path===host.pageKey(item.page));
+          if (!doc) {
+            if (!item.page || !/\.ps[db]$/i.test(item.name)) {
+              loading=false; noteAt(x,y); return;
+            }
+            file = await host.chapterFile(item.page);
+            doc = temp = await ops.readDetached(file,item.name);
+          }
+          if (!paper.isConnected) return;
+          const layer = ops.hitLayer(x*doc.width,y*doc.height,true,doc);
+          if (!writable(layer) || ops.splitTextRefusal(layer,doc)) {
+            loading = false;
+            noteAt(x,y);
+            return;
+          }
+          if (temp) {
+            item.doc = ops.attachBehind(doc,file,item.page.handle);
+            temp = null;
+          }
+          editor = element("div","letter-edit");
+          const field = element("textarea","");
+          field.setAttribute("aria-label",T("Text"));
+          field.value = textOf(layer).replace(/\r/g,"\n");
+          const controls = element("div","");
+          const close = ()=>{
+            editor.remove(); editor = null;
+            body.closest("dialog").querySelectorAll("[data-reading-disabled]").forEach(b=>{b.disabled=false;delete b.dataset.readingDisabled;});
+          };
+          const save = ()=>{
+            const value = field.value.replace(/\n/g,"\r");
+            if (!value.trim()) return field.focus();
+            if (value!==textOf(layer)) {
+              if (!app.docs.includes(doc) || !doc.state.layers.includes(layer)) return close();
+              const old = PS.boxOf(layer,doc);
+              const next = PS.centredOn(revised(layer,doc,value,old),doc,old.xMid,old.yMid);
+              const before = doc.state;
+              PS.commitEdit(doc,T("Text"),{layers:before.layers.map(l=>l===layer?next:l)});
+              side.querySelector("strong").textContent = item.name+" *";
+              approved = false;
+              showApproval();
+              const rect = PS.changedRect(doc,before,doc.state);
+              const ctx = image.getContext("2d");
+              if (image.width===doc.width && image.height===doc.height) PS.paintDoc(doc,ctx,{rect});
+              else {
+                // Render just the edited part at native resolution. Round the
+                // destination outwards to keep antialiased edge pixels intact.
+                const sx=image.width/doc.width, sy=image.height/doc.height;
+                const left=Math.max(0,Math.floor((rect?.left||0)*sx)-1);
+                const top=Math.max(0,Math.floor((rect?.top||0)*sy)-1);
+                const right=Math.min(image.width,Math.ceil((rect?.right??doc.width)*sx)+1);
+                const bottom=Math.min(image.height,Math.ceil((rect?.bottom??doc.height)*sy)+1);
+                const x=Math.floor(left/sx), y=Math.floor(top/sy), w=right-left, h=bottom-top;
+                const part=PS.newCanvas(Math.ceil(right/sx)-x,Math.ceil(bottom/sy)-y);
+                try {
+                  PS.paintDoc(doc,part.getContext("2d"),{x:-x,y:-y,rect:{left:x,top:y,right:x+part.width,bottom:y+part.height}});
+                  ctx.clearRect(left,top,w,h);
+                  ctx.drawImage(part,left/sx-x,top/sy-y,w/sx,h/sy,left,top,w,h);
+                } finally { PS.releaseCanvas(part); }
+              }
+            }
+            close();
+          };
+          body.closest("dialog").querySelectorAll("button:enabled,.letter-note textarea:enabled").forEach(b=>{b.disabled=true;b.dataset.readingDisabled="";});
+          controls.append(btn(T("Cancel"),close),btn(T("Apply"),save,"btn btn--main"));
+          editor.append(field,controls);
+          paper.append(editor);
+          editor.style.left = Math.max(0,Math.min(x*b.width-editor.offsetWidth/2,b.width-editor.offsetWidth))+"px";
+          editor.style.top = Math.max(0,Math.min(y*b.height+14,b.height-editor.offsetHeight))+"px";
+          field.onkeydown = ev=>{
+            if (ev.isComposing || ev.shiftKey || !["Enter","Escape"].includes(ev.key)) return;
+            ev.stopPropagation(); ev.preventDefault();
+            if (ev.key==="Escape") close(); else save();
+          };
+          field.focus({preventScroll:true}); field.select();
+        } catch (error) { toast(error.message,true); }
+        finally { if (temp) ops.dropDetached(temp); loading = false; }
+      };
+      let done;
+      const prev = btn("←",()=>done({dir:-1})), next = btn("→",()=>done({dir:1}));
+      prev.disabled = at===0;
+      next.disabled = at===pages.length-1;
+      nav.append(prev,element("span","",(at+1)+" / "+pages.length),next,size);
+      side.append(nav,element("strong","",item.name),element("p","",T("Click the page to add a note.")+" "+T("Double-click text to edit it.")),list,approve);
+      if (at+1<pages.length) side.append(btn(T("Approve and continue"),()=>{approved=true;done({dir:1});},"btn letter-next"));
+      draw();
+      let result, saved, changed;
+      const options = {body,ok:T("Apply"),also:T("Modify"),keepOpen:()=>!!editor || loading,ready(_,form,close) {
+        requestAnimationFrame(()=>{ if (pane.isConnected) pane.scrollTop = readPositions.get(key) || 0; });
+        done = close;
+        const modal = form.closest("dialog") || document.querySelector("dialog.modal");
+        modal.onkeydown = e => {
+          if (editor || loading || e.target.tagName === "TEXTAREA") return;
+          const dir = e.key==="ArrowLeft" ? -1 : e.key==="ArrowRight" ? 1 : 0;
+          if (!dir || at+dir<0 || at+dir>=pages.length) return;
+          e.preventDefault(); e.stopPropagation(); done({dir});
+        };
+      }};
+      try {
+        for (;;) {
+          const position = ()=>readPositions.set(key,pane.scrollTop);
+          pane.onscroll = position;
+          result = await ask("Reading View…",[],options);
+          clearTimeout(timer); pane.onscroll = null;
+          saved = {notes:notes.filter(n=>n.text.trim()),approved};
+          changed = JSON.stringify(saved)!==JSON.stringify(data);
+          if (result) break;
+          if (!changed) return;
+          const keep = await ask("Reading View…",[],{body:T("Save your changes before closing?"),ok:T("Apply"),also:T("Don't save")});
+          if (keep?.also) return;
+          if (keep) { result = {}; break; }
+        }
+      } finally { PS.releaseCanvas(image); body.remove(); }
+      if (changed || result.also) {
+        const target = await host.open(item);
+        if (changed) {
+          const resources = (target.state.resources||[]).filter(r=>r.kind!=="reading");
+          if (approved || saved.notes.length) resources.push({name:"Reading",kind:"reading",data:saved});
+          PS.commitEdit(target,named("Reading View…"),{resources});
+        }
+        if (result.also) {
+          switchDoc(target);
+          if (focus && target===app.doc) {
+            const x = focus.x*target.width, y = focus.y*target.height;
+            const hit = ops.hitLayer(x,y);
+            if (hit) ops.selectLayer(hit.id);
+            const view = host.view();
+            view.x = host.stage.clientWidth/2-x*view.zoom;
+            view.y = host.stage.clientHeight/2-y*view.zoom;
+            host.redraw();
+          }
+        }
+      }
+      if (!result.dir) return;
+      at += result.dir;
+      focus = null;
+    }
+  }
   const linkItem = command("Link Script Line…",linkLine,()=>texts().length===1,"Alt+Shift+Cmd+L");
   const multiItem = command("Edit Layers Across Pages…",multi,()=>app.docs.length>1,"Alt+Shift+Cmd+U");
   return { cancelSample:()=>{}, quick, connect, watchPanel, group, step, bindPaste, linkItem, multiItem,
+    review:command("Reading View…",reviewPages,host.hasDoc,"Alt+Shift+Cmd+R"),
     scriptItems:[linkItem,command("Update from Script…",updateLines,()=>!!app.doc && !!script()?.lines?.length,"Alt+Shift+Cmd+Y")],
     commands:[multiItem,quick.similar] };
 };

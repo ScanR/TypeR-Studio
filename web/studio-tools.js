@@ -1273,7 +1273,7 @@ window.TypeRStudioTools = function (host) {
     detachContents: (doc) => contents.delete(doc),
     smart: () => !host.maskPainting() && activeLayers().length === 1 && PS.isSmart(activeLayer()),
     view:[command("Guides and Grid…",guides),{...command("Rulers",() => { rulers = !rulers; host.redraw(); },hasDoc,"Cmd+R"),check:() => rulers}],
-    file:[command("Preflight…",preflight)],
+    file:[command("Preflight…",preflight), lettering.review],
     edit:[command("Find and Replace…",replace,hasDoc,"Shift+Cmd+H"),
       {...command("Perspective",() => deform(false),canFilter),id:"perspectivePixels"},command("Warp…",() => deform(false,true),canFilter)],
     layer:[
