@@ -1,4 +1,5 @@
 {"notes": [
+  {"id":"f6ff67da443b","at":"2026-12-23T17:32:27+01:00","kind":"fix","text":"What’s New only shows a preview for entries with a video","lang":{"fr":"Dans les Nouveautés, seules les fiches avec une vidéo affichent un aperçu"}},
   {"id":"4a7cb6a40e9d","at":"2026-12-23T16:46:03+01:00","kind":"fix","text":"Play works in What’s New when reduced motion is on","lang":{"fr":"Le bouton Lire des Nouveautés fonctionne quand la réduction des animations est activée"}},
   {"id":"b3428c954774","at":"2026-12-23T16:11:40+01:00","kind":"feat","text":"Reshape a bubble and reflow its text in one go (Ctrl+Alt+Shift+B)","lang":{"fr":"Remodelez une bulle et recomposez son texte en un geste (Ctrl+Alt+Maj+B)"}},
   {"id":"b6bae31f10c2","at":"2026-12-23T16:11:28+01:00","kind":"feat","text":"Apply a script correction directly to the linked bubble (Alt+Enter)","lang":{"fr":"Appliquez une correction du script à la bulle liée (Alt+Entrée)"}},
@@ -147,6 +148,5 @@
   {"id":"52a882bd207f","at":"2026-12-06T20:34:13+01:00","kind":"fix","text":"Paste Layer Style leaves a text's font, size and colour as they are, as in Photoshop","lang":{"fr":"Coller le style du calque garde la police, la taille et la couleur du texte, comme dans Photoshop"}},
   {"id":"5b0d3b18e3fb","at":"2026-12-06T20:34:12+01:00","kind":"feat","text":"New texts take the selected text's style, as in Photoshop (Settings > Style of new text)","lang":{"fr":"Un nouveau texte prend le style du texte sélectionné, comme dans Photoshop (Paramètres > Style des nouveaux textes)"}},
   {"id":"56df02f3cc46","at":"2026-12-06T20:34:10+01:00","kind":"feat","text":"Link Leading to Size: a leading set by hand follows the size (Layer menu)","lang":{"fr":"Lier l'interligne à la taille : un interligne réglé à la main suit la taille (menu Calque)"}},
-  {"id":"8cf29184c0f7","at":"2026-12-06T20:34:09+01:00","kind":"feat","text":"Automatic updates can be turned off in Settings (desktop app)","lang":{"fr":"Les mises à jour automatiques se désactivent dans les Paramètres (app de bureau)"}},
-  {"id":"4a96f40c7d52","at":"2026-12-06T20:34:08+01:00","kind":"feat","text":"A font installed while TypeR is open is found at once (File > Reload Fonts)","lang":{"fr":"Une police installée pendant que TypeR est ouvert est trouvée aussitôt (Fichier > Recharger les polices)"}}
+  {"id":"8cf29184c0f7","at":"2026-12-06T20:34:09+01:00","kind":"feat","text":"Automatic updates can be turned off in Settings (desktop app)","lang":{"fr":"Les mises à jour automatiques se désactivent dans les Paramètres (app de bureau)"}}
 ]}
