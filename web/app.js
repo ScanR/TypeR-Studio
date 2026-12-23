@@ -13563,6 +13563,7 @@
   // Color, the blend mode, keeps its own key: in some languages it isn't the word for a colour
   const blendLabel = (value) => {
     if (value === "pass through") return T("Pass Through");
+    if (Object.hasOwn(window.TypeRComposite.modes, value)) return T(window.TypeRComposite.modes[value]);
     const [, english, key] = BLEND_NAMES.find(([name]) => name === value) || [value, value];
     return key ? TL(key, english) : T(english);
   };
@@ -13570,7 +13571,10 @@
   const blendChoices = () => {
     const layers = activeLayers();
     const folders = layers.length > 0 && layers.every((layer) => layer.kind === "group");
-    return BLEND_SECTIONS.filter((section) => folders || section[0] !== "pass through");
+    const sections = [["pass through"], ["normal", "dissolve"], ["darken", "multiply", "color burn", "linear burn", "darker color"],
+      ["lighten", "screen", "color dodge", "linear dodge", "lighter color"], ["overlay", "soft light", "hard light", "vivid light", "linear light", "pin light", "hard mix"],
+      ["difference", "exclusion", "subtract", "divide"], ["hue", "saturation", "color", "luminosity"]];
+    return folders ? sections : sections.slice(1);
   };
   let blendSteps = 0;
   const setBlend = (value) => {
@@ -24669,6 +24673,7 @@
       { label: "Paste Layer", keys: "Alt+Shift+Cmd+V", enabled: () => hasDoc() && Boolean(app.layerClipboard), action: () => ops.pasteLayers() },
       null,
       { label: "Layer Style", submenu: LAYER_STYLE_ITEMS },
+      layerItem("Blend If…"),
       { label: "Layer Mask", submenu: [
         { label: "Reveal All", id: "Layer Mask: Reveal All", enabled: canAddMask, action: () => ops.addMask("revealAll") },
         { label: "Hide All", id: "Layer Mask: Hide All", enabled: canAddMask, action: () => ops.addMask("hideAll") },

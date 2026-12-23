@@ -324,6 +324,21 @@ window.TypeRStudioTools = function (host) {
     await editPages(items,named(name),(page) => adjustmentLayer(page,type,structuredClone(data),null,false));
   }
 
+  async function blendIf() {
+    const layer = activeLayer();
+    const raw = layer.raw?.blendingRanges;
+    const source = raw?.compositeGrayBlendSource || C.full;
+    const dest = raw?.compositeGraphBlendDestinationRange || C.full;
+    const fields = [source,dest].flatMap((range,i) => range.map((value,k) => number(i+"-"+k,
+      T(i ? "Background" : "Layer")+" · "+T(k < 2 ? "Black" : "White")+" "+(k%2+1),value,0,255)));
+    const answer = await ask("Blend If…",fields);
+    if (!answer) return;
+    const read = (i) => C.full.map((_,k) => +answer[i+"-"+k]);
+    if ([read(0),read(1)].some((r) => r.some((v,i) => i && v < r[i-1]))) return toast(T("Black")+" ≤ "+T("White"),true);
+    const blendingRanges = { ranges:[], ...raw, compositeGrayBlendSource:read(0), compositeGraphBlendDestinationRange:read(1) };
+    ops.setLayers(app.doc.state.layers.map((l) => l !== layer ? l : { ...l, raw:{ ...l.raw, blendingRanges } }),named("Blend If…"));
+  }
+
   // Keep only text and indices during the scan. Closed pages are released one
   // at a time and reopened for editing only if a replacement was accepted.
   const textOf = (l) => l.params?.layerText?.textKey || "";
@@ -735,6 +750,7 @@ window.TypeRStudioTools = function (host) {
       {label:"New Adjustment Layer",submenu:Object.entries(C.types).map(([type,label]) => ({
         ...command(label,() => adjustment(type),hasDoc,({curves:"Shift+Cmd+M","hue/saturation":"Cmd+U"})[type]),id:"adjustment:"+type,
       }))},
+      command("Blend If…",blendIf,() => Boolean(activeLayer() && !activeLayer().locked)),
       ...presets("comps",hasDoc),
     ],
     select:[
