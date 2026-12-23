@@ -51,13 +51,22 @@ const prepare = (root) => {
 
 // A layer's channels are kept where they are in the file: if the layer doesn't change, saving
 // takes them back from there, byte for byte, with no memory held until then.
+const channelSlices = (raw, bytes) => {
+  const channels = [];
+  for (const { id, compression, data } of raw.channels) {
+    const start = data ? data.byteOffset - bytes.byteOffset : null;
+    const end = data ? start + data.byteLength : null;
+    if (data && (data.buffer !== bytes.buffer || start < 0 || end > bytes.byteLength)) return null;
+    channels.push({ id, compression, start, end });
+  }
+  return { colorMode: raw.colorMode, bitsPerChannel: raw.bitsPerChannel, large: Boolean(raw.large), channels };
+};
 const decodeLayers = (nodes, file) => {
   (nodes || []).forEach((node) => {
     if (node.children) decodeLayers(node.children, file);
     const raw = node.rawData;
     if (!raw) return;
-    const channels = raw.channels.map(({ id, compression, data }) => ({ id, compression, start: data ? data.byteOffset : null, end: data ? data.byteOffset + data.byteLength : null, fromFile: !data || data.buffer === file }));
-    const slices = channels.every((channel) => channel.fromFile) ? { colorMode: raw.colorMode, bitsPerChannel: raw.bitsPerChannel, large: Boolean(raw.large), channels } : null;
+    const slices = channelSlices(raw, file);
     try {
       lib.decodeLayerPixels(node, true);
       if (slices) node.typerSlices = slices;
@@ -67,11 +76,23 @@ const decodeLayers = (nodes, file) => {
   });
 };
 
-const read = ({ buffer }) => {
+// A chapter scan only needs the type settings and the groups containing
+// them. Leave embedded files, patterns, other effects and profiles here.
+const textTree = (nodes) => (nodes || []).filter(node => node.text || node.children).map(node => ({
+  name: node.name, hidden: node.hidden, text: node.text,
+  effects: node.effects?.stroke ? { stroke: node.effects.stroke } : undefined,
+  children: node.children && textTree(node.children),
+}));
+const read = ({ buffer, textOnly }) => {
   const bytes = new Uint8Array(buffer);
+  if (textOnly) {
+    const psd = lib.readPsd(bytes, { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true, logMissingFeatures: false });
+    return { width: psd.width, height: psd.height, engineData: psd.engineData, children: textTree(psd.children),
+      imageResources: { resolutionInfo: psd.imageResources?.resolutionInfo } };
+  }
   let psd = lib.readPsd(bytes, { useRawData: true, useImageData: true, skipCompositeImageData: true, skipThumbnail: true, logMissingFeatures: false });
   if (psd.children && psd.children.length) {
-    decodeLayers(psd.children, buffer);
+    decodeLayers(psd.children, bytes);
     delete psd.rawCompositeData;
     delete psd.rawCompositeDataInfo;
   } else psd = lib.readPsd(bytes, { useImageData: true, skipThumbnail: true, logMissingFeatures: false });
@@ -80,6 +101,22 @@ const read = ({ buffer }) => {
 
 const restoreImages = (node) => {
   if (!node || typeof node !== "object") return;
+  if (node.typerBitmap) {
+    const bitmap = node.typerBitmap;
+    delete node.typerBitmap;
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    try {
+      // Read only once. Keep the same backend as the original scan so
+      // translucent colours round the same way on export.
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(bitmap, 0, 0);
+      node.imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      if (ctx.isContextLost?.()) throw Error("Lost the PSD bitmap context");
+    } finally {
+      bitmap.close();
+      canvas.width = canvas.height = 0;
+    }
+  }
   if (node.imageData && node.imageData.typerImage) {
     const { width, height, data } = node.imageData;
     node.imageData = new ImageData(data, width, height);
@@ -89,13 +126,34 @@ const restoreImages = (node) => {
   if (node.children) node.children.forEach(restoreImages);
 };
 
-const write = ({ psd, options, thumbnail }) => {
+// A new scan has no source-file slices yet. Locate them in the bytes
+// just written, without decoding pixels. Trimmed layers must be recomputed.
+const scanOffsets = (bytes, psd, indices) => {
+  const scans = {};
+  if (bytes.byteLength > 24 * 1024 * 1024) return scans;
+  try {
+    const saved = lib.readPsd(bytes, { useRawData: true, skipCompositeImageData: true, skipThumbnail: true });
+    if (saved.children?.length !== psd.children.length) return scans;
+    for (const index of indices) {
+      const node = saved.children[index];
+      const original = psd.children[index];
+      if (!node.rawData || ["left", "top", "right", "bottom", "name"].some(key => node[key] !== original[key])) continue;
+      scans[index] = channelSlices(node.rawData, bytes);
+    }
+  } catch {
+    // The cache is optional even if the PSD reader cannot reopen this file.
+  }
+  return scans;
+};
+
+const write = ({ psd, options, thumbnail, remember }) => {
   restoreImages(psd);
   if (thumbnail) {
     const { width, height, url } = thumbnail;
     psd.imageResources = Object.assign({}, psd.imageResources, { thumbnail: { width, height, toDataURL: () => url } });
   }
-  return lib.writePsdUint8Array(psd, options);
+  const bytes = lib.writePsdUint8Array(psd, options);
+  return remember?.length ? { bytes, scans: scanOffsets(bytes, psd, remember) } : bytes;
 };
 
 self.onmessage = ({ data: { id, type, payload } }) => {
@@ -113,4 +171,4 @@ self.onmessage = ({ data: { id, type, payload } }) => {
   }
 };
 
-self.postMessage({ ready: true });
+self.postMessage({ ready: true, textOnly: true, scanChannels: true, bitmaps: typeof OffscreenCanvas === "function" });

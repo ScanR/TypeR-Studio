@@ -41,7 +41,7 @@ const psdHasPicture = async (file, parts) => {
     if (id === 1057) return size < 5 || data[at + 4 + 4] !== 0;
     at += 4 + size + (size % 2);
   }
-  return true;
+  return present;
 };
 
 // The size of a picture, from the start of its file: [width, height], or null
@@ -340,61 +340,6 @@ const halve = (from, to) => {
   if (H > 1) box(1, W - 1, H - 1, H);
 };
 
-// Whether a picture has screentones that beat when shown small, as beats in photoshop.js
-// tells: `small` made smaller in halves, `plain` drawn at once, both the same size
-const beats = (small, plain) => {
-  const w = small.width;
-  const h = small.height;
-  if (w < 12 || h < 12) return false;
-  const grey = (picture) => {
-    const data = picture.getContext("2d").getImageData(0, 0, w, h).data;
-    const out = new Float32Array(w * h);
-    for (let i = 0; i < out.length; i++) out[i] = 0.3 * data[i * 4] + 0.59 * data[i * 4 + 1] + 0.11 * data[i * 4 + 2];
-    return out;
-  };
-  const a = grey(small);
-  const b = grey(plain);
-  const T = 8;
-  let tiles = 0;
-  let toned = 0;
-  for (let ty = 2; ty + T <= h - 2; ty += T) {
-    for (let tx = 2; tx + T <= w - 2; tx += T) {
-      tiles++;
-      let count = 0;
-      for (let y = ty; y < ty + T; y++) {
-        for (let x = tx; x < tx + T; x++) {
-          let lo = 255;
-          let hi = 0;
-          for (let j = -2; j <= 2; j++) {
-            for (let i = -2; i <= 2; i++) {
-              const v = a[(y + j) * w + x + i];
-              if (v < lo) lo = v;
-              if (v > hi) hi = v;
-            }
-          }
-          if (hi - lo > 12) continue;
-          let sa = 0;
-          let sb = 0;
-          let blo = 255;
-          let bhi = 0;
-          for (let j = -1; j <= 1; j++) {
-            for (let i = -1; i <= 1; i++) {
-              const q = (y + j) * w + x + i;
-              sa += a[q];
-              sb += b[q];
-              if (b[q] < blo) blo = b[q];
-              if (b[q] > bhi) bhi = b[q];
-            }
-          }
-          if (Math.abs(sa - sb) > 12 * 9 || bhi - blo > 32) count++;
-        }
-      }
-      if (count >= (T * T) / 2) toned++;
-    }
-  }
-  return toned >= Math.max(3, tiles / 1000);
-};
-
 // Whether a picture has screentones, as toned in photoshop.js tells
 const toned = (source) => {
   if (typeof OffscreenCanvas !== "function") return false;
@@ -412,7 +357,8 @@ const toned = (source) => {
     const ctx = plain.getContext("2d");
     ctx.imageSmoothingQuality = "low";
     ctx.drawImage(source, 0, 0, half.width, half.height);
-    found = beats(half, plain);
+    if (!self.TypeRScreentones) importScripts("screentones.js");
+    found = self.TypeRScreentones(half, plain);
     plain.width = plain.height = 0;
   }
   if (from !== source) from.width = from.height = 0;
@@ -525,10 +471,18 @@ const marginsOf = async (file) => {
 self.onmessage = async ({ data }) => {
   const { id, ask, file, longest } = data;
   try {
-    if (ask === "size") self.postMessage({ id, size: await sizeOf(file) });
+    if (ask === "tones") {
+      try {
+        self.postMessage({ id, tones: typeof OffscreenCanvas === "function" ? toned(file) : null });
+      } finally {
+        file.close();
+      }
+    } else if (ask === "size") self.postMessage({ id, size: await sizeOf(file) });
     else if (ask === "margins") self.postMessage({ id, margins: await marginsOf(file) });
     else {
-      const made = await picture(file, longest);
+      const reading = ask === "reading" ? {} : null;
+      const made = await picture(file, longest, reading);
+      if (reading) made.xmp = reading.xmp;
       self.postMessage(Object.assign({ id }, made), made.bitmap ? [made.bitmap] : []);
     }
   } catch (error) {

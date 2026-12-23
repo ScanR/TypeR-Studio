@@ -27,7 +27,7 @@ async function boot(o = {}) {
   const opts = { executablePath: CHROME, headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'], viewport: { width: o.w || 1280, height: o.h || 800 }, deviceScaleFactor: o.dpr || 2, hasTouch: !!o.touch, isMobile: false, locale: 'en-US' };
   if (o.ua) opts.userAgent = o.ua;
   // One profile kept between runs, on a fixed port: LaMa Manga's download stays in its cache
-  const context = await chromium.launchPersistentContext(path.join(os.tmpdir(), 'typer-whats-new-demos', 'profile' + (o.profile || '')), opts);
+  const context = await chromium.launchPersistentContext(o.temporary ? '' : path.join(os.tmpdir(), 'typer-whats-new-demos', 'profile' + (o.profile || '')), opts);
   const browser = context;
   // The text detection only answers the site's origin: here, its answers are let through
   await context.route(/temizle\.saficizgi\.com/, async (route) => {

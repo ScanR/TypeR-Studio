@@ -417,7 +417,12 @@
       }
       const id = ++asked;
       jobs.set(id, { resolve, reject });
-      worker.postMessage({ id, ask: what, file, longest });
+      try {
+        worker.postMessage({ id, ask: what, file, longest }, what === "tones" ? [file] : []);
+      } catch (error) {
+        jobs.delete(id);
+        reject(error);
+      }
     });
 
     // A page's size, from the first bytes of its file: the surface is right before a page is seen
@@ -451,7 +456,7 @@
     };
     // An open document's picture: from `composite` when the app has the page drawn already, or
     // drawn here, on a canvas let go at once
-    const shoot = (slot, doc, composite, longest) => {
+    const shoot = (slot, doc, composite, longest, knownTones) => {
       let source = composite;
       let scratch = null;
       if (!source) {
@@ -462,7 +467,7 @@
         PS.paintDoc(doc, scratch.getContext("2d"), {});
         source = scratch;
       }
-      const tones = PS.toned(source);
+      const tones = knownTones ?? PS.toned(source);
       setPicture(slot, small(source, doc.width, doc.height, longest, tones), tones);
       if (scratch) scratch.width = scratch.height = 1;
     };
@@ -871,7 +876,7 @@
     };
     // The page in front was just left: its picture is what the screen showed of it. `composite`
     // holds it drawn, if the app still has it.
-    const left = (doc, composite) => {
+    const left = (doc, composite, knownTones) => {
       if (!host.on() || !doc) return;
       const slot = slots.find((one) => one.doc === doc);
       if (!slot) return;
@@ -890,7 +895,7 @@
       const zoom = last ? last.zoom : 1;
       const natural = Math.max(doc.width, doc.height);
       const needed = Math.min(natural, natural * zoom * host.dpr(), SIZES[SIZES.length - 1]);
-      shoot(slot, doc, composite, SIZES.find((size) => size >= needed) || SIZES[SIZES.length - 1]);
+      shoot(slot, doc, composite, SIZES.find((size) => size >= needed) || SIZES[SIZES.length - 1], knownTones);
       if (!open) slot.shot = null;
     };
     // A page came in front: it is placed on the surface where it stands. Brought by Flow, the
@@ -1366,6 +1371,17 @@
     return {
       drawUnder,
       drawOver,
+      // Take a snapshot before yielding. The editor can keep drawing while
+      // the worker downsamples it and reads its pixels.
+      async detectTones(source) {
+        if (noWorker || typeof OffscreenCanvas !== "function" || typeof createImageBitmap !== "function") return null;
+        const bitmap = await createImageBitmap(source);
+        try {
+          return (await ask("tones", bitmap)).tones;
+        } finally {
+          bitmap.close();
+        }
+      },
       left,
       entered,
       rested,

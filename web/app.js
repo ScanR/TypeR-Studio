@@ -779,7 +779,9 @@
 
   /* ------------------------------- the view ------------------------------ */
 
-  const docCanvas = document.createElement("canvas");
+  let docCanvas = document.createElement("canvas");
+  let canvasReads = false;
+  let canvasLayers = null;
   let checker = null;
   let stageW = 0;
   // Where the selected text is on screen, for the contextual task bar (drawOverlay sets it)
@@ -983,9 +985,14 @@
     }
     if (known.stale) {
       clearTimeout(tonesTimer);
-      tonesTimer = setTimeout(() => {
-        if (app.doc !== doc || composedDoc !== doc || needCompose || pageTones.get(doc) !== known) return;
-        const tones = PS.toned(docCanvas);
+      tonesTimer = setTimeout(async () => {
+        const stamp = pageStamp;
+        const current = () => app.doc === doc && composedDoc === doc && !needCompose && pageTones.get(doc) === known && pageStamp === stamp;
+        if (!current() || !known.stale) return;
+        const result = await Flow?.detectTones(docCanvas).catch(() => null);
+        // Ignore an old picture if the page changed while the worker was busy.
+        if (!current()) return;
+        const tones = result ?? PS.toned(docCanvas);
         pageTones.set(doc, { tones, stale: false });
         if (tones === known.tones) return;
         shownAs = "";
@@ -1197,6 +1204,18 @@
     const doc = app.doc;
     let dirty = null;
     if (doc && needCompose) {
+      if (canvasLayers !== doc.state.layers) {
+        canvasLayers = doc.state.layers;
+        const reads = PS.readsComposite(canvasLayers);
+        if (reads !== canvasReads) {
+          // A context's backing store is chosen on its first getContext.
+          docCanvas.width = docCanvas.height = 0;
+          docCanvas = document.createElement("canvas");
+          docCanvas.getContext("2d", { willReadFrequently: reads });
+          canvasReads = reads;
+          composeAll = true;
+        }
+      }
       if (docCanvas.width !== doc.width || docCanvas.height !== doc.height) {
         docCanvas.width = doc.width;
         docCanvas.height = doc.height;
@@ -1222,6 +1241,7 @@
     // Nothing on screen: no reason to hold a page's worth of pixels, or the closed page
     if (!doc) {
       composedDoc = null;
+      canvasLayers = null;
       onScreen = null;
       onScreenMeta = null;
       docCanvas.width = 1;
@@ -1418,9 +1438,24 @@
     ui.dragB.setAttribute("d", d);
   };
 
+  // The tool, Character panel and overlay all ask about the same selection.
+  // Keep stack order (the lead layer can be anywhere in a multi-selection).
+  const chosenLayers = new WeakMap();
   const activeLayers = () => {
     const doc = app.doc;
-    return doc ? doc.state.layers.filter((layer) => doc.state.activeIds.includes(layer.id)) : [];
+    if (!doc) return [];
+    const { layers, activeIds } = doc.state;
+    if (activeIds.length === 1) {
+      const only = PS.layerIndex(doc).get(activeIds[0]);
+      return only ? [only] : [];
+    }
+    if (!activeIds.length) return [];
+    const kept = chosenLayers.get(doc);
+    if (kept?.layers === layers && kept.activeIds === activeIds) return kept.list.slice();
+    const ids = new Set(activeIds);
+    const list = layers.filter((layer) => ids.has(layer.id));
+    chosenLayers.set(doc, { layers, activeIds, list });
+    return list.slice();
   };
   const activeLayer = () => {
     const list = activeLayers();
@@ -1894,7 +1929,7 @@
     ui.box.classList.toggle("box--paragraph", list.length === 1 && showTextBox(list[0]));
     // Show Transform Controls off: no frame around texts either, until one is typed in
     if (!(texts && !typing && !Shell.touch && !settings.transformControls)) ui.box.removeAttribute("hidden");
-    if (texts) taskBarBox = { x0, y0, x1, y1 };
+    if (texts || (list.length === 1 && list[0].kind === "raster")) taskBarBox = { x0, y0, x1, y1 };
     // The move tool's way into Free Transform, for pixel layers
     if (settings.transformControls && !Shell.touch && !typing && list.every((layer) => layer.kind === "raster" && !PS.lockOf(layer, "position") && !PS.lockOf(layer, "pixels") && !layer.adjustment)) {
       const SIZE = handleSize();
@@ -3448,6 +3483,10 @@
   };
 
   const setTool = (tool) => {
+    if (app.tool!==tool) {
+      window.TypeRApp?.lettering?.cancelSample();
+      window.TypeRApp?.lettering?.quick.cancel();
+    }
     if (!ui.editor.hidden && tool !== "text") endEdit();
     // A frame worked on is cropped on the way out. One that only opened on a selection isn't.
     commitTransform();
@@ -5554,7 +5593,8 @@
         pageChanged(null);
         tonesChanged(composedDoc);
       }
-      Flow.left(composedDoc, drawn ? docCanvas : null);
+      const known = drawn && pageTones.get(composedDoc);
+      Flow.left(composedDoc, drawn ? docCanvas : null, known && !known.stale ? known.tones : undefined);
     }
     return Flow.entered(doc);
   };
@@ -6825,6 +6865,7 @@
   // Task Bar brings it back). It follows the text, and steps aside during a drag.
   const taskBar = $("ctxbar");
   let taskBarKey = "";
+  const textBarByState = new WeakMap();
   // Its size, measured when it's built again, or a few times a second: measuring it on every
   // frame, after the overlay was written, costs a layout each time
   let taskBarMeasured = { key: null, built: null, width: 0, height: 0 };
@@ -6970,6 +7011,7 @@
     });
     return grip;
   };
+  const quickEffects = layer => layer.effects?.disabled ? [] : ["stroke","dropShadow","outerGlow","innerGlow"].filter(name=>fxIsOn(layer,name));
   const buildTaskBar = () => {
     const c = textControls(taskBar, true);
     const sizeIcon = scrubbed("", c.size, c.sizeBox);
@@ -7013,12 +7055,44 @@
       taskBar.hidden = true;
       return;
     }
+    const one = box && !hasSelection() && !textStep() && activeLayers().length === 1 && activeLayer();
+    const part = one && ops.maskTarget()?.part;
+    if (one && (part || (!texts.length && one.kind === "raster"))) {
+      const key = ["context",one.id,part,!!one.mask,!!one.embedded,!!one.mask?.disabled,!!one.vectorMask?.disable,!!one.locked].join();
+      if (key !== taskBarKey) {
+        taskBarKey = key;
+        taskBar.replaceChildren(taskBarGrip());
+        const items = part ? maskMenuOf(one.id,part).filter(i=>i && !i.label.startsWith("Delete")).slice(0,3)
+          : [one.embedded && studio.layer.find(i=>i.label==="Edit Contents"),addMaskItem,LAYER_STYLE_ITEMS[0]];
+        for (const i of items) {
+          if (!i || (i.enabled && !i.enabled())) continue;
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "btn btn--small";
+          b.textContent = T(i.label);
+          b.onclick = () => i.action();
+          taskBar.append(b);
+        }
+        taskBar.append(iconButton("close", T("Hide the contextual task bar"), false, () => setTaskBar(false)));
+      }
+      taskBar.hidden = false;
+      putTaskBar(box);
+      return;
+    }
     if (!texts.length || textStep()) {
       placeSelectionBar();
       return;
     }
     const layer = texts[0];
-    const key = JSON.stringify([texts.map((item) => item.id), styleShown(layer), layer.params.layerText.paragraphStyleRange[0].paragraphStyle.alignment, Fonts.generation, recentGradientsSeen, gradientOn(layer), typePixelsPerPoint()]);
+    const run = styleShown(layer), unit = typePixelsPerPoint();
+    let lastTextBar = textBarByState.get(app.doc.state);
+    if (!lastTextBar || lastTextBar.run !== run || lastTextBar.fonts !== Fonts.generation ||
+        lastTextBar.unit !== unit || lastTextBar.gradients !== recentGradientsSeen || lastTextBar.layer !== layer) {
+      const key = JSON.stringify([texts.map(item=>item.id), !!layer.scriptLine, studio.lettering.quick.bubble.enabled(), quickEffects(layer), run, layer.params.layerText.paragraphStyleRange[0].paragraphStyle.alignment, Fonts.generation, recentGradientsSeen, gradientOn(layer), unit]);
+      lastTextBar = {run,layer,fonts:Fonts.generation,unit,gradients:recentGradientsSeen,key};
+      textBarByState.set(app.doc.state,lastTextBar);
+    }
+    const key = lastTextBar.key;
     const busy = scrubbing || (taskBar.contains(document.activeElement) && document.activeElement.tagName === "INPUT");
     if (key !== taskBarKey && !busy) {
       taskBarKey = key;
@@ -10119,12 +10193,37 @@
     }
     return token;
   };
+  const textControlValues = (layer) => {
+    const text = layer.params.layerText;
+    const style = styleShown(layer);
+    return [style, style.color ? null : app.fg, text.paragraphStyleRange[0].paragraphStyle, text.antiAlias,
+      text.textShape, Boolean(layer.rotated), Boolean(layer.warp), Boolean(layer.envelope), Boolean(warpTargets().length)];
+  };
+  let moveReadout = null;
+  const refreshOptions = () => {
+    if (app.tool !== "move" && app.tool !== "text") return;
+    if (optionsSignature() !== optionsShown) return renderOptions();
+    if (!moveReadout || scrubbing) return;
+    const { x, y, size } = moveReadout;
+    const box = PS.frameOf(activeLayer(), app.doc);
+    if (document.activeElement !== x && x.valueAsNumber !== Math.round(box.left)) x.value = Math.round(box.left);
+    if (document.activeElement !== y && y.valueAsNumber !== Math.round(box.top)) y.value = Math.round(box.top);
+    const dimensions = `${Math.round(box.width)} × ${Math.round(box.height)} px`;
+    if (size.textContent !== dimensions) size.textContent = dimensions;
+  };
   let optionsShown = "";
   const optionsSignature = () => {
     const doc = app.doc;
     // A transform or a warp under way: the bar shows its numbers, built again every time as before
     if (transform || warpedLayer()) return "live:" + nextToken++;
-    const active = doc ? doc.state.layers.filter((layer) => doc.state.activeIds.includes(layer.id)) : [];
+    const active = activeLayers();
+    if ((app.tool === "move" || app.tool === "text") && active.length === 1 && active[0].kind === "text") {
+      const layer = active[0];
+      // The controls act on the current selection. The position and size have
+      // their own readout, and typing has its own Split Text state.
+      return JSON.stringify([app.tool, doc.id, Fonts.generation, settings.hiddenChars, recentGradientsSeen, typePixelsPerPoint(),
+        textControlValues(layer), app.textDefaults.verticalAlign, gradientOn(layer), Boolean(splitRefusal())]);
+    }
     return [app.tool, doc ? doc.id : "", Fonts.generation, settings.hiddenChars ? 1 : 0, recentGradientsSeen, editing ? editing.id + ":" + (editRange() || []).join("-") : "", active.map((layer) => layer.id + ":" + tokenOf(layer)).join(","), tokenOf(app.textDefaults), typePixelsPerPoint()].join("|");
   };
   let bucketPattern = null;
@@ -10165,6 +10264,7 @@
     if (scrubbing) return;
     if (bar.contains(document.activeElement) && document.activeElement.tagName === "INPUT" && document.activeElement.type !== "checkbox") return;
     optionsShown = optionsSignature();
+    moveReadout = null;
     bar.textContent = "";
     const tool = app.tool;
     const head = document.createElement("span");
@@ -10256,9 +10356,12 @@
           const delta = Math.round(value - (axis === "x" ? now.left : now.top));
           if (delta) ops.moveLayers(doc.state.activeIds, axis === "x" ? delta : 0, axis === "y" ? delta : 0);
         };
-        bar.appendChild(labelled("X", numberInput(Math.round(box.left), undefined, undefined, set("x"))));
-        bar.appendChild(labelled("Y", numberInput(Math.round(box.top), undefined, undefined, set("y"))));
+        const x = numberInput(Math.round(box.left), undefined, undefined, set("x"));
+        const y = numberInput(Math.round(box.top), undefined, undefined, set("y"));
+        bar.appendChild(labelled("X", x));
+        bar.appendChild(labelled("Y", y));
         const size = document.createElement("span");
+        if (layer.kind === "text" && doc.state.activeIds.length === 1) moveReadout = { x, y, size };
         size.className = "obar__hint";
         size.textContent = `${Math.round(box.width)} × ${Math.round(box.height)} px`;
         bar.appendChild(size);
@@ -11686,8 +11789,14 @@
       if (current.copying && Math.hypot(dx, dy) >= 1) {
         current.copying = false;
         ops.endLiveMove(false);
+        const doc = app.doc;
+        // The provisional copy can discard both redo steps and the oldest
+        // undo step at the history limit. Keep the entries until release.
+        const history = doc.history.slice();
+        const index = doc.historyIndex;
         ops.duplicateLayers();
-        ops.beginLiveMove(app.doc.state.activeIds);
+        current.copy = { doc, history, index, after: doc.history[doc.historyIndex] };
+        ops.beginLiveMove(doc.state.activeIds);
       }
       if (event.shiftKey) {
         if (Math.abs(dx) > Math.abs(dy)) dy = 0;
@@ -11940,7 +12049,7 @@
       queueMicrotask(() => {
         if (gesture === null) {
           renderAfterState();
-          if ((app.tool === "move" || app.tool === "text") && optionsSignature() !== optionsShown) renderOptions();
+          refreshOptions();
         }
       });
     }
@@ -12023,6 +12132,13 @@
     } else if (kind === "move") {
       if (dropFromTab(current, event, point, cancelled)) return;
       ops.endLiveMove(!cancelled);
+      if (cancelled && current.copy) {
+        const { doc, history, index, after } = current.copy;
+        if (app.doc === doc && doc.history[doc.historyIndex] === after && doc.history[doc.historyIndex - 1] === history[index]) {
+          doc.history.splice(0, doc.history.length, ...history);
+          ops.jump(index);
+        }
+      }
       if (!cancelled && !current.moved && current.tapEdit) beginEdit(current.tapEdit, false, event);
       // Moved while typed in: the caret goes along. Only clicked: the edit ends, as anywhere outside.
       if (current.endsEdit) {
@@ -12113,6 +12229,12 @@
   // Escape while a marquee, a lasso, a Bubble Cleaner's shape or a text box is being drawn gives
   // it up, as in Photoshop: the selection there was stays, and letting go does nothing more
   const DROPPED_BY_ESCAPE = new Set(["rectangle", "ellipse", "lasso", "clean", "textBox"]);
+  const cancelMove = (event) => {
+    if (event.key !== "Escape" || gesture?.kind !== "move" || gesture.carried || multi || !app.doc?.live) return false;
+    event.preventDefault();
+    finishGesture({ type: "pointercancel", pointerId: gesture.id });
+    return true;
+  };
   const dropDrawnShape = (event) => {
     if (event.key !== "Escape" || !gesture || !(DROPPED_BY_ESCAPE.has(gesture.kind) || gesture.kind === "patch")) return false;
     event.preventDefault();
@@ -13164,7 +13286,7 @@
     words.spellcheck = false;
     words.addEventListener("input", () => {
       layerFind.words = words.value;
-      layersKey = "";
+      layerList = null;
       renderLayers();
     });
     words.addEventListener("keydown", (event) => {
@@ -13186,7 +13308,7 @@
         else layerFind.kinds.add(kind);
         button.classList.toggle("is-on", layerFind.kinds.has(kind));
         button.setAttribute("aria-pressed", String(layerFind.kinds.has(kind)));
-        layersKey = "";
+        layerList = null;
         renderLayers();
       });
       row.appendChild(button);
@@ -13706,7 +13828,7 @@
     findUi.button.setAttribute("aria-pressed", "true");
     findUi.words.focus();
     findUi.words.select();
-    layersKey = "";
+    layerList = null;
     renderLayers();
   };
   const closeFind = () => {
@@ -13723,7 +13845,7 @@
       button.setAttribute("aria-pressed", "false");
     });
     if (typing) ui.layers.focus();
-    layersKey = "";
+    layerList = null;
     renderLayers();
   };
 
@@ -13777,7 +13899,7 @@
     } catch (error) {
       // Kept for this visit only
     }
-    layersKey = "";
+    layerList = null;
     renderLayers();
   };
   // One per layer: a layer's past versions, kept by the history, don't keep a thumbnail each
@@ -13796,13 +13918,14 @@
   const thumbOf = (layer, doc) => {
     const pixels = thumbPixels();
     const kept = thumbs.get(layer.id);
-    if (kept && kept.layer === layer && kept.pixels === pixels) return kept.canvas;
+    if (kept && kept.layer === layer && kept.pixels === pixels && kept.dw === doc.width && kept.dh === doc.height) return kept.canvas;
     const visual = PS.visualOf(layer, doc);
     const vCanvas = visual ? visual.canvas : null;
     const vVersion = visual ? (visual.version || 0) : 0;
     const vx = visual ? visual.x : 0;
     const vy = visual ? visual.y : 0;
-    if (kept && kept.pixels === pixels && kept.vCanvas === vCanvas && kept.vx === vx && kept.vy === vy && kept.dw === doc.width && kept.dh === doc.height) {
+    const cpu = vCanvas && PS.offCard(vCanvas);
+    if (kept && kept.pixels === pixels && kept.vCanvas === vCanvas && kept.cpu === cpu && kept.vx === vx && kept.vy === vy && kept.dw === doc.width && kept.dh === doc.height) {
       if (kept.vVersion === vVersion) {
         kept.layer = layer;
         return kept.canvas;
@@ -13846,7 +13969,7 @@
     if (visual) {
       // A layer past the graphics card's largest texture (a webtoon strip's) is made small by
       // the processor, where it is: sent whole to the card, it holds up the end of each stroke
-      const ctx = canvas.getContext("2d", PS.offCard(visual.canvas) ? { willReadFrequently: true } : undefined);
+      const ctx = canvas.getContext("2d", cpu ? { willReadFrequently: true } : undefined);
       const only = !layer.bitmap && vVersion > 0 && PS.touchedSince ? PS.touchedSince(visual.canvas, 0, vVersion) : null;
       if (only && only.right > only.left && only.bottom > only.top) {
         const sx = only.left;
@@ -13864,11 +13987,11 @@
       kept.canvas.width = 0;
       kept.canvas.height = 0;
     }
-    thumbs.set(layer.id, { layer, vCanvas, vVersion, vx, vy, dw: doc.width, dh: doc.height, pixels, canvas });
+    thumbs.set(layer.id, { layer, vCanvas, vVersion, vx, vy, dw: doc.width, dh: doc.height, pixels, canvas, cpu });
     return canvas;
   };
 
-  let layersKey = "";
+  let layerList = null;
   // A mask's thumbnail being dragged to another layer: { id, part }
   let maskDrag = null;
   // A click on the name of the layer already chosen, the mouse still: the name to type, once
@@ -13999,6 +14122,7 @@
   };
   // Folders open or closed: not a step of history, as in Photoshop
   const setFoldersOpen = (doc, ids, open) => {
+    if (!ids.length) return false;
     const wanted = new Set(ids);
     let changed = false;
     const layers = doc.state.layers.map((item) => {
@@ -14013,7 +14137,7 @@
   };
   // A layer chosen anywhere else, on the page or with the keys, opens the folders it is in
   const foldersAround = (doc) => {
-    const byId = new Map(doc.state.layers.map((layer) => [layer.id, layer]));
+    const byId = PS.layerIndex(doc);
     const out = [];
     doc.state.activeIds.forEach((id) => {
       const layer = byId.get(id);
@@ -14135,7 +14259,7 @@
     }
     if (!doc) {
       ui.layers.textContent = "";
-      layersKey = "";
+      layerList = null;
       shownActive = "";
       return;
     }
@@ -14144,463 +14268,87 @@
     shownActive = activeKey;
     if (activeChanged && !finding()) setFoldersOpen(doc, foldersAround(doc), true);
     const target = ops.maskTarget();
-    // The text being typed renames its layer at every key: its row follows, the list stays
-    const typed = editing && !finding() ? doc.state.layers.find((layer) => layer.id === editing.id) : null;
-    if (typed) {
-      const shownName = ui.layers.querySelector(`#layer-row-${typed.id} .layer__name`);
-      if (shownName && !shownName.firstElementChild && shownName.textContent !== typed.name) shownName.textContent = typed.name;
+    const { layers, activeIds } = doc.state;
+    const key = JSON.stringify([doc.id, doc.width, doc.height, Fonts.generation, thumbPixels(), target?.id, target?.part, doc.maskView?.id, doc.maskView?.part, doc.maskView?.mode]);
+    const previous = layerList?.key === key ? layerList : null;
+    if (previous?.layers === layers && !activeChanged) return;
+    const single = activeIds.length === 1 ? activeIds[0] : null;
+    const selected = new Set(activeIds);
+    // A selection changes the row and its open effects together. The mask target
+    // also depends on whether this layer is the only one selected.
+    const mark = (entry, id) => {
+      if (!entry) return;
+      const on = selected.has(id);
+      if (entry.selected !== on) {
+        entry.selected = on;
+        entry.row.classList.toggle("is-on", on);
+        entry.row.setAttribute("aria-selected", String(on));
+        for (const sub of entry.effects) sub.classList.toggle("is-on", on);
+      }
+      if (entry.layer.mask || entry.layer.vectorMask) {
+        entry.row.querySelector(".layer__thumb").classList.toggle("is-target", single === id && target?.id !== id);
+      }
+    };
+    if (previous?.layers === layers) {
+      for (const id of previous.selected) mark(previous.rows.get(id), id);
+      for (const id of selected) if (!previous.selected.has(id)) mark(previous.rows.get(id), id);
+      previous.selected = selected;
+    } else {
+      const byId = PS.layerIndex(doc);
+      const links = new Map();
+      for (const layer of layers) {
+        if (layer.link) links.set(layer.link, (links.get(layer.link) || 0) + 1);
+      }
+      const clipping = ops.clipping(doc);
+      const bases = new Set(Array.from(clipping.baseOf.values(), (base) => base.id));
+      const filtered = finding();
+      const rows = new Map();
+      // History shares unchanged layer objects. Keep their listeners and canvases
+      // unless a neighbour or parent changed what belongs on this row.
+      for (let i = layers.length - 1; i >= 0; i--) {
+        const layer = layers[i];
+        if (filtered ? !foundLayer(layer) : hiddenByFolder(layer, byId)) continue;
+        const depth = filtered ? 0 : depthOf(layer, byId);
+        const dimmed = inHiddenFolder(layer, byId);
+        const clipped = clipping.clipped.has(layer.id);
+        const base = bases.has(layer.id);
+        const linked = links.get(layer.link) > 1;
+        let entry = previous?.rows.get(layer.id);
+        if (entry && entry.layer === layer && entry.depth === depth && entry.dimmed === dimmed && entry.clipped === clipped && entry.base === base && entry.linked === linked) {
+          if (activeChanged) mark(entry, layer.id);
+        } else {
+          entry = { layer, depth, dimmed, clipped, base, linked, selected: selected.has(layer.id) };
+          entry.row = makeLayerRow(doc, entry, filtered, single, target);
+          entry.effects = !filtered && fxOpen.has(layer.id) && hasFx(layer) ? fxRows(layer, doc, depth) : [];
+        }
+        rows.set(layer.id, entry);
+      }
+      const scroll = layersScroll;
+      if (!previous || !previous.rows.size) ui.layers.textContent = "";
+      else for (const [id, entry] of previous.rows) {
+        if (entry === rows.get(id)) continue;
+        entry.row.remove();
+        for (const sub of entry.effects) sub.remove();
+      }
+      let next = ui.layers.firstChild;
+      const place = (node) => {
+        if (node === next) next = next.nextSibling;
+        else ui.layers.insertBefore(node, next);
+      };
+      for (const entry of rows.values()) {
+        place(entry.row);
+        for (const sub of entry.effects) place(sub);
+      }
+      if (filtered && !rows.size) {
+        const none = document.createElement("li");
+        none.className = "layers__none";
+        none.setAttribute("role", "presentation");
+        none.textContent = T("No layer matches.");
+        ui.layers.appendChild(none);
+      }
+      layerList = { key, layers, rows, selected };
+      if (scroll && !previous) ui.layers.scrollTop = scroll;
     }
-    const key = JSON.stringify([doc.id, doc.state.activeIds, doc.historyIndex, doc.state.layers.map((layer) => [layer.id, layer.visible, typed === layer ? "" : layer.name, layer.locked, layer.open, (layer.paint || []).length, Boolean(layer.clipping), layer.color || "", layer.locks || 0, PS.fillOf(layer), layer.link || 0, hasFx(layer) ? [layer.stroke || 0, fxNamesOf(layer).length ? layer.effects : 0, fxOpen.has(layer.id)] : 0]), Fonts.generation, target ? [target.id, target.part] : null, doc.maskView ? doc.maskView.mode : null, thumbPixels(), layerFind.open, layerFind.words, Array.from(layerFind.kinds)]);
-    if (key === layersKey) return;
-    layersKey = key;
-    const byId = new Map(doc.state.layers.map((layer) => [layer.id, layer]));
-    const clipping = ops.clipping(doc);
-    const bases = new Set(Array.from(clipping.baseOf.values()).map((base) => base.id));
-    const single = doc.state.activeIds.length === 1 ? doc.state.activeIds[0] : null;
-    const filtered = finding();
-    const scroll = layersScroll;
-    const frag = document.createDocumentFragment();
-    doc.state.layers.slice().reverse().forEach((layer) => {
-      if (filtered ? !foundLayer(layer) : hiddenByFolder(layer, byId)) return;
-      const depth = filtered ? 0 : depthOf(layer, byId);
-      const row = document.createElement("li");
-      row.className = "layer" + (doc.state.activeIds.includes(layer.id) ? " is-on" : "") + (layer.visible === false ? " is-hidden" : "") + (inHiddenFolder(layer, byId) ? " is-dimmed" : "") + (dragIds && dragIds.includes(layer.id) ? " is-dragged" : "");
-      if (layer.color && labelColor(layer.color)) {
-        row.dataset.color = layer.color;
-        row.style.setProperty("--label", labelColor(layer.color));
-      }
-      row.draggable = true;
-      row.id = `layer-row-${layer.id}`;
-      row.dataset.layerId = String(layer.id);
-      row.setAttribute("role", "option");
-      row.setAttribute("aria-selected", String(doc.state.activeIds.includes(layer.id)));
-      const eye = document.createElement("button");
-      eye.type = "button";
-      eye.tabIndex = -1;
-      eye.className = "layer__eye";
-      eye.innerHTML = ICON.eye;
-      eye.setAttribute("aria-pressed", String(layer.visible !== false));
-      eye.setAttribute("aria-label", `${T("Show or hide")}: ${layer.name}`);
-      eye.title = T("Show or hide. Alt + click: this layer alone. Drag down the eyes: several at once.");
-      eye.addEventListener("pointerdown", (event) => {
-        if (event.pointerType === "touch" || event.button !== 0 || event.altKey) return;
-        // No text selection, no drag of the row: the stroke takes the pointer
-        event.preventDefault();
-        event.stopPropagation();
-        beginEyeStroke(layer, event);
-      });
-      eye.addEventListener("click", (event) => {
-        event.stopPropagation();
-        if (event.altKey) soloLayer(layer);
-        else ops.toggleLayer(layer.id);
-      });
-      // Its own menu, as in Photoshop: the others shown or hidden, and the colour labels
-      eye.addEventListener("contextmenu", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        if (Shell.touch) return;
-        if (!doc.state.activeIds.includes(layer.id)) ops.selectLayer(layer.id);
-        const alone = solo && solo.docId === doc.id && solo.id === layer.id;
-        openContextMenu(event.clientX, event.clientY, [{ label: alone ? "Show Other Layers" : "Hide Other Layers", keys: "", action: () => soloLayer(layer) }, null, ...labelItems()]);
-      });
-      row.appendChild(eye);
-      const indent = document.createElement("span");
-      indent.style.width = `${depth * 12}px`;
-      indent.style.flex = "none";
-      row.appendChild(indent);
-      if (layer.kind === "group") {
-        const twist = document.createElement("button");
-        twist.type = "button";
-        twist.tabIndex = -1;
-        twist.className = "layer__twist";
-        twist.textContent = layer.open === false ? "▸" : "▾";
-        twist.setAttribute("aria-label", T("Open or close the group"));
-        twist.title = T("Open or close the group. Alt + click: with the groups inside. Cmd + click: every group.").replace(/Cmd/g, IS_MAC ? "Cmd" : "Ctrl");
-        twist.addEventListener("click", (event) => {
-          event.stopPropagation();
-          const open = layer.open === false;
-          const ids = event.metaKey || event.ctrlKey ? doc.state.layers.map((item) => item.id) : event.altKey ? Array.from(PS.familyOf(doc.state.layers, layer.id)) : [layer.id];
-          setFoldersOpen(doc, ids, open);
-          layersKey = "";
-          renderLayers();
-        });
-        twist.addEventListener("dblclick", (event) => event.stopPropagation());
-        row.appendChild(twist);
-      }
-      // A clipped layer: its arrow points at its base, as in Photoshop
-      if (clipping.clipped.has(layer.id)) {
-        row.classList.add("is-clipped");
-        const arrow = document.createElement("span");
-        arrow.className = "layer__clip";
-        arrow.innerHTML = ICON.clip;
-        arrow.title = T("Clipped to the layer below (Alt + click between them to release)");
-        row.appendChild(arrow);
-      }
-      const thumb = document.createElement("span");
-      thumb.className = "layer__thumb";
-      if (layer.kind === "text") {
-        thumb.classList.add("layer__thumb--text");
-        thumb.textContent = "T";
-      } else if (layer.kind === "group") {
-        thumb.classList.add("layer__thumb--group");
-        thumb.innerHTML = ICON.folder;
-      } else thumb.appendChild(thumbOf(layer, doc));
-      const targeted = layer.id === single && target && target.id === layer.id ? target.part : null;
-      if (layer.id === single && (layer.mask || layer.vectorMask) && !targeted) thumb.classList.add("is-target");
-      row.appendChild(thumb);
-      [["mask", layer.mask], ["vector", layer.vectorMask]].forEach(([part, mask]) => {
-        if (!mask) return;
-        const off = part === "vector" ? mask.disable : mask.disabled;
-        const unlinked = part === "vector" ? mask.notLink : mask.unlinked;
-        const link = document.createElement("button");
-        link.type = "button";
-        link.tabIndex = -1;
-        link.className = "layer__link" + (unlinked ? " is-off" : "");
-        link.innerHTML = ICON.link;
-        link.title = unlinked ? T("Link the mask to its layer") : T("Unlink the mask from its layer");
-        link.setAttribute("aria-label", link.title);
-        link.addEventListener("click", (event) => {
-          event.stopPropagation();
-          toggleMaskLink(layer, part);
-        });
-        row.appendChild(link);
-        const box = document.createElement("span");
-        box.className = "layer__mask" + (part === "vector" ? " layer__mask--vector" : "") + (targeted === part ? " is-target" : "") + (off ? " is-off" : "");
-        box.dataset.part = part;
-        box.appendChild(maskThumbOf(layer, doc, part));
-        box.title = part === "vector" ? T("Vector mask. Shift + click: disable. Alt + click: show it alone. Cmd + click: load it as a selection.").replace(/Cmd/g, IS_MAC ? "Cmd" : "Ctrl") : T("Layer mask. Shift + click: disable. Alt + click: show it alone. Cmd + click: load it as a selection. Double-click: its properties.").replace(/Cmd/g, IS_MAC ? "Cmd" : "Ctrl");
-        if (doc.maskView && doc.maskView.id === layer.id && doc.maskView.part === part) box.classList.add("is-viewed");
-        box.addEventListener("click", (event) => {
-          event.stopPropagation();
-          if (event.shiftKey && !(event.metaKey || event.ctrlKey)) {
-            toggleMaskOn(layer, part);
-            return;
-          }
-          if (event.metaKey || event.ctrlKey) {
-            ops.maskToSelection(layer.id, event.shiftKey && event.altKey ? "intersect" : event.shiftKey ? "add" : event.altKey ? "subtract" : null, part);
-            return;
-          }
-          if (!(doc.state.activeIds.length === 1 && doc.state.activeIds[0] === layer.id)) ops.selectLayer(layer.id);
-          ops.setMaskTarget(layer.id, part);
-          if (event.altKey) toggleMaskView("alone");
-          layersKey = "";
-          renderLayers();
-          showColors();
-          renderStatus();
-        });
-        box.addEventListener("dblclick", (event) => {
-          event.stopPropagation();
-          if (part === "mask") openMaskProperties(layer.id);
-        });
-        box.addEventListener("contextmenu", (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          if (Shell.touch) return;
-          if (!(doc.state.activeIds.length === 1 && doc.state.activeIds[0] === layer.id)) ops.selectLayer(layer.id);
-          ops.setMaskTarget(layer.id, part);
-          openContextMenu(event.clientX, event.clientY, maskMenuOf(layer.id, part));
-        });
-        // Dragged onto another layer, it goes there; with Alt, a copy does
-        box.addEventListener("pointerdown", () => { maskDrag = { id: layer.id, part }; });
-        row.appendChild(box);
-      });
-      const name = document.createElement("span");
-      name.className = "layer__name" + (bases.has(layer.id) ? " is-base" : "");
-      name.textContent = layer.clean ? "TypeR Clean" : layer.name;
-      name.addEventListener("pointerdown", (event) => {
-        cancelNameClick();
-        if (event.button !== 0 || event.pointerType !== "mouse" || layer.isBackground) return;
-        const ids = doc.state.activeIds;
-        nameClick = { id: layer.id, x: event.clientX, y: event.clientY, alone: ids.length === 1 && ids[0] === layer.id, timer: 0 };
-      });
-      name.addEventListener("click", (event) => {
-        const pending = nameClick;
-        if (!pending || pending.id !== layer.id || event.detail !== 1) return cancelNameClick();
-        const still = Math.hypot(event.clientX - pending.x, event.clientY - pending.y) < 4;
-        if (!pending.alone || !still || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || !onNameText(event, name)) return cancelNameClick();
-        pending.timer = setTimeout(() => {
-          nameClick = null;
-          const now = app.doc;
-          const current = now && now.state.layers.find((item) => item.id === pending.id);
-          const nameEl = document.querySelector(`#layer-row-${pending.id} .layer__name`);
-          if (!current || !nameEl || nameEl.querySelector("input") || now.state.activeIds.length !== 1 || now.state.activeIds[0] !== pending.id) return;
-          if (ui.modal.open || ui.layerStyle || !ui.editor.hidden) return;
-          renameRow(current, nameEl);
-        }, 450);
-      });
-      row.appendChild(name);
-      if (layer.kind === "text") {
-        const ps = layer.params.layerText.textStyleRange[0].textStyle.fontPostScriptName;
-        if (Fonts.isMissing(ps)) {
-          const flag = document.createElement("span");
-          flag.className = "layer__flag";
-          flag.textContent = "!";
-          flag.title = fill(T("Missing font: {font}"), { font: ps });
-          row.appendChild(flag);
-        }
-        // A smart object's Smart Filter: its dialog by a double click, as in Photoshop
-        if (ops.smartFilterOf(layer, "motionBlur")) {
-          const smart = document.createElement("button");
-          smart.type = "button";
-          smart.tabIndex = -1;
-          smart.className = "layer__fx";
-          smart.textContent = "≋";
-          smart.title = fill(T("Smart Filter: {name}. Double-click to change it or take it off."), { name: T("Motion Blur") });
-          smart.addEventListener("dblclick", (event) => {
-            event.stopPropagation();
-            if (!doc.state.activeIds.includes(layer.id) || doc.state.activeIds.length !== 1) ops.selectLayer(layer.id);
-            ops.setMaskTarget(layer.id, null);
-            showMotionBlur();
-          });
-          row.appendChild(smart);
-        }
-      }
-      if (layer.adjustment) {
-        const flag = document.createElement("span");
-        flag.className = "layer__flag";
-        flag.textContent = "fx";
-        flag.title = T("Adjustment layer: kept in the file, not shown here.");
-        row.appendChild(flag);
-      }
-      // Linked to others: the chain, as in Photoshop
-      if (layer.link && linkedTo(layer, doc).length > 1) {
-        const chain = document.createElement("span");
-        chain.className = "layer__linked";
-        chain.innerHTML = ICON.link;
-        chain.title = T("Linked: moves with the layers linked to it");
-        row.appendChild(chain);
-      }
-      // Its effects, folded under it: a click on "fx" opens them, with Alt every layer's
-      if (hasFx(layer)) {
-        const fx = document.createElement("button");
-        fx.type = "button";
-        fx.tabIndex = -1;
-        fx.className = "layer__fx" + (fxOpen.has(layer.id) ? " is-open" : "");
-        fx.textContent = "fx";
-        fx.title = T("Effects: show or hide them under the layer (Alt: every layer's)");
-        fx.addEventListener("click", (event) => {
-          event.stopPropagation();
-          const open = !fxOpen.has(layer.id);
-          const ids = event.altKey ? doc.state.layers.filter(hasFx).map((item) => item.id) : [layer.id];
-          ids.forEach((id) => (open ? fxOpen.add(id) : fxOpen.delete(id)));
-          layersKey = "";
-          renderLayers();
-        });
-        // Twice: the Layer Style dialog, as in Photoshop
-        fx.addEventListener("dblclick", (event) => {
-          event.stopPropagation();
-          openStyleOf(layer);
-        });
-        row.appendChild(fx);
-      }
-      // Its padlock unlocks it, or makes the Background a normal layer, as in Photoshop. Hollow
-      // when only some locks are on.
-      const someLocks = Boolean(layer.locks && (layer.locks.transparency || layer.locks.pixels || layer.locks.position));
-      if (layer.locked || layer.isBackground || someLocks) {
-        const lock = document.createElement("button");
-        lock.type = "button";
-        lock.tabIndex = -1;
-        lock.className = "layer__lock" + (!layer.locked && someLocks ? " is-partial" : "");
-        lock.innerHTML = ICON.lock;
-        lock.title = layer.locked || someLocks ? T("Unlock Layer") : T("Make it a normal layer");
-        lock.setAttribute("aria-label", lock.title);
-        lock.addEventListener("click", (event) => {
-          event.stopPropagation();
-          if (layer.locked || someLocks) ops.setLayerProps(layer.id, { locked: false, locks: undefined }, "Unlock Layer");
-          else fromBackground(layer);
-        });
-        lock.addEventListener("dblclick", (event) => event.stopPropagation());
-        row.appendChild(lock);
-      }
-      row.addEventListener("pointerdown", (event) => {
-        if (!event.target.closest(".layer__mask")) maskDrag = null;
-      });
-      row.addEventListener("contextmenu", (event) => {
-        event.preventDefault();
-        if (Shell.touch) return;
-        if (!doc.state.activeIds.includes(layer.id)) ops.selectLayer(layer.id);
-        openContextMenu(event.clientX, event.clientY, [{ label: "Rename", action: () => renameRow(layer, name) }, "Duplicate Layer", "Delete Layer", null, "Group Layers", "Ungroup Layers", null, addMaskItem, addVectorMaskItem, "Create Clipping Mask", null, "Blending Options…", null, "Copy Layer", "Paste Layer", "Copy Layer Style", "Paste Layer Style", null, "Convert to Paragraph Text", "Convert to Point Text", "Split Text", "Text Across Pages", "Rasterize Type", null, "Convert to SFX", "Separate SFX Letters", "Keep in the bank…", null, "Merge Down", "Merge Visible", "Flatten Image", null, "Similar Layers", null, ...labelItems()]);
-      });
-      row.addEventListener("click", (event) => {
-        // Cmd + click on a thumbnail: its pixels as a selection, and with Shift, added to it
-        if ((event.metaKey || event.ctrlKey) && event.target.closest(".layer__thumb") && layer.kind !== "group") {
-          ops.selectLayerPixels(layer.id, event.shiftKey ? "add" : null);
-          return;
-        }
-        // Alt + click on the line between two layers: the upper one is clipped to the lower one,
-        // or let go. Near a row's top edge, it's the line above it.
-        if (event.altKey && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.target.closest(".layer__eye, .layer__twist")) {
-          const rect = row.getBoundingClientRect();
-          const upperRow = event.clientY - rect.top < 6 ? row.previousElementSibling : row;
-          const upper = upperRow && byId.get(Number(upperRow.dataset.layerId));
-          if (upper && upper.kind !== "group" && ops.clipToBelow(upper.id)) return;
-        }
-        // The layer's own thumbnail: what the brushes paint is its pixels again
-        if (event.target.closest(".layer__thumb") && !event.shiftKey && (layer.mask || layer.vectorMask)) {
-          if (!(doc.state.activeIds.length === 1 && doc.state.activeIds[0] === layer.id)) ops.selectLayer(layer.id);
-          ops.setMaskTarget(layer.id, null);
-          layersKey = "";
-          renderLayers();
-          showColors();
-          renderStatus();
-          return;
-        }
-        if (event.shiftKey) {
-          const ids = doc.state.layers.map((item) => item.id);
-          const from = ids.indexOf(doc.state.activeIds[doc.state.activeIds.length - 1]);
-          const to = ids.indexOf(layer.id);
-          const range = ids.slice(Math.min(from, to), Math.max(from, to) + 1);
-          ops.chooseLayers(range);
-          ops.selectLayer(layer.id, false);
-          ops.chooseLayers(range);
-          schedule(false);
-          renderAfterState();
-        } else ops.selectLayer(layer.id, event.metaKey || event.ctrlKey);
-      });
-      // On a text's thumbnail, its words to edit; on the Background, a normal layer; elsewhere on
-      // a text, its Blending Options, as in Photoshop (a click on the name renames it); on a pixel
-      // layer or a folder, the same but on its name, which it renames, as Photoshop's. The other
-      // layers have no Layer Style here: their name.
-      row.addEventListener("dblclick", (event) => {
-        cancelNameClick();
-        if (event.target.closest(".layer__eye, .layer__twist, .layer__lock")) return;
-        if (layer.isBackground) fromBackground(layer);
-        else if (layer.kind === "text" && event.target.closest(".layer__thumb")) beginEdit(layer);
-        else if (layer.kind === "text" ? takesFx(layer) : takesFx(layer) && !onNameText(event, name)) openStyleOf(layer, "blending");
-        else renameRow(layer, name);
-      });
-      row.addEventListener("dragstart", (event) => {
-        if (eyeStroke || row.querySelector("input")) {
-          event.preventDefault();
-          return;
-        }
-        if (maskDrag && maskDrag.id === layer.id) {
-          dragIds = null;
-          event.dataTransfer.effectAllowed = "copyMove";
-          event.dataTransfer.setData("text/plain", layer.name);
-          return;
-        }
-        maskDrag = null;
-        fxDrag = null;
-        dragSource = doc;
-        // From the chosen layers, they all go; from another one, that one alone
-        dragIds = doc.state.activeIds.includes(layer.id) ? doc.state.layers.filter((item) => doc.state.activeIds.includes(item.id)).map((item) => item.id) : [layer.id];
-        dragFamily = new Set();
-        dragIds.forEach((id) => PS.familyOf(doc.state.layers, id).forEach((member) => dragFamily.add(member)));
-        event.dataTransfer.effectAllowed = "copyMove";
-        event.dataTransfer.setData("text/plain", layer.name);
-        // What follows the pointer: the name, or how many layers go
-        const ghost = document.createElement("div");
-        ghost.className = "layer-ghost";
-        ghost.textContent = dragIds.length > 1 ? fill(T("{count} layers"), { count: dragIds.length }) : layer.clean ? "TypeR Clean" : layer.name;
-        document.body.appendChild(ghost);
-        event.dataTransfer.setDragImage(ghost, -10, -6);
-        setTimeout(() => ghost.remove(), 0);
-        const going = dragIds;
-        requestAnimationFrame(() => {
-          if (dragIds !== going) return;
-          going.forEach((id) => {
-            const moving = $(`layer-row-${id}`);
-            if (moving) moving.classList.add("is-dragged");
-          });
-        });
-      });
-      row.addEventListener("dragover", (event) => {
-        // Effects dragged from another layer: onto a text, or a stroke onto a folder
-        if (fxDrag) {
-          if (!fxTakes(byId.get(fxDrag.id), layer, fxDrag.only)) return;
-          event.preventDefault();
-          event.dataTransfer.dropEffect = event.altKey ? "copy" : "move";
-          if (!row.classList.contains("drop-inside")) {
-            clearDrops();
-            row.classList.add("drop-inside");
-          }
-          return;
-        }
-        if (maskDrag && dragIds === null) {
-          if (maskDrag.id === layer.id || !ops.canHaveMask(layer)) return;
-          event.preventDefault();
-          event.dataTransfer.dropEffect = event.altKey ? "copy" : "move";
-          row.classList.add("drop-inside");
-          return;
-        }
-        if (!dragIds) return;
-        // Into itself, never; onto itself with Alt, a copy just above. From another page, a copy.
-        const foreign = dragSource !== doc;
-        const self = !foreign && dragIds.includes(layer.id);
-        if (!foreign && dragFamily.has(layer.id) && !(self && event.altKey)) {
-          clearDrops();
-          previewDrop(null);
-          return;
-        }
-        event.preventDefault();
-        event.dataTransfer.dropEffect = event.altKey || foreign ? "copy" : "move";
-        const rect = row.getBoundingClientRect();
-        const y = (event.clientY - rect.top) / rect.height;
-        let where = layer.kind === "group" && !self && y > 0.3 && y < 0.7 ? "inside" : y < 0.5 ? "above" : "below";
-        if (layer.isBackground) where = "above";
-        // Just under an open folder's row is the top of what it holds
-        const intoOpen = where === "below" && layer.kind === "group" && layer.open !== false && !filtered;
-        const shown = `drop-${where}`;
-        if (!row.classList.contains(shown)) {
-          clearDrops();
-          row.classList.add(shown);
-        }
-        row.dataset.drop = intoOpen ? "inside" : where;
-        row.style.setProperty("--drop-indent", `${24 + (depth + (intoOpen || where === "inside" ? 1 : 0)) * 12}px`);
-        // The page shows the new order before the drop
-        previewDrop(foreign || event.altKey ? null : [layer.id, row.dataset.drop]);
-      });
-      row.addEventListener("dragleave", (event) => {
-        if (!row.contains(event.relatedTarget)) row.classList.remove("drop-above", "drop-below", "drop-inside");
-      });
-      row.addEventListener("drop", (event) => {
-        event.preventDefault();
-        row.classList.remove("drop-above", "drop-below", "drop-inside");
-        if (fxDrag) {
-          const from = byId.get(fxDrag.id);
-          const { only } = fxDrag;
-          fxDrag = null;
-          if (fxTakes(from, layer, only)) moveEffects(from, layer, event.altKey, only);
-          return;
-        }
-        if (maskDrag && dragIds === null) {
-          const from = maskDrag;
-          maskDrag = null;
-          const into = byId.get(layer.id);
-          const key = from.part === "vector" ? "vectorMask" : "mask";
-          if (into && into[key]) {
-            dialog({ title: T("Replace the mask?"), body: fill(T("{name} already has a mask. Replace it?"), { name: into.name }), ok: T("Replace") }).then((yes) => {
-              if (yes) ops.transferMask(from.id, layer.id, event.altKey, from.part);
-            });
-          } else ops.transferMask(from.id, layer.id, event.altKey, from.part);
-          return;
-        }
-        const ids = dragIds;
-        const source = dragSource;
-        endLayerDrag();
-        if (!ids || !row.dataset.drop) return;
-        if (source !== doc) ops.pasteLayersFrom(source, ids, layer.id, row.dataset.drop);
-        else ops.reorderLayers(ids, layer.id, row.dataset.drop, event.altKey);
-      });
-      row.addEventListener("dragend", () => {
-        endLayerDrag();
-        maskDrag = null;
-        fxDrag = null;
-      });
-      frag.appendChild(row);
-      if (hasFx(layer) && fxOpen.has(layer.id) && !filtered) fxRows(layer, doc, depth).forEach((sub) => frag.appendChild(sub));
-    });
-    if (filtered && !frag.firstChild) {
-      const none = document.createElement("li");
-      none.className = "layers__none";
-      none.setAttribute("role", "presentation");
-      none.textContent = T("No layer matches.");
-      frag.appendChild(none);
-    }
-    ui.layers.textContent = "";
-    ui.layers.appendChild(frag);
-    if (scroll) ui.layers.scrollTop = scroll;
     // The active layer, chosen from anywhere, comes into view: just enough, as in Photoshop
     if (activeChanged) {
       const leadId = doc.state.activeIds[doc.state.activeIds.length - 1];
@@ -14617,6 +14365,453 @@
       }
       layersScrollId = leadId;
     }
+  };
+
+  const makeLayerRow = (doc, entry, filtered, single, target) => {
+    const { layer, depth, dimmed, clipped, base, linked, selected } = entry;
+    const row = document.createElement("li");
+    row.className = "layer" + (selected ? " is-on" : "") + (layer.visible === false ? " is-hidden" : "") + (dimmed ? " is-dimmed" : "") + (dragIds && dragIds.includes(layer.id) ? " is-dragged" : "");
+    if (layer.color && labelColor(layer.color)) {
+      row.dataset.color = layer.color;
+      row.style.setProperty("--label", labelColor(layer.color));
+    }
+    row.draggable = true;
+    row.id = `layer-row-${layer.id}`;
+    row.dataset.layerId = String(layer.id);
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", String(selected));
+    const eye = document.createElement("button");
+    eye.type = "button";
+    eye.tabIndex = -1;
+    eye.className = "layer__eye";
+    eye.innerHTML = ICON.eye;
+    eye.setAttribute("aria-pressed", String(layer.visible !== false));
+    eye.setAttribute("aria-label", `${T("Show or hide")}: ${layer.name}`);
+    eye.title = T("Show or hide. Alt + click: this layer alone. Drag down the eyes: several at once.");
+    eye.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "touch" || event.button !== 0 || event.altKey) return;
+      // No text selection, no drag of the row: the stroke takes the pointer
+      event.preventDefault();
+      event.stopPropagation();
+      beginEyeStroke(layer, event);
+    });
+    eye.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (event.altKey) soloLayer(layer);
+      else ops.toggleLayer(layer.id);
+    });
+    // Its own menu, as in Photoshop: the others shown or hidden, and the colour labels
+    eye.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (Shell.touch) return;
+      if (!doc.state.activeIds.includes(layer.id)) ops.selectLayer(layer.id);
+      const alone = solo && solo.docId === doc.id && solo.id === layer.id;
+      openContextMenu(event.clientX, event.clientY, [{ label: alone ? "Show Other Layers" : "Hide Other Layers", keys: "", action: () => soloLayer(layer) }, null, ...labelItems()]);
+    });
+    row.appendChild(eye);
+    const indent = document.createElement("span");
+    indent.style.width = `${depth * 12}px`;
+    indent.style.flex = "none";
+    row.appendChild(indent);
+    if (layer.kind === "group") {
+      const twist = document.createElement("button");
+      twist.type = "button";
+      twist.tabIndex = -1;
+      twist.className = "layer__twist";
+      twist.textContent = layer.open === false ? "▸" : "▾";
+      twist.setAttribute("aria-label", T("Open or close the group"));
+      twist.title = T("Open or close the group. Alt + click: with the groups inside. Cmd + click: every group.").replace(/Cmd/g, IS_MAC ? "Cmd" : "Ctrl");
+      twist.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const open = layer.open === false;
+        const ids = event.metaKey || event.ctrlKey ? doc.state.layers.map((item) => item.id) : event.altKey ? Array.from(PS.familyOf(doc.state.layers, layer.id)) : [layer.id];
+        setFoldersOpen(doc, ids, open);
+        layerList = null;
+        renderLayers();
+      });
+      twist.addEventListener("dblclick", (event) => event.stopPropagation());
+      row.appendChild(twist);
+    }
+    // A clipped layer: its arrow points at its base, as in Photoshop
+    if (clipped) {
+      row.classList.add("is-clipped");
+      const arrow = document.createElement("span");
+      arrow.className = "layer__clip";
+      arrow.innerHTML = ICON.clip;
+      arrow.title = T("Clipped to the layer below (Alt + click between them to release)");
+      row.appendChild(arrow);
+    }
+    const thumb = document.createElement("span");
+    thumb.className = "layer__thumb";
+    if (layer.kind === "text") {
+      thumb.classList.add("layer__thumb--text");
+      thumb.textContent = "T";
+    } else if (layer.kind === "group") {
+      thumb.classList.add("layer__thumb--group");
+      thumb.innerHTML = ICON.folder;
+    } else thumb.appendChild(thumbOf(layer, doc));
+    const targeted = layer.id === single && target && target.id === layer.id ? target.part : null;
+    if (layer.id === single && (layer.mask || layer.vectorMask) && !targeted) thumb.classList.add("is-target");
+    row.appendChild(thumb);
+    [["mask", layer.mask], ["vector", layer.vectorMask]].forEach(([part, mask]) => {
+      if (!mask) return;
+      const off = part === "vector" ? mask.disable : mask.disabled;
+      const unlinked = part === "vector" ? mask.notLink : mask.unlinked;
+      const link = document.createElement("button");
+      link.type = "button";
+      link.tabIndex = -1;
+      link.className = "layer__link" + (unlinked ? " is-off" : "");
+      link.innerHTML = ICON.link;
+      link.title = unlinked ? T("Link the mask to its layer") : T("Unlink the mask from its layer");
+      link.setAttribute("aria-label", link.title);
+      link.addEventListener("click", (event) => {
+        event.stopPropagation();
+        toggleMaskLink(layer, part);
+      });
+      row.appendChild(link);
+      const box = document.createElement("span");
+      box.className = "layer__mask" + (part === "vector" ? " layer__mask--vector" : "") + (targeted === part ? " is-target" : "") + (off ? " is-off" : "");
+      box.dataset.part = part;
+      box.appendChild(maskThumbOf(layer, doc, part));
+      box.title = part === "vector" ? T("Vector mask. Shift + click: disable. Alt + click: show it alone. Cmd + click: load it as a selection.").replace(/Cmd/g, IS_MAC ? "Cmd" : "Ctrl") : T("Layer mask. Shift + click: disable. Alt + click: show it alone. Cmd + click: load it as a selection. Double-click: its properties.").replace(/Cmd/g, IS_MAC ? "Cmd" : "Ctrl");
+      if (doc.maskView && doc.maskView.id === layer.id && doc.maskView.part === part) box.classList.add("is-viewed");
+      box.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (event.shiftKey && !(event.metaKey || event.ctrlKey)) {
+          toggleMaskOn(layer, part);
+          return;
+        }
+        if (event.metaKey || event.ctrlKey) {
+          ops.maskToSelection(layer.id, event.shiftKey && event.altKey ? "intersect" : event.shiftKey ? "add" : event.altKey ? "subtract" : null, part);
+          return;
+        }
+        if (!(doc.state.activeIds.length === 1 && doc.state.activeIds[0] === layer.id)) ops.selectLayer(layer.id);
+        ops.setMaskTarget(layer.id, part);
+        if (event.altKey) toggleMaskView("alone");
+        layerList = null;
+        renderLayers();
+        showColors();
+        renderStatus();
+      });
+      box.addEventListener("dblclick", (event) => {
+        event.stopPropagation();
+        if (part === "mask") openMaskProperties(layer.id);
+      });
+      box.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (Shell.touch) return;
+        if (!(doc.state.activeIds.length === 1 && doc.state.activeIds[0] === layer.id)) ops.selectLayer(layer.id);
+        ops.setMaskTarget(layer.id, part);
+        openContextMenu(event.clientX, event.clientY, maskMenuOf(layer.id, part));
+      });
+      // Dragged onto another layer, it goes there; with Alt, a copy does
+      box.addEventListener("pointerdown", () => { maskDrag = { id: layer.id, part }; });
+      row.appendChild(box);
+    });
+    const name = document.createElement("span");
+    name.className = "layer__name" + (base ? " is-base" : "");
+    name.textContent = layer.clean ? "TypeR Clean" : layer.name;
+    name.addEventListener("pointerdown", (event) => {
+      cancelNameClick();
+      if (event.button !== 0 || event.pointerType !== "mouse" || layer.isBackground) return;
+      const ids = doc.state.activeIds;
+      nameClick = { id: layer.id, x: event.clientX, y: event.clientY, alone: ids.length === 1 && ids[0] === layer.id, timer: 0 };
+    });
+    name.addEventListener("click", (event) => {
+      const pending = nameClick;
+      if (!pending || pending.id !== layer.id || event.detail !== 1) return cancelNameClick();
+      const still = Math.hypot(event.clientX - pending.x, event.clientY - pending.y) < 4;
+      if (!pending.alone || !still || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || !onNameText(event, name)) return cancelNameClick();
+      pending.timer = setTimeout(() => {
+        nameClick = null;
+        const now = app.doc;
+        const current = now && now.state.layers.find((item) => item.id === pending.id);
+        const nameEl = document.querySelector(`#layer-row-${pending.id} .layer__name`);
+        if (!current || !nameEl || nameEl.querySelector("input") || now.state.activeIds.length !== 1 || now.state.activeIds[0] !== pending.id) return;
+        if (ui.modal.open || ui.layerStyle || !ui.editor.hidden) return;
+        renameRow(current, nameEl);
+      }, 450);
+    });
+    row.appendChild(name);
+    if (layer.kind === "text") {
+      const ps = layer.params.layerText.textStyleRange[0].textStyle.fontPostScriptName;
+      if (Fonts.isMissing(ps)) {
+        const flag = document.createElement("span");
+        flag.className = "layer__flag";
+        flag.textContent = "!";
+        flag.title = fill(T("Missing font: {font}"), { font: ps });
+        row.appendChild(flag);
+      }
+      // A smart object's Smart Filter: its dialog by a double click, as in Photoshop
+      if (ops.smartFilterOf(layer, "motionBlur")) {
+        const smart = document.createElement("button");
+        smart.type = "button";
+        smart.tabIndex = -1;
+        smart.className = "layer__fx";
+        smart.textContent = "≋";
+        smart.title = fill(T("Smart Filter: {name}. Double-click to change it or take it off."), { name: T("Motion Blur") });
+        smart.addEventListener("dblclick", (event) => {
+          event.stopPropagation();
+          if (!doc.state.activeIds.includes(layer.id) || doc.state.activeIds.length !== 1) ops.selectLayer(layer.id);
+          ops.setMaskTarget(layer.id, null);
+          showMotionBlur();
+        });
+        row.appendChild(smart);
+      }
+    }
+    if (layer.embedded || ops.smartFilterOf(layer,"gaussianBlur")) {
+      const tag = document.createElement("button");
+      tag.type = "button";
+      tag.className = "layer__fx";
+      tag.textContent = "◇";
+      const type = ops.smartFilterOf(layer,"motionBlur") && layer.embedded ? "motionBlur" : "gaussianBlur";
+      tag.title = layer.embedded ? T("Edit Contents") : fill(T("Smart Filter: {name}. Double-click to change it or take it off."),{ name:T(type === "motionBlur" ? "Motion Blur" : "Gaussian Blur") });
+      tag.ondblclick = (event) => {
+        event.stopPropagation();
+        ops.selectLayer(layer.id);
+        if (layer.embedded) studio.editContents().catch(reportError);
+        else studio.smartBlur(type);
+      };
+      row.append(tag);
+    }
+    if (layer.adjustment) {
+      const flag = document.createElement("span");
+      flag.className = "layer__flag";
+      flag.textContent = "fx";
+      flag.title = window.TypeRComposite.supported(layer.raw?.adjustment) ? T(window.TypeRComposite.types[layer.raw.adjustment.type]) : T("Adjustment layer: kept in the file, not shown here.");
+      row.appendChild(flag);
+    }
+    // Linked to others: the chain, as in Photoshop
+    if (linked) {
+      const chain = document.createElement("span");
+      chain.className = "layer__linked";
+      chain.innerHTML = ICON.link;
+      chain.title = T("Linked: moves with the layers linked to it");
+      row.appendChild(chain);
+    }
+    // Its effects, folded under it: a click on "fx" opens them, with Alt every layer's
+    if (hasFx(layer)) {
+      const fx = document.createElement("button");
+      fx.type = "button";
+      fx.tabIndex = -1;
+      fx.className = "layer__fx" + (fxOpen.has(layer.id) ? " is-open" : "");
+      fx.textContent = "fx";
+      fx.title = T("Effects: show or hide them under the layer (Alt: every layer's)");
+      fx.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const open = !fxOpen.has(layer.id);
+        const ids = event.altKey ? doc.state.layers.filter(hasFx).map((item) => item.id) : [layer.id];
+        ids.forEach((id) => (open ? fxOpen.add(id) : fxOpen.delete(id)));
+        layerList = null;
+        renderLayers();
+      });
+      // Twice: the Layer Style dialog, as in Photoshop
+      fx.addEventListener("dblclick", (event) => {
+        event.stopPropagation();
+        openStyleOf(layer);
+      });
+      row.appendChild(fx);
+    }
+    // Its padlock unlocks it, or makes the Background a normal layer, as in Photoshop. Hollow
+    // when only some locks are on.
+    const someLocks = Boolean(layer.locks && (layer.locks.transparency || layer.locks.pixels || layer.locks.position));
+    if (layer.locked || layer.isBackground || someLocks) {
+      const lock = document.createElement("button");
+      lock.type = "button";
+      lock.tabIndex = -1;
+      lock.className = "layer__lock" + (!layer.locked && someLocks ? " is-partial" : "");
+      lock.innerHTML = ICON.lock;
+      lock.title = layer.locked || someLocks ? T("Unlock Layer") : T("Make it a normal layer");
+      lock.setAttribute("aria-label", lock.title);
+      lock.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (layer.locked || someLocks) ops.setLayerProps(layer.id, { locked: false, locks: undefined }, "Unlock Layer");
+        else fromBackground(layer);
+      });
+      lock.addEventListener("dblclick", (event) => event.stopPropagation());
+      row.appendChild(lock);
+    }
+    row.addEventListener("pointerdown", (event) => {
+      if (!event.target.closest(".layer__mask")) maskDrag = null;
+    });
+    row.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      if (Shell.touch) return;
+      if (!doc.state.activeIds.includes(layer.id)) ops.selectLayer(layer.id);
+      openContextMenu(event.clientX, event.clientY, [{ label: "Rename", action: () => renameRow(layer, name) }, "Duplicate Layer", "Delete Layer", null, "Group Layers", "Ungroup Layers", null, addMaskItem, addVectorMaskItem, "Create Clipping Mask", null, "Blending Options…", null, "Copy Layer", "Paste Layer", "Copy Layer Style", "Paste Layer Style", null, "Convert to Paragraph Text", "Convert to Point Text", "Split Text", "Text Across Pages", "Rasterize Type", null, "Convert to SFX", "Separate SFX Letters", "Keep in the bank…", null, "Merge Down", "Merge Visible", "Flatten Image", null, "Similar Layers", null, ...labelItems()]);
+    });
+    row.addEventListener("click", (event) => {
+      // Cmd + click on a thumbnail: its pixels as a selection, and with Shift, added to it
+      if ((event.metaKey || event.ctrlKey) && event.target.closest(".layer__thumb") && layer.kind !== "group") {
+        ops.selectLayerPixels(layer.id, event.shiftKey ? "add" : null);
+        return;
+      }
+      // Alt + click on the line between two layers: the upper one is clipped to the lower one,
+      // or let go. Near a row's top edge, it's the line above it.
+      if (event.altKey && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.target.closest(".layer__eye, .layer__twist")) {
+        const rect = row.getBoundingClientRect();
+        const upperRow = event.clientY - rect.top < 6 ? row.previousElementSibling : row;
+        const upper = upperRow && doc.state.layers.find((item) => item.id === Number(upperRow.dataset.layerId));
+        if (upper && upper.kind !== "group" && ops.clipToBelow(upper.id)) return;
+      }
+      // The layer's own thumbnail: what the brushes paint is its pixels again
+      if (event.target.closest(".layer__thumb") && !event.shiftKey && (layer.mask || layer.vectorMask)) {
+        if (!(doc.state.activeIds.length === 1 && doc.state.activeIds[0] === layer.id)) ops.selectLayer(layer.id);
+        ops.setMaskTarget(layer.id, null);
+        layerList = null;
+        renderLayers();
+        showColors();
+        renderStatus();
+        return;
+      }
+      if (event.shiftKey) {
+        const ids = doc.state.layers.map((item) => item.id);
+        const from = ids.indexOf(doc.state.activeIds[doc.state.activeIds.length - 1]);
+        const to = ids.indexOf(layer.id);
+        const range = from < 0 ? [layer.id] : ids.slice(Math.min(from, to), Math.max(from, to) + 1);
+        if (from > to) range.reverse();
+        ops.chooseLayers(range);
+        ops.selectLayer(layer.id, false);
+        ops.chooseLayers(range);
+        schedule(false);
+        renderAfterState();
+      } else ops.selectLayer(layer.id, event.metaKey || event.ctrlKey);
+    });
+    // On a text's thumbnail, its words to edit; on the Background, a normal layer; elsewhere on
+    // a text, its Blending Options, as in Photoshop (a click on the name renames it); on a pixel
+    // layer or a folder, the same but on its name, which it renames, as Photoshop's. The other
+    // layers have no Layer Style here: their name.
+    row.addEventListener("dblclick", (event) => {
+      cancelNameClick();
+      if (event.target.closest(".layer__eye, .layer__twist, .layer__lock")) return;
+      if (layer.isBackground) fromBackground(layer);
+      else if (layer.adjustment && window.TypeRComposite.supported(layer.raw?.adjustment) && !onNameText(event, name)) studio.adjustment(layer.raw.adjustment.type, layer);
+      else if (layer.kind === "text" && event.target.closest(".layer__thumb")) beginEdit(layer);
+      else if (layer.kind === "text" ? takesFx(layer) : takesFx(layer) && !onNameText(event, name)) openStyleOf(layer, "blending");
+      else renameRow(layer, name);
+    });
+    row.addEventListener("dragstart", (event) => {
+      if (eyeStroke || row.querySelector("input")) {
+        event.preventDefault();
+        return;
+      }
+      if (maskDrag && maskDrag.id === layer.id) {
+        dragIds = null;
+        event.dataTransfer.effectAllowed = "copyMove";
+        event.dataTransfer.setData("text/plain", layer.name);
+        return;
+      }
+      maskDrag = null;
+      fxDrag = null;
+      dragSource = doc;
+      // From the chosen layers, they all go; from another one, that one alone
+      dragIds = doc.state.activeIds.includes(layer.id) ? doc.state.layers.filter((item) => doc.state.activeIds.includes(item.id)).map((item) => item.id) : [layer.id];
+      dragFamily = new Set();
+      dragIds.forEach((id) => PS.familyOf(doc.state.layers, id).forEach((member) => dragFamily.add(member)));
+      event.dataTransfer.effectAllowed = "copyMove";
+      event.dataTransfer.setData("text/plain", layer.name);
+      // What follows the pointer: the name, or how many layers go
+      const ghost = document.createElement("div");
+      ghost.className = "layer-ghost";
+      ghost.textContent = dragIds.length > 1 ? fill(T("{count} layers"), { count: dragIds.length }) : layer.clean ? "TypeR Clean" : layer.name;
+      document.body.appendChild(ghost);
+      event.dataTransfer.setDragImage(ghost, -10, -6);
+      setTimeout(() => ghost.remove(), 0);
+      const going = dragIds;
+      requestAnimationFrame(() => {
+        if (dragIds !== going) return;
+        going.forEach((id) => {
+          const moving = $(`layer-row-${id}`);
+          if (moving) moving.classList.add("is-dragged");
+        });
+      });
+    });
+    row.addEventListener("dragover", (event) => {
+      // Effects dragged from another layer: onto a text, or a stroke onto a folder
+      if (fxDrag) {
+        if (!fxTakes(doc.state.layers.find((item) => item.id === fxDrag.id), layer, fxDrag.only)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = event.altKey ? "copy" : "move";
+        if (!row.classList.contains("drop-inside")) {
+          clearDrops();
+          row.classList.add("drop-inside");
+        }
+        return;
+      }
+      if (maskDrag && dragIds === null) {
+        if (maskDrag.id === layer.id || !ops.canHaveMask(layer)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = event.altKey ? "copy" : "move";
+        row.classList.add("drop-inside");
+        return;
+      }
+      if (!dragIds) return;
+      // Into itself, never; onto itself with Alt, a copy just above. From another page, a copy.
+      const foreign = dragSource !== doc;
+      const self = !foreign && dragIds.includes(layer.id);
+      if (!foreign && dragFamily.has(layer.id) && !(self && event.altKey)) {
+        clearDrops();
+        previewDrop(null);
+        return;
+      }
+      event.preventDefault();
+      event.dataTransfer.dropEffect = event.altKey || foreign ? "copy" : "move";
+      const rect = row.getBoundingClientRect();
+      const y = (event.clientY - rect.top) / rect.height;
+      let where = layer.kind === "group" && !self && y > 0.3 && y < 0.7 ? "inside" : y < 0.5 ? "above" : "below";
+      if (layer.isBackground) where = "above";
+      // Just under an open folder's row is the top of what it holds
+      const intoOpen = where === "below" && layer.kind === "group" && layer.open !== false && !filtered;
+      const shown = `drop-${where}`;
+      if (!row.classList.contains(shown)) {
+        clearDrops();
+        row.classList.add(shown);
+      }
+      row.dataset.drop = intoOpen ? "inside" : where;
+      row.style.setProperty("--drop-indent", `${24 + (depth + (intoOpen || where === "inside" ? 1 : 0)) * 12}px`);
+      // The page shows the new order before the drop
+      previewDrop(foreign || event.altKey ? null : [layer.id, row.dataset.drop]);
+    });
+    row.addEventListener("dragleave", (event) => {
+      if (!row.contains(event.relatedTarget)) row.classList.remove("drop-above", "drop-below", "drop-inside");
+    });
+    row.addEventListener("drop", (event) => {
+      event.preventDefault();
+      row.classList.remove("drop-above", "drop-below", "drop-inside");
+      if (fxDrag) {
+        const from = doc.state.layers.find((item) => item.id === fxDrag.id);
+        const { only } = fxDrag;
+        fxDrag = null;
+        if (fxTakes(from, layer, only)) moveEffects(from, layer, event.altKey, only);
+        return;
+      }
+      if (maskDrag && dragIds === null) {
+        const from = maskDrag;
+        maskDrag = null;
+        const into = layer;
+        const key = from.part === "vector" ? "vectorMask" : "mask";
+        if (into && into[key]) {
+          dialog({ title: T("Replace the mask?"), body: fill(T("{name} already has a mask. Replace it?"), { name: into.name }), ok: T("Replace") }).then((yes) => {
+            if (yes) ops.transferMask(from.id, layer.id, event.altKey, from.part);
+          });
+        } else ops.transferMask(from.id, layer.id, event.altKey, from.part);
+        return;
+      }
+      const ids = dragIds;
+      const source = dragSource;
+      endLayerDrag();
+      if (!ids || !row.dataset.drop) return;
+      if (source !== doc) ops.pasteLayersFrom(source, ids, layer.id, row.dataset.drop);
+      else ops.reorderLayers(ids, layer.id, row.dataset.drop, event.altKey);
+    });
+    row.addEventListener("dragend", () => {
+      endLayerDrag();
+      maskDrag = null;
+      fxDrag = null;
+    });
+    return row;
   };
   let layersScrollFrame = 0;
   let layersScrollId = null;
@@ -14827,7 +15022,7 @@
     const size = (name, label) => ({ label, check: () => thumbSize === name, action: () => setThumbSize(name) });
     openContextMenu(event.clientX, event.clientY, [size("small", "Small Thumbnails"), size("medium", "Medium Thumbnails"), size("large", "Large Thumbnails"), null, { label: "Close All Groups", enabled: () => Boolean(app.doc) && app.doc.state.layers.some((layer) => layer.kind === "group" && layer.open !== false), action: () => {
       setFoldersOpen(app.doc, app.doc.state.layers.map((layer) => layer.id), false);
-      layersKey = "";
+      layerList = null;
       renderLayers();
     } }]);
   });
@@ -14882,7 +15077,7 @@
       finished = true;
       if (save && input.value.trim() && input.value !== layer.name) ops.setLayerProps(layer.id, { name: input.value.trim() }, "Rename Layer");
       else {
-        layersKey = "";
+        layerList = null;
         renderLayers();
       }
     };
@@ -15198,7 +15393,7 @@
     // Up or down by one, ten with Shift, from the arrows or the wheel: between two letters only
     const step = (steps, shift) => {
       const value = read();
-      if (value === null || !steps || kernedLetter(layer) < 0) return;
+      if (value === null || !steps || kernedLetter(activeTexts()[0]) < 0) return;
       apply(Math.max(KERNING_LIMITS[0], Math.min(KERNING_LIMITS[1], (KERNING_MODES[value] ? 0 : value) + steps * (shift ? 10 : 1))));
     };
     input.addEventListener("keydown", (event) => {
@@ -15217,7 +15412,7 @@
     const open = (byKeys) => {
       const value = read();
       const entries = [["metrics", T("Metrics")], ["optical", T("Optical")], ["0", "0"]];
-      if (kernedLetter(layer) >= 0) entries.push(...KERNING_PRESETS.map((preset) => [String(preset), String(preset)]));
+      if (kernedLetter(activeTexts()[0]) >= 0) entries.push(...KERNING_PRESETS.map((preset) => [String(preset), String(preset)]));
       openLeadingMenu(opener, value === null ? null : String(value), (chosen) => apply(KERNING_MODES[chosen] ? chosen : Number(chosen)), byKeys, entries);
     };
     // Pressed, the button leaves the focus where it is: in the text being typed, too
@@ -15258,8 +15453,13 @@
     const host = ui.character;
     if (scrubbing) return;
     if (host.contains(document.activeElement) && document.activeElement.tagName === "INPUT" && document.activeElement.type !== "checkbox" && document.activeElement.type !== "color") return;
-    const layer = activeTexts()[0];
-    const key = layer ? JSON.stringify([layer.id, styleShown(layer), kerningShown(layer), layer.params.layerText.paragraphStyleRange[0], layer.params.layerText.antiAlias, layer.params.layerText.textShape, Boolean(layer.warp), layer.stroke, layer.effects || null, inSfx(layer), Fonts.generation, typePixelsPerPoint()]) : "none";
+    const texts = activeTexts();
+    const layer = texts[0];
+    const rtl = texts.some((item) => PS.textDirectionOf(item.params.layerText) === "rtl");
+    const showDirection = rtl || texts.some((item) => PS.hasRightToLeft(item.params.layerText.textKey));
+    const key = layer ? JSON.stringify([app.doc.id, textControlValues(layer), kerningShown(layer), rtl, showDirection,
+      texts.length > 1 ? texts.map((item) => [isParagraph(item), PS.verticalOf(item.params.layerText)]) : null,
+      layer.stroke, tokenOf(layer.effects), inSfx(layer), app.textDefaults.verticalAlign, Fonts.generation, typePixelsPerPoint()]) : "none";
     if (key === characterKey) return;
     characterKey = key;
     closeLeadingMenu();
@@ -15281,7 +15481,6 @@
     // then only shows what that kind of text has.
     const kindRow = document.createElement("div");
     kindRow.className = "character__row wide character__kind";
-    const texts = activeTexts();
     const allParagraph = texts.every(isParagraph);
     const allPoint = texts.every((item) => !isParagraph(item));
     const segment = (choices) => {
@@ -15388,9 +15587,7 @@
     formatRow.append(letters, lines);
     // Which way its paragraphs run, as Photoshop's Paragraph panel says: only where it counts,
     // in a text with Arabic or Hebrew letters, or one set to run from right to left
-    const typed = activeTexts();
-    if (!verticalText && typed.some((item) => PS.hasRightToLeft(item.params.layerText.textKey) || PS.textDirectionOf(item.params.layerText) === "rtl")) {
-      const rtl = typed.some((item) => PS.textDirectionOf(item.params.layerText) === "rtl");
+    if (!verticalText && showDirection) {
       const way = document.createElement("span");
       way.className = "obar__group";
       const button = iconButton("textRtl", T("Right-to-Left Paragraph"), rtl, () => applyTextPatch(null, { directionType: rtl ? "dirLeftToRight" : "dirRightToLeft" }));
@@ -15982,6 +16179,7 @@
       tab.addEventListener("click", (event) => {
         if (tabDragged) return;
         if (event.shiftKey || (IS_MAC ? event.metaKey : event.ctrlKey)) {
+          ui.stage.focus({preventScroll:true});
           pickTab(doc, event.shiftKey);
           return;
         }
@@ -17445,6 +17643,7 @@
         const named = app.docs.filter((doc) => ops.sharedPath(doc.path) === key);
         const same = page.handle?.archive ? named.find((doc) => doc.handle === page.handle) :
           named.find((doc) => doc.path === key && (!doc.stamp || doc.stamp === stamp)) || named.find((doc) => doc.stamp === stamp) || null;
+        if (exercise && same) same.stamp = stamp;
         named.forEach((doc) => {
           if (doc !== same) ops.setAside(doc);
         });
@@ -18331,6 +18530,10 @@
     }
   };
 
+  const needsCopy = (doc) => {
+    const source = doc.psd?.source;
+    return !doc.savedConversion && (source?.bitsPerChannel > 8 || source?.colorMode === 4);
+  };
   const saveAsNow = async (doc, { block = false } = {}) => {
     if (!ui.editor.hidden) endEdit();
     if (doc.idml) return saveInDesign(doc, true);
@@ -19707,12 +19910,14 @@
       if (!doc && (item.doc || item.page) && !paged) continue;
       // In a tab: saved as it is, and still open afterwards
       const shown = Boolean(doc);
+      let release = null;
       let file = null;
       try {
         if (!doc) {
           file = paged ? await chapterFile(paged) : item.file || (await item.handle.getFile());
           doc = await ops.readDetached(file, item.name);
         }
+        release = ops.holdForWrite(doc);
         if (action) {
           // An image of the folder becomes a page for as long as the action plays
           if (!shown) PS.setActiveDoc(doc);
@@ -19738,8 +19943,8 @@
         console.error(error);
         failed.push(item.name);
       } finally {
-        if (doc && !shown && app.docs.includes(doc)) ops.closeDoc(doc);
-        else if (doc && !shown) ops.dropDetached(doc);
+        if (!shown && app.docs.includes(doc)) ops.closeDoc(doc);
+        if (release) release();
       }
     }
     task.done();
@@ -20717,7 +20922,7 @@
     }
     const count = ops.replaceFonts(faces);
     characterKey = "";
-    layersKey = "";
+    layerList = null;
     renderAfterState();
     if (count) toast(fill(T("Text layers changed: {count}."), { count }));
   };
@@ -20972,17 +21177,33 @@
         { id: "width", label: T("Width (px)"), value: doc.width, type: "number", min: 1 },
         { id: "height", label: T("Height (px)"), value: doc.height, type: "number", min: 1 },
         { id: "resolution", label: T("Resolution (ppi)"), value: Math.round(doc.resolution), type: "number", min: 1 },
-        { id: "keep", label: T("Keep proportions"), type: "checkbox", checked: true },
         { id: "resample", label: T("Resample"), type: "checkbox", checked: true },
       ],
-      ready: ({ width, height, keep, resample }) => {
-        const fromWidth = () => { if (keep.checked && width.value) height.value = side((Number(width.value) * doc.height) / doc.width); };
+      ready: ({ width, height, resample, resolution }, form) => {
+        // With several numeric fields, Enter requires a real submit button.
+        const submit = document.createElement("button");
+        submit.type = "submit";
+        submit.hidden = true;
+        form.appendChild(submit);
+        form.dataset.validate = "true";
+        width.required = height.required = resolution.required = true;
+        width.max = height.max = MAX_SIDE;
+        resolution.step = "any";
+        // Photoshop's chain between the two sides
+        let kept = true;
+        const chain = iconButton("link", T("Keep proportions"), true, () => {
+          kept = !kept;
+          chain.classList.toggle("is-on", kept);
+          chain.setAttribute("aria-pressed", String(kept));
+          fromWidth();
+        });
+        width.closest(".field-pair").appendChild(chain);
+        const fromWidth = () => { if (kept && width.value) height.value = side((Number(width.value) * doc.height) / doc.width); };
         width.addEventListener("input", fromWidth);
-        height.addEventListener("input", () => { if (keep.checked && height.value) width.value = side((Number(height.value) * doc.width) / doc.height); });
-        keep.addEventListener("change", fromWidth);
+        height.addEventListener("input", () => { if (kept && height.value) width.value = side((Number(height.value) * doc.width) / doc.height); });
         // Without it the pixels can't change, only what they are called
         resample.addEventListener("change", () => {
-          width.disabled = height.disabled = !resample.checked;
+          width.disabled = height.disabled = chain.disabled = !resample.checked;
           if (resample.checked) return;
           width.value = doc.width;
           height.value = doc.height;
@@ -21426,6 +21647,7 @@
   };
   // Use Legacy stays as it was last applied, as in Photoshop
   let bcLegacy = false;
+  Object.assign(window.TypeRComposite, { levelsCurve, brightnessContrastTable });
 
   // `preset`: an action's { brightness, contrast, legacy } to start from. Resolves with the
   // values applied, or null when cancelled or not possible.
@@ -23943,6 +24165,12 @@
   // Edit > Clear's keys, as the user set them
   const clearKeys = () => { const clear = SHORTCUTS.find((one) => one.id === "Edit:Clear"); return (clear && clear.item.keys) || ""; };
   const selectTextItem = { label: "Text", id: "Select: Text", keys: "Alt+Shift+D", enabled: () => hasDoc() && !textFind.running && TextMask.available(), action: () => selectText() };
+  const studio = window.TypeRStudioTools({ T, fill, dialog, toast, working, activeLayer, activeLayers, hasDoc, hasSelection,
+    pickedDocs, stage:ui.stage, toDoc, toScreen, view, canvas:() => docCanvas, composed:doc=>doc===composedDoc && !needCompose, readPage:file=>Flow?.readPage(file), needsCopy, recordStep, chapter: () => chapter, pageKey, chapterFile, switchDoc, toHex, maskPainting, redraw: () => schedule(false), finish: () => { if (editing) endEdit(); } });
+  // Studio's own layer commands, each put where it belongs. Those on texts are in Text, and
+  // keep the ids they had in Layer.
+  const layerItem = (label) => studio.layer.find((item) => item.label === label);
+  const layerTextItem = (label) => Object.assign(layerItem(label), { home: "Layer" });
   const MENUS = [
     ["File", [
       { label: "New…", keys: DESKTOP ? "Cmd+N" : "Alt+Cmd+N", action: newDocument },
@@ -24987,7 +25215,6 @@
       label.textContent = T(item.label);
       const more = document.createElement("span");
       more.className = "menu__more";
-      more.textContent = lang === "ar" ? "◂" : "▸";
       row.append(label, more);
       item.row = row;
       item.labelEl = label;
@@ -25855,7 +26082,7 @@
     // Alone, it would send the focus to the browser's menu on Windows
     if (event.key === "Alt") event.preventDefault();
     // Nor does TypeR's panel see it
-    if (dropDrawnShape(event)) return;
+    if (cancelMove(event) || dropDrawnShape(event)) return;
     handleKey(event, false);
     holdCleanShape(event);
     showSampling(event);
@@ -26450,7 +26677,7 @@
       return;
     }
     renderAfterState();
-    if ((app.tool === "move" || app.tool === "text") && optionsSignature() !== optionsShown) renderOptions();
+    refreshOptions();
   };
   PS.on((type, detail) => {
     if (type === "history" || type === "quickSelectionDone") syncTextStep(type === "quickSelectionDone");
@@ -26474,7 +26701,7 @@
       dialog({ title: "TypeR", body: detail.text }).then((answer) => detail.answer(Boolean(answer)));
     } else if (type === "document") {
       pruneThumbs();
-      layersKey = "";
+      layerList = null;
       historyKey = "";
       characterKey = "";
       if (flowTurn(detail)) viewChanged();
@@ -26497,7 +26724,7 @@
       renderOptions();
       if (!detail) renderStartRecent();
     } else if (type === "mask-target" || type === "mask-view" || type === "quick-mask") {
-      layersKey = "";
+      layerList = null;
       renderLayers();
       showColors();
       renderStatus();
@@ -26545,7 +26772,7 @@
     if (!Object.keys(faces).length) return;
     ops.replaceFonts(faces);
     characterKey = "";
-    layersKey = "";
+    layerList = null;
     renderAfterState();
   };
 
@@ -26873,7 +27100,7 @@
   Fonts.onChange(() => {
     schedule(true);
     characterKey = "";
-    layersKey = "";
+    layerList = null;
     renderAfterState();
     renderOptions();
   });
@@ -26892,6 +27119,7 @@
   });
   languageMenu.value = lang;
   languageMenu.setAttribute("aria-label", T("Language"));
+  languageMenu.title = `${T("Language")} · ${LANGUAGES[lang]}`;
   languageMenu.addEventListener("change", () => {
     const url = new URL(window.location.href);
     url.searchParams.set("lang", languageMenu.value);
@@ -27186,6 +27414,7 @@
   };
 
   window.TypeRApp = {
+    lettering:studio.lettering,
     beginPlace,
     pictureOfFile,
     // For the setup assistant (onboarding.js), and the tutorial (guide.js)

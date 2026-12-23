@@ -38,7 +38,7 @@
   const SIDE = ["layers", "character", "sfx", "breaks", "history", "actions", "styles", "library", "swatches"];
   const SIDES = ["left", "right"];
   const MIN = { tools: [42, 42], typer: [200, 200], layers: [170, 90], character: [210, 130], sfx: [230, 160], breaks: [210, 120], history: [150, 80], actions: [190, 110], styles: [150, 90], library: [170, 120], swatches: [150, 70] };
-  const HEIGHTS = { typer: 600, layers: 290, character: 240, sfx: 420, breaks: 290, history: 180, actions: 260, styles: 220, library: 320, swatches: 160 };
+  const HEIGHTS = { typer: 600, layers: 275, character: 300, sfx: 420, breaks: 260, history: 180, actions: 260, styles: 220, library: 320, swatches: 160 };
   PART_IDS.forEach((id) => {
     ELEMENTS[id] = `pane-${id}`;
     MIN[id] = TYPER_PARTS[id].min;

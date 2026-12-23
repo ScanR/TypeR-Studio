@@ -15,6 +15,7 @@
   // Bigger arrays (a whole page's selection) are stored apart, like the canvases
   const LARGE_ARRAY = 65536;
   const TAG = "__typerPixels";
+  const PAINT = "__typerPaint";
   // The files of an InDesign package, kept once for all its open pages ("packages")
   const PACKAGE = "__typerPackage";
   // A package's files smaller than this stay as they are, the others are compressed
@@ -92,7 +93,7 @@
   const newUid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
   // What makes a document differ from its record. Every change makes a new state.
-  const contentOf = (doc) => [doc.state, doc.historyIndex, doc.history.length, doc.history[doc.historyIndex], doc.savedId, doc.name, doc.path, doc.stamp, doc.handle, app.docs.indexOf(doc), doc.idml && doc.idml.pkg && doc.idml.pkg.files];
+  const contentOf = (doc) => [doc.state, doc.historyIndex, doc.history.length, doc.history[doc.historyIndex], doc.savedId, doc.name, doc.path, doc.stamp, doc.practicePage, doc.handle, app.docs.indexOf(doc), doc.idml && doc.idml.pkg && doc.idml.pkg.files];
   const viewOf = (doc) => `${doc.view.zoom}:${doc.view.x}:${doc.view.y}`;
   const isKept = (doc) => {
     const keep = kept.get(doc);
@@ -101,11 +102,32 @@
     return keep.content.every((item, index) => item === now[index]);
   };
 
+  // A long drawing can contain hundreds of thousands of [x, y] arrays.
+  // Give IndexedDB one buffer per finished stroke, with full JS precision.
+  // The largest buffers use the same out-of-line storage as selection masks.
+  const strokeBuffers = new WeakMap();
+  const packedPoints = (points) => {
+    let data = strokeBuffers.get(points);
+    if (data) return data;
+    data = new Float64Array(points.length * 2);
+    for (let i = 0; i < points.length; i++) {
+      const point = points[i];
+      if (!Array.isArray(point) || point.length !== 2 || !Number.isFinite(point[0]) || !Number.isFinite(point[1])) return points;
+      data[2 * i] = point[0];
+      data[2 * i + 1] = point[1];
+    }
+    strokeBuffers.set(points, data);
+    return data;
+  };
+
   // A copy of the document where canvases and large arrays are references. Objects shared
   // between states stay shared: the history costs its differences, not 150 copies.
   const packer = (keep, used) => {
     const seen = new Map();
-    const pack = (value) => {
+    // The current state comes first. Most past paint lists are prefixes
+    // of its list. Check the actual operations, also after undo and branching.
+    const paintLists = new Map();
+    const pack = (value, field) => {
       if (typeof value === "function" || typeof value === "symbol") return undefined;
       if (value === null || typeof value !== "object") return value;
       if (seen.has(value)) return seen.get(value);
@@ -115,6 +137,15 @@
         used.set(keep.ids.get(value), value);
         out = { [TAG]: keep.ids.get(value) };
       } else if (Array.isArray(value)) {
+        if (field === "paint" && value.length >= 16) {
+          const longer = paintLists.get(value[0]);
+          if (longer && longer.length >= value.length && value.every((op, i) => op === longer[i])) {
+            out = { [PAINT]: seen.get(longer), count: value.length };
+            seen.set(value, out);
+            return out;
+          }
+          if (!longer || value.length > longer.length) paintLists.set(value[0], value);
+        }
         out = [];
         seen.set(value, out);
         value.forEach((item, index) => { out[index] = pack(item); });
@@ -122,7 +153,8 @@
         out = {};
         seen.set(value, out);
         Object.keys(value).forEach((key) => {
-          const item = pack(value[key]);
+          const item = key === "points" && value.t === "stroke" && Array.isArray(value.points) && value.points.length >= 16
+            ? pack(packedPoints(value.points)) : pack(value[key], key);
           if (item !== undefined) out[key] = item;
         });
       }
@@ -282,6 +314,7 @@
       name: doc.name,
       path: doc.path,
       stamp: doc.stamp,
+      practicePage: doc.practicePage,
       // Archive page readers live only for this session. Keep the document
       // itself recoverable even though its reader cannot go into IndexedDB.
       handle: doc.handle?.archive ? null : doc.handle,
@@ -455,6 +488,9 @@
   };
 
   PS.on((type) => {
+    // Live paint only changes the preview. The history event on release
+    // schedules the committed stroke, even if a save ran during the gesture.
+    if (type === "render" && app.doc?.liveStroke) return;
     if (type === "render" || type === "history" || type === "document" || type === "saved" || type === "selection" || type === "tabs") schedule();
     // Reading a page's pixels back holds the screen for a moment: not in the middle of a zoom
     // or of a scroll, which wait for nothing
@@ -506,14 +542,22 @@
     const rows = await inStore("pixels", "readonly", (store) => store.getAll(pixelsOf(record.uid)));
     const byNumber = new Map(rows.map((row) => [row.key[1], row]));
     const spots = [];
+    const strokes = [];
+    const paintLists = new Map();
     const seen = new Set();
     const visit = (value) => {
       if (value === null || typeof value !== "object" || ArrayBuffer.isView(value) || seen.has(value)) return;
       seen.add(value);
+      if (value.t === "stroke" && value.points) strokes.push(value);
       Object.keys(value).forEach((key) => {
         const item = value[key];
         if (item && item[TAG] !== undefined) spots.push({ parent: value, key, number: item[TAG] });
-        else visit(item);
+        else if (key === "paint" && Array.isArray(item?.[PAINT])) {
+          const full = item[PAINT];
+          visit(full);
+          if (!paintLists.has(item)) paintLists.set(item, full.slice(0, item.count));
+          value[key] = paintLists.get(item);
+        } else visit(item);
       });
     };
     visit(record);
@@ -533,6 +577,12 @@
       }));
     }
     spots.forEach((spot) => { spot.parent[spot.key] = made.get(spot.number); });
+    for (const stroke of strokes) {
+      const data = stroke.points;
+      if (!(data instanceof Float64Array)) continue; // Older sessions store pairs directly.
+      stroke.points = Array.from({ length: data.length / 2 }, (_, i) => [data[2 * i], data[2 * i + 1]]);
+      strokeBuffers.set(stroke.points, data);
+    }
     rows.forEach((row) => { if (!made.has(row.key[1])) keep.written.add(row.key[1]); });
     keep.next = record.next;
   };

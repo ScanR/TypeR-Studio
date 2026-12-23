@@ -643,7 +643,7 @@
   const seen = new WeakMap();
   // The texts of a page as the fitting sees them, each with the room its bubble leaves it.
   // `texts`: the layers looked at (every shown text otherwise).
-  const read = (doc, texts) => {
+  const read = (doc, texts, measureOnly = false) => {
     const byId = new Map(doc.state.layers.map((layer) => [layer.id, layer]));
     const shown = (layer) => {
       for (let item = layer; item; item = item.group ? byId.get(item.group) : null) {
@@ -655,7 +655,7 @@
     // A bubble is found from the colour under a text's middle, and comes out a little
     // different from another pixel of it: once found, it stays the same for every text and
     // every time, as long as the page's pixels are the same
-    const page = PS.pagePixels(doc);
+    const page = measureOnly ? {} : PS.pagePixels(doc);
     if (!keptBubbles.has(page)) keptBubbles.set(page, []);
     const bubbles = keptBubbles.get(page);
     // How clear of the wall a text was seen to be once set at a size, with its best lines:
@@ -779,7 +779,7 @@
         from = to;
       });
       const marks = MARKS.test(lt.textKey);
-      const bubble = marks ? -1 : bubbleOf(ink, pixels);
+      const bubble = marks || measureOnly ? -1 : bubbleOf(ink, pixels);
       items.push({
         doc, layer, id: layer.id, marks, bubble, ink, lines, pixels, stops, ends,
         seen: seenHere,
@@ -957,9 +957,11 @@
   };
 
   // `together`: what the passes of one run share, to be one step of each page's history
-  const apply = (planned, together) => {
+  const apply = (planned, together, steps) => {
     planned.docs.forEach((doc, index) => {
-      if (planned.changes[index].length) PS.ops.setTexts(doc, planned.changes[index], "Harmonize Text Sizes", together);
+      if (!planned.changes[index].length) return;
+      PS.ops.setTexts(doc, planned.changes[index], "Harmonize Text Sizes", together);
+      steps.set(doc,doc.history[doc.historyIndex]);
     });
   };
 
@@ -1021,7 +1023,8 @@
       const scope = o.pages || docs;
       const together = "gesture:harmonize:" + ++runs;
       const first = plan(docs, Object.assign({}, o, { rules: rulesFor(docs, o) }));
-      apply(first, together);
+      const steps = new Map();
+      apply(first, together, steps);
       airs.set(chapter + asked, first.air);
       first.bases.forEach((base, group) => {
         const before = remembered.get(chapter + group);
@@ -1043,11 +1046,12 @@
           settled = true;
           break;
         }
-        apply(last, together);
+        apply(last, together, steps);
         last.told.changed.forEach((key) => changed.add(key));
         told.smaller = last.told.smaller;
         told.tight = last.told.tight;
       }
+      window.TypeRApp?.lettering?.group([...steps]);
       // The pages as they are left, for what is told of them
       if (!settled) last = plan(docs, after);
       const cramped = rulesOf(Object.assign({}, o.rules, { air: first.air })).tight * CRAMPED;
