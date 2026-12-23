@@ -19034,6 +19034,15 @@
   const saveNow = async (doc, { block = false, automatic, asked, quiet } = {}) => {
     if (!automatic && !ui.editor.hidden) endEdit();
     if (doc.idml) return saveInDesign(doc, false);
+    if (studio.isContents(doc)) {
+      try {
+        const saved = await studio.updateContents(doc);
+        return saved === null ? saveAsNow(doc,{block}) : saved;
+      } catch (error) {
+        toast(fill(T("Could not save: {error}"),{error:whyNot(error)}),true);
+        return false;
+      }
+    }
     if (needsCopy(doc)) return automatic ? false : saveAsNow(doc,{block});
     if (doc.handle?.archive) return saveArchive(doc, { block, automatic, asked, quiet });
     if (!doc.handle && doc.home) return saveHome(doc, { block });
@@ -24734,6 +24743,7 @@
       ] },
       { label: "Create Clipping Mask", keys: "Alt+Cmd+G", title: () => (ops.clippingPlan() === "release" ? "Release Clipping Mask" : "Create Clipping Mask"), enabled: () => Boolean(ops.clippingPlan()), action: () => ops.toggleClipping() },
       null,
+      { label: "Smart Object", submenu: ["Convert to Smart Object", "Edit Contents", "New Smart Object via Copy", "Convert to Layers"].map(layerItem) },
       { label: "Layer Comps", submenu: ["New Layer Comp…", "Layer Comps…"].map(layerItem) },
       null,
       { label: "Merge Down", keys: "Cmd+E", enabled: hasLayer, action: () => ops.mergeSelected() },
@@ -24817,8 +24827,8 @@
       null,
       // Filter > Blur, as Photoshop's
       { label: "Blur", title: () => TL("Blur (filter menu)", "Blur"), submenu: [
-        { label: "Gaussian Blur…", enabled: hasDoc, action: () => showGaussianBlur() },
-        { label: "Motion Blur…", enabled: hasDoc, action: () => showMotionBlur() },
+        { label: "Gaussian Blur…", enabled: hasDoc, action: () => studio.smart() ? studio.smartBlur("gaussianBlur") : showGaussianBlur() },
+        { label: "Motion Blur…", enabled: hasDoc, action: () => studio.smart() && activeLayer().embedded ? studio.smartBlur("motionBlur") : showMotionBlur() },
       ] },
     ]],
     ["View", [

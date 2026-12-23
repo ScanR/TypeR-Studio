@@ -7871,19 +7871,24 @@
   // Another blur joins by its entry here (Gaussian Blur: { radius }, blurred by blurVariance's),
   // and by its name in psd.js (SMART_FILTER_OUT).
   const SMART_FILTERS = {
+    gaussianBlur: {
+      clean: (f) => Number(f.radius) >= 0.1 ? {type:"gaussianBlur",radius:Math.min(1000,Number(f.radius))} : null,
+      blur: (f) => blurOf(blurVariance(f.radius)),
+    },
     motionBlur: {
       clean: (f) => (Number(f.distance) >= 1 ? { type: "motionBlur", angle: Math.max(-360, Math.min(360, Math.round(Number(f.angle) || 0))), distance: Math.max(1, Math.min(MOTION_MAX, Math.round(Number(f.distance)))) } : null),
       blur: (f) => motionKernel(f.angle, f.distance),
     },
   };
   // The step of history each one makes, Photoshop's name for it
-  const SMART_FILTER_NAMES = { motionBlur: "Motion Blur" };
+  const SMART_FILTER_NAMES = { gaussianBlur: "Gaussian Blur", motionBlur: "Motion Blur" };
   const cleanFilter = (filter) => (filter && SMART_FILTERS[filter.type] ? SMART_FILTERS[filter.type].clean(filter) : null);
-  const isSmart = (layer) => Boolean(layer && layer.kind === "text" && Array.isArray(layer.filters));
+  const isSmart = (layer) => Boolean(layer && (layer.kind === "text" || layer.embedded) && Array.isArray(layer.filters));
   const filtersOn = (layer) => (isSmart(layer) && layer.filters.some((filter) => SMART_FILTERS[filter.type]) ? layer.filters.filter((filter) => SMART_FILTERS[filter.type]) : null);
   // What the smart object holds: the text with its stroke and effects, alone on nothing (its
   // effects blend with nothing under them, and its blend mode is the smart object's)
   const smartContents = (layer, doc) => {
+    if (layer.embedded) return rasterVisual(layer,doc);
     const inside = Object.assign({}, layer, { id: `${layer.id}|inside`, blend: "normal", filters: undefined, mask: null, vectorMask: null });
     return inside.effects ? styledTextVisual(inside, doc) : textVisual(inside, doc);
   };
@@ -7934,7 +7939,7 @@
   };
 
   const visualOf = (layer, doc) => {
-    const filters = layer.kind === "text" ? filtersOn(layer) : null;
+    const filters = filtersOn(layer);
     const visual = filters ? filteredVisual(smartContents(layer, doc), filters, doc) : layer.kind === "text" ? (layer.effects ? styledTextVisual(layer, doc) : textVisual(layer, doc, layer.unblended || layer.opacity === undefined ? 1 : layer.opacity)) : layer.kind === "raster" ? fadedVisual(rasterVisual(layer, doc), fillOf(layer)) : null;
     return applyMasks(visual, layer, doc);
   };
@@ -19546,7 +19551,7 @@
         if (!chosen.has(layer.id) || !isSmart(layer) || !layer.filters.some((item) => item.type === type)) return layer;
         count++;
         const out = Object.assign({}, layer, { filters: layer.filters.filter((item) => item.type !== type) });
-        if (!out.filters.length) delete out.filters;
+        if (!out.filters.length && !out.embedded) delete out.filters;
         return out;
       });
       if (!count) return 0;

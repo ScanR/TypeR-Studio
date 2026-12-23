@@ -958,9 +958,11 @@
   // the file as it came.
   // Each filter as ag-psd names it, both ways (see SMART_FILTERS)
   const SMART_FILTER_OUT = {
+    gaussianBlur: (f) => ({type:"gaussian blur",name:"Gaussian Blur...",filter:{radius:{value:f.radius,units:"Pixels"}}}),
     motionBlur: (f) => ({ type: "motion blur", name: "Motion Blur...", filter: { angle: f.angle, distance: { value: f.distance, units: "Pixels" } } }),
   };
   const SMART_FILTER_IN = {
+    "gaussian blur": (item) => ({type:"gaussianBlur",radius:item.filter?.radius?.value}),
     "motion blur": (item) => ({ type: "motionBlur", angle: item.filter && item.filter.angle, distance: item.filter && item.filter.distance && item.filter.distance.value }),
   };
   const uuid = () => {
@@ -1100,7 +1102,7 @@
   // The text a smart object holds, when TypeR can keep it as one: { text: its layer as the
   // page has it, filters, source: its file's own settings, inside: the opacity it has in
   // there }. Null for any other.
-  const smartTextOf = async (node, psd, doc, globalAngle) => {
+  const smartTextOf = async (node, psd, doc, globalAngle, metadataOnly) => {
     const placed = node.placedLayer;
     if (!placed || placed.external || placed.type !== "raster" || node.adjustment || node.text || node.children) return null;
     const filters = [];
@@ -1121,6 +1123,25 @@
     if (!Array.isArray(t) || t.length !== 8 || placed.nonAffineTransform || (placed.warp && placed.warp.style && placed.warp.style !== "none")) return null;
     if (!near(t[0], t[6]) || !near(t[2], t[4]) || !near(t[1], t[3]) || !near(t[5], t[7]) || !near(t[0], Math.round(t[0])) || !near(t[1], Math.round(t[1]))) return null;
     if (placed.comp !== undefined && placed.comp !== -1) return null;
+    const file = (psd.linkedFiles || []).find((entry) => entry.id === placed.id);
+    if (!file || !file.data) return null;
+    if (file.name?.endsWith(".typer.psb")) {
+      if (metadataOnly || file.data.byteLength < 26) return null;
+      const header = new DataView(file.data.buffer,file.data.byteOffset,26);
+      const width = header.getUint32(18), height = header.getUint32(14);
+      const w = Math.round(t[2]-t[0]), h = Math.round(t[7]-t[1]);
+      if (!(w>0 && h>0 && w*h<=268435456 && width*height<=268435456)) return null;
+      try {
+        const inner = (await library()).readPsd(file.data,{skipLayerImageData:true,skipThumbnail:true,logMissingFeatures:false});
+        if (!inner.canvas) return null;
+        const bitmap = w === width && h === height ? inner.canvas : PS().newCanvas(w,h);
+        if (bitmap !== inner.canvas) {
+          bitmap.getContext("2d").drawImage(inner.canvas,0,0,w,h);
+          PS().releaseCanvas(inner.canvas);
+        }
+        return { embedded:file.data, bitmap, left:Math.round(t[0]), top:Math.round(t[1]), filters };
+      } catch { return null; }
+    }
     // Its own Fill or layer style would come after the filters: a text's come before
     if ((node.fillOpacity !== undefined && node.fillOpacity < 1) || anyEffectOn(node.effects)) return null;
     if (layerCountOf(file.data) !== 1) return null;
@@ -1232,7 +1253,7 @@
       for (const node of children || []) {
         if (node.children) await findSmart(node.children);
         else {
-          const smart = await smartTextOf(node, psd, doc, globalAngle);
+          const smart = await smartTextOf(node, psd, doc, globalAngle, metadataOnly);
           if (smart) smartTexts.set(node, smart);
         }
       }
@@ -1243,6 +1264,15 @@
     const walk = (children, parent) => {
       (children || []).forEach((node, index) => {
         const smart = smartTexts.get(node);
+        if (smart?.embedded) {
+          const layer = engine.newRaster(node.name,{ ...common(node,parent),...smart,raw:undefined });
+          layer.effects = effectsFromPsd(node.effects,globalAngle);
+          layer.stroke = strokeFromEffects(node.effects);
+          if (node.fillOpacity === 0) layer.fill = 0;
+          masksIn(node,layer);
+          layers.push(layer);
+          return;
+        }
         if (smart) {
           // The text it holds, read as any text layer, where the smart object puts it; the
           // layer's name, opacity, blend mode, masks and locks are the smart object's
@@ -2250,10 +2280,10 @@
     const top = Math.floor(contents.y);
     const width = Math.ceil(contents.x + contents.canvas.width) - left;
     const height = Math.ceil(contents.y + contents.canvas.height) - top;
-    const composite = engine.newCanvas(width, height);
-    composite.getContext("2d").drawImage(contents.canvas, contents.x - left, contents.y - top);
+    const composite = layer.embedded ? contents.canvas : engine.newCanvas(width, height);
+    if (!layer.embedded) composite.getContext("2d").drawImage(contents.canvas, contents.x - left, contents.y - top);
     const innerFlags = { editedText: false };
-    const text = nodeFor(inside, doc, innerFlags);
+    const text = layer.embedded ? {} : nodeFor(inside, doc, innerFlags);
     // In its own file, the text is where the smart object's corner makes it
     if (text.left !== undefined) Object.assign(text, { left: text.left - left, top: text.top - top, right: text.right - left, bottom: text.bottom - top });
     const transform = ((text.text && text.text.transform) || [1, 0, 0, 1, 0, 0]).slice();
@@ -2314,13 +2344,25 @@
       unfiltered: filters.length ? { picture: composite, left, top } : null,
       file: { id, name: `${String(layer.name || "Text").replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ").trim().slice(0, 40) || "Text"}.psb`, type: "8BPB", creator: "8BIM", descriptor: { compInfo: { compID: -1, originalCompID: -1 } }, childDocumentID: "", assetModTime: 0, assetLockedState: 0 },
     };
+    if (layer.embedded) {
+      const header = new DataView(layer.embedded.buffer,layer.embedded.byteOffset,26);
+      node.placedLayer.width = header.getUint32(18);
+      node.placedLayer.height = header.getUint32(14);
+      node.placedLayer.warp.bounds.bottom = pixels(node.placedLayer.height);
+      node.placedLayer.warp.bounds.right = pixels(node.placedLayer.width);
+      if (layer.fill != null) node.fillOpacity = layer.fill;
+      node.typerSmart.file.data = layer.embedded;
+      node.typerSmart.file.name = id + ".typer.psb";
+      strokesOut(node,layer);
+      effectsOut(node,layer,doc);
+    }
     return masksOut(node, layer, doc);
   };
 
   // Photoshop's text can't follow a surface. It gets what shows, as pixels, with the text
   // itself below it, hidden: still editable there, and nothing else in the file depends on it.
   const nodesFor = (layer, doc, flags) => {
-    if (layer.kind === "text" && PS().isSmart(layer) && !(layer.warp || meshed(layer))) return [smartNodeFor(layer, doc, flags)];
+    if (layer.embedded || (layer.kind === "text" && PS().isSmart(layer) && !(layer.warp || meshed(layer)))) return [smartNodeFor(layer, doc, flags)];
     if (layer.kind !== "text" || !(layer.warp || meshed(layer))) return [nodeFor(layer, doc, flags)];
     const text = nodeFor(Object.assign({}, layer, { warp: null, mesh: null, outline: null }), doc, flags);
     // What shows is drawn through the masks: the copy needs none of its own
@@ -2661,13 +2703,18 @@
     });
     countIds(children);
     let lastId = Math.max(0, imageResources.idsSeedNumber || 0, ...layerIds.keys());
+    const instances = new Map();
     for (const node of smarts) {
       const { root: inner, options: innerOptions, file, unfiltered } = node.typerSmart;
       delete node.typerSmart;
       if (inner.imageResources && (inner.colorMode ?? engine.RGB) !== root.colorMode) delete inner.imageResources.iccProfile;
       inner.colorMode = root.colorMode;
-      file.data = await encode(inner, innerOptions, null);
-      root.linkedFiles = (root.linkedFiles || []).concat(file);
+      if (!file.data) file.data = await encode(inner, innerOptions, null);
+      if (instances.has(file.data)) node.placedLayer.id = instances.get(file.data);
+      else {
+        instances.set(file.data,file.id);
+        root.linkedFiles = (root.linkedFiles || []).concat(file);
+      }
       if (!unfiltered || (root.colorMode !== 3 && root.colorMode !== 1)) continue;
       if (!(node.id > 0) || layerIds.get(node.id) > 1) {
         if (node.id > 0) layerIds.set(node.id, layerIds.get(node.id) - 1);
