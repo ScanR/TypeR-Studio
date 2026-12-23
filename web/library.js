@@ -282,6 +282,21 @@
     setTab("materials");
     list.querySelector(".is-on")?.scrollIntoView({ block: "nearest" });
   };
+  const captureArea = (doc, skip) => {
+    const { selection } = doc.state;
+    const b = selection ? selection.bounds : { left: 0, top: 0, width: doc.width, height: doc.height };
+    const canvas = PS.newCanvas(b.width, b.height);
+    const ctx = canvas.getContext("2d");
+    PS.paintDoc(doc, ctx, { keep: true, x: -b.left, y: -b.top, skip });
+    if (selection) {
+      const clip = PS.clipOf(selection, b.left, b.top);
+      if (clip.canvas) {
+        ctx.globalCompositeOperation = "destination-in";
+        ctx.drawImage(clip.canvas, clip.x, clip.y);
+      }
+    }
+    return canvas;
+  };
   const capture = async () => {
     const doc = app.doc;
     if (!doc) return A.toast(T("Open a page first."));
@@ -289,18 +304,8 @@
     const ids = new Set(activeIds.flatMap((id) => Array.from(PS.familyOf(layers, id))));
     // Keep parent groups for masks and compositing, without their other children.
     for (const layer of layers.slice().reverse()) if (ids.has(layer.id) && layer.group) ids.add(layer.group);
-    const b = selection ? selection.bounds : { left: 0, top: 0, width: doc.width, height: doc.height };
-    const canvas = PS.newCanvas(b.width, b.height);
-    const ctx = canvas.getContext("2d");
-    ctx.translate(-b.left, -b.top);
-    PS.paintDoc(doc, ctx, { keep: true, x: -b.left, y: -b.top, skip: selection ? null : (layer) => !ids.has(layer.id) });
-    if (selection) {
-      const clip = PS.clipOf(selection, 0, 0);
-      if (clip.canvas) {
-        ctx.globalCompositeOperation = "destination-in";
-        ctx.drawImage(clip.canvas, clip.x, clip.y);
-      }
-    }
+    const b = selection ? selection.bounds : { left: 0, top: 0 };
+    const canvas = captureArea(doc, selection ? null : (layer) => !ids.has(layer.id));
     const box = PS.alphaBounds(canvas);
     const name = selection ? T("Selection") : layers.find((layer) => activeIds.includes(layer.id))?.name || T("Layers");
     if (!box) return A.toast(fill(T("{name} is empty: there is nothing to place."), { name }), true);
@@ -313,6 +318,52 @@
     } catch (error) {
       A.toast(fill(T("{name} can't be read."), { name }), true);
     }
+  };
+  // Keep the entire tile, including transparent margins: they set the repeat distance.
+  const definePattern = async () => {
+    const doc = app.doc;
+    if (!doc) return A.toast(T("Open a page first."));
+    const { width, height } = doc.state.selection?.bounds || doc;
+    if (!A.patternFits(width, height)) return A.toast(T("This area is too large for a pattern."), true);
+    const canvas = captureArea(doc);
+    if (!PS.alphaBounds(canvas)) return A.toast(T("The selected area is empty."), true);
+    const body = make("div", "pattern-preview");
+    const preview = make("canvas", "grad-preview", body);
+    preview.width = 288;
+    preview.height = 96;
+    const ctx = preview.getContext("2d");
+    const scale = Math.min(8, 144 / width, 64 / height);
+    ctx.imageSmoothingEnabled = scale < 1;
+    ctx.scale(scale, scale);
+    ctx.fillStyle = ctx.createPattern(canvas, "repeat");
+    ctx.fillRect(0, 0, preview.width / scale, preview.height / scale);
+    make("span", "", body, `${width} × ${height} px`);
+    const base = doc.name.replace(/\.[^.]+$/, "") || doc.name;
+    const name = base + " " + (lib.materials.filter((m) => m.pattern).length + 1);
+    const answer = await A.dialog({
+      title: T("Pattern Name"), body, fields: [{ id: "name", label: T("Name"), value: name }],
+      ready: ({ name }, form) => {
+        form.dataset.validate = "true";
+        name.required = true;
+        name.pattern = ".*\\S.*";
+      },
+    });
+    if (!answer) return;
+    try {
+      await ensureLoaded();
+      const record = await savePicture(canvas, answer.name.trim(), { id: crypto.randomUUID(), picture: false, tiling: true, pattern: true });
+      reveal(record);
+      if (app.tool === "paintBucket") A.renderOptions();
+    } catch (error) {
+      A.toast(T("The preset couldn't be saved."), true);
+    }
+  };
+  // Both pickers use the library thumbnails. Read the full PNG only when chosen.
+  const patterns = async () => {
+    await ensureLoaded();
+    return lib.materials.filter((m) => m.pattern).sort(byOrder).map((m) => ({
+      id: m.id, name: m.name, thumb: urlOf(m), png: async () => (await one("pictures", m.id)).png,
+    }));
   };
   const placePicture = (record, bitmap, doc, at) => {
     const last = record.last;
@@ -623,6 +674,7 @@
     return button;
   };
   const copyButton = toneAction("Copy Screentone", copyTone);
+  const patternButton = toneAction("Define Pattern…", definePattern);
   const paintButton = toneAction("Brush", () => choose(picked));
   const gradientButton = toneAction("Gradient", () => {
     if (!app.doc) return A.toast(T("Open a page first."));
@@ -695,6 +747,7 @@
     lib.materials = lib.materials.filter((record) => !materials.includes(record));
     if (chosen && records.includes(chosen.record)) choose(null);
     if (picked && materials.includes(picked)) picked = null;
+    if (app.tool === "paintBucket" && materials.some((m) => m.pattern)) A.renderOptions();
     records.forEach((record) => forget(record.id));
     // A brush's file goes when no brush of the library is read from it any more
     const files = new Set(brushes.map((record) => record.fileId).filter((id) => id && !lib.brushes.some((record) => record.fileId === id)));
@@ -755,6 +808,7 @@
       if (!input.value.trim() || !lib.materials.includes(record)) return;
       record.name = input.value.trim();
       put("materials", record).catch(() => {});
+      if (record.pattern && app.tool === "paintBucket") A.renderOptions();
       reveal(record);
     };
   };
@@ -845,6 +899,7 @@
     const brushes = prefs.tab === "brushes";
     toneTools.hidden = brushes;
     copyButton.title = T("Copy Screentone") + " (" + A.setup.shortcut("Copy Screentone") + ")";
+    patternButton.title = T("Define Pattern…") + " (" + A.setup.shortcut("Define Pattern…") + ")";
     paintButton.hidden = gradientButton.hidden = !picked?.tone;
     captureButton.hidden = brushes;
     placeButton.hidden = brushes;
@@ -945,6 +1000,8 @@
   };
 
   window.TypeRLibrary = {
+    definePattern,
+    patterns,
     copyTone,
     preset,
     rgbOf,

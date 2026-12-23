@@ -1602,6 +1602,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "This is not a file of TypeR styles.": "นี่ไม่ใช่ไฟล์สไตล์ของ TypeR",
     "Bevel & Emboss": "Bevel & Emboss",
     "Satin": "Satin",
+    "Define Pattern…": "กำหนดลวดลาย…",
+    "Pattern Name": "ชื่อลวดลาย",
     "Pattern Overlay": "Pattern Overlay",
     "Pattern Overlay…": "Pattern Overlay…",
     "Link with Layer": "เชื่อมโยงกับเลเยอร์",

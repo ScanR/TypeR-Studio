@@ -10357,11 +10357,13 @@
     return [app.tool, doc ? doc.id : "", Fonts.generation, settings.hiddenChars ? 1 : 0, recentGradientsSeen, editing ? editing.id + ":" + (editRange() || []).join("-") : "", active.map((layer) => layer.id + ":" + tokenOf(layer)).join(","), tokenOf(app.textDefaults), typePixelsPerPoint()].join("|");
   };
   let bucketPattern = null;
+  let loadingBucketPattern = null;
   let bucketBlend = "normal";
   const bucketOptions = (bar) => {
     const source = document.createElement("select");
     source.add(new Option(T("Foreground colour"), ""));
-    PS.patternPresets.forEach((tile) => source.add(new Option(tile.name, tile.id)));
+    const presets = [...PS.patternPresets];
+    presets.forEach((tile) => source.add(new Option(tile.name, tile.id)));
     source.value = bucketPattern?.id || "";
     const swatch = document.createElement("i");
     swatch.style.cssText = "width:20px;height:20px;border-radius:3px";
@@ -10369,10 +10371,28 @@
       swatch.hidden = !bucketPattern;
       if (bucketPattern) swatch.style.background = patternSwatch(bucketPattern);
     };
-    source.onchange = () => {
-      bucketPattern = PS.patternPresets.find((tile) => tile.id === source.value) || null;
+    window.TypeRLibrary?.patterns().then((items) => {
+      if (!source.isConnected) return;
+      presets.push(...items);
+      items.forEach((tile) => source.add(new Option(tile.name, tile.id)));
+      if (bucketPattern && !presets.some((tile) => tile.id === bucketPattern.id)) bucketPattern = null;
+      source.value = loadingBucketPattern?.id || bucketPattern?.id || "";
       preview();
+    });
+    source.onchange = async () => {
+      const tile = presets.find((item) => item.id === source.value);
       source.blur();
+      loadingBucketPattern = tile?.png ? tile : null;
+      if (tile?.png) {
+        const loaded = await readPattern(tile);
+        if (loadingBucketPattern !== tile) return;
+        loadingBucketPattern = null;
+        if (loaded) bucketPattern = loaded;
+        if (app.tool === "paintBucket") renderOptions();
+      } else {
+        bucketPattern = tile || null;
+        preview();
+      }
     };
     preview();
     const fill = labelled(T("Fill"), source);
@@ -11048,6 +11068,7 @@
       toast(T("Select a pixel layer first."));
       return;
     }
+    if (tool === "paintBucket" && loadingBucketPattern) return;
     if (tool === "paintBucket") ops.paintBucket(...point, toRgb(app.fg), paintOpacityOf(tool) / 100, bucketBlend, bucketPattern);
     else ops.magicErase(...point);
   };
@@ -13844,6 +13865,27 @@
   const gradientCss = (stops, reverse) => {
     const list = (stops || []).map((item) => ({ at: reverse ? 1 - item.at : item.at, c: `rgba(${item.r}, ${item.g}, ${item.b}, ${item.a === undefined ? 1 : item.a})` })).sort((a, b) => a.at - b.at);
     return list.length ? `linear-gradient(to right, ${list.map((item) => `${item.c} ${Math.round(item.at * 1000) / 10}%`).join(", ")})` : "transparent";
+  };
+  const patternFits = (w, h) => w * h <= 2048 * 2048 && Math.max(w, h) <= 16384;
+  // Embed a copy so a layer remains independent of the library, including on PSD export.
+  const readPattern = async ({ id, name, png }) => {
+    let bitmap;
+    try {
+      bitmap = await createImageBitmap(await png());
+      const { width: w, height: h } = bitmap;
+      if (!patternFits(w, h)) {
+        toast(T("This area is too large for a pattern."), true);
+        return null;
+      }
+      const ctx = PS.newCanvas(w, h).getContext("2d");
+      ctx.drawImage(bitmap, 0, 0);
+      return PS.embedPattern({ id, name }, { w, h, data: ctx.getImageData(0, 0, w, h).data });
+    } catch (error) {
+      toast(fill(T("{name} can't be read: {error}"), { name, error: error.message }), true);
+      return null;
+    } finally {
+      bitmap?.close();
+    }
   };
   // What an effect's swatch shows: its colour, or its gradient
   const patternThumbs = new WeakMap();
@@ -23707,46 +23749,48 @@
         setFx(name, { pattern: tile });
         for (const button of strip.querySelectorAll("[data-tile]")) button.setAttribute("aria-pressed", String(button.dataset.tile === tile.id));
       };
-      for (const tile of tiles.values()) {
+      let pending = null;
+      const pick = async (item, imported = false) => {
+        const request = pending = {};
+        yes.disabled = Boolean(item.png);
+        const tile = item.png ? await readPattern(item) : item;
+        if (pending !== request || !strip.isConnected || app.doc !== doc) return;
+        yes.disabled = false;
+        if (!tile) return;
+        tiles.set(tile.id, tile);
+        select(tile);
+        if (imported) buildPane();
+      };
+      const addTile = (tile) => {
         const button = make("button", "fxdlg__tile", strip);
         button.type = "button";
         button.dataset.tile = tile.id;
         button.title = tile.name || tile.id;
         button.setAttribute("aria-label", button.title);
         button.setAttribute("aria-pressed", String(tile.id === fx.pattern.id));
-        button.style.background = patternSwatch(tile);
-        button.addEventListener("click", () => select(tile));
-      }
+        button.style.background = tile.thumb ? `url("${tile.thumb}") center / contain` : patternSwatch(tile);
+        button.addEventListener("click", () => pick(tile));
+        return button;
+      };
+      for (const tile of tiles.values()) addTile(tile);
       const add = make("button", "fxdlg__add", strip, T("Import…"));
       add.type = "button";
+      window.TypeRLibrary?.patterns().then((items) => {
+        if (!strip.isConnected) return;
+        for (const item of items) {
+          if (!tiles.has(item.id)) strip.insertBefore(addTile(item), add);
+        }
+      });
       const file = make("input", "", strip);
       file.type = "file";
       file.accept = "image/png,image/jpeg,image/webp,image/gif,image/bmp";
       file.hidden = true;
       add.addEventListener("click", () => file.click());
-      file.addEventListener("change", async () => {
+      file.addEventListener("change", () => {
         const image = file.files[0];
         if (!image) return;
         file.value = "";
-        let bitmap;
-        try {
-          bitmap = await createImageBitmap(image);
-          if (!strip.isConnected || app.doc !== doc) return;
-          const { width: w, height: h } = bitmap;
-          if (w * h > 2048 * 2048 || Math.max(w, h) > 16384) return toast(T("This area is too large for a pattern."));
-          const canvas = make("canvas");
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext("2d");
-          ctx.drawImage(bitmap, 0, 0);
-          const tile = PS.embedPattern({ id: crypto.randomUUID(), name: image.name }, { w, h, data: ctx.getImageData(0, 0, w, h).data });
-          select(tile);
-          buildPane();
-        } catch (error) {
-          toast(fill(T("{name} can't be read: {error}"), { name: image.name, error: error.message }));
-        } finally {
-          bitmap?.close();
-        }
+        pick({ id: crypto.randomUUID(), name: image.name, png: () => image }, true);
       });
       blendRow(fields, fx.blend, (blend) => setFx(name, { blend }), effectBlendPreview(name));
       slider(fields, T("Opacity"), fx.opacity, [0, 100, 100, "%"], (opacity) => setFx(name, { opacity }));
@@ -24476,6 +24520,7 @@
       { label: "Cut", keys: "Cmd+X", enabled: canCut, browserWhenOff: true, action: cutSelection },
       { label: "Copy", keys: "Cmd+C", enabled: hasDoc, browserWhenOff: true, action: copySelection },
       { label: "Copy Screentone", keys: "Alt+Shift+Cmd+T", enabled: hasSelection, action: () => window.TypeRLibrary.copyTone() },
+      { label: "Define Pattern…", keys: "Alt+Shift+Cmd+P", enabled: hasDoc, action: () => window.TypeRLibrary.definePattern() },
       { label: "Fill with Foreground Colour", keys: "Alt+Backspace", enabled: () => hasSelection() || Boolean(maskPainting()) || fillsTexts(), action: () => fillSelectionCheck(toRgb(app.fg)) },
       { label: "Fill with Background Colour", keys: "Cmd+Backspace", enabled: () => hasSelection() || Boolean(maskPainting()) || fillsTexts(), action: () => fillSelectionCheck(toRgb(app.bg)) },
       { label: "Content-Aware Fill…", keys: "Shift+Backspace", enabled: hasSelection, action: contentAwareFill },
@@ -27868,6 +27913,7 @@
     fill,
     ICON,
     MENUS,
+    patternFits,
     KOFI,
     dialog,
     toast,
