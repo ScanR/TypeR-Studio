@@ -743,6 +743,7 @@
     own.textContent = PART_CSS;
     const stopStyles = mirrorStyles(doc, own);
     const stopFonts = watchFontRules(doc);
+    const stopLettering = window.parent.TypeRApp?.lettering?.watchPanel(doc);
     const handleKey = (event) => {
       if (window.parent && window.parent.TypeRApp) window.parent.TypeRApp.handleKey(event, true);
     };
@@ -760,6 +761,7 @@
     return () => {
       stopStyles();
       stopFonts();
+      stopLettering?.();
       win.removeEventListener("keydown", track, true);
       win.removeEventListener("keyup", track, true);
       win.removeEventListener("keydown", handleKey);

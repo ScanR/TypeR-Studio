@@ -1,11 +1,15 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   vi: {
+    "Link Script Line…": "Liên kết lời thoại…",
     "Cycle TextShapeR layouts": "Duyệt gợi ý TextShapeR",
     "Select similar layers": "Chọn các lớp tương tự",
     "Drag to adjust": "Kéo để điều chỉnh",
     "Approve and continue": "Duyệt và tiếp tục",
     "Double-click text to edit it.": "Nhấp đúp vào văn bản để chỉnh sửa.",
+    "Apply to bubble": "Áp dụng cho bóng thoại",
+    "Update from Script…": "Cập nhật từ kịch bản…",
+    "Edited locally": "Đã sửa trên trang",
     "Other pages changed or closed. Apply only to this page?": "Các trang khác đã thay đổi hoặc đã đóng. Chỉ áp dụng cho trang này?",
     "Edit Layers Across Pages…": "Sửa lớp trên nhiều trang…",
     "Visibility": "Hiển thị",

@@ -1,11 +1,15 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   id: {
+    "Link Script Line…": "Tautkan dialog…",
     "Cycle TextShapeR layouts": "Telusuri saran TextShapeR",
     "Select similar layers": "Pilih lapisan serupa",
     "Drag to adjust": "Seret untuk menyesuaikan",
     "Approve and continue": "Setujui dan lanjutkan",
     "Double-click text to edit it.": "Klik dua kali pada teks untuk mengedit.",
+    "Apply to bubble": "Terapkan ke balon",
+    "Update from Script…": "Perbarui dari naskah…",
+    "Edited locally": "Diedit di halaman",
     "Other pages changed or closed. Apply only to this page?": "Halaman lain diubah atau ditutup. Terapkan hanya ke halaman ini?",
     "Edit Layers Across Pages…": "Edit lapisan di beberapa halaman…",
     "Visibility": "Visibilitas",

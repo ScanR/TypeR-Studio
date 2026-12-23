@@ -1,11 +1,15 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ja: {
+    "Link Script Line…": "セリフをリンク…",
     "Cycle TextShapeR layouts": "TextShapeRの候補を切り替え",
     "Select similar layers": "類似レイヤーを選択",
     "Drag to adjust": "ドラッグして調整",
     "Approve and continue": "承認して次へ",
     "Double-click text to edit it.": "テキストをダブルクリックして編集します。",
+    "Apply to bubble": "吹き出しに反映",
+    "Update from Script…": "台本から更新…",
+    "Edited locally": "ページで編集済み",
     "Other pages changed or closed. Apply only to this page?": "ほかのページは変更または閉じられました。このページだけに適用しますか？",
     "Edit Layers Across Pages…": "複数ページのレイヤーを編集…",
     "Visibility": "表示状態",

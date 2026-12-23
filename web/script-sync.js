@@ -26,9 +26,13 @@
   };
 
   const connect = (store, switchPages, scriptSync) => {
-    if (typeof window.showOpenFilePicker !== "function") return;
     const app = window.parent.TypeRApp;
     const T = (text) => app.T(text);
+    const disconnectLines = app.lettering?.connect(store, document);
+    if (typeof window.showOpenFilePicker !== "function") {
+      if (disconnectLines) window.addEventListener("pagehide",disconnectLines,{once:true});
+      return disconnectLines;
+    }
     const sources = new Map();
     const loading = new Map();
     let disposed = false, busy = false, dialog = null;
@@ -310,6 +314,7 @@
       delete scriptSync.unlinkFolder;
       clearInterval(timer);
       unsubscribe();
+      disconnectLines?.();
       delete scriptSync.txt;
       dialog?.close();
     };

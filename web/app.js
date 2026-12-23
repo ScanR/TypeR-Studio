@@ -7189,6 +7189,8 @@
       const effects = quickEffects(c.layer);
       q.fxControls(taskBar,c.layer,effects.map(name=>[name,fxLabel(name),FX_GLYPHS[name],()=>styleFrom(name)]));
     }
+    const line = studio.lettering.linkItem;
+    if (line.enabled()) taskBar.append(iconButton("link", T(line.label)+" ("+keyLabel(line.keys)+")", !!c.layer.scriptLine, line.action));
     taskBar.append(separator(), hide);
   };
   const placeTaskBar = () => {
@@ -24611,6 +24613,7 @@
   const selectTextItem = { label: "Text", id: "Select: Text", keys: "Alt+Shift+D", enabled: () => hasDoc() && !textFind.running && TextMask.available(), action: () => selectText() };
   const studio = window.TypeRStudioTools({ T, fill, dialog, toast, working, activeLayer, activeLayers, hasDoc, hasSelection,
     pickedDocs, stage:ui.stage, toDoc, toScreen, view, canvas:() => docCanvas, composed:doc=>doc===composedDoc && !needCompose, readPage:file=>Flow?.readPage(file), needsCopy, recordStep, chapter: () => chapter, pageKey, chapterFile, switchDoc, toHex, maskPainting, redraw: () => schedule(false), finish: () => { if (editing) endEdit(); } });
+  TYPER_MENU.splice(5,0,...studio.lettering.scriptItems);
   // Studio's own layer commands, each put where it belongs. Those on texts are in Text, and
   // keep the ids they had in Layer.
   const layerItem = (label) => studio.layer.find((item) => item.label === label);

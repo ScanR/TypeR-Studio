@@ -1,11 +1,15 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   de: {
+    "Link Script Line…": "Skriptzeile verknüpfen…",
     "Cycle TextShapeR layouts": "TextShapeR-Vorschläge durchgehen",
     "Select similar layers": "Ähnliche Ebenen auswählen",
     "Drag to adjust": "Zum Anpassen ziehen",
     "Approve and continue": "Bestätigen und weiter",
     "Double-click text to edit it.": "Text zum Bearbeiten doppelklicken.",
+    "Apply to bubble": "Auf Sprechblase anwenden",
+    "Update from Script…": "Aus Skript aktualisieren…",
+    "Edited locally": "Lokal bearbeitet",
     "Other pages changed or closed. Apply only to this page?": "Andere Seiten wurden geändert oder geschlossen. Nur auf diese Seite anwenden?",
     "Edit Layers Across Pages…": "Ebenen mehrerer Seiten bearbeiten…",
     "Visibility": "Sichtbarkeit",

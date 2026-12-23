@@ -21143,9 +21143,7 @@
       commitState(doc, "TyperTools Change", { layers });
       return "";
     },
-    createTextLayerInSelection(data, point, loaded) {
-      const pending = !loaded && pasteWaits([data && data.style], data && data.richTextRuns);
-      if (pending) return pending.then(() => host.createTextLayerInSelection(data, point, true));
+    createTextLayerInSelection(data, point) {
       const doc = app.doc;
       if (!doc) return "doc";
       const selection = doc.state.selection;
@@ -21157,21 +21155,32 @@
         if (!layer) return "sizeSource";
         size = shownSize(layer.params.layerText.textStyleRange[0].textStyle);
       }
-      // A Magic Wand click that leaked into the page through a gap in its bubble's outline: the
-      // text goes in the bubble, not in the middle of the page
-      const click = selection.trigger && selection.trigger.source === "wand" ? selection.trigger : null;
-      const bubble = click && leaksIntoPage(doc, selection.bounds) ? leakedBubble(doc, selection, click.x, click.y) : null;
-      const params = classicParams(doc, Object.assign({}, data, { textSizeOverride: size }), (bubble || selection).bounds, point !== false);
-      const layer = newTextLayer(doc, params, data.style && data.style.stroke, data.text);
-      layer.source = String(data.text || "");
-      commitState(doc, "TyperTools Paste", { layers: addNewTexts(doc.state.layers, [layer], textSpotOf(doc)), activeIds: [layer.id] });
-      emit("paste", { classic: true, layers: [layer] });
-      return "";
+      // A manual paste can beat this click's delayed Click Paste notification.
+      // Keep the original bubble while its font loads: a later click has its
+      // own notification and must still receive the following line.
+      waitingSelectionEvent = null;
+      const paste = () => {
+        if (app.doc !== doc) return "doc";
+        if (!doc.state.selection) return "noSelection";
+        // A Magic Wand click that leaked into the page through a gap in its bubble's outline: the
+        // text goes in the bubble, not in the middle of the page
+        const click = selection.trigger && selection.trigger.source === "wand" ? selection.trigger : null;
+        const bubble = click && leaksIntoPage(doc, selection.bounds) ? leakedBubble(doc, selection, click.x, click.y) : null;
+        const params = classicParams(doc, Object.assign({}, data, { textSizeOverride: size }), (bubble || selection).bounds, point !== false);
+        const layer = newTextLayer(doc, params, data.style && data.style.stroke, data.text);
+        layer.source = String(data.text || "");
+        window.TypeRApp?.lettering?.bindPaste([layer]);
+        commitState(doc, "TyperTools Paste", { layers: addNewTexts(doc.state.layers, [layer], textSpotOf(doc)), activeIds: [layer.id] });
+        emit("paste", { classic: true, layers: [layer] });
+        return "";
+      };
+      const pending = pasteWaits([data.style], data.richTextRuns);
+      return pending ? pending.then(paste) : paste();
     },
     createTextLayersInStoredSelections(data, point, loaded) {
-      const pending = !loaded && pasteWaits((data && data.styles) || [], ((data && data.richTextRuns) || []).flat());
-      if (pending) return pending.then(() => host.createTextLayersInStoredSelections(data, point, true));
       const doc = app.doc;
+      const pending = !loaded && pasteWaits((data && data.styles) || [], ((data && data.richTextRuns) || []).flat());
+      if (pending) return pending.then(() => app.doc === doc ? host.createTextLayersInStoredSelections(data, point, true) : "doc");
       if (!doc) return "doc";
       // As one paste: the size of the active text if asked, each text's bold and italic parts
       let size = null;
@@ -21180,7 +21189,7 @@
         if (!layer) return "sizeSource";
         size = shownSize(layer.params.layerText.textStyleRange[0].textStyle);
       }
-      const created = [];
+      const created = [], lineIndexes = [];
       const texts = (data && data.texts) || [];
       const selections = (data && data.selections) || [];
       const styles = (data && data.styles) || [];
@@ -21192,6 +21201,7 @@
         const params = classicParams(doc, { text: texts[i], style, richTextRuns: runs[i] || null, textSizeOverride: size, padding: data.padding, direction: data.direction },rectFrom(bounds.left, bounds.top, bounds.right, bounds.bottom), modes[i] === undefined ? point !== false : Boolean(modes[i]));
         const layer = newTextLayer(doc, params, style && style.stroke, texts[i]);
         layer.source = String(texts[i]);
+        lineIndexes.push(bounds.lineIndex);
         created.push(layer);
       });
       window.TypeRApp?.lettering?.bindPaste(created,lineIndexes);
@@ -21546,6 +21556,7 @@
         // The next one goes above this one
         if (spot.above) spot = { folder: layer.group, above: layer.id };
       });
+      window.TypeRApp?.lettering?.bindPaste(created,data.sessions?.map(s=>s.lineIndex));
       commitState(doc, "TyperTools Smart Paste", { layers, selection: selectionAfterPaste(doc), activeIds: created.length ? [created[created.length - 1].id] : doc.state.activeIds });
       emit("selection", doc.state.selection);
       emit("paste", { sessions: data.sessions, layers: created, source: data.source });
