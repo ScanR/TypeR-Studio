@@ -5798,6 +5798,29 @@
   };
 
   const settingsAliases = lang === "fr" ? "réglages|préférences" : "preferences";
+  const panelSettingsEntries = () => {
+    const bridge = panelBridge();
+    if (!bridge?.settingsSections?.length) return [];
+    const entries = [];
+    const { text } = bridge;
+    const add = (id, { title, hint, parent, also = [], keywords }, group, groupText) => {
+      // The bridge leaves out titles for settings that Studio hides, such as profiles.
+      const name = text(title);
+      if (!name || (title === "settingsLayoutElStudio" && !bridge.openInPhotoshop)) return;
+      const tabKey = "settingsTab" + id[0].toUpperCase() + id.slice(1);
+      const place = `${T("TypeR Settings")} › ${text(tabKey)}`;
+      const context = ["Settings", settingsAliases, T("Settings"), place, text(tabKey, true)].join("|");
+      const words = [group, parent, hint, ...also].filter(Boolean).flatMap(key => [text(key), text(key, true)]);
+      entries.push({ tab: "panel", id, setting: name, name, english: text(title, true), place, context,
+        keywords: [groupText, keywords, ...words].join("|") });
+    };
+    for (const { tab, group, groupText, entries } of bridge.settingsSections) {
+      for (const entry of entries) add(tab, entry, group, groupText);
+    }
+    // The panel builds these rows from the commands, outside its static index.
+    for (const [id] of TYPER_SHORTCUTS) add("shortcuts", { title: `shortcut_${id}`, hint: `shortcut_${id}Descr` });
+    return entries;
+  };
   const settingsEntries = (fields, local = false) => {
     const entries = [];
     const tabs = Object.fromEntries(SETTINGS_TABS.map(([id, title]) => [id, title]));
@@ -5841,8 +5864,9 @@
       add("generative", "keys", "API keys", services.filter((id) => Gen.SERVICES[id].keyUrl).map(serviceName));
       add("generative", "other", "Other models", [T("Model slug")]);
     }
-    if (!local && !Shell.touch && tourButton("settings")) {
+    if (!Shell.touch && tourButton("settings")) {
       for (const [id, key, english] of TYPER_SETTINGS_TABS) add("panel", id, english, [], panelText(key, english));
+      entries.push(...panelSettingsEntries());
     }
     return entries;
   };
@@ -6137,6 +6161,11 @@
         };
         toolLink("Font FixeR", ICON.text, openFontFixer);
         if (window.TypeRDesktop?.upscale) toolLink("UpscaleR", ICON.image, openUpscaler);
+        // Like the sidebar links, a search result keeps the changes made here with OK.
+        const leaveForPanel = (tabId, setting) => {
+          ui.modal.querySelector(".modal__foot .btn--main")?.click();
+          setTimeout(() => openTypeRSettings(tabId, { setting }), 0);
+        };
         // TypeR's own settings stay in its panel: their tabs are one click away from here
         if (!Shell.touch && tourButton("settings")) {
           const group = document.createElement("p");
@@ -6154,19 +6183,14 @@
             away.className = "settings__arrow";
             away.textContent = "↗";
             button.append(label, away);
-            entries.push({ name: label.textContent, english, place: T("TypeR Settings"), button });
             button.title = T("Opens in the TypeR panel");
-            button.addEventListener("click", () => {
-              // What was changed here is kept, as with OK
-              const yes = ui.modal.querySelector(".modal__foot .btn--main");
-              if (yes) yes.click();
-              setTimeout(() => openTypeRSettings(tabId), 0);
-            });
+            button.addEventListener("click", () => leaveForPanel(tabId));
             nav.appendChild(button);
           });
         }
         const search = searchPicker(entries, T("Search settings…"), (entry) => {
-          if (entry.button) {
+          if (entry.tab === "panel") leaveForPanel(entry.id, entry.setting);
+          else if (entry.button) {
             search.clear();
             entry.button.click();
           } else open(entry.tab, entry);
@@ -17220,7 +17244,7 @@
   const panelHelpButton = () => panelButton(".footer-actions .footer-icon-button:not([data-tour])");
   // The panel's settings, at one of their tabs, then one of that tab's buttons. The dialog
   // loads its code the first time it opens: its tabs come a moment later.
-  const openTypeRSettings = (tab, then) => {
+  const openTypeRSettings = (tab, { then, setting } = {}) => {
     showTypeR();
     // A tab can wait for the panel to know it's there (Font FindeR asks its service): if it
     // stays off, the panel's reason is said. The panel itself may be starting again (a new theme).
@@ -17238,6 +17262,7 @@
       if (!tab) return;
       waitFor(`settings-${tab}`, (button) => {
         button.click();
+        if (setting) panelBridge()?.revealSetting?.(setting, button.title);
         if (then) waitFor(then, (next) => next.click());
       }, (button) => {
         if (button && button.title) toast(button.title, true);
@@ -17421,11 +17446,11 @@
       action: () => press(modeButton(mode.id)),
     })),
     null,
-    { label: "TypeR: FontScanR", title: () => `${panelText("fontScanTitle", "FontScanR")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("data", "font-scan-open") },
+    { label: "TypeR: FontScanR", title: () => `${panelText("fontScanTitle", "FontScanR")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("data", { then: "font-scan-open" }) },
     { label: "TypeR: Font FindeR", title: () => `${panelText("settingsTabFontViewer", "Font FindeR")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("fontViewer") },
     typerTool(fontFixerItem, "Font FixeR…"),
     ...(window.TypeRDesktop?.upscale ? [typerTool(upscalerItem)] : []),
-    { label: "TypeR: Export", title: () => `${panelText("settingsExport", "Export styles or settings")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("data", "export-settings") },
+    { label: "TypeR: Export", title: () => `${panelText("settingsExport", "Export styles or settings")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("data", { then: "export-settings" }) },
     null,
     { label: "TypeR Settings…", title: () => `${T("TypeR Settings")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("insertion") },
     { label: "TypeR: Help", title: () => panelText("helpTitle", "Help"), enabled: () => pressable(panelHelpButton()), action: () => { showTypeR(); press(panelHelpButton()); } },
@@ -26204,7 +26229,7 @@
       closeSearch(true);
       if (entry.tab) {
         commitTransform();
-        if (entry.tab === "panel") openTypeRSettings(entry.id);
+        if (entry.tab === "panel") openTypeRSettings(entry.id, { setting: entry.setting });
         else showSettings(entry.tab, entry);
       } else if (entry.item.virtual) {
         countUse(entry.item, "search");

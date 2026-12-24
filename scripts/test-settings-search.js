@@ -88,6 +88,45 @@ async function desktop(page, modal, field) {
   await global.fill("reglages");
   assert.equal(await page.locator(".search .is-active .search__name").innerText(), "Paramètres…");
   await press("Escape");
+
+  // The panel's settings dialog hasn't been loaded yet, and last opened on another tab.
+  const panel = page.frameLocator("#panel-frame");
+  const flash = panel.locator(".settings-search-flash");
+  const closePanel = async () => {
+    await press("Escape");
+    await panel.locator("body:not(.typer-modal-open)").waitFor({ state: "attached" });
+  };
+  await press("Control+f");
+  await global.fill("collage");
+  const result = page.locator(".search .is-active");
+  assert.equal(await result.locator(".search__name").innerText(), "Collage intelligent");
+  assert.equal(await result.locator(".search__place").innerText(), "Réglages de TypeR › Insertion");
+  await global.fill("smart paste");
+  assert.equal(await result.locator(".search__name").innerText(), "Collage intelligent");
+  await global.fill("collage");
+  await press("Enter");
+  assert.match(await flash.innerText(), /Collage intelligent/);
+  assert.equal(await flash.locator("input").isChecked(), false);
+  assert.equal(await panel.locator(".settings-search input").inputValue(), "");
+  await press("Control+f");
+  assert.ok(await active(panel.locator(".settings-search input")));
+  await closePanel();
+
+  // A nested option reveals its parent when off, without turning it on.
+  await press("Meta+f");
+  await global.fill("taille minimale du texte");
+  await result.click();
+  assert.match(await flash.innerText(), /Collage intelligent/);
+  assert.equal(await flash.locator("input").isChecked(), false);
+  await closePanel();
+
+  await press("Control+k");
+  await field.fill("typer markdown");
+  await modal.locator(".search__item.is-active").click();
+  await modal.waitFor({ state: "hidden" });
+  assert.match(await flash.innerText(), /Interpréter le markdown/);
+  await closePanel();
+
   // On desktop, availability comes from the bridge and an off switch is still searchable.
   await page.evaluate(() => {
     window.TypeRDesktop = { autoUpdates: { get: async () => false }, discord: { available: async () => false } };
@@ -116,7 +155,7 @@ async function phone(page, modal, field) {
   assert.ok(await modal.evaluate(el => el.scrollWidth <= el.clientWidth));
 }
 
-check({ lang: "fr" }, desktop)
+check({ lang: "fr", storage: { "typer.settingsTab": "data", "typer.web.storage": JSON.stringify({ smartPaste: false }) } }, desktop)
   .then(() => check({ touch: true, w: 390, h: 844 }, phone))
   .then(() => console.log("Settings search passed on desktop and phone."))
   .catch(error => { console.error(error); process.exitCode = 1; });

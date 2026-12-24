@@ -1,0 +1,486 @@
+[
+  {
+    "tab": "general",
+    "group": "settingsLanguageLabel",
+    "entries": [
+      {
+        "title": "settingsLanguageLabel",
+        "also": [
+          "settingsLanguageAuto"
+        ],
+        "keywords": "language langue translation traduction"
+      }
+    ]
+  },
+  {
+    "tab": "general",
+    "group": "settingsGroupOnboarding",
+    "entries": [
+      {
+        "title": "settingsShowTipsLabel",
+        "hint": "settingsShowTipsHint",
+        "keywords": "astuce conseil hint help aide"
+      }
+    ]
+  },
+  {
+    "tab": "general",
+    "group": "settingsGroupAppUpdates",
+    "entries": [
+      {
+        "title": "settingsCheckUpdatesLabel",
+        "keywords": "update version mise jour maj"
+      },
+      {
+        "title": "settingsAutoUpdateLabel",
+        "hint": "settingsAutoUpdateHint",
+        "parent": "settingsCheckUpdatesLabel",
+        "keywords": "update version mise jour maj"
+      },
+      {
+        "title": "settingsCheckUpdatesButton",
+        "keywords": "update version mise jour maj"
+      }
+    ]
+  },
+  {
+    "tab": "insertion",
+    "group": "settingsGroupPaste",
+    "entries": [
+      {
+        "title": "settingsTextItemKindLabel",
+        "also": [
+          "settingsTextItemKindBox",
+          "settingsTextItemKindPoint"
+        ],
+        "keywords": "paragraph paragraphe"
+      },
+      {
+        "title": "settingsSmartPasteLabel",
+        "hint": "settingsSmartPasteHelp",
+        "keywords": "intelligent auto"
+      },
+      {
+        "title": "settingsSmartPasteDistributeLabel",
+        "hint": "settingsSmartPasteDistributeHelp",
+        "parent": "settingsSmartPasteLabel",
+        "keywords": "double triple"
+      },
+      {
+        "title": "settingsReadingOrderLabel",
+        "hint": "settingsReadingOrderHelp",
+        "parent": "settingsSmartPasteLabel",
+        "also": [
+          "settingsReadingOrderRtl",
+          "settingsReadingOrderLtr"
+        ],
+        "keywords": "sens lecture ordre manga comic comics manhwa webtoon droite gauche right left double triple"
+      },
+      {
+        "title": "settingsSmartPasteAutoCleanLabel",
+        "hint": "settingsSmartPasteAutoCleanHelp",
+        "parent": "settingsSmartPasteLabel",
+        "keywords": "cleaning nettoyage nettoyer effacer erase"
+      },
+      {
+        "title": "settingsSmartPasteMinScaleLabel",
+        "hint": "settingsSmartPasteMinScaleHelp",
+        "parent": "settingsSmartPasteLabel",
+        "keywords": "shrink reduire"
+      },
+      {
+        "title": "settingsSmartPasteHyphenationLabel",
+        "parent": "settingsSmartPasteLabel",
+        "also": [
+          "settingsHyphenationAuto",
+          "settingsHyphenationFr",
+          "settingsHyphenationEn"
+        ],
+        "keywords": "hyphen tiret trait union coupure"
+      },
+      {
+        "title": "settingsPasteOnClickLabel",
+        "hint": "settingsPasteOnClickHelp",
+        "keywords": "baguette magique magic wand clic"
+      },
+      {
+        "title": "multiBubbleModeToggle",
+        "hint": "multiBubbleModeHint",
+        "also": [
+          "multiBubbleModeHowToUse"
+        ],
+        "keywords": "multibulle plusieurs selections"
+      }
+    ]
+  },
+  {
+    "tab": "insertion",
+    "group": "settingsGroupCentering",
+    "entries": [
+      {
+        "title": "settingsAutoCenterLabel",
+        "hint": "settingsAutoCenterHint",
+        "also": [
+          "settingsAutoCenterOff",
+          "settingsAutoCenterSingle",
+          "settingsAutoCenterMulti",
+          "settingsAutoCenterSmartPasteNote"
+        ],
+        "keywords": "centrer center"
+      },
+      {
+        "title": "settingsResizeTextBoxOnCenterLabel",
+        "hint": "settingsResizeTextBoxOnCenterHint",
+        "keywords": "centrer center redimensionner resize"
+      },
+      {
+        "title": "settingsInternalPaddingLabel",
+        "hint": "settingsInternalPaddingHint",
+        "keywords": "marge margin espace bord"
+      }
+    ]
+  },
+  {
+    "tab": "insertion",
+    "groupText": "TextShapeR",
+    "entries": [
+      {
+        "title": "settingsInlineTextShapeRLabel",
+        "hint": "settingsInlineTextShapeRHint",
+        "keywords": "forme shape suggestion"
+      },
+      {
+        "title": "settingsPreserveTextShapeRSpacesLabel",
+        "hint": "settingsPreserveTextShapeRSpacesHint",
+        "keywords": "espaces spacing whitespace"
+      },
+      {
+        "title": "settingsDehyphenateLabel",
+        "hint": "settingsDehyphenateHint",
+        "parent": "settingsInlineTextShapeRLabel",
+        "keywords": "cesure tiret hyphen"
+      }
+    ]
+  },
+  {
+    "tab": "insertion",
+    "group": "settingsGroupShapeTuning",
+    "entries": [
+      {
+        "title": "textShapeRTrainTitle",
+        "hint": "textShapeRTrainIntro",
+        "keywords": "textshaper apprentissage entrainement learning training"
+      },
+      {
+        "title": "settingsShapeTuningImport",
+        "hint": "settingsShapeTuningHint",
+        "keywords": "textshaper apprentissage learning"
+      },
+      {
+        "title": "settingsShapeTuningExport",
+        "hint": "settingsShapeTuningHint",
+        "keywords": "textshaper apprentissage learning"
+      }
+    ]
+  },
+  {
+    "tab": "script",
+    "group": "settingsGroupTextScript",
+    "entries": [
+      {
+        "title": "settingsAutoScrollTextLabel",
+        "hint": "settingsAutoScrollTextHint",
+        "keywords": "defilement scroll suivi"
+      },
+      {
+        "title": "settingsLinePrefixesLabel",
+        "hint": "settingsLinePrefixesDescr",
+        "keywords": "ignorer ignore commentaire comment"
+      },
+      {
+        "title": "settingsIgnoreTagsLabel",
+        "hint": "settingsIgnoreTagsDescr",
+        "keywords": "balise ignorer ignore"
+      },
+      {
+        "title": "settingsMarkdownLabel",
+        "hint": "settingsMarkdownHint",
+        "keywords": "gras italique bold italic"
+      }
+    ]
+  },
+  {
+    "tab": "script",
+    "group": "settingsGroupPages",
+    "entries": [
+      {
+        "title": "settingsResetLineCounterOnPageLabel",
+        "hint": "settingsResetLineCounterOnPageHint",
+        "keywords": "numero numerotation number"
+      },
+      {
+        "title": "settingsAutoClosePsdLabel",
+        "hint": "settingsAutoClosePsdHint",
+        "keywords": "fermer close psd"
+      }
+    ]
+  },
+  {
+    "tab": "script",
+    "group": "settingsGroupTextDirection",
+    "entries": [
+      {
+        "title": "settingsDirectionLabel",
+        "also": [
+          "settingsDirectionLtr",
+          "settingsDirectionRtl"
+        ],
+        "keywords": "ltr rtl gauche droite left right arabe arabic hebreu hebrew moyen orient middle east"
+      }
+    ]
+  },
+  {
+    "tab": "styles",
+    "group": "settingsGroupStyleSelection",
+    "entries": [
+      {
+        "title": "settingsDefaultStyleLabel",
+        "hint": "settingsDefaultStyleDescr",
+        "also": [
+          "settingsDefaultStyleNone"
+        ],
+        "keywords": "defaut default"
+      },
+      {
+        "title": "settingsCurrentFolderTagPriorityLabel",
+        "hint": "settingsCurrentFolderTagPriorityHint",
+        "keywords": "dossier folder tag balise"
+      }
+    ]
+  },
+  {
+    "tab": "styles",
+    "group": "settingsGroupQuickSizes",
+    "entries": [
+      {
+        "title": "settingsQuickStyleSizeLabel",
+        "keywords": "taille size preset prereglage"
+      },
+      {
+        "title": "settingsQuickStyleSizeStepLabel",
+        "hint": "settingsQuickStyleSizeStepHint",
+        "parent": "settingsQuickStyleSizeLabel",
+        "keywords": "taille size pas increment"
+      }
+    ]
+  },
+  {
+    "tab": "styles",
+    "group": "settingsRefontTitle",
+    "entries": [
+      {
+        "title": "settingsRefontTitle",
+        "hint": "settingsRefontHelp",
+        "also": [
+          "settingsRefontOpen",
+          "settingsRefontClose",
+          "settingsRefontStyle",
+          "settingsRefontKeepMarkers",
+          "settingsRefontAdd"
+        ],
+        "keywords": "police font italique italic marqueur marker guillemets quotes"
+      }
+    ]
+  },
+  {
+    "tab": "shortcuts",
+    "entries": [
+      {
+        "title": "settingsResetShortcuts",
+        "hint": "settingsShortcutsTip",
+        "also": [
+          "settingsShortcutsHint"
+        ],
+        "keywords": "touche clavier key keyboard hotkey"
+      }
+    ]
+  },
+  {
+    "tab": "appearance",
+    "group": "settingsGroupInterface",
+    "entries": [
+      {
+        "title": "settingsLayoutBlockPreview",
+        "layoutBlock": "preview",
+        "keywords": "masquer hide panneau panel"
+      },
+      {
+        "title": "settingsLayoutBlockText",
+        "layoutBlock": "text",
+        "keywords": "masquer hide panneau panel"
+      },
+      {
+        "title": "settingsLayoutBlockStyles",
+        "layoutBlock": "styles",
+        "keywords": "masquer hide panneau panel"
+      },
+      {
+        "title": "settingsLayoutBlockFooter",
+        "layoutBlock": "footer",
+        "keywords": "bas masquer hide"
+      },
+      {
+        "title": "settingsLayoutPreviewHeight",
+        "anchor": "settingsLayoutHeight",
+        "layoutBlock": "preview",
+        "keywords": "taille size"
+      },
+      {
+        "title": "settingsLayoutStylesHeight",
+        "anchor": "settingsLayoutHeight",
+        "layoutBlock": "styles",
+        "keywords": "taille size"
+      },
+      {
+        "title": "settingsLayoutElTabBar",
+        "layoutBlock": "text",
+        "parent": "settingsLayoutBlockText",
+        "keywords": "onglet"
+      },
+      {
+        "title": "settingsLayoutElCreate",
+        "layoutBlock": "preview",
+        "parent": "settingsLayoutBlockPreview"
+      },
+      {
+        "title": "settingsLayoutElAlign",
+        "layoutBlock": "preview",
+        "parent": "settingsLayoutBlockPreview"
+      },
+      {
+        "title": "settingsLayoutElSize",
+        "layoutBlock": "preview",
+        "parent": "settingsLayoutBlockPreview"
+      },
+      {
+        "title": "settingsLayoutElNav",
+        "layoutBlock": "preview",
+        "parent": "settingsLayoutBlockPreview"
+      },
+      {
+        "title": "settingsLayoutElWidget",
+        "layoutBlock": "preview",
+        "parent": "settingsLayoutBlockPreview"
+      },
+      {
+        "title": "settingsLayoutElHelp",
+        "layoutBlock": "footer",
+        "parent": "settingsLayoutBlockFooter"
+      },
+      {
+        "title": "settingsLayoutElSettings",
+        "layoutBlock": "footer",
+        "parent": "settingsLayoutBlockFooter"
+      },
+      {
+        "title": "settingsLayoutElRepo",
+        "layoutBlock": "footer",
+        "parent": "settingsLayoutBlockFooter"
+      },
+      {
+        "title": "settingsLayoutElStudio",
+        "layoutBlock": "footer",
+        "parent": "settingsLayoutBlockFooter"
+      },
+      {
+        "title": "settingsLayoutModeIcons",
+        "hint": "settingsLayoutModeIconsNote",
+        "layoutBlock": "footer",
+        "parent": "settingsLayoutBlockFooter",
+        "keywords": "icone icon"
+      },
+      {
+        "title": "settingsLayoutScaleLabel",
+        "keywords": "zoom taille size agrandir echelle ui"
+      },
+      {
+        "title": "settingsLayoutReset",
+        "hint": "settingsLayoutCanvasHint",
+        "keywords": "reinitialiser"
+      }
+    ]
+  },
+  {
+    "tab": "appearance",
+    "group": "settingsGroupFontPreviews",
+    "entries": [
+      {
+        "title": "settingsPickerSize",
+        "keywords": "police font taille size"
+      },
+      {
+        "title": "settingsStylesSize",
+        "keywords": "police font taille size"
+      },
+      {
+        "title": "settingsNormalizeFonts",
+        "hint": "settingsNormalizeFontsHint",
+        "keywords": "normalisation normalize font finder"
+      }
+    ]
+  },
+  {
+    "tab": "data",
+    "group": "profilesTitle",
+    "entries": [
+      {
+        "title": "profilesTitle",
+        "hint": "profilesHint",
+        "keywords": "profil profile compte"
+      },
+      {
+        "title": "profilesManageTitle",
+        "also": [
+          "profilesRename",
+          "profilesDelete"
+        ],
+        "keywords": "profil profile"
+      },
+      {
+        "title": "profilesCreateTitle",
+        "hint": "profilesCreateHint",
+        "keywords": "profil profile nouveau new"
+      }
+    ]
+  },
+  {
+    "tab": "data",
+    "group": "settingsGroupImportExport",
+    "entries": [
+      {
+        "title": "fontScanTitle",
+        "hint": "fontScanPromo",
+        "keywords": "police font psd"
+      },
+      {
+        "title": "settingsImport",
+        "keywords": "importer import sauvegarde backup json tpl restaurer restore"
+      },
+      {
+        "title": "settingsExport",
+        "keywords": "exporter export sauvegarde backup json"
+      }
+    ]
+  },
+  {
+    "tab": "data",
+    "group": "settingsGroupDanger",
+    "entries": [
+      {
+        "title": "settingsResetProfile",
+        "hint": "settingsResetProfileHint",
+        "keywords": "reinitialiser supprimer effacer delete erase"
+      }
+    ]
+  }
+]

@@ -929,16 +929,39 @@
     return { settingsPasteOnClickLabel: tap, footerPasteOnClick: tap, settingsPasteOnClickHelp: T("A tap on a bubble now pastes the line."), footerPasteOnClickTitle: T("A tap on a bubble now pastes the line."), pasteOnClickEnabled: T("A tap on a bubble now pastes the line."), pasteOnClickDisabled: T("A tap on a bubble now only selects it.") };
   };
 
+  // Let the panel reveal its own result, including the parent switch of a
+  // hidden option or the right block of the layout editor. Never click a
+  // setting itself, even when the panel and Studio are from different builds.
+  const revealSetting = (name, tab) => {
+    const input = document.querySelector(".settings-search input");
+    if (!input) return;
+    // Keep subsequent shortcuts (Escape, Ctrl+F) in the panel.
+    input.focus({ preventScroll: true });
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    set.call(input, name);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    const result = Array.from(document.querySelectorAll(".settings-search-result")).find((row) =>
+      row.querySelector(".settings-search-result-title")?.textContent === name &&
+      row.querySelector(".settings-search-result-path")?.textContent.split(" › ")[0] === tab);
+    if (result) result.click();
+    else input.select();
+  };
+
+  let baseBundle = {};
+  let settingsSections = [];
   Promise.all([
     load("locale/messages.properties"),
     appLocale === "en_US" ? "" : load(`locale/${appLocale}/messages.properties`),
     loadWebText(),
-  ]).then(([fullBase, fullLocal, webText]) => {
+    shell.touch ? [] : fetch("settings.json").then(response => response.json()).catch(() => []),
+  ]).then(([fullBase, fullLocal, webText, sections]) => {
     const base = withoutHiddenTitles(fullBase);
     const local = withoutHiddenTitles(fullLocal);
     files[ROOT + "/locale/messages.properties"] = base;
     if (local) files[`${ROOT}/locale/${appLocale}/messages.properties`] = local;
-    bundle = Object.assign({}, parseProperties(base), webText.en_US, parseProperties(local), webText[appLocale], touchText());
+    baseBundle = Object.assign(parseProperties(base), webText.en_US);
+    bundle = Object.assign({}, baseBundle, parseProperties(local), webText[appLocale], touchText());
+    settingsSections = sections;
     watchFontRules();
     const script = document.createElement("script");
     script.src = "modern.index.js";
@@ -956,7 +979,9 @@
     getFile: (path) => files[path],
     query: queryPanel,
     // The panel's words in its language, for what the app shows of it (its menu, its modes)
-    text: (key) => (typeof bundle[key] === "string" ? bundle[key] : ""),
+    text: (key, english = false) => (english ? baseBundle : bundle)[key] || "",
+    get settingsSections() { return settingsSections; },
+    revealSetting,
     setFile: (path, value) => { files[path] = value; },
   };
   // The panel's button to the other app (TypeR's openInStudio.js): here, the app's own Open in
