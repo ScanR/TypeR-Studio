@@ -240,7 +240,8 @@ window.TypeRStudioTools = function (host) {
       else channels[i] = points.slice().sort((a,b) => a.input-b.input);
     };
     if (type === "curves" || type === "levels") {
-      fields.push(choice("channel", "Colour", channelNames.map((name,i) => [i,name])));
+      // A greyscale page has one channel: the settings are for all three
+      if (PS.colorModeOf(doc) !== PS.GRAYSCALE) fields.push(choice("channel", "Colour", channelNames.map((name,i) => [i,name])));
       if (type === "curves") {
         points = channels[0]?.length ? channels[0] : identity();
         if (base.values) return toast(T("Pencil curves are read-only."));
@@ -250,7 +251,7 @@ window.TypeRStudioTools = function (host) {
           i === 1 ? 0.1 : 0, i === 1 ? 9.99 : 255, i === 1 ? 0.01 : 1));
       }
       read = (v) => {
-        saveChannel(v, +v.channel);
+        saveChannel(v, +(v.channel || 0));
         return { ...base, channels: structuredClone(channels) };
       };
     } else if (type === "brightness/contrast") {
@@ -294,9 +295,9 @@ window.TypeRStudioTools = function (host) {
           PS.previewLayers(doc, v.preview && form.checkValidity() ? changed(read(v)).layers : null,rect);
         });
       };
+      if (points) form.prepend(curveEditor(points,preview));
       if (inputs.channel) {
         let channel = 0;
-        if (points) form.prepend(curveEditor(points,preview));
         inputs.channel.onchange = () => {
           saveChannel(values(),channel);
           channel = +inputs.channel.value;

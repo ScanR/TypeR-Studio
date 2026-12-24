@@ -1364,6 +1364,7 @@
         masksIn(node, layer);
         if (node.adjustment) {
           layer.adjustment = true;
+          if (psd.colorMode === engine.GRAYSCALE) node.adjustment = greyAdjustmentIn(node.adjustment);
           if (!(window.TypeRComposite?.supported(node.adjustment) ?? (node.adjustment.type === "invert"))) notes.adjustments++;
         }
         if (!parent && index === 0 && BACKGROUND_NAME.test(layer.name)) {
@@ -2489,6 +2490,31 @@
     return result;
   };
 
+  // Levels and Curves in a greyscale file: Photoshop keeps the grey channel's settings in the
+  // second record, the one that holds Red in RGB. Here they are in the first, for all three
+  // channels, whatever the document's mode.
+  const isPlainChannel = (channel) => !channel || (Array.isArray(channel)
+    ? !channel.length || (channel.length === 256
+      ? channel.every((value, i) => value === i)
+      : channel.every((point) => point.input === point.output))
+    : channel.shadowInput === 0 && channel.highlightInput === 255 && channel.midtoneInput === 1 && channel.shadowOutput === 0 && channel.highlightOutput === 255);
+  const withChannels = (adjustment, change) => {
+    if (!adjustment || (adjustment.type !== "levels" && adjustment.type !== "curves")) return adjustment;
+    const key = adjustment.values ? "values" : "channels";
+    const channels = change(adjustment[key] || [], adjustment.type);
+    return channels ? Object.assign({}, adjustment, { [key]: channels }) : adjustment;
+  };
+  // Older TypeR files have them in the first record already: left there
+  const greyAdjustmentIn = (adjustment) => withChannels(adjustment, (channels) => (isPlainChannel(channels[1]) ? null : [channels[1]]));
+  const greyAdjustmentOut = (adjustment) => withChannels(adjustment, ([grey], type) => {
+    if (isPlainChannel(grey)) return [];
+    return [type === "levels" ? { shadowInput: 0, highlightInput: 255, shadowOutput: 0, highlightOutput: 255, midtoneInput: 1 } : [], grey];
+  });
+  const greyAdjustmentsOut = (nodes) => nodes.forEach((node) => {
+    if (node.adjustment) node.adjustment = greyAdjustmentOut(node.adjustment);
+    if (node.children) greyAdjustmentsOut(node.children);
+  });
+
   // Colour that a greyscale file would lose. A trace too faint to see (a grey mixed in Oklab
   // that rounds apart, an almost clear edge) doesn't count.
   const COLOUR_LEVELS = 3;
@@ -2692,6 +2718,7 @@
     if (root.colorMode === engine.GRAYSCALE && (nodesHaveColour(children, readPixels) || canvasHasColour(composite, readPixels))) {
       root.colorMode = engine.RGB;
     }
+    if (root.colorMode === engine.GRAYSCALE) greyAdjustmentsOut(children);
     if (root.colorMode !== (source.colorMode ?? engine.RGB)) {
       delete imageResources.iccProfile;
       delete imageResources.transparencyIndex;
