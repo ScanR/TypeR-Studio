@@ -1130,6 +1130,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Outer Glow…": "Bagliore esterno…",
     "Drop Shadow…": "Ombra esterna…",
     "Clear Layer Style": "Cancella stile livello",
+    "Rasterize Layer Style": "Rasterizza stile livello",
     "Add a layer style": "Aggiungi uno stile livello",
     "Select a text layer first.": "Seleziona prima un livello di testo.",
     "An SFX's letters take their look from the SFX: change it in the SFX panel.": "Le lettere di un SFX prendono l’aspetto dall’SFX: modificalo nel pannello SFX.",

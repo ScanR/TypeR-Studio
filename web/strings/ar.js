@@ -1130,6 +1130,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Outer Glow…": "توهج خارجي…",
     "Drop Shadow…": "ظل ساقط…",
     "Clear Layer Style": "مسح نمط الطبقة",
+    "Rasterize Layer Style": "تحويل نمط الطبقة إلى بكسلات",
     "Add a layer style": "إضافة نمط طبقة",
     "Select a text layer first.": "اختر طبقة نص أولاً.",
     "An SFX's letters take their look from the SFX: change it in the SFX panel.": "تأخذ حروف SFX مظهرها من SFX: غيّره من لوحة SFX.",

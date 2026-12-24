@@ -1130,6 +1130,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Outer Glow…": "外发光…",
     "Drop Shadow…": "投影…",
     "Clear Layer Style": "清除图层样式",
+    "Rasterize Layer Style": "栅格化图层样式",
     "Add a layer style": "添加图层样式",
     "Select a text layer first.": "请先选择一个文字图层。",
     "An SFX's letters take their look from the SFX: change it in the SFX panel.": "SFX 的字母沿用 SFX 的外观：请在 SFX 面板中修改。",

@@ -1130,6 +1130,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Outer Glow…": "Dış Işıma…",
     "Drop Shadow…": "Alt Gölge…",
     "Clear Layer Style": "Katman Stilini Temizle",
+    "Rasterize Layer Style": "Katman Stilini Rasterleştir",
     "Add a layer style": "Katman stili ekle",
     "Select a text layer first.": "Önce bir metin katmanı seçin.",
     "An SFX's letters take their look from the SFX: change it in the SFX panel.": "Bir SFX’in harfleri görünümünü SFX’ten alır: SFX panelinden değiştirin.",

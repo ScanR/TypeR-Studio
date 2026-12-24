@@ -19829,6 +19829,58 @@
       firePanelEvent(EVENT_HISTORY);
       return count;
     },
+    // Layer > Rasterize > Layer Style: the layer becomes pixels with its stroke, its effects and
+    // its Fill in them, as they show. Its opacity, its blend mode and its masks stay its own. A
+    // folder becomes one pixel layer. The number of layers changed.
+    rasterizeLayerStyle(ids) {
+      const doc = app.doc;
+      if (!doc) return 0;
+      const chosen = new Set(ids || doc.state.activeIds);
+      // One inside a folder that is chosen too goes with it
+      const byId = new Map(doc.state.layers.map((layer) => [layer.id, layer]));
+      const covered = (layer) => {
+        for (let id = layer.group; id; id = byId.get(id) && byId.get(id).group) if (chosen.has(id) && hasStyle(byId.get(id))) return true;
+        return false;
+      };
+      const hasStyle = (layer) => Boolean(layer) && styleable(layer) && !layer.isBackground && Boolean((layer.stroke && layer.stroke.enabled && layer.stroke.size > 0) || effectsOn(layer));
+      const picked = doc.state.layers.filter((layer) => chosen.has(layer.id) && hasStyle(layer) && !covered(layer));
+      const open = picked.filter((layer) => !layer.locked);
+      if (open.length < picked.length) emit("layer-locked");
+      if (!open.length) return 0;
+      const gone = new Set();
+      const made = new Map();
+      open.forEach((layer) => {
+        const plain = { group: null, visible: true, opacity: 1, clipping: false };
+        // A pixel layer's stroke goes around what its masks leave: they go into the pixels
+        const masked = Boolean(rasterStrokeOf(layer));
+        if (!masked) Object.assign(plain, { mask: null, vectorMask: null });
+        let bitmap = null;
+        let left = 0;
+        let top = 0;
+        if (layer.kind === "group") {
+          const family = familyOf(doc.state.layers, layer.id);
+          family.forEach((id) => { if (id !== layer.id) gone.add(id); });
+          bitmap = newCanvas(doc.width, doc.height);
+          const alone = doc.state.layers.filter((item) => family.has(item.id)).map((item) => (item === layer ? Object.assign({}, layer, plain, { blend: "pass through" }) : item));
+          paintDoc(Object.assign({}, doc, { live: null, liveTransform: null, extra: null, blendPreview: null, stylePreview: null, state: Object.assign({}, doc.state, { layers: alone }) }), bitmap.getContext("2d"), { keep: true });
+        } else {
+          const visual = flatVisual(pageVisualOf(Object.assign({}, layer, plain, { blend: "normal" }), doc));
+          if (!visual || !visual.canvas.width || !visual.canvas.height) return;
+          // A picture of its own: the one drawn is kept for the page, and given back
+          bitmap = newCanvas(visual.canvas.width, visual.canvas.height);
+          bitmap.getContext("2d").drawImage(visual.canvas, 0, 0);
+          left = visual.x;
+          top = visual.y;
+        }
+        made.set(layer.id, newRaster(layer.name, { group: layer.group, opacity: layer.opacity, blend: layer.blend === "pass through" ? "normal" : layer.blend || "normal", visible: layer.visible, clipping: layer.clipping, color: layer.color, link: layer.link, mask: masked ? null : layer.mask || null, vectorMask: masked ? null : layer.vectorMask || null, bitmap, left, top }));
+      });
+      if (!made.size) return 0;
+      const layers = doc.state.layers.filter((layer) => !gone.has(layer.id)).map((layer) => made.get(layer.id) || layer);
+      const activeIds = doc.state.activeIds.filter((id) => !gone.has(id)).map((id) => (made.has(id) ? made.get(id).id : id));
+      commitState(doc, "Rasterize Layer Style", { layers, activeIds });
+      firePanelEvent(EVENT_SELECT);
+      return made.size;
+    },
     // The text's rectangle becomes a surface, with nothing moved yet
     startTextWarp(id) {
       const doc = app.doc;

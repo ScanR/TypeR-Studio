@@ -966,6 +966,12 @@
       const target = get(item.descriptor, "null");
       if (target && !isTargetRef(target)) return null;
       const what = get(item.descriptor, "What");
+      if (what && same(what.value, "layerStyle")) {
+        return () => {
+          needDoc();
+          ops.rasterizeLayerStyle();
+        };
+      }
       if (what && !same(what.value, "Type")) return null;
       return rasterizeTexts;
     },
@@ -1764,6 +1770,7 @@
   const COMMAND_STEPS = {
     "Image:Invert": () => [ATN.make.invert()],
     "Layer:Rasterize Type": () => [ATN.make.rasterizeLayer()],
+    "Layer:Rasterize Layer Style": () => [ATN.make.rasterizeLayer({ what: "layerStyle" })],
     "Edit:Undo": () => [ATN.step("select", { null: ATN.ref(ATN.refEnum("HstS", "Ordn", "Prvs")) })],
     "Edit:Redo": () => [ATN.step("select", { null: ATN.ref(ATN.refEnum("HstS", "Ordn", "Nxt ")) })],
     "Edit:Copy": () => ({ steps: [ATN.step("copyMerged", null)], always: true }),

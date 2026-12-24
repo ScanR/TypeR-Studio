@@ -1130,6 +1130,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Outer Glow…": "Внешнее свечение…",
     "Drop Shadow…": "Тень…",
     "Clear Layer Style": "Очистить стиль слоя",
+    "Rasterize Layer Style": "Растрировать стиль слоя",
     "Add a layer style": "Добавить стиль слоя",
     "Select a text layer first.": "Сначала выберите текстовый слой.",
     "An SFX's letters take their look from the SFX: change it in the SFX panel.": "Буквы SFX берут вид из самого SFX: измените его на панели SFX.",

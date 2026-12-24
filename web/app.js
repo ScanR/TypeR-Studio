@@ -12500,7 +12500,7 @@
     openContextMenu(event.clientX, event.clientY, ["Deselect", "Reselect", "Inverse", null, "Cut", "Copy",
       { ...pasteLayerHereItem, action: () => ops.pasteLayers(pasteOnPage(point)) },
       { ...pasteTextHereItem, action: () => pasteTextHere(pasteOnPage(point)) },
-      "Fill with Foreground Colour", "Fill with Background Colour", "Content-Aware Fill…", "Generative Fill…", null, addMaskItem, addVectorMaskItem, "Create Clipping Mask", null, "Free Transform", null, "Blending Options…", null, "Duplicate Layer", "Group Layers", "Copy Layer", "Paste Layer", "Copy Layer Style", "Paste Layer Style", null, "Convert to Paragraph Text", "Convert to Point Text", "Split Text", "Text Across Pages", "Rasterize Type", null, "Convert to SFX", "Separate SFX Letters", "Keep in the bank…", null, "Merge Down", "Merge Visible"]);
+      "Fill with Foreground Colour", "Fill with Background Colour", "Content-Aware Fill…", "Generative Fill…", null, addMaskItem, addVectorMaskItem, "Create Clipping Mask", null, "Free Transform", null, "Blending Options…", null, "Duplicate Layer", "Group Layers", "Copy Layer", "Paste Layer", "Copy Layer Style", "Paste Layer Style", null, "Convert to Paragraph Text", "Convert to Point Text", "Split Text", "Text Across Pages", "Rasterize Type", "Rasterize Layer Style", null, "Convert to SFX", "Separate SFX Letters", "Keep in the bank…", null, "Merge Down", "Merge Visible"]);
   });
   ui.stage.addEventListener("dblclick", (event) => {
     const turning = transformOf();
@@ -14872,7 +14872,7 @@
       event.preventDefault();
       if (Shell.touch) return;
       if (!doc.state.activeIds.includes(layer.id)) ops.selectLayer(layer.id);
-      openContextMenu(event.clientX, event.clientY, [{ label: "Rename", action: () => renameRow(layer, name) }, "Duplicate Layer", "Delete Layer", null, "Group Layers", "Ungroup Layers", null, addMaskItem, addVectorMaskItem, "Create Clipping Mask", null, "Blending Options…", null, "Copy Layer", "Paste Layer", "Copy Layer Style", "Paste Layer Style", null, "Convert to Paragraph Text", "Convert to Point Text", "Split Text", "Text Across Pages", "Rasterize Type", null, "Convert to SFX", "Separate SFX Letters", "Keep in the bank…", null, "Merge Down", "Merge Visible", "Flatten Image", null, "Similar Layers", null, ...labelItems()]);
+      openContextMenu(event.clientX, event.clientY, [{ label: "Rename", action: () => renameRow(layer, name) }, "Duplicate Layer", "Delete Layer", null, "Group Layers", "Ungroup Layers", null, addMaskItem, addVectorMaskItem, "Create Clipping Mask", null, "Blending Options…", null, "Copy Layer", "Paste Layer", "Copy Layer Style", "Paste Layer Style", null, "Convert to Paragraph Text", "Convert to Point Text", "Split Text", "Text Across Pages", "Rasterize Type", "Rasterize Layer Style", null, "Convert to SFX", "Separate SFX Letters", "Keep in the bank…", null, "Merge Down", "Merge Visible", "Flatten Image", null, "Similar Layers", null, ...labelItems()]);
     });
     row.addEventListener("click", (event) => {
       // Cmd + click on a thumbnail: its pixels as a selection, and with Shift, added to it
@@ -24641,6 +24641,11 @@
     { label: "Clear Layer Style", enabled: hasLayer, action: () => {
       if (canClearStyle()) ops.clearLayerStyle();
       else toast(fxRefusal() || T("This layer has no style to clear."));
+    } },
+    // Photoshop's Layer > Rasterize > Layer Style
+    { label: "Rasterize Layer Style", enabled: () => fxTargets().some((layer) => fxNamesOf(layer).some((name) => fxIsOn(layer, name)) || fxIsOn(layer, "stroke")), action: () => {
+      if (editing) endEdit();
+      ops.rasterizeLayerStyle(fxTargets().map((layer) => layer.id));
     } },
   ];
   // Photoshop has no key for it: Shift+W, as Shift+P is Perspective's
