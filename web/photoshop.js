@@ -16640,7 +16640,7 @@
         // A text takes the stroke, the effects and the blending, its letters as they are (not an
         // SFX's, drawn from its recipe, which keeps its stroke and its Fill)
         if (inSfx(layer)) return layer;
-        return Object.assign(next, { stroke: held.stroke ? clone(held.stroke) : null, effects: held.effects ? clone(held.effects) : undefined, knockout: held.fill <= 0, fill: held.fill > 0 && held.fill < 1 ? held.fill : undefined, raster: null });
+        return Object.assign(untinted(next), { stroke: held.stroke ? clone(held.stroke) : null, effects: held.effects ? clone(held.effects) : undefined, knockout: held.fill <= 0, fill: held.fill > 0 && held.fill < 1 ? held.fill : undefined, raster: null });
       });
       if (layers.every((layer, at) => layer === doc.state.layers[at])) return;
       commitState(doc, "Paste Layer Style", { layers });
@@ -19821,7 +19821,7 @@
         count++;
         const next = Object.assign({}, layer, { stroke: layer.kind === "raster" ? undefined : null, effects: undefined, blend: plain, opacity: 1, knockout: false, fill: undefined });
         if (layer.kind === "text") next.raster = null;
-        return next;
+        return untinted(next);
       });
       if (refused) emit("layer-locked");
       if (!count) return 0;
@@ -20058,8 +20058,10 @@
       commitState(doc, "Anti-Alias", { layers });
       firePanelEvent(EVENT_HISTORY);
     },
-    // `stroke` can be a function of each layer, for a change made on each one's own stroke
-    setTextStroke(ids, stroke, coalesce) {
+    // `stroke` can be a function of each layer, for a change made on each one's own stroke. A new
+    // colour goes on all the letters, those given their own included (see tintsIn): `plain`
+    // says which one was picked ("strokeTint", "outerTint"), even if it is the text's already.
+    setTextStroke(ids, stroke, coalesce, plain) {
       const doc = app.doc;
       if (!doc) return;
       const set = new Set(ids);
@@ -20068,8 +20070,13 @@
         if (!set.has(layer.id) || !styleable(layer)) return layer;
         const next = strokeOf(layer);
         if (next === layer.stroke) return layer;
+        const changed = (a, b) => JSON.stringify(a || null) !== JSON.stringify(b || null);
+        const was = layer.stroke || {};
+        const keys = [];
+        if (plain === "strokeTint" || !next || changed(was.color, next.color) || changed(was.fill, next.fill)) keys.push("strokeTint");
+        if (plain === "outerTint" || !next || changed(was.outer && was.outer.color, next.outer && next.outer.color)) keys.push("outerTint");
         // A text's own pixels (Photoshop's) may hold its stroke: drawn again
-        return Object.assign({}, layer, layer.kind === "text" ? { stroke: next, raster: null } : { stroke: next || undefined });
+        return Object.assign({}, untinted(layer, keys), layer.kind === "text" ? { stroke: next, raster: null } : { stroke: next || undefined });
       }) }, coalesce);
     },
     // A text's or a pixel layer's effects (see FX_DEFAULTS): the whole `effects` object, or a
@@ -20619,6 +20626,11 @@
     const lt = params.layerText;
     (lt.textStyleRange || []).forEach((range) => { if (range.textStyle && range.textStyle.color) range.textStyle.color = textColorOf(range.textStyle.color); });
     const base = (lt.textStyleRange && lt.textStyleRange[0] && lt.textStyleRange[0].textStyle) || { fontPostScriptName: "WildjessNormal", fontName: "Wildjess", fontStyleName: "Normal", size: 34, autoLeading: true, color: { red: 0, green: 0, blue: 0 } };
+    // Copied from a text, a style has its first letters' stroke colour, not the text's own
+    if (resolution) {
+      delete base.strokeTint;
+      delete base.outerTint;
+    }
     if (sizeOverride) {
       base.size = sizeOverride;
       if (base.impliedFontSize != null) base.impliedFontSize = sizeOverride;

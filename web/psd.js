@@ -918,6 +918,45 @@
       blockStyles(layer.params.layerText.textStyleRange, entry.text, { text: entry.text, runs });
     });
   };
+  // The letters whose stroke has a colour of its own (see tintsIn in photoshop.js): a layer
+  // style's stroke has one colour for the whole text in Photoshop, which shows that one. Each
+  // entry: the layer's name and text, then for each run its length and its colours (0: the
+  // text's own), the stroke's and that of the stroke around it.
+  const strokesForSave = (doc) => doc.state.layers
+    .filter((layer) => layer.kind === "text" && layer.stroke && (PS().tintsIn(layer, "strokeTint") || PS().tintsIn(layer, "outerTint")))
+    .map((layer) => ({
+      name: layer.name,
+      text: layer.params.layerText.textKey,
+      runs: layer.params.layerText.textStyleRange.map(({ from, to, textStyle }) => [to - from, textStyle.strokeTint || 0, textStyle.outerTint || 0]),
+    }));
+  const attachStrokes = (layers, xmp) => {
+    const taken = new Set();
+    const sound = (color) => (color && [color.r, color.g, color.b].every((value) => value >= 0 && value <= 255) ? { r: color.r, g: color.g, b: color.b } : null);
+    listOfXmp(xmp, "strokes").forEach((entry) => {
+      if (!entry || !Array.isArray(entry.runs) || typeof entry.text !== "string") return;
+      const layer = layers.find((item) => item.kind === "text" && !taken.has(item) && item.name === entry.name && item.params.layerText.textKey === entry.text);
+      if (!layer) return;
+      taken.add(layer);
+      if (!layer.stroke) return;
+      const lt = layer.params.layerText;
+      const cuts = [];
+      let at = 0;
+      entry.runs.forEach((run) => {
+        if (!Array.isArray(run) || !(run[0] > 0)) return;
+        cuts.push({ from: at, to: at + run[0], strokeTint: sound(run[1]), outerTint: sound(run[2]) });
+        at += run[0];
+      });
+      if (at !== entry.text.length || !cuts.some((cut) => cut.strokeTint || cut.outerTint)) return;
+      lt.textStyleRange = lt.textStyleRange.flatMap((range) => cuts.filter((cut) => cut.from < range.to && cut.to > range.from).map((cut) => {
+        const textStyle = Object.assign({}, range.textStyle);
+        if (cut.strokeTint) textStyle.strokeTint = cut.strokeTint;
+        if (cut.outerTint) textStyle.outerTint = cut.outerTint;
+        return Object.assign({}, range, { from: Math.max(cut.from, range.from), to: Math.min(cut.to, range.to), textStyle });
+      }));
+      // The file's own pixels are shown with one stroke: drawn here
+      layer.raster = null;
+    });
+  };
   const attachWarps = (layers, xmp) => {
     const list = listOfXmp(xmp, "warps");
     if (!list.length) return;
@@ -1379,6 +1418,7 @@
     // For the texts the document's text block doesn't speak for: those TypeR wrote without
     // an entry there (see blockModel)
     attachLetters(layers, psd.imageResources && psd.imageResources.xmpMetadata);
+    attachStrokes(layers, psd.imageResources && psd.imageResources.xmpMetadata);
     attachWarps(layers, psd.imageResources && psd.imageResources.xmpMetadata);
     attachOffSurface(layers, psd.imageResources && psd.imageResources.xmpMetadata);
     attachAcross(layers, psd.imageResources && psd.imageResources.xmpMetadata);
@@ -2681,7 +2721,7 @@
     if (doc.state.workPath) imageResources.workPath = { paths: doc.state.workPath.paths };
     else delete imageResources.workPath;
     const sfx = window.TypeRSFX ? window.TypeRSFX.recipesForSave(doc) : [];
-    const baseXmp = xmpWithList(xmpWithList(xmpWithList(xmpWithList(xmpWithList(xmpWithSfx(imageResources.xmpMetadata, sfx), "warps", warpsForSave(doc)), "surfaces", surfacesForSave(doc)), "offsurface", offSurfaceForSave(doc)), "across", acrossForSave(doc)), "letters", lettersForSave(doc));
+    const baseXmp = xmpWithList(xmpWithList(xmpWithList(xmpWithList(xmpWithList(xmpWithList(xmpWithSfx(imageResources.xmpMetadata, sfx), "warps", warpsForSave(doc)), "surfaces", surfacesForSave(doc)), "offsurface", offSurfaceForSave(doc)), "across", acrossForSave(doc)), "letters", lettersForSave(doc)), "strokes", strokesForSave(doc));
     const positions = new Map(doc.state.layers.map((l,i) => [l.id, i]));
     const resources = (doc.state.resources || []).map((entry) => entry.kind !== "comps" ? entry : {
       ...entry, data: entry.data.filter((m) => positions.has(m.id)).map(({ id, ...m }) => {

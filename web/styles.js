@@ -312,7 +312,8 @@
     }
     // A text's own pixels (Photoshop's) hold its stroke: drawn again when the stroke changes
     if (layer.kind === "text" && JSON.stringify(next.stroke || null) !== JSON.stringify(layer.stroke || null)) next.raster = null;
-    return next;
+    // The style's stroke goes on all the letters, those given a colour of their own too
+    return add && !style?.stroke ? next : PS.untinted(next);
   };
   const sameLook = (a, b) => ["effects", "stroke", "blend", "opacity", "knockout", "fill"].every((key) => JSON.stringify(a[key] === undefined ? null : a[key]) === JSON.stringify(b[key] === undefined ? null : b[key]));
 
@@ -334,7 +335,7 @@
     const layers = d.state.layers.map((layer) => {
       if (!ids.has(layer.id)) return layer;
       const next = styledLayer(layer, style, add);
-      if (sameLook(next, layer) && next.raw === layer.raw) return layer;
+      if (sameLook(next, layer) && next.raw === layer.raw && next.params === layer.params) return layer;
       count++;
       return next;
     });

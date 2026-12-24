@@ -15878,7 +15878,12 @@
     // Read when used: adding layers to the selection doesn't draw the panel again
     const strokeIds = () => activeTexts().map((item) => item.id);
     const strokeOf = (item) => (item.stroke && item.stroke.enabled ? item.stroke : stroke);
-    const changeStrokes = (change, coalesce) => ops.setTextStroke(strokeIds(), (item) => change(strokeOf(item)), coalesce);
+    const changeStrokes = (change, coalesce, plain) => ops.setTextStroke(strokeIds(), (item) => change(strokeOf(item)), coalesce, plain);
+    // A colour picked with letters selected in the text goes on them alone, as the text's does
+    const colourStrokes = (key, c, change) => {
+      if (editRange()) applyTextPatch({ [key]: c }, null, key);
+      else changeStrokes(change, "stroke", key);
+    };
     const strokeOn = checkbox(T("Stroke"), Boolean(stroke), (on) => {
       const fresh = fxStart("stroke");
       ops.setTextStroke(strokeIds(), on ? (item) => (item.stroke && item.stroke.enabled ? item.stroke : fresh) : null);
@@ -15892,10 +15897,10 @@
       strokeRow.appendChild(strokeSize);
       const color = document.createElement("input");
       color.type = "color";
-      color.value = toHex(stroke.color);
+      color.value = toHex(style.strokeTint || stroke.color);
       color.setAttribute("aria-label", T("Stroke colour"));
       // A colour picked here makes a gradient stroke (Layer Style) one colour again
-      color.addEventListener("input", () => changeStrokes((own) => Object.assign({}, own, { color: fromHex(color.value), fill: undefined }), "stroke"));
+      color.addEventListener("input", () => colourStrokes("strokeTint", fromHex(color.value), (own) => Object.assign({}, own, { color: fromHex(color.value), fill: undefined })));
       strokeRow.appendChild(color);
       // A stroke around the stroke, black around a light one, white around a dark one
       if (!stroke.outer) {
@@ -15922,9 +15927,9 @@
       outerRow.appendChild(outerSize);
       const outerColor = document.createElement("input");
       outerColor.type = "color";
-      outerColor.value = toHex(outer.color);
+      outerColor.value = toHex(style.outerTint || outer.color);
       outerColor.setAttribute("aria-label", T("Colour of the stroke around the stroke"));
-      outerColor.addEventListener("input", () => changeStrokes((own) => Object.assign({}, own, { outer: Object.assign({}, own.outer || outer, { color: fromHex(outerColor.value) }) }), "stroke"));
+      outerColor.addEventListener("input", () => colourStrokes("outerTint", fromHex(outerColor.value), (own) => Object.assign({}, own, { outer: Object.assign({}, own.outer || outer, { color: fromHex(outerColor.value) }) })));
       outerRow.appendChild(outerColor);
       const remove = iconButton("trash", T("Remove the stroke around the stroke"), false, () => {
         changeStrokes((own) => {
