@@ -449,6 +449,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "When dragging sideways with Ctrl + Space or the Zoom tool.": "Ctrl + Space またはズームツールで左右にドラッグしたとき。",
     "Handles: the text box. Cmd + handle: the text size. Just outside, or Cmd + drag around: turn. A little further: move. Esc or Cmd+Enter: done.": "ハンドル：テキストボックス。Cmd + ハンドル：テキストのサイズ。すぐ外側、または Cmd + 周囲をドラッグ：回転。少し離れた所：移動。Esc または Cmd+Enter：完了。",
     "Mouse wheel speed": "マウスホイールの速度",
+    "A quick press of Alt keeps the Bubble Cleaner's polygonal lasso": "Alt を短く押すと吹き出しクリーナーの多角形なげなわを維持する",
+    "When off, press Alt twice to keep it.": "オフの場合、Alt を2回押すと維持します。",
     "Very slow": "とても遅い",
     "Slow": "遅い",
     "How far each notch of a mouse's wheel scrolls or zooms. A trackpad keeps following the fingers.": "マウスホイールのひと刻みでスクロールまたはズームする量。トラックパッドは指の動きのままです。",
