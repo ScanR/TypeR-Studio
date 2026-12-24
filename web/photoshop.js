@@ -2384,6 +2384,34 @@
   const strokeReach = (stroke) => Math.max(secondReach(stroke), stroke?.third?.size || 0);
   // A stroke's Opacity, the stroke's or the stroke around it's (`stroke.outer`), 0 to 1. As in
   // Photoshop, each is laid as one shape at that much: where letters overlap, it isn't darker.
+  // The stroke's part inside the letters alone, or all but it: an overlay goes between the two
+  const strokeParts = new WeakMap();
+  const strokePart = (stroke, part) => {
+    let parts = strokeParts.get(stroke);
+    if (!parts) {
+      parts = { inside: Object.assign({}, stroke, { part: "inside" }), outside: Object.assign({}, stroke, { part: "outside" }) };
+      strokeParts.set(stroke, parts);
+    }
+    return parts[part];
+  };
+  // Letters with a stroke of another colour than their text's: their style says it, the
+  // stroke's in `strokeTint` and the one around it in `outerTint` ({ r, g, b }). The different
+  // ones of a text, null for the text's own; null when no letter has any.
+  const tintsIn = (layer, key) => {
+    const found = new Map();
+    layer.params.layerText.textStyleRange.forEach(({ textStyle }) => found.set(textStyle[key] ? colorCss(textStyle[key]) : "", textStyle[key] || null));
+    return found.size > 1 || !found.has("") ? Array.from(found.values()) : null;
+  };
+  const sameTint = (a, b) => (a ? colorCss(a) : "") === (b ? colorCss(b) : "");
+  // The lines with only the letters of one of these colours
+  const linesTinted = (lines, key, tint) => lines.map((line) => Object.assign({}, line, { m: Object.assign({}, line.m, { placed: line.m.placed.filter((item) => sameTint(item.run.style[key], tint)) }) }));
+  // A text without them: its stroke is all one colour again
+  const untinted = (layer, keys = ["strokeTint", "outerTint"]) => {
+    if (layer.kind !== "text" || !keys.some((key) => tintsIn(layer, key))) return layer;
+    const params = clone(layer.params);
+    params.layerText.textStyleRange.forEach(({ textStyle }) => keys.forEach((key) => { delete textStyle[key]; }));
+    return Object.assign({}, layer, { params, raster: null });
+  };
   const strokeAlpha = (stroke) => (!stroke || stroke.opacity === undefined ? 1 : Math.max(0, Math.min(1, stroke.opacity / 100)));
   const strokeFaded = (stroke) => Boolean(stroke) && (strokeAlpha(stroke) < 1 || Boolean(stroke.outer && stroke.outer.size > 0 && strokeAlpha(stroke.outer) < 1) || Boolean(stroke.third && strokeAlpha(stroke.third) < 1));
 
@@ -2435,11 +2463,14 @@
     const outlineOf = (weight, item) => (weight.right || weight.down ? 0 : weight.around + weight.page / Math.max(item.scaleX, item.scaleY));
     // Every letter's outline, `reach` pixels each side of it. Letters outlined to be heavier
     // end half their own outline further out: a stroke outside them reaches that much further,
-    // the part of a stroke `inside` them that much less.
-    const outline = (g, color, reach, inside) => {
-      g.strokeStyle = colorCss(color);
+    // the part of a stroke `inside` them that much less. `tint`: where a letter's style says its
+    // own colour (see tintsIn); `only`: the letters that have one, and no other.
+    const outline = (g, color, reach, inside, tint, only) => {
       lines.forEach((line) => {
         line.m.placed.forEach((item) => {
+          const own = tint && item.run.style[tint];
+          if (only && !own) return;
+          g.strokeStyle = colorCss(own || color);
           place(g, line, item, () => {
             const weight = weightOf(item.run.style, item.size, antiAlias);
             const bold = outlineOf(weight, item);
@@ -2511,15 +2542,18 @@
     const BLACK = { r: 0, g: 0, b: 0 };
     // A stroke below 100%, or painted with a gradient: all its letters' outlines drawn apart,
     // then laid on at that much
-    const ringAt = (color, reach, alpha) => {
+    const ringAt = (color, reach, alpha, tint) => {
       const painted = Boolean(color && color.gradient) && Boolean(ctx.canvas && ctx.canvas.width && ctx.canvas.height);
       if (!painted && (alpha >= 1 || !(ctx.canvas && ctx.canvas.width && ctx.canvas.height))) {
-        outline(ctx, color && color.gradient ? BLACK : color, reach);
+        outline(ctx, color && color.gradient ? BLACK : color, reach, false, tint);
         return;
       }
       const g = apart();
-      outline(g, painted ? BLACK : color, reach);
-      if (painted) paintIn(g, color, lettersApart(), 0, canvasScale());
+      outline(g, painted ? BLACK : color, reach, false, painted ? "" : tint);
+      if (painted) {
+        paintIn(g, color, lettersApart(), 0, canvasScale());
+        outline(g, null, reach, false, tint, true);
+      }
       ctx.save();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.globalAlpha = alpha;
@@ -2528,15 +2562,17 @@
     };
     // The stroke's part outside the letters is drawn under them, its part inside over them
     const outside = strokeOutside(stroke);
-    const inside = stroke ? stroke.size - outside : 0;
+    const inside = stroke && stroke.part !== "outside" ? stroke.size - outside : 0;
+    const under = !stroke || stroke.part !== "inside";
+    const tint = stroke && stroke.tint !== undefined ? stroke.tint : "strokeTint";
     // The stroke around the stroke first, as wide as both, then the stroke over it
-    if (stroke && stroke.third && stroke.third.size > 0) ringAt(stroke.third.color, stroke.third.size, strokeAlpha(stroke.third));
-    if (stroke && stroke.outer && stroke.outer.size > 0) ringAt(stroke.outer.color, secondReach(stroke), strokeAlpha(stroke.outer));
-    if (outside > 0) ringAt(strokePaint(stroke), outside, strokeAlpha(stroke));
+    if (under && stroke && stroke.third && stroke.third.size > 0) ringAt(stroke.third.color, stroke.third.size, strokeAlpha(stroke.third));
+    if (under && stroke && stroke.outer && stroke.outer.size > 0) ringAt(stroke.outer.color, secondReach(stroke), strokeAlpha(stroke.outer), "outerTint");
+    if (under && outside > 0) ringAt(strokePaint(stroke), outside, strokeAlpha(stroke), tint);
     // Photoshop's Fill: the letters at that much, their stroke whole. At 0% (a hollow text)
     // the letters let the page through the stroke.
-    const fill = fillOf(layer);
-    if (fill < 1 && stroke) {
+    const fill = under ? fillOf(layer) : 0;
+    if (under && fill < 1 && stroke) {
       ctx.globalCompositeOperation = "destination-out";
       letters(ctx, true);
       ctx.globalCompositeOperation = "source-over";
@@ -2552,12 +2588,17 @@
     if (inside > 0 && ctx.canvas && ctx.canvas.width && ctx.canvas.height) {
       const ring = apart();
       const painted = strokeIsGradient(stroke);
-      outline(ring, painted ? BLACK : stroke.color, Math.max(0.05, inside), true);
+      outline(ring, painted ? BLACK : stroke.color, Math.max(0.05, inside), true, painted ? "" : tint);
       const shape = lettersApart();
       ring.setTransform(1, 0, 0, 1, 0, 0);
       ring.globalCompositeOperation = "destination-in";
       ring.drawImage(shape, 0, 0);
-      if (painted) paintIn(ring, strokePaint(stroke), shape, 0, canvasScale());
+      if (painted) {
+        paintIn(ring, strokePaint(stroke), shape, 0, canvasScale());
+        ring.setTransform(ctx.getTransform());
+        ring.globalCompositeOperation = "source-atop";
+        outline(ring, null, Math.max(0.05, inside), true, tint, true);
+      }
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.globalAlpha = strokeAlpha(stroke);
       ctx.drawImage(ring.canvas, 0, 0);
@@ -5167,7 +5208,7 @@
   const lightnessOf = (color) => (color ? (color.r * 77 + color.g * 150 + color.b * 29) >> 8 : 0);
   // The stroke a text's letters stand on, whose colour they are blended into: all of it
   // outside them, whole, in one colour, under letters at their full Fill
-  const strokeUnder = (layer, stroke) => Boolean(stroke) && !layer.unblended && stroke.size > 0 && strokeOutside(stroke) >= stroke.size && strokeAlpha(stroke) >= 1 && !strokeIsGradient(stroke) && Boolean(stroke.color) && fillOf(layer) === 1 && !layer.params.layerText.textStyleRange.some((range) => extraBoldOf(range.textStyle));
+  const strokeUnder = (layer, stroke) => Boolean(stroke) && !layer.unblended && stroke.size > 0 && strokeOutside(stroke) >= stroke.size && strokeAlpha(stroke) >= 1 && !strokeIsGradient(stroke) && Boolean(stroke.color) && !tintsIn(layer, "strokeTint") && fillOf(layer) === 1 && !layer.params.layerText.textStyleRange.some((range) => extraBoldOf(range.textStyle));
   // The colour of a text's letters when they all have the same, as { r, g, b }
   const oneColourOf = (layer) => {
     const colours = layer.params.layerText.textStyleRange.map(({ textStyle }) => (textStyle.color ? [Math.round(textStyle.color.red), Math.round(textStyle.color.green), Math.round(textStyle.color.blue)] : [0, 0, 0]));
@@ -5789,29 +5830,38 @@
 
   // A letter's stroke around what shows of it (`letters`, at left, top), as drawLines draws it:
   // the stroke around the stroke, the stroke's part outside, the letters at their Fill, the
-  // stroke's part inside over them
-  const strokedLetters = (letters, left, top, layer, stroke) => {
+  // stroke's part inside over them. `only(key, tint)`: the letters whose style has this colour
+  // for their stroke (see tintsIn), drawn as `letters` are.
+  const strokedLetters = (letters, left, top, layer, stroke, only) => {
     const fill = fillOf(layer);
     if (!stroke && fill === 1) return { canvas: letters, x: left, y: top };
     const canvas = newCanvas(letters.width, letters.height);
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     const bolder = emboldenOf(layer.params.layerText.antiAlias || "antiAliasSmooth");
-    if (stroke && stroke.third && stroke.third.size > 0) ringOf(letters, 0, stroke.third.size + bolder, stroke.third.color, canvas, strokeAlpha(stroke.third));
-    if (stroke && stroke.outer && stroke.outer.size > 0) ringOf(letters, 0, secondReach(stroke) + bolder, stroke.outer.color, canvas, strokeAlpha(stroke.outer));
+    const under = !stroke || stroke.part !== "inside";
+    const tinted = (key, draw) => {
+      const tints = key ? tintsIn(layer, key) : null;
+      if (!tints) draw(letters, null);
+      else if (tints.length === 1 || !only) draw(letters, tints[0]);
+      else tints.forEach((tint) => draw(only(key, tint), tint));
+    };
+    const tint = stroke && stroke.tint !== undefined ? stroke.tint : "strokeTint";
+    if (under && stroke && stroke.third && stroke.third.size > 0) ringOf(letters, 0, stroke.third.size + bolder, stroke.third.color, canvas, strokeAlpha(stroke.third));
+    if (under && stroke && stroke.outer && stroke.outer.size > 0) tinted("outerTint", (shape, own) => ringOf(shape, 0, secondReach(stroke) + bolder, own || stroke.outer.color, canvas, strokeAlpha(stroke.outer)));
     const outside = strokeOutside(stroke);
-    if (outside > 0) ringOf(letters, 0, outside + bolder, strokePaint(stroke), canvas, strokeAlpha(stroke));
-    if (fill < 1 && stroke) {
+    if (under && outside > 0) tinted(tint, (shape, own) => ringOf(shape, 0, outside + bolder, own || strokePaint(stroke), canvas, strokeAlpha(stroke)));
+    if (under && fill < 1 && stroke) {
       ctx.globalCompositeOperation = "destination-out";
       ctx.drawImage(letters, 0, 0);
       ctx.globalCompositeOperation = "source-over";
     }
-    if (fill > 0) {
+    if (under && fill > 0) {
       ctx.globalAlpha = fill;
       ctx.drawImage(letters, 0, 0);
       ctx.globalAlpha = 1;
     }
-    const inside = stroke ? stroke.size - outside : 0;
-    if (inside > 0) innerRingOf(letters, 0, inside, strokePaint(stroke), canvas, strokeAlpha(stroke));
+    const inside = stroke && stroke.part !== "outside" ? stroke.size - outside : 0;
+    if (inside > 0) tinted(tint, (shape, own) => innerRingOf(shape, 0, inside, own || strokePaint(stroke), canvas, strokeAlpha(stroke)));
     return { canvas, x: left, y: top };
   };
   // A letter drawn from its own outline (see `outline`), in its colour, then its stroke around
@@ -5871,13 +5921,6 @@
       }
     }
     const scale = Math.min(4096 / sourceW, 4096 / sourceH, 2 * Math.min(stretch, 6));
-    const source = newCanvas(Math.max(1, Math.ceil(sourceW * scale)), Math.max(1, Math.ceil(sourceH * scale)));
-    const sourceCtx = source.getContext("2d", { willReadFrequently: true });
-    sourceCtx.scale(scale, scale);
-    sourceCtx.translate(pad - b.left, pad - b.top);
-    // The letters whole, whatever their Fill: the stroke is drawn around them
-    drawLines(sourceCtx, relative.lines, null, Object.assign({}, layer, { knockout: false, fill: undefined }));
-    const pixels = sourceCtx.getImageData(0, 0, source.width, source.height).data;
     let left = Infinity;
     let top = Infinity;
     let right = -Infinity;
@@ -5896,20 +5939,30 @@
     const over = width * height > 4000000 ? 1 : 2;
     const W = width * over;
     const H = height * over;
-    const big = new ImageData(W, H);
-    layMesh(big.data, W, H, pixels, source.width, source.height, (i) => (mesh[i * 2] - left) * over, (i) => (mesh[i * 2 + 1] - top) * over, cols, rows);
-    const letters = newCanvas(width, height);
-    const lettersCtx = letters.getContext("2d", { willReadFrequently: true });
-    if (over === 1) lettersCtx.putImageData(big, 0, 0);
-    else {
-      const large = newCanvas(W, H);
-      large.getContext("2d").putImageData(big, 0, 0);
-      lettersCtx.imageSmoothingEnabled = true;
-      lettersCtx.imageSmoothingQuality = "high";
-      lettersCtx.drawImage(large, 0, 0, width, height);
-    }
-    applyAntiAlias(letters, lettersCtx, antiAlias, blendedEdges(layer, stroke));
-    return strokedLetters(letters, left, top, layer, stroke);
+    const lettersOf = (lines) => {
+      const source = newCanvas(Math.max(1, Math.ceil(sourceW * scale)), Math.max(1, Math.ceil(sourceH * scale)));
+      const sourceCtx = source.getContext("2d", { willReadFrequently: true });
+      sourceCtx.scale(scale, scale);
+      sourceCtx.translate(pad - b.left, pad - b.top);
+      // The letters whole, whatever their Fill: the stroke is drawn around them
+      drawLines(sourceCtx, lines, null, Object.assign({}, layer, { knockout: false, fill: undefined }));
+      const pixels = sourceCtx.getImageData(0, 0, source.width, source.height).data;
+      const big = new ImageData(W, H);
+      layMesh(big.data, W, H, pixels, source.width, source.height, (i) => (mesh[i * 2] - left) * over, (i) => (mesh[i * 2 + 1] - top) * over, cols, rows);
+      const letters = newCanvas(width, height);
+      const lettersCtx = letters.getContext("2d", { willReadFrequently: true });
+      if (over === 1) lettersCtx.putImageData(big, 0, 0);
+      else {
+        const large = newCanvas(W, H);
+        large.getContext("2d").putImageData(big, 0, 0);
+        lettersCtx.imageSmoothingEnabled = true;
+        lettersCtx.imageSmoothingQuality = "high";
+        lettersCtx.drawImage(large, 0, 0, width, height);
+      }
+      applyAntiAlias(letters, lettersCtx, antiAlias, blendedEdges(layer, stroke));
+      return letters;
+    };
+    return strokedLetters(lettersOf(relative.lines), left, top, layer, stroke, (key, tint) => lettersOf(linesTinted(relative.lines, key, tint)));
   };
 
   // A surface being dragged asks for a new picture at every step: the second one on is drawn
@@ -6086,9 +6139,10 @@
     if (strokeFaded(faded)) {
       const whole = (stroke) => textVisual(Object.assign({}, layer, { stroke }), doc);
       const parts = [];
-      if (amount > 0) parts.push({ visual: whole(null), alpha: 1 });
-      if (faded.third) parts.push({ visual: whole({ enabled: true, size: faded.third.size, position: "outer", color: faded.third.color }), alpha: strokeAlpha(faded.third) });
-      if (faded.outer && faded.outer.size > 0) parts.push({ visual: whole({ enabled: true, size: secondReach(faded), position: "outer", color: faded.outer.color }), alpha: strokeAlpha(faded.outer) });
+      const under = faded.part !== "inside";
+      if (under && amount > 0) parts.push({ visual: whole(null), alpha: 1 });
+      if (under && faded.third) parts.push({ visual: whole({ enabled: true, size: faded.third.size, position: "outer", color: faded.third.color, tint: "" }), alpha: strokeAlpha(faded.third) });
+      if (under && faded.outer && faded.outer.size > 0) parts.push({ visual: whole({ enabled: true, size: secondReach(faded), position: "outer", color: faded.outer.color, tint: "outerTint" }), alpha: strokeAlpha(faded.outer) });
       parts.push({ visual: whole(Object.assign({}, faded, { opacity: 100, outer: undefined, third: undefined })), alpha: strokeAlpha(faded) });
       const own = parts[parts.length - 1].visual;
       const kept = fadedTexts.get(own.canvas);
@@ -6170,12 +6224,15 @@
         const { minX, minY, maxX, maxY } = spunBounds({ left: b.left - pad, top: b.top - pad, right: b.right + pad, bottom: b.bottom + pad }, spin);
         const x = Math.floor(minX) - reach;
         const y = Math.floor(minY) - reach;
-        const letters = newCanvas(Math.ceil(maxX) + reach - x, Math.ceil(maxY) + reach - y);
-        const ctx = letters.getContext("2d", { willReadFrequently: true });
         const k = outlineScale(relative.lines, Math.min(Math.hypot(spin[0], spin[1]), Math.hypot(spin[2], spin[3])));
-        drawFromOutlines(letters, ctx, [spin[0], spin[1], spin[2], spin[3], -x, -y], k, (g) => drawLines(g, relative.lines, null, Object.assign({}, layer, { knockout: false, fill: undefined })));
-        applyAntiAlias(letters, ctx, antiAlias, blendedEdges(layer, stroke));
-        entry = strokedLetters(letters, x, y, layer, stroke);
+        const lettersOf = (lines) => {
+          const letters = newCanvas(Math.ceil(maxX) + reach - x, Math.ceil(maxY) + reach - y);
+          const ctx = letters.getContext("2d", { willReadFrequently: true });
+          drawFromOutlines(letters, ctx, [spin[0], spin[1], spin[2], spin[3], -x, -y], k, (g) => drawLines(g, lines, null, Object.assign({}, layer, { knockout: false, fill: undefined })));
+          applyAntiAlias(letters, ctx, antiAlias, blendedEdges(layer, stroke));
+          return letters;
+        };
+        entry = strokedLetters(lettersOf(relative.lines), x, y, layer, stroke, (key, tint) => lettersOf(linesTinted(relative.lines, key, tint)));
       } else if (spin) {
         const { minX, minY, maxX, maxY } = spunBounds({ left: b.left - pad, top: b.top - pad, right: b.right + pad, bottom: b.bottom + pad }, spin);
         const canvas = newCanvas(Math.ceil(maxX - minX), Math.ceil(maxY - minY));
@@ -6230,6 +6287,19 @@
     FX_INSIDE.forEach((name) => { if (effects[name]) out[name] = effects[name]; });
     const kept = Object.keys(out).length ? out : undefined;
     insideKept.set(effects, kept);
+    return kept;
+  };
+  // An effect that paints on the letters themselves
+  const insideShown = (effects) => Boolean(effects) && FX_INSIDE.some((name) => fxShown(effects[name]) || effects[name]?.additional?.some(fxShown));
+  // The effects around the letters, the others left out, kept as one object per layer style too
+  const outsideKept = new WeakMap();
+  const outsideEffects = (effects) => {
+    let kept = outsideKept.get(effects);
+    if (!kept) {
+      kept = Object.assign({}, effects);
+      FX_INSIDE.forEach((name) => { delete kept[name]; });
+      outsideKept.set(effects, kept);
+    }
     return kept;
   };
   const fxKeys = new WeakMap();
@@ -6608,7 +6678,9 @@
   // its own blend mode. Places are from the letters' top left. Null when there are no letters.
   // `part`: the letters are a part of a layer's, at part.x, part.y in them, whose bounds are
   // part.box (in the part's own pixels), for the Gradient and Pattern Overlays to line up
-  const buildEffects = (effects, letters, base, bx, by, fill, normal, part, origin) => {
+  // `ring`: the stroke's part inside the letters ({ canvas, x, y } from them), left out of
+  // `base`: as in Photoshop it goes over the overlays, the inner glow and the inner shadow
+  const buildEffects = (effects, letters, base, bx, by, fill, normal, part, origin, ring) => {
     const sw = letters.width;
     const sh = letters.height;
     const alpha = letters.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, sw, sh).data;
@@ -6725,6 +6797,17 @@
       spread(innerShadow, innerShadow.choke, ...fxOffset(innerShadow), true);
       fxPaint(onLetters(innerShadow), sw, sh, work, W, mL, mT, shape, false, fxNumber(innerShadow.opacity, 0, 100, 100) / 100, innerShadow.color);
     }
+    if (ring) {
+      const picture = newCanvas(sw, sh);
+      const c = picture.getContext("2d", { willReadFrequently: true });
+      c.drawImage(ring.canvas, ring.x, ring.y);
+      const from = c.getImageData(0, 0, sw, sh).data;
+      const to = onLetters({ blend: "normal" });
+      // As if each pixel the letters touch were whole, as the effects are painted
+      for (let o = 0; o < from.length; o += 4) {
+        if (from[o + 3] && alpha[o + 3]) fxOver(to, o, from[o], from[o + 1], from[o + 2], Math.min(1, from[o + 3] / alpha[o + 3]));
+      }
+    }
     if (bevel && bevel.size > 0) {
       // An inner bevel from the local slope of the softened height map.
       const soft = shape.slice();
@@ -6832,18 +6915,32 @@
   const fxBuilt = new WeakMap();
   const FX_KEPT_LAYERS = 64;
   const styledTextVisual = (layer, doc) => {
-    const base = textVisual(layer, doc);
     const effects = layer.effects;
-    if (!base || !FX_ORDER.some((name) => fxShown(effects[name]) || effects[name]?.additional?.some(fxShown))) return base;
-    const shape = textVisual(Object.assign(withoutStroke(layer), { fill: undefined, knockout: false, effects: undefined }), doc);
-    if (!shape || !shape.canvas.width || !shape.canvas.height) return base;
+    if (!FX_ORDER.some((name) => fxShown(effects[name]) || effects[name]?.additional?.some(fxShown))) return textVisual(layer, doc);
+    // A stroke with a part inside the letters: apart, for the effects to go under it
+    const stroke = layer.stroke && layer.stroke.enabled && layer.stroke.size > strokeOutside(layer.stroke) && insideShown(effects) ? layer.stroke : null;
+    let base = null;
+    let ring = null;
+    if (stroke && layer.raster && !layer.raster.strokeDrawnIn) {
+      const letters = { canvas: layer.raster.bitmap, x: layer.raster.left, y: layer.raster.top };
+      base = strokedRaster(letters, strokePart(stroke, "outside"), fillOf(layer));
+      ring = innerStroke(letters, stroke);
+    } else if (stroke) {
+      const plain = Object.assign({}, layer, { raster: null, effects: undefined });
+      base = textVisual(Object.assign({}, plain, { stroke: strokePart(stroke, "outside") }), doc);
+      ring = textVisual(Object.assign({}, plain, { stroke: strokePart(stroke, "inside"), fill: undefined, knockout: false }), doc);
+    } else base = textVisual(layer, doc);
+    if (!base) return base;
+    // With such a stroke, how much they cover as it is, as the stroke's own edge is drawn
+    const shape = textVisual(Object.assign(withoutStroke(layer), { fill: undefined, knockout: false, effects: undefined }, stroke ? { unblended: true } : null), doc);
+    if (!shape || !shape.canvas.width || !shape.canvas.height) return textVisual(layer, doc);
     const fill = fillOf(layer);
     // The blend mode the list shows while hovered: the picture it gives once picked
     const blend = doc.blendPreview && doc.blendPreview.ids.has(layer.id) ? doc.blendPreview.blend : layer.blend;
     const normal = (BLENDS[blend] || "source-over") === "source-over";
     const bx = base.x - shape.x;
     const by = base.y - shape.y;
-    const key = [fxKeyOf(effects), effects.patternOverlay?.align === false ? [shape.x, shape.y] : "", fill, normal, identity(base.canvas), bx, by].join("|");
+    const key = [fxKeyOf(effects), effects.patternOverlay?.align === false ? [shape.x, shape.y] : "", fill, normal, identity(base.canvas), bx, by, ring ? [identity(ring.canvas), ring.x - shape.x, ring.y - shape.y] : ""].join("|");
     let kept = fxBuilt.get(shape.canvas);
     if (!kept) {
       kept = new Map();
@@ -6854,7 +6951,7 @@
     if (!entry || entry.key !== key) {
       entry = null;
       kept.forEach((other) => { if (!entry && other.key === key) entry = other; });
-      if (!entry) entry = { key, built: buildEffects(effects, shape.canvas, base.canvas, bx, by, fill, normal, null, shape) };
+      if (!entry) entry = { key, built: buildEffects(effects, shape.canvas, base.canvas, bx, by, fill, normal, null, shape, ring && { canvas: ring.canvas, x: ring.x - shape.x, y: ring.y - shape.y }) };
       kept.delete(layer.id);
       kept.set(layer.id, entry);
       if (kept.size > FX_KEPT_LAYERS) kept.delete(kept.keys().next().value);
@@ -6877,10 +6974,25 @@
   // The layers Layer Style edits: texts, pixel layers (an adjustment layer has none) and
   // folders, whose style goes on all they hold at once (see groupVisual)
   const styleable = (layer) => layer.kind === "text" || layer.kind === "group" || (layer.kind === "raster" && !layer.adjustment);
+  // The part of a stroke inside a picture, alone: kept by picture
+  const innerStrokes = new WeakMap();
+  const innerStroke = (shape, stroke) => {
+    const key = strokeKeyOf(stroke);
+    let kept = innerStrokes.get(shape.canvas);
+    if (!kept || kept.key !== key) {
+      const canvas = newCanvas(shape.canvas.width, shape.canvas.height);
+      innerRingOf(shape.canvas, 0, stroke.size - strokeOutside(stroke), strokePaint(stroke), canvas, strokeAlpha(stroke));
+      kept = { key, canvas };
+      innerStrokes.set(shape.canvas, kept);
+    }
+    return { canvas: kept.canvas, x: shape.x, y: shape.y };
+  };
   const strokedRasters = new WeakMap();
   let strokedVersion = 0;
-  // `bitmap` with its stroke, laid at `pad` in `canvas`
-  const drawStroked = (bitmap, pad, stroke, fill, canvas) => {
+  // `bitmap` with its stroke, laid at `pad` in `canvas`. `inside`: the effects on its pixels
+  // (`effects`; `origin`, where it is on the page), which leave the stroke its own colour.
+  // `part`: where it is in the whole picture, when it is a part of one.
+  const drawStroked = (bitmap, pad, stroke, fill, canvas, inside, part) => {
     const ctx = canvas.getContext("2d");
     const outside = strokeOutside(stroke);
     if (stroke.third && stroke.third.size > 0) ringOf(bitmap, pad, stroke.third.size, stroke.third.color, canvas, strokeAlpha(stroke.third));
@@ -6896,19 +7008,28 @@
       ctx.drawImage(bitmap, pad, pad);
       ctx.globalAlpha = 1;
     }
-    if (stroke.size > outside) innerRingOf(bitmap, pad, stroke.size - outside, strokePaint(stroke), canvas, strokeAlpha(stroke));
+    let into = canvas;
+    if (stroke.size > outside && stroke.part !== "outside") {
+      if (inside) into = newCanvas(canvas.width, canvas.height);
+      innerRingOf(bitmap, pad, stroke.size - outside, strokePaint(stroke), into, strokeAlpha(stroke));
+    }
+    if (!inside) return;
+    const built = buildEffects(inside.effects, bitmap, canvas, -pad, -pad, fill, true, part, inside.origin, into === canvas ? null : { canvas: into, x: -pad, y: -pad });
+    if (!built) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(built.canvas, built.dx + pad, built.dy + pad);
   };
   // The stroked picture made again only around what was painted since: what changed, grown by
   // the stroke's reach, from the pixels around it. False when it can't be done (a gradient's
   // stroke spans the whole shape).
-  const patchStroked = (kept, bitmap, stroke, fill, version) => {
-    if (strokeIsGradient(stroke)) return false;
+  const patchStroked = (kept, bitmap, stroke, fill, version, inside) => {
+    if (strokeIsGradient(stroke) || (inside && inside.effects.gradientOverlay)) return false;
     const since = touchedSince(bitmap, kept.version, version);
     if (!since) return false;
     const pad = kept.pad;
     // How far paint changes the picture around it: the stroke's reach outside, or its part
     // inside the shape (an Inside stroke reaches nowhere outside, and all its size inside)
-    const far = Math.max(pad, Math.ceil(stroke.size - strokeOutside(stroke)) + 2);
+    const far = Math.max(pad, Math.ceil(stroke.size - strokeOutside(stroke)) + 2, inside ? fxReach(inside.effects) : 0);
     const out = emptyRect(since) ? since : withinCanvas({ left: since.left + pad - far, top: since.top + pad - far, right: since.right + pad + far, bottom: since.bottom + pad + far }, kept.canvas);
     if (!emptyRect(out)) {
       // The pixels the changed part depends on, in the layer's pixels
@@ -6919,7 +7040,7 @@
       const part = canvasLike(bitmap, w, h);
       part.getContext("2d").drawImage(bitmap, from.left, from.top, w, h, 0, 0, w, h);
       const made = newCanvas(w + pad * 2, h + pad * 2);
-      drawStroked(part, pad, stroke, fill, made);
+      drawStroked(part, pad, stroke, fill, made, inside, { x: from.left, y: from.top });
       // A pixel of `made` is the stroked picture's at from.left, from.top further
       const c = kept.canvas.getContext("2d");
       c.clearRect(out.left, out.top, out.right - out.left, out.bottom - out.top);
@@ -6930,17 +7051,18 @@
     Object.assign(kept, { version, changes: next });
     return true;
   };
-  const strokedRaster = (shape, stroke, fill) => {
+  const strokedRaster = (shape, stroke, fill, effects) => {
     if (!shape || !shape.canvas.width || !shape.canvas.height) return shape;
-    const fixed = [strokeKeyOf(stroke), fill].join("|");
+    const inside = effects ? { effects, origin: { x: shape.x, y: shape.y } } : null;
+    const fixed = [strokeKeyOf(stroke), fill, effects ? fxKeyOf(effects) : "", effects && effects.patternOverlay?.align === false ? [shape.x, shape.y] : ""].join("|");
     const version = shape.version || 0;
     const bitmap = shape.canvas;
     let kept = strokedRasters.get(bitmap);
     const same = kept && kept.fixed === fixed && kept.canvas.width === bitmap.width + kept.pad * 2 && kept.canvas.height === bitmap.height + kept.pad * 2;
-    if (!same || (kept.version !== version && !patchStroked(kept, bitmap, stroke, fill, version))) {
+    if (!same || (kept.version !== version && !patchStroked(kept, bitmap, stroke, fill, version, inside))) {
       const pad = Math.ceil(strokeReach(stroke)) + 2;
       const canvas = newCanvas(bitmap.width + pad * 2, bitmap.height + pad * 2);
-      drawStroked(bitmap, pad, stroke, fill, canvas);
+      drawStroked(bitmap, pad, stroke, fill, canvas, inside);
       kept = { fixed, version, canvas, pad, changes: ++strokedVersion };
       strokedRasters.set(bitmap, kept);
     }
@@ -7026,13 +7148,15 @@
     }, 400));
   };
   // A stroked one is a shape most often: its masks (a vector mask, the shape's own outline) cut
-  // its pixels first, and the stroke goes around what they leave
+  // its pixels first, and the stroke goes around what they leave. The effects on its pixels
+  // leave the stroke alone; its shadow and glow go around both.
   const styledRasterVisual = (layer, doc) => {
     const stroke = rasterStrokeOf(layer);
     const filters = filtersOn(layer);
     const base = filters ? filteredVisual(smartContents(layer, doc),filters,doc) : rasterVisual(layer,doc);
-    const shape = stroke ? strokedRaster(applyMasks(base, layer, doc), stroke, fillOf(layer)) : base;
-    const effects = effectsOn(layer);
+    const all = effectsOn(layer);
+    const shape = stroke ? strokedRaster(applyMasks(base, layer, doc), stroke, fillOf(layer), insideShown(all) ? insideEffects(all) : null) : base;
+    const effects = stroke && all ? (outerEffectsOn(layer) ? outsideEffects(all) : null) : all;
     const fill = stroke ? 1 : fillOf(layer);
     if (!shape || !effects || !shape.canvas.width || !shape.canvas.height) return fadedVisual(shape, fill);
     const blend = doc.blendPreview && doc.blendPreview.ids.has(layer.id) ? doc.blendPreview.blend : layer.blend;
@@ -8537,6 +8661,7 @@
       over.forEach(({ visual }) => g.drawImage(visual.canvas, visual.x - left + pad, visual.y - top + pad));
     }
     let out = fill;
+    let ring = null;
     const amount = fillOf(group);
     if (stroke || amount < 1) {
       out = newCanvas(fill.width, fill.height);
@@ -8564,7 +8689,10 @@
         o.globalAlpha = 1;
       }
       // Its part inside, over what the folder holds
-      if (stroke && stroke.size > strokeOutside(stroke)) innerRingOf(fill, 0, stroke.size - strokeOutside(stroke), strokePaint(stroke), out, strokeAlpha(stroke));
+      if (stroke && stroke.size > strokeOutside(stroke)) {
+        if (effects && insideShown(effects)) ring = newCanvas(fill.width, fill.height);
+        innerRingOf(fill, 0, stroke.size - strokeOutside(stroke), strokePaint(stroke), ring || out, strokeAlpha(stroke));
+      }
     }
     // Its layer style from the file, as Photoshop draws a folder's: on all it holds at once,
     // a Gradient Overlay across the whole SFX, its letters hollow or not
@@ -8572,7 +8700,7 @@
     let y = top - pad;
     let under = null;
     if (effects) {
-      const built = buildEffects(effects, fill, out, 0, 0, amount, groupNormal, null, { x, y });
+      const built = buildEffects(effects, fill, out, 0, 0, amount, groupNormal, null, { x, y }, ring && { canvas: ring, x: 0, y: 0 });
       if (built) {
         out = built.canvas;
         x += built.dx;
@@ -21786,6 +21914,8 @@
     EXTRA_BOLD_WIDTH,
     blendedText,
     strokeUnder,
+    tintsIn,
+    untinted,
     lightnessOf,
     languageTagOf,
     TEXT_LANGUAGES,
