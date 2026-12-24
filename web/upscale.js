@@ -580,6 +580,8 @@ window.TypeRUpscale = (T, keys) => {
           }
         }
         try { localStorage.setItem(rateKey(page), String(rates[type])); } catch {}
+        blob = await window.TypeRPhotoshop.optimizeImage(blob, controller.signal);
+        controller.signal.throwIfAborted();
         page.saved = await save(dir, page.file, blob);
         page.state.textContent = page.state.title = "✓ " + page.saved;
       } catch (e) {

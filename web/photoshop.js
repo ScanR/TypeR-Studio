@@ -9067,6 +9067,45 @@
     return null;
   };
 
+  // Only for final PNG and JPEG exports. Keep the native file when compression cannot
+  // improve it, or a worker is unavailable (for example during an offline update).
+  let idleExportWorker, exportIdleTimer;
+  const optimizeImage = async (blob, signal) => {
+    if (!blob || signal?.aborted) return blob;
+    if (blob.type === "image/png" && (typeof CompressionStream !== "function" || typeof DecompressionStream !== "function")) return blob;
+    let worker, timer, cancel;
+    try {
+      // Reuse a worker across a batch without sharing it between simultaneous exports.
+      clearTimeout(exportIdleTimer);
+      worker = idleExportWorker || new Worker("image-export-worker.js");
+      idleExportWorker = null;
+      const smaller = await new Promise((resolve) => {
+        cancel = () => resolve();
+        signal?.addEventListener("abort", cancel, { once: true });
+        timer = setTimeout(cancel, 30000);
+        worker.onerror = worker.onmessageerror = cancel;
+        worker.onmessage = ({ data }) => resolve(data);
+        worker.postMessage(blob);
+      });
+      if (smaller !== undefined && !idleExportWorker) {
+        worker.onmessage = worker.onerror = worker.onmessageerror = null;
+        idleExportWorker = worker;
+        worker = null;
+        exportIdleTimer = setTimeout(() => {
+          idleExportWorker.terminate();
+          idleExportWorker = null;
+        }, 15000);
+      }
+      return smaller && smaller.size < blob.size ? smaller : blob;
+    } catch {
+      return blob;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+      worker?.terminate();
+    }
+  };
+
   // A PNG or a JPEG from canvas.toBlob, which says nothing of the resolution, made to say it
   const PNG_CRC = Int32Array.from({ length: 256 }, (_, n) => {
     let c = n;
@@ -21733,6 +21772,7 @@
     tracePaths,
     asCanvas,
     imageResolution,
+    optimizeImage,
     withResolution,
     wrapWords,
     softBreaksOf,

@@ -19505,12 +19505,15 @@
   };
   const imageBlob = async (doc, type, quality, fit) => {
     let canvas = flattened(doc, type === "image/jpeg" ? "#fff" : null);
+    let blob;
     try {
       if (fit) canvas = fittedCanvas(canvas, fit);
-      return PS.withResolution(await new Promise((resolve) => canvas.toBlob(resolve, type, quality / 100)), doc.resolution);
+      blob = await new Promise((resolve) => canvas.toBlob(resolve, type, quality / 100));
     } finally {
       canvas.width = canvas.height = 0;
     }
+    if (type === "image/png" || type === "image/jpeg") blob = await PS.optimizeImage(blob);
+    return PS.withResolution(blob, doc.resolution);
   };
 
   const exportImage = async (type) => {
