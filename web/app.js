@@ -11425,6 +11425,8 @@
         return;
       }
     }
+    // The mouse's side buttons only run their shortcut (onMouseButton), whatever the tool
+    if (MOUSE_BUTTON_KEYS[event.button]) return;
     if (event.pointerType === "pen") penSeen = true;
     pointers.set(event.pointerId, [event.clientX, event.clientY]);
     if (event.pointerType === "touch" && pointers.size === 2 && gesture && gesture.moved && isMarquee(gesture.kind) && !(gesture.carry && gesture.carry.id !== null)) {
@@ -17334,7 +17336,7 @@
   // The modifiers first, as the app writes them
   const typerOrdered = (keys) => [...TYPER_MODIFIERS.filter((part) => keys.includes(part)), ...keys.filter((part) => !TYPER_MODIFIERS.includes(part))];
   const TYPER_CAPS = { WIN: IS_MAC ? "⌘" : "Win", CTRL: IS_MAC ? "⌃" : "Ctrl", ALT: IS_MAC ? "⌥" : "Alt", SHIFT: IS_MAC ? "⇧" : "Shift", ENTER: "Enter", ESCAPE: "Esc", BACKSPACE: IS_MAC ? "⌫" : "Backspace", DELETE: "Del", TAB: "Tab", PLUS: "+", MINUS: "-", EQUAL: "=", DIVIDE: "/", MULTIPLY: "*", ARROWUP: "↑", ARROWDOWN: "↓", ARROWLEFT: "←", ARROWRIGHT: "→", PAGEUP: "Pg↑", PAGEDOWN: "Pg↓" };
-  const typerCaps = (keys) => typerOrdered(keys).map((part) => (part === "SPACE" ? T("Space") : TYPER_CAPS[part] || part));
+  const typerCaps = (keys) => typerOrdered(keys).map((part) => (part === "SPACE" ? T("Space") : TYPER_CAPS[part] || mouseButtonName(part) || part));
   const typerKeyLabel = (keys) => (keys.length ? typerCaps(keys).join(IS_MAC ? "" : "+") : "");
   // The same keys as the app writes them, to see when the two ask for the same ones
   const TYPER_AS_APP = { ENTER: "Enter", ESCAPE: "Escape", BACKSPACE: "Backspace", DELETE: "Backspace", TAB: "Tab", SPACE: " ", PLUS: "=", EQUAL: "=", MINUS: "-", DIVIDE: "/", MULTIPLY: "*", ARROWUP: "ArrowUp", ARROWDOWN: "ArrowDown", ARROWLEFT: "ArrowLeft", ARROWRIGHT: "ArrowRight", PAGEUP: "PageUp", PAGEDOWN: "PageDown", HOME: "Home", END: "End" };
@@ -17357,11 +17359,10 @@
   const typerShortcutName = (id) => panelText(`shortcut_${id}`, id);
   // The TypeR shortcut these keys make, if any: a key with its modifiers, exactly. Modifiers
   // alone (Insert's Cmd+Ctrl, the size kept with Alt) never stand in the app's way.
-  const typerShortcutFor = (event) => {
+  const typerShortcutFor = (event, name = PS.keyName(event)) => {
+    if (!name) return null;
     const keys = typerShortcuts();
     if (!keys.length) return null;
-    const name = PS.keyName(event);
-    if (!name) return null;
     return keys.find((one) => {
       const main = one.keys.filter((part) => !TYPER_MODIFIERS.includes(part));
       return main.length === 1 && main[0] === name && event.metaKey === one.keys.includes("WIN") && event.ctrlKey === one.keys.includes("CTRL") && event.altKey === one.keys.includes("ALT") && event.shiftKey === one.keys.includes("SHIFT");
@@ -25213,7 +25214,7 @@
     return key ? [event.altKey && "Alt", event.shiftKey && "Shift", isCommand(event) && "Cmd", key].filter(Boolean).join("+") : null;
   };
   const mouseButtonName = (part) => {
-    const button = /^Mouse(\d)$/.exec(part);
+    const button = /^Mouse(\d)$/i.exec(part);
     return button ? fill(T("Mouse {n}"), { n: button[1] }) : null;
   };
   const RESERVED_KEYS = /^( |Spacebar|Enter|Escape|Tab|ArrowUp|ArrowDown|ArrowLeft|ArrowRight)$/;
@@ -26635,14 +26636,38 @@
   });
   // A side button of the mouse given a shortcut runs it as its keys would, over the page or TypeR's
   // panel. Its own use, back or forward in the browser, would leave the page: not with it, nor in
-  // a dialog, where the settings record it for a shortcut.
+  // a dialog, where the settings record it for a shortcut. TypeR's own shortcuts come first, as
+  // with the keys: the panel runs them.
   const onMouseButton = (event) => {
-    if (!MOUSE_BUTTON_KEYS[event.button]) return;
-    const combo = mouseComboOf(event);
-    const item = allShortcuts().find((one) => one.keys === combo || one.alias === combo);
-    if (!item && !ui.modal.open) return;
+    const button = MOUSE_BUTTON_KEYS[event.button];
+    if (!button) return;
+    if (ui.modal.open) {
+      event.preventDefault();
+      return;
+    }
+    const name = button.toUpperCase();
+    const exact = typerShortcutFor(event, name);
+    let item = null;
+    if (!exact) {
+      const combo = mouseComboOf(event);
+      item = allShortcuts().find((one) => one.keys === combo || one.alias === combo) || null;
+    }
+    // A key held on top of TypeR's own (Alt keeps the text's size): the panel reads it too
+    let typer = Boolean(exact);
+    if (!typer && !item) {
+      const held = { WIN: event.metaKey, CTRL: event.ctrlKey, ALT: event.altKey, SHIFT: event.shiftKey };
+      typer = typerShortcuts().some((one) => one.keys.includes(name) && one.keys.every((key) => key === name || held[key]));
+    }
+    if (!typer && !item) return;
     event.preventDefault();
-    if (event.type !== "mousedown" || !item || ui.modal.open || ui.layerStyle) return;
+    if (event.type !== "mousedown" || ui.layerStyle) return;
+    // TypeR's settings record the button too
+    const doc = event.target.ownerDocument || event.target;
+    if (doc !== document && doc.querySelector(".app-modal:not(.app-modal--walkthrough):not(.app-modal--coached)")) return;
+    if (typer) {
+      panelBridge()?.pressMouseButton?.(name, event);
+      return;
+    }
     if ((item.keysWhen && !item.keysWhen()) || (item.enabled && !item.enabled())) return;
     const tool = item.entry && keyedTool(item.entry[0]);
     const run = toolForKey((tool && TOOL_ITEMS.find((one) => one.entry[0] === tool)) || item);

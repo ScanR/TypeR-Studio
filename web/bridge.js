@@ -968,7 +968,14 @@
     document.body.appendChild(script);
   });
 
+  // The mouse's side buttons, told to the panel as Photoshop's watcher tells them
+  let watcherLine = null;
   window.__typerWeb = {
+    onWatcherLine: (listener) => { watcherLine = listener; },
+    pressMouseButton: (name, event) => {
+      const held = [event.metaKey && "W", event.ctrlKey && "C", event.altKey && "A", event.shiftKey && "S"].filter(Boolean).join("");
+      if (watcherLine) watcherLine(`MB|${name === "MOUSE5" ? 6 : 5}|${held}|Photoshop`);
+    },
     connectScriptStore: (store) => window.TypeRScriptSync.connect(store, switchScriptPages, scriptSync),
     get txtSync() { return scriptSync.txt; },
     switchingPages: () => Boolean(pageSwitch),

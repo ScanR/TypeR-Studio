@@ -22064,6 +22064,9 @@
       if (key === "/") return "DIVIDE";
       if (key === "*") return "MULTIPLY";
       if (key === "Escape") return "ESCAPE";
+      // Some mice send these for their side buttons: the panel records them as the buttons
+      if (key === "BrowserBack") return "MOUSE4";
+      if (key === "BrowserForward") return "MOUSE5";
       // Read as Settings records it: Option+L types "¬", AZERTY's 1 types "&", and both are still L and 1
       const code = event.keyCode;
       if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90)) return String.fromCharCode(code);
