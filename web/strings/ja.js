@@ -60,7 +60,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Find and Replace…": "検索と置換…",
     "Match Case": "大文字と小文字を区別",
     "Whole Words": "単語単位",
-    "Preflight…": "書き出し前の確認…",
     "Text overflow": "テキストのはみ出し",
     "Save Selection…": "選択範囲を保存…",
     "Save Path…": "パスを保存…",

@@ -60,7 +60,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Find and Replace…": "Znajdź i zamień…",
     "Match Case": "Uwzględnij wielkość liter",
     "Whole Words": "Całe słowa",
-    "Preflight…": "Kontrola przed eksportem…",
     "Text overflow": "Tekst poza ramką",
     "Save Selection…": "Zapisz zaznaczenie…",
     "Save Path…": "Zapisz ścieżkę…",
