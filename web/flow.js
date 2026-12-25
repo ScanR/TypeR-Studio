@@ -950,6 +950,7 @@
         }
         if (!changed || !slot || slot === w.slot) return;
         if (slot.w * w.zoom < stageW * 0.3 && slot.h * w.zoom < stageH * 0.3) return;
+        if (slot.page && host.closed(slot.page)) return;
         bring(slot);
       }, REST);
     };

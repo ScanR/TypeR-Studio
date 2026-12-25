@@ -5508,6 +5508,8 @@
         if (at >= 0) await goToPage(at, true);
         else if (doc && app.docs.includes(doc)) switchDoc(doc);
       },
+      // Closed by hand: Flow leaves it shut until it is asked for
+      closed: (page) => closedPages.has(page),
       fileOf: (page) => chapterFile(page),
       // Two pages dragged side to side become one, a spread (joinPages)
       join: (ask) => joinPages(ask),
@@ -16536,6 +16538,8 @@
   // The chapter's pages, if the panel was given some (see stepPage)
   let chapter = null;
   let paging = false;
+  // Pages closed by hand: Flow's rest does not bring them back, only a page asked for does
+  const closedPages = new WeakSet();
   const pageKey = (page) => "web-file://" + page.file.name;
   const pageOf = (doc) => (chapter && doc ? chapter.pages.findIndex((page) => pageKey(page) === doc.path) : -1);
   // The page in front leads the script: TypeR goes to the line it was at when that page was
@@ -17921,6 +17925,7 @@
     const at = pageOf(app.doc);
     const left = at < 0 ? null : app.doc;
     const page = chapter.pages[target];
+    closedPages.delete(page);
     if (page.missing && window.TypeRMobile) return window.TypeRApp.relinkPage(page);
     paging = true;
     try {
@@ -20673,7 +20678,11 @@
       // Closed right after: the page waits for its save
       if (!answer.also && !(await save(doc, { block: true }))) return;
     }
+    const closed = chapter && chapter.pages[pageOf(doc)];
+    if (closed) closedPages.add(closed);
     ops.closeDoc(doc);
+    // last chapter page closed by hand: the chapter ends, as with Close the Chapter
+    if (closed && chapter && !paging && !app.docs.some((one) => pageOf(one) >= 0)) setPages(null);
   };
 
   // A picture on the clipboard gives the new page its size, as in Photoshop: Ctrl+V then fills it
