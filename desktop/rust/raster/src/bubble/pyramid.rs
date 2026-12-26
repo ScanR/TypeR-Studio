@@ -57,7 +57,7 @@ fn level(w: usize, h: usize, child: &dyn Fn(usize) -> Sum) -> Vec<Rgb> {
         })
         .collect()
 }
-pub(super) fn fill(w: usize, h: usize, known: &[u8], rgb: &mut [Rgb]) {
+pub(crate) fn fill(w: usize, h: usize, known: &[u8], rgb: &mut [Rgb]) {
     let coarse = level(w, h, &|i| {
         if known[i] != 0 {
             let [r, g, b] = rgb[i];

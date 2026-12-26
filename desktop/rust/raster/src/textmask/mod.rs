@@ -2,6 +2,7 @@
 //! boxes stay in page coordinates. No model or account data crosses the ABI.
 mod blocks;
 mod dots;
+mod paper;
 use crate::{
     area,
     pixels::{self, Pixel},

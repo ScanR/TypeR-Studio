@@ -1152,6 +1152,8 @@
   // { plain, colour: { r, g, b }, data }, `data` the pixels to paint over the area's bounds; a
   // shading also gives `pixels`, RGBA over the area's bounds, the colour to paint at each.
   const plainOf = (area, rgba, w, h, all, band = 6, margin = band) => {
+    const native = globalThis.TypeRDesktop?.textMask?.paper?.(area, rgba, w, h, all, band, margin);
+    if (native) return native;
     const no = { plain: false, colour: null };
     // A caption's white stroke can hide a screen. Look farther for
     // repeating dots, without fitting the background to art across a frame.

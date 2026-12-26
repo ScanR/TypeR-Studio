@@ -3,7 +3,7 @@
 mod clean;
 mod distance;
 mod leak;
-mod pyramid;
+pub(crate) mod pyramid;
 mod redraw;
 mod regions;
 mod room;

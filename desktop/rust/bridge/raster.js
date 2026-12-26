@@ -655,6 +655,32 @@
     }
   };
   desktop.textMask={
+    paper(area,rgba,w,h,all,band,margin){
+      const {left:x,top:y,width:aw,height:ah,data}=area;
+      if(![x,y,aw,ah,band,margin,w,h].every(Number.isSafeInteger)||
+         aw<1||ah<1||aw*ah!==data.length||x<0||y<0||x+aw>w||y+ah>h||
+         rgba.length!==4*w*h||all&&all.length!==w*h||band<2||band>128||margin<0||margin>1024)return;
+      const pad=Math.max(12,band),left=Math.max(0,x-pad),top=Math.max(0,y-pad);
+      const bw=Math.min(w,x+aw+pad)-left,bh=Math.min(h,y+ah+pad)-top,n=bw*bh;
+      if(n>2097152)return;
+      const api=planes(n);
+      if(!api)return;
+      const page=api.plane(0,n),omit=api.plane(5,n),selected=api.paper_area(data.length);
+      const pixels=bytes(api,page,n*4),skip=bytes(api,omit,n);
+      bytes(api,selected,data.length).set(data);
+      if(!all)skip.fill(0);
+      for(let j=0,i=top*w+left;j<bh;j++,i+=w){
+        pixels.set(rgba.subarray(i*4,(i+bw)*4),j*bw*4);
+        if(all)skip.set(all.subarray(i,i+bw),j*bw);
+      }
+      const code=api.paper_check(bw,bh,x-left,y-top,aw,ah,band,margin);
+      if(!code)return;
+      if(code===1)return {plain:false,colour:null};
+      const colour={r:code>>>8&255,g:code>>>16&255,b:code>>>24};
+      const result={plain:true,colour,data:bytes(api,selected,data.length).slice()};
+      if(code&1)result.pixels=new Uint8ClampedArray(bytes(api,api.paper_paint(),data.length*4));
+      return result;
+    },
     process(op,mask,w,h,rgba,r=0,least=0){
       const size=w*h;
       if(!Number.isInteger(r)||r<0||r>500000||least<0||!Number.isInteger(least)||mask.length!==size ||
