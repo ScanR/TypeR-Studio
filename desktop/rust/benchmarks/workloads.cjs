@@ -142,6 +142,8 @@ module.exports={
   composite:"("+require("./composite.cjs")+")()",
   blur:require("./blur.cjs"),
   detection:"("+require("./detection.cjs")+")("+require("../tests/textmask-fixture.cjs")+")",
+  rings:"("+require("./rings.cjs")+")("+require("../tests/rings-fixture.cjs")+")",
+  range:"("+require("./range.cjs")+")("+require("../tests/range-fixture.cjs")+")",
   outline:"("+require("./outline.cjs")+")()",
   scale:"("+require("./scale.cjs")+")()",
   sfx:"("+require("./sfx.cjs")+")("+require("../tests/sfx-fixture.cjs")+")",

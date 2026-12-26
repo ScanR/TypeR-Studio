@@ -10357,6 +10357,8 @@
   // Kept between the previews of one dialog (32 MB), let go once it's been quiet a while
   let rangeMemoTimer = 0;
   const rangeCoverage = (data, w, h, settings, scale = 1) => {
+    const native = window.TypeRDesktop?.rangeCoverage?.(data, w, h, settings, scale);
+    if (native) return native;
     const judge = rangeJudge(settings);
     const memo = w * h > 1 << 18 ? rangeMemo || (rangeMemo = new Uint16Array(1 << 24)) : null;
     if (memo) {
@@ -10957,16 +10959,7 @@
     return { canvas, x: x0, y: y0 };
   };
 
-  const makeSelection = ({ source, mask, boxW, boxH, left, top, polygon, rect, trigger }) => {
-    if (rect) {
-      return {
-        source: "rectangle",
-        bounds: rectFrom(rect.left, rect.top, rect.right, rect.bottom),
-        rings: [[[rect.left, rect.top], [rect.right, rect.top], [rect.right, rect.bottom], [rect.left, rect.bottom]]],
-        mask: null,
-        trigger,
-      };
-    }
+  const selectionRings = (mask, boxW, boxH, left, top) => {
     let rings = traceMask(mask, boxW, boxH, left, top)
       .filter((ring) => ringArea(ring) >= 9)
       .map((ring) => simplifyRing(ring, 1.1))
@@ -10979,6 +10972,20 @@
     if (sum > 3800) {
       rings = rings.map((ring) => (ring.length > 60 ? simplifyRing(ring, 2.2) : ring));
     }
+    return rings;
+  };
+
+  const makeSelection = ({ source, mask, boxW, boxH, left, top, polygon, rect, trigger }) => {
+    if (rect) {
+      return {
+        source: "rectangle",
+        bounds: rectFrom(rect.left, rect.top, rect.right, rect.bottom),
+        rings: [[[rect.left, rect.top], [rect.right, rect.top], [rect.right, rect.bottom], [rect.left, rect.bottom]]],
+        mask: null,
+        trigger,
+      };
+    }
+    const rings = window.TypeRDesktop?.selectionRings?.(mask, boxW, boxH, left, top) || selectionRings(mask, boxW, boxH, left, top);
     return {
       source,
       bounds: rectFrom(left, top, left + boxW, top + boxH),

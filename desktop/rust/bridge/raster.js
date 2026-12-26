@@ -813,6 +813,53 @@
     if(cover)cover.data.set(bytes(api,dst,n*4));
     return true;
   };
+  desktop.selectionRings=(mask,w,h,left,top)=>{
+    const n=w*h,api=planes(n);
+    if(!api||mask.length!==n||!Number.isSafeInteger(left)||!Number.isSafeInteger(top)||
+       Math.max(Math.abs(left),Math.abs(top))>300000)return;
+    const source=api.plane(5,n);
+    if(!source)return;
+    bytes(api,source,n).set(mask);
+    const ptr=api.selection_rings(w,h);
+    if(!ptr)return;
+    const data=new Uint32Array(api.memory.buffer,ptr);
+    const rings=new Array(data[0]);
+    for(let i=0,k=1;i<rings.length;i++){
+      const ring=rings[i]=new Array(data[k++]);
+      for(let j=0;j<ring.length;j++)ring[j]=[data[k++]+left,data[k++]+top];
+    }
+    return rings;
+  };
+  const rangeModes=["sampled","reds","yellows","greens","cyans","blues","magentas","shadows","midtones","highlights","skin"];
+  desktop.rangeCoverage=(pixels,w,h,settings,scale)=>{
+    const n=w*h,api=planes(n);
+    if(!api||pixels.length!==n*4||!Number.isFinite(scale))return;
+    let mode=rangeModes.indexOf(settings.mode);
+    if(mode<0)return;
+    const sampled=mode===0;
+    const sample=sampled&&settings.range;
+    if(sampled&&!sample)mode=11;
+    const minus=sample?.minus||[],points=sampled&&settings.localized>0&&settings.points||[];
+    if(minus.length>4096||points.length>4096)return;
+    try{
+      const k=6+3*minus.length+2*points.length;
+      const src=api.plane(0,n),mask=api.plane(5,n),ptr=api.range_input(k);
+      if(!src||!mask||!ptr)return;
+      const params=new Float64Array(api.memory.buffer,ptr,k);
+      params.fill(0);
+      if(sample){
+        params.set(sample.lo,0);params.set(sample.hi,3);
+        for(let i=0;i<minus.length;i++)params.set(minus[i],6+i*3);
+      }
+      for(let j=0,i=6+3*minus.length;j<points.length;j++){
+        params[i++]=points[j][0]*scale;params[i++]=points[j][1]*scale;
+      }
+      bytes(api,src,n*4).set(pixels);
+      const radius=Math.max(1,(settings.localized||0)*scale);
+      if(api.range_coverage(w,h,mode,Number(settings.fuzziness)||0,+!!settings.invert,radius,minus.length))
+        return bytes(api,mask,n).slice();
+    }catch{ /* Large or unsupported samples use the existing editor path. */ }
+  };
   desktop.wandPixels=(pixels,w,h,x,y,tolerance,contiguous,alpha)=>{
     const n=w*h,api=planes(n);
     if(!api||pixels.length!==n*4||!Number.isFinite(tolerance)||tolerance<0)return null;
