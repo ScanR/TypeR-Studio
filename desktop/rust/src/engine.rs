@@ -190,9 +190,23 @@ pub fn inpaint(
     let w = meta["width"].as_u64().context("width")? as usize;
     let h = meta["height"].as_u64().context("height")? as usize;
     let n = w.checked_mul(h).context("dimensions")?;
-    ensure!(n.checked_mul(6) == Some(body.len()), "Fill dimensions");
+    let heal = meta["heal"] == true;
+    ensure!(
+        n.checked_mul(if heal { 5 } else { 6 }) == Some(body.len()),
+        "Fill dimensions"
+    );
     let (rgba, rest) = body.split_at(n * 4);
     let (mask, source) = rest.split_at(n);
+    let chosen;
+    let source = if heal {
+        let Some(nearby) = typer_engine::inpaint::healing_source(w, h, rgba, mask) else {
+            return Ok(None);
+        };
+        chosen = nearby;
+        chosen.as_slice()
+    } else {
+        source
+    };
     let settings = Settings {
         mirror: meta["mirror"] == true,
         adapt: meta["adapt"] != false,

@@ -119,17 +119,17 @@ desktop.patchBlend=async({width,height,target,source,mask,mode,diffusion},progre
   }finally{stop();}
 };
 let lastFill=0;
-desktop.inpaint=async({width,height,data,mask,source},{mirror,adapt,tone}={},progress)=>{
+desktop.inpaint=async({width,height,data,mask,source,heal=false},{mirror,adapt,tone}={},progress)=>{
   const n=width*height;
   if(n>4*1024*1024)return null;
-  const bytes=new Uint8Array(6*n);
+  const bytes=new Uint8Array((heal?5:6)*n);
   bytes.set(data);
   bytes.set(mask,4*n);
-  bytes.set(source,5*n);
+  if(!heal)bytes.set(source,5*n);
   const id=++lastFill;
   const stop=listen("inpaint-progress",msg=>{if(msg.id===id)progress?.(msg.progress);});
   try{
-    const reply=await call("engine/inpaint",{width,height,mirror,adapt,tone,id},bytes);
+    const reply=await call("engine/inpaint",{width,height,mirror,adapt,tone,heal,id},bytes);
     return reply?new Uint8ClampedArray(reply.buffer):null;
   }finally{stop();}
 };

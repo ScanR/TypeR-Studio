@@ -15585,6 +15585,10 @@
         if (filled) return filled;
       } catch { /* use the web worker */ }
     }
+    if (payload.heal) {
+      const { data, mask, width, height } = payload;
+      payload.source = healSource(data, mask, width, height);
+    }
     const worker = await startInpaintWorker();
     if (!worker) {
       if (!window.TypeRInpaint) throw new Error("inpaint.js isn't loaded.");
@@ -18339,8 +18343,9 @@
       const data = ctx.getImageData(0, 0, width, height).data;
       // An empty layer, read alone, has nothing to heal from: not a black patch
       if (!mask.some((hole, i) => !hole && data[i * 4 + 3] >= 128)) return "none";
-      const source = healSource(data, mask, width, height);
-      const result = await inpaint({ data, width, height, mask, source }, { adapt: true }, progress);
+      // Select the sampling area and heal it in one native pass, off
+      // the UI thread. The worker fallback computes the same source here.
+      const result = await inpaint({ data, width, height, mask, heal: true }, { adapt: true }, progress);
       // Meanwhile the page may have closed, or the layer gone
       if (!app.docs.includes(doc)) return "gone";
       layer = layerNow();

@@ -6,6 +6,8 @@ mod copy;
 mod dots;
 mod field;
 mod grid;
+mod healing;
+pub use healing::healing_source;
 mod lines;
 mod screen;
 pub use copy::{DotProfile, copy_tone};
