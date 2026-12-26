@@ -143,6 +143,7 @@ module.exports={
   blur:require("./blur.cjs"),
   detection:"("+require("./detection.cjs")+")("+require("../tests/textmask-fixture.cjs")+")",
   outline:"("+require("./outline.cjs")+")()",
+  scale:"("+require("./scale.cjs")+")()",
   typography:"("+require("./typography.cjs")+")()",
   lettering:"("+require("./lettering.cjs")+")("+require("../tests/lettering-fixture.cjs")+")",
   styles:"("+require("./styles.cjs")+")("+require("../tests/styles-fixture.cjs")+")",

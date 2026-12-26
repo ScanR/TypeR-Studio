@@ -10,6 +10,24 @@ self.TypeRScreentones = (small, plain) => {
   const w = small.width;
   const h = small.height;
   if (w < 12 || h < 12) return false;
+  const detected = self.TypeRDesktop?.screenDetector?.(small, plain);
+  if (typeof detected === "boolean") return detected;
+  const raster = self.TypeRScreenRaster;
+  if (raster && w * h <= 2 * 1024 * 1024) {
+    try {
+      const n = w * h;
+      const a = raster.plane(0, n);
+      const b = raster.plane(1, n);
+      if (a && b) {
+        const send = (ptr, canvas) => new Uint8Array(raster.memory.buffer, ptr, n * 4)
+          .set(canvas.getContext("2d").getImageData(0, 0, w, h).data);
+        send(a, small);
+        send(b, plain);
+        const result = raster.screen_detect(w, h);
+        if (result >= 0) return result === 1;
+      }
+    } catch { /* Keep the same detector on older engines. */ }
+  }
   const grey = (picture) => {
     const data = picture.getContext("2d").getImageData(0, 0, w, h).data;
     const out = new Float32Array(w * h);

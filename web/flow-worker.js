@@ -478,6 +478,13 @@ const marginsOf = async (file) => {
 };
 
 self.onmessage = async ({ data }) => {
+  if (data.type === "raster") {
+    try {
+      const module = data.payload instanceof WebAssembly.Module ? data.payload : new WebAssembly.Module(data.payload);
+      self.TypeRScreenRaster = new WebAssembly.Instance(module, { math: Math }).exports;
+    } catch { /* Stay with the browser's detector. */ }
+    return;
+  }
   const { id, ask, file, longest } = data;
   try {
     if (ask === "composite") {

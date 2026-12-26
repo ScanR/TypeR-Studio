@@ -1,6 +1,6 @@
 //! Layer styles. Each stack owns an expanded mask, one reusable workspace
 //! and the current effect plane. The renderer keeps the blend-mode order.
-mod blend;
+pub(crate) mod blend;
 mod mask;
 mod overlays;
 use std::cell::RefCell;

@@ -12849,9 +12849,11 @@
     const left = Math.floor(x * sx + 1e-6);
     const top = Math.floor(y * sy + 1e-6);
     const canvas = newCanvas(Math.ceil((x + source.width) * sx - 1e-6) - left, Math.ceil((y + source.height) * sy - 1e-6) - top);
-    const ctx = canvas.getContext("2d");
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(source, x * sx - left, y * sy - top, source.width * sx, source.height * sy);
+    if (!window.TypeRDesktop?.scalePicture?.(source, canvas, x * sx - left, y * sy - top, source.width * sx, source.height * sy)) {
+      const ctx = canvas.getContext("2d");
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(source, x * sx - left, y * sy - top, source.width * sx, source.height * sy);
+    }
     return { canvas, left, top };
   };
 

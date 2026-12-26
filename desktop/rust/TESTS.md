@@ -21,6 +21,7 @@ La compilation `--features automation` accepte des commandes de test dans deux t
 | `updates`, `release` | Clés éphémères, contenus valides et corrompus, signature refusée, téléchargement incrémental, version incompatible, mise à jour interrompue, retour arrière. Les cibles sont des dossiers de test. |
 | `clipboard`, `tiles`, `brush`, `raster`, `retouch` | Gestes et presse-papiers privés selon la plateforme, pinceaux avec pression, bords, textures, déplacement du calque, opacité, cinq outils de retouche, annulation et rétablissement, comparaison du tracé avec les références JavaScript. |
 | `engine`, `selection`, `patch`, `inpaint`, `screentone`, `tones`, `detail`, `align` | Comparaison des pixels, des masques, des transformations et des états intermédiaires avec les workers et les algorithmes existants. Pour le bruit non déterministe, vérification des contraintes statistiques. |
+| `scale` | Taille de l’image, transparence, position du masque, annulation et trames dans les aperçus. La comparaison interapplications contrôle le RVB prémultiplié et l’alpha séparément. |
 | `blur`, `styles`, `mesh`, `pixels` | Flous de calques, styles, modes de fusion, transparence, déformation de texte, sélections et dégradés. Les contrôles portent sur le résultat en mémoire et sur la présence effective du chemin Rust. |
 | `textmask`, `lettering`, `bubble`, `perspective`, `outline`, `glyphs` | Lettres et ponctuation, césures, dimensions, détection et modification des bulles, trames, inclinaison, perspective, grilles et pages sans texte. |
 | `archive`, `flow`, `reader`, `psd-index`, `packbits`, `scan`, `tiff`, `indesign`, `material` | Archives avec membres inchangés, sauvegardes volumineuses, PSD et PSB avec canaux et masques, fichiers creux de 5 Gio, polices et TextShapeR, TIFF, IDML vertical, matériaux CLIP avec et sans transparence. |
@@ -62,6 +63,7 @@ node tests/compare-blends.cjs
 node tests/compare-typography.cjs
 node tests/compare-glyphs.cjs
 node tests/compare-pictures.cjs
+TYPER_LARGE_TESTS=1 node tests/compare-scale.cjs
 node tests/compare-jpeg.cjs
 node tests/compare-webp.cjs
 ```

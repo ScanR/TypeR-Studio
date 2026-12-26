@@ -8,6 +8,19 @@ const { REPO, describe } = require("../../scripts/site-files");
 const pkg = require("../../package.json");
 const [out, version] = process.argv.slice(2);
 if (pkg.version !== version) throw Error("Match the Rust and desktop versions before packaging");
+// The two versions have a large identical prefix and many shared
+// function bodies. One Brotli stream lets the scalar fallback reuse them.
+// Put SIMD first so capable machines can stop inflating after that module.
+const kernels=["raster.wasm","raster-scalar.wasm"].map(name=>fs.readFileSync(path.join(out,name)));
+const sizes=Buffer.alloc(8);
+for(const [i,bytes] of kernels.entries()){
+  if(!WebAssembly.validate(bytes))throw Error("Invalid WebAssembly raster engine");
+  sizes.writeUInt32LE(bytes.length,i*4);
+}
+const raster=z.brotliCompressSync(Buffer.concat(kernels),{params:{
+  [z.constants.BROTLI_PARAM_QUALITY]:process.env.PROFILE==="release"?11:7,
+}});
+fs.writeFileSync(path.join(out,"kernels.br"),Buffer.concat([sizes,raster]));
 const { id, files } = describe();
 // Locale files repeat the same keys in seventeen languages. Compress nearby
 // languages together, with a one-MiB cap so opening any language still needs

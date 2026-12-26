@@ -7,7 +7,7 @@ use super::{Pixel, byte, with};
 fn div255(v: u32) -> u32 {
     (v + 127) / 255
 }
-fn premultiply(mut px: Pixel) -> Pixel {
+pub(crate) fn premultiply(mut px: Pixel) -> Pixel {
     let alpha = u32::from(px[3]);
     if alpha == 255 {
         return px;
@@ -17,7 +17,7 @@ fn premultiply(mut px: Pixel) -> Pixel {
     }
     px
 }
-fn straight(mut px: Pixel) -> Pixel {
+pub(crate) fn straight(mut px: Pixel) -> Pixel {
     match px[3] {
         0 => return [0; 4],
         255 => return px,

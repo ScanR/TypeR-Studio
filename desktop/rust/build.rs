@@ -103,37 +103,43 @@ fn main() {
     // locked workspace. A distinct output directory avoids the parent cargo
     // build lock. Never pass the native linker's flags to the wasm compiler.
     let target = out.join("wasm");
-    let wasm = Command::new(env::var_os("CARGO").unwrap())
-        .args([
-            "build",
-            "--lib",
-            "--locked",
-            "--package",
-            "typer-raster",
-            "--package",
-            "typer-glyphs",
-            "--profile",
-            "production",
-            "--target",
-            "wasm32-unknown-unknown",
-            "--target-dir",
-        ])
-        .arg(&target)
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env_remove("RUSTC_WORKSPACE_WRAPPER")
-        .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env("RUSTFLAGS", "-Clink-arg=-zstack-size=262144")
-        .status()
-        .expect("Compiling the synchronous raster engine");
-    assert!(
-        wasm.success(),
-        "Install the Rust target with rustup target add wasm32-unknown-unknown"
-    );
-    std::fs::copy(
-        target.join("wasm32-unknown-unknown/production/typer_raster.wasm"),
-        out.join("raster.wasm"),
-    )
-    .expect("Embedding the renderer kernels");
+    for (name, simd) in [("raster-scalar.wasm", false), ("raster.wasm", true)] {
+        let mut cargo = Command::new(env::var_os("CARGO").unwrap());
+        cargo.args(["build", "--lib", "--locked", "--package", "typer-raster"]);
+        if !simd {
+            cargo.args(["--package", "typer-glyphs"]);
+        }
+        let stack = "-Clink-arg=-zstack-size=262144";
+        let flags = if simd {
+            format!("{stack} -Ctarget-feature=+simd128")
+        } else {
+            stack.to_owned()
+        };
+        let result = cargo
+            .args([
+                "--profile",
+                "production",
+                "--target",
+                "wasm32-unknown-unknown",
+                "--target-dir",
+            ])
+            .arg(&target)
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER")
+            .env_remove("CARGO_BUILD_BUILD_DIR")
+            .env("RUSTFLAGS", flags)
+            .status()
+            .expect("Compiling the synchronous raster engine");
+        assert!(
+            result.success(),
+            "Install the Rust target with rustup target add wasm32-unknown-unknown"
+        );
+        std::fs::copy(
+            target.join("wasm32-unknown-unknown/production/typer_raster.wasm"),
+            out.join(name),
+        )
+        .expect("Embedding the renderer kernels");
+    }
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
     let status = Command::new("node")
         .args([

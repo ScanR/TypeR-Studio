@@ -406,7 +406,7 @@
       }
       if (!worker) {
         try {
-          worker = new Worker("flow-worker.js");
+          worker = window.TypeRDesktop?.createFlowWorker?.() || new Worker("flow-worker.js");
         } catch (error) {
           noWorker = true;
           reject(error);

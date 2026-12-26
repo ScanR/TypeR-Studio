@@ -46,6 +46,13 @@ async function measure(name,task,index) {
       fs.writeFileSync(report,JSON.stringify({meta,samples:totals},null,2)+"\n");
     }
   }
+  if(totals.some(o=>o.errors?.length))throw Error("Page errors recorded in "+report);
+  const sizes=totals.filter(o=>o.task==="scale"&&o.result).map(o=>o.result);
+  for(const out of sizes.slice(1))for(const [k,ref]of Object.entries(sizes[0])){
+    const img=out[k];
+    if(img.width!==ref.width||img.height!==ref.height||Math.abs(img.ink-ref.ink)>ref.ink*0.0001||
+        (k==="quarter"&&img.hash!==ref.hash))throw Error("Resized picture changed for "+k);
+  }
   for(const task of ["filters","composite","blur","tones","detail","selection","patch","inpaint","align","bubbles","paint","styles","lettering","detection","outline"]){
     const unique=new Set(totals.filter(o=>o.task===task&&o.result).map(o=>!["filters","composite","blur","paint","styles"].includes(task)?o.result.hash:Object.keys(o.result).sort().map(key=>o.result[key].hash).join()));
     if(unique.size>1)throw Error("Pixel mismatch in "+task);

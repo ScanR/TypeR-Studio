@@ -6,9 +6,19 @@
     "color dodge","color burn","linear dodge","linear burn","subtract","hard light","difference","exclusion"];
   const channels=mode=>mode==="gray"?1:mode==="rgb"?3:0;
   let raster,rasterBytes,loading;
-  const load=()=>loading ||= call("raster").then(bytes=>WebAssembly.compile(rasterBytes=bytes)).then(module=>{
-    raster=module;
-  }).catch(error=>{loading=null;console.warn("TypeR raster engine",error);});
+  async function compileRaster(){
+    let bytes=await call("raster");
+    try{raster=await WebAssembly.compile(bytes);}
+    catch{
+      // Older WebViews may lack SIMD or have their JIT disabled.
+      bytes=await call("raster",{scalar:true});
+      raster=await WebAssembly.compile(bytes);
+    }
+    rasterBytes=bytes;
+  }
+  const load=()=>loading ||= compileRaster().catch(error=>{
+    loading=null;console.warn("TypeR raster engine",error);
+  });
   // Compile alongside the first styles, scripts and session reads. The
   // editor can paint immediately, including when a kernel is unsupported.
   desktop.rasterReady=load().then(()=>!!raster);
@@ -25,6 +35,21 @@
     if(raster)attach(); else load().then(attach);
     return worker;
   }
+  desktop.createFlowWorker=()=>rasterWorker("flow-worker.js");
+  desktop.screenDetector=(small,plain)=>{
+    const w=small.width,h=small.height,n=w*h;
+    if(n>2*1024*1024||w!==plain.width||h!==plain.height)return;
+    const api=planes(n);
+    if(!api)return;
+    try{
+      const a=api.plane(0,n),b=api.plane(1,n);
+      if(!a||!b)return;
+      bytes(api,a,n*4).set(small.getContext("2d").getImageData(0,0,w,h).data);
+      bytes(api,b,n*4).set(plain.getContext("2d").getImageData(0,0,w,h).data);
+      const result=api.screen_detect(w,h);
+      if(result>=0)return !!result;
+    }catch{ /* A canvas may have been discarded. */ }
+  };
   desktop.createPsdWorker=()=>rasterWorker("psd-worker.js");
   desktop.createMaterialWorker=()=>rasterWorker("csp-worker.js");
 
@@ -293,6 +318,27 @@
     return api;
   }
   const bytes=(api,ptr,n)=>new Uint8Array(api.memory.buffer,ptr,n);
+  // Match the sampling of Image Size for the pixels and their masks. Keep
+  // a direct copy for unscaled layers and for artwork beyond the work budget.
+  desktop.scalePicture=(source,target,dx,dy,dw,dh)=>{
+    const sw=source.width,sh=source.height,w=target.width,h=target.height;
+    if(!source.getContext || (sw===w&&sh===h&&!dx&&!dy&&dw===sw&&dh===sh))return false;
+    const n=sw*sh,m=w*h;
+    if(!n||!m||n+m>40*1024*1024||Math.max(sw,sh,w,h)>60000)return false;
+    const api=planes(Math.max(n,m));
+    if(!api)return false;
+    try{
+      const src=api.plane(0,n),dst=api.plane(1,m);
+      if(!src||!dst)return false;
+      const data=source.getContext("2d").getImageData(0,0,sw,sh).data;
+      bytes(api,src,n*4).set(data);
+      if(!api.scale_pixels(sw,sh,w,h,dx,dy,dw,dh))return false;
+      const out=new Uint8ClampedArray(api.memory.buffer,dst,m*4);
+      target.getContext("2d").putImageData(new ImageData(out,w,h),0,0);
+      return true;
+    }catch{return false;}
+  };
+
   function anchors(data,at,n){
     const points=[];
     for(let i=0;i<n;++i,at+=7)points.push([

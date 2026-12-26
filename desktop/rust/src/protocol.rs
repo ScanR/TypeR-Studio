@@ -100,11 +100,7 @@ impl Studio {
                     .recv_timeout(std::time::Duration::from_secs(30))
                     .context("NotReadableError")?;
             }
-            "raster" => {
-                return Ok(Output::Bytes(
-                    include_bytes!(concat!(env!("OUT_DIR"), "/raster.wasm")).to_vec(),
-                ));
-            }
+            "raster" => return Ok(Output::Bytes(raster(args["scalar"] == true)?)),
             "flow" => return crate::flow::inspect(&self.files, args),
             "decode/psd-text" => {
                 return Ok(Output::Bytes(crate::psd::metadata::read(
@@ -546,4 +542,38 @@ impl Studio {
 pub enum Output {
     Json(Value),
     Bytes(Vec<u8>),
+}
+fn raster(scalar: bool) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let pack = include_bytes!(concat!(env!("OUT_DIR"), "/kernels.br"));
+    let first = u32::from_le_bytes(pack[..4].try_into()?) as usize;
+    let second = u32::from_le_bytes(pack[4..8].try_into()?) as usize;
+    let mut stream = brotli_decompressor::Decompressor::new(&pack[8..], 32 * 1024);
+    if scalar {
+        ensure!(
+            std::io::copy(
+                &mut stream.by_ref().take(first as u64),
+                &mut std::io::sink()
+            )? == first as u64,
+            "Incomplete SIMD module"
+        );
+    }
+    let mut code = vec![0; if scalar { second } else { first }];
+    stream.read_exact(&mut code)?;
+    Ok(code)
+}
+
+#[test]
+fn raster_variants_round_trip() {
+    let fast = raster(false).unwrap();
+    let scalar = raster(true).unwrap();
+    assert_eq!(
+        fast,
+        include_bytes!(concat!(env!("OUT_DIR"), "/raster.wasm")).as_slice()
+    );
+    assert_eq!(
+        scalar,
+        include_bytes!(concat!(env!("OUT_DIR"), "/raster-scalar.wasm")).as_slice()
+    );
+    assert_ne!(fast.len(), scalar.len());
 }
