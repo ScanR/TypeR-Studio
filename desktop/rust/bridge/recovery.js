@@ -99,14 +99,23 @@ desktop.recoveryV1=(()=>{
   // JSON.stringify on the actual document would duplicate undo states,
   // drop -0 / undefined, flatten file handles and lose object identity.
   function graph(root){
-    const seen=new Map(),table=[],tail=[],assets=[];
+    const seen=new Map(),table=[],tail=[],assets=[],owners=new WeakMap();
     let size=0;
-    function add(value){
+    function add(value,owner){
       if(value===null||typeof value==="string"||typeof value==="boolean"||
         (typeof value==="number"&&Number.isFinite(value)&&!Object.is(value,-0)))return value;
       if(typeof value==="number")return ["n",Object.is(value,-0)?"-0":String(value)];
       if(typeof value==="bigint")return ["i",String(value)];
       if(typeof value!=="object")return ["u"];
+      // A selection held by one complete typed array is immutable for
+      // its lifetime. Shared backing stores and views with a non-zero
+      // offset can also be edited through another reference. Save those
+      // afresh and preserve the original offsets in the graph.
+      if(value instanceof ArrayBuffer&&value.byteLength>inline){
+        const only=!owners.has(value)&&ArrayBuffer.isView(owner)&&
+          !(owner instanceof DataView)&&owner.byteLength===value.byteLength;
+        owners.set(value,only?owner:null);
+      }
       if(seen.has(value))return seen.get(value);
       const ref=[table.length];
       seen.set(value,ref);
@@ -117,8 +126,9 @@ desktop.recoveryV1=(()=>{
       else if(value instanceof RegExp)row=["r",value.source,value.flags];
       else if(value instanceof Set)row=["s",Array.from(value,add)];
       else if(value instanceof Map)row=["m",Array.from(value,([k,v])=>[add(k),add(v)])];
-      else if(ArrayBuffer.isView(value))row=["v",value.constructor.name,add(value.buffer),value.byteOffset,value.byteLength];
-      else if(value instanceof ImageData)row=["p",add(value.data),value.width,value.height];
+      else if(ArrayBuffer.isView(value))row=["v",value.constructor.name,add(value.buffer,value),value.byteOffset,value.byteLength];
+      else if(value instanceof ImageData)row=["p",add(value.data),value.width,value.height,
+        {colorSpace:value.colorSpace,pixelFormat:value.pixelFormat}];
       else if(value instanceof ArrayBuffer&&value.byteLength<=inline){
         row=["b",size,value.byteLength];size+=value.byteLength;
         tail.push(new Uint8Array(value));
@@ -134,7 +144,7 @@ desktop.recoveryV1=(()=>{
       table[ref[0]]=row;
       return ref;
     }
-    return {root:add(root),table,tail,size,assets};
+    return {root:add(root),table,tail,size,assets,owners};
   }
   async function saveAsset(item){
     if(item instanceof ArrayBuffer)return {refs:await external(new Uint8Array(item))};
@@ -173,13 +183,21 @@ desktop.recoveryV1=(()=>{
         case "r":value=new RegExp(a,b);break;
         case "b":requireValid(a>=0&&b>=0&&a+b<=tail.length);value=tail.slice(a,a+b).buffer;break;
         case "v":value=view(a,read(b),c,d);break;
-        case "p":value=new ImageData(read(a),b,c);break;
+        case "p":{
+          requireValid(Array.isArray(a)&&table[a[0]]?.[0]==="v");
+          value=new ImageData(read(a),b,c,d);
+          // WebKit exposes a new typed view of the same pixels. Use that
+          // object wherever the original ImageData.data was referenced.
+          cache.set(a[0],value.data);
+          break;
+        }
         case "e":requireValid(a>=0&&a<assets.length);value=assets[a];break;
         default:requireValid(false);
       }
       cache.set(i,value);
       return value;
     }
+    for(let i=0;i<table.length;i++)if(table[i][0]==="p")read([i]);
     return read(root);
   }
 
@@ -235,8 +253,9 @@ desktop.recoveryV1=(()=>{
     }
     const assets=[];
     for(const item of g.assets){
-      const row=keep.assets?.get(item)||await saveAsset(item);
-      if(item instanceof Blob)externalAssets.set(item,row);
+      const immutable=item instanceof Blob?item:g.owners.get(item);
+      const row=(immutable&&keep.assets?.get(immutable))||await saveAsset(item);
+      if(immutable)externalAssets.set(immutable,row);
       assets.push(row);addParts(keys,row);
     }
     if(!alive())return false;
@@ -284,7 +303,7 @@ desktop.recoveryV1=(()=>{
     return record;
   }
   return {
-    opened,save,load,loadPixels,
+    opened,save,load,loadPixels,sharedViews:true,
     space:()=>request("space"),
     async forget(keep){
       if(keep.revision)await request("forget",{uid:keep.uid,rev:keep.revision});

@@ -55,8 +55,14 @@ test("Autosave preserves pixels, graph identity, external assets and undo steps"
       const shared={all:b,slice:b.subarray(2),bytes:new DataView(b.buffer,8,24)};
       const refs=new Map([[shared,new Set([shared,"oui"])]]);
       shared.refs=refs;
-      const sparse=[];sparse[3]=undefined;sparse[5]=12n;
+      const sparse=[];sparse[3]=undefined;sparse[5]=12n;sparse.length=11;
+      const hidden=JSON.parse('{"__proto__":{"sample":4},"constructor":"Glyph"}');
+      hidden.undef=undefined;
       const array=new Uint8Array(8*1024*1024+15).fill(117);
+      const views={
+        raw:array.buffer,small:array.subarray(73,134),large:array.subarray(16,202537),
+        mixed:new DataView(array.buffer,319,91701),words:new Int32Array(array.buffer,8,32768)
+      };
       const file=new File([array],"Æther 漫画.bin",{type:"application/octet-stream",lastModified:1729383});
       const canvas=PS.newCanvas(299,102);
       const ctx=canvas.getContext("2d",{willReadFrequently:true});
@@ -64,7 +70,7 @@ test("Autosave preserves pixels, graph identity, external assets and undo steps"
       for(let i=0;i<image.data.length;i+=4)image.data.set([171,62,233,i/4%256],i);
       ctx.putImageData(image,0,0);
       const props={shared,refs,sparse,file,date:new Date(18654),regex:/^[abc]/gi,
-        invalidDate:new Date(NaN),canvas,a:array,b:array,img:image};
+        invalidDate:new Date(NaN),canvas,a:array,b:array,pixels:image.data,img:image,views,hidden};
       const layer=PS.newRaster("Identity",{bitmap:canvas,fixture:props});
       PS.commitEdit(doc,"Identity",{layers:doc.state.layers.concat(layer),activeIds:[layer.id]});
       TypeRSession.flush();
@@ -83,7 +89,14 @@ test("Autosave preserves pixels, graph identity, external assets and undo steps"
         v.shared.bytes.byteOffset===8,v.shared.bytes.byteLength===24,
         v.a===v.b,v.a.length===raw.length,v.a.every((x,i)=>x===raw[i]&&x===117),
         v.file.name==="Æther 漫画.bin",v.file.lastModified===1729383,v.file.type==="application/octet-stream",
-        !(2 in v.sparse),3 in v.sparse,v.sparse[5]===12n,v.date.getTime()===18654,Number.isNaN(v.invalidDate.getTime()),
+        v.sparse.length===11,!(9 in v.sparse),!(2 in v.sparse),3 in v.sparse,v.sparse[5]===12n,
+        Object.hasOwn(v.hidden,"__proto__"),v.hidden.__proto__.sample===4,v.hidden.sample===undefined,
+        v.hidden.constructor==="Glyph",Object.hasOwn(v.hidden,"undef"),
+        v.views.raw===v.a.buffer,v.views.large.buffer===v.views.small.buffer,v.views.large.buffer===v.views.raw,
+        v.views.large.byteOffset===16,v.views.large.byteLength===202521,
+        v.views.words instanceof Int32Array,v.views.words.buffer===v.views.raw,
+        v.views.mixed instanceof DataView,v.views.mixed.byteOffset===319,v.views.mixed.byteLength===91701,
+        v.views.mixed.buffer===v.views.raw,v.pixels===v.img.data,v.date.getTime()===18654,Number.isNaN(v.invalidDate.getTime()),
         v.regex.source==="^[abc]"&&v.regex.flags==="gi",v.canvas===layer.bitmap,v.img instanceof ImageData&&v.img.data[2]===233
       ],hash};
     };

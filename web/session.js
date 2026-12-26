@@ -132,12 +132,13 @@
     // The current state comes first. Most past paint lists are prefixes
     // of its list. Check the actual operations, also after undo and branching.
     const paintLists = new Map();
+    const sharedViews = recovery?.sharedViews && !keep.legacy;
     const pack = (value, field) => {
       if (typeof value === "function" || typeof value === "symbol") return undefined;
       if (value === null || typeof value !== "object") return value;
       if (seen.has(value)) return seen.get(value);
       let out = value;
-      if (value instanceof HTMLCanvasElement || (ArrayBuffer.isView(value) && value.byteLength > LARGE_ARRAY)) {
+      if (value instanceof HTMLCanvasElement || (!sharedViews && ArrayBuffer.isView(value) && value.byteLength > LARGE_ARRAY)) {
         if (!keep.ids.has(value)) keep.ids.set(value, keep.next++);
         used.set(keep.ids.get(value), value);
         out = { [TAG]: keep.ids.get(value) };
@@ -157,7 +158,7 @@
           }
           if (!longer || value.length > longer.length) paintLists.set(value[0], value);
         }
-        out = [];
+        out = new Array(value.length);
         seen.set(value, out);
         value.forEach((item, index) => { out[index] = pack(item); });
       } else if ([Object.prototype, null].includes(Object.getPrototypeOf(value))) {
@@ -166,7 +167,9 @@
         Object.keys(value).forEach((key) => {
           const item = key === "points" && value.t === "stroke" && Array.isArray(value.points) && value.points.length >= 16
             ? pack(packedPoints(value.points)) : pack(value[key], key);
-          if (item !== undefined) out[key] = item;
+          if (item === undefined && (!sharedViews || value[key] !== undefined)) return;
+          if (key === "__proto__") Object.defineProperty(out, key, { value: item, enumerable: true, writable: true, configurable: true });
+          else out[key] = item;
         });
       }
       seen.set(value, out);
