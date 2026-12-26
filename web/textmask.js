@@ -868,11 +868,14 @@
         return;
       }
       const boxes = Array.from({ length: group.size + 1 }, () => ({ left: bw, top: bh, right: -1, bottom: -1, count: 0 }));
-      const of = new Uint8Array(bw * bh);
+      // Reuse the label map. One connected group can span more than 255 balloons.
       for (let i = 0; i < bw * bh; i++) {
-        if (!mine[i]) continue;
+        if (!mine[i]) {
+          owner[i] = 0;
+          continue;
+        }
         const g = group.get(find(owner[i]));
-        of[i] = g;
+        owner[i] = g;
         const box = boxes[g];
         const x = i % bw;
         const y = (i - x) / bw;
@@ -888,7 +891,7 @@
         const height = box.bottom - box.top + 1;
         const data = new Uint8Array(width * height);
         for (let y = 0; y < height; y++) {
-          for (let x = 0; x < width; x++) if (of[(box.top + y) * bw + box.left + x] === g) data[y * width + x] = 1;
+          for (let x = 0; x < width; x++) if (owner[(box.top + y) * bw + box.left + x] === g) data[y * width + x] = 1;
         }
         out.push({ left: left + box.left, top: top + box.top, width, height, data, count: box.count });
       }
