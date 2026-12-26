@@ -22,8 +22,9 @@ La compilation `--features automation` accepte des commandes de test dans deux t
 | `clipboard`, `tiles`, `brush`, `raster`, `retouch` | Gestes et presse-papiers privés selon la plateforme, pinceaux avec pression, bords, textures, déplacement du calque, opacité, cinq outils de retouche, annulation et rétablissement, comparaison du tracé avec les références JavaScript. |
 | `engine`, `selection`, `patch`, `inpaint`, `screentone`, `tones`, `detail`, `align` | Comparaison des pixels, des masques, des transformations et des états intermédiaires avec les workers et les algorithmes existants. Pour le bruit non déterministe, vérification des contraintes statistiques. |
 | `blur`, `styles`, `mesh`, `pixels` | Flous de calques, styles, modes de fusion, transparence, déformation de texte, sélections et dégradés. Les contrôles portent sur le résultat en mémoire et sur la présence effective du chemin Rust. |
-| `textmask`, `lettering`, `bubble`, `perspective` | Lettres et ponctuation, césures, dimensions, détection et modification des bulles, trames, inclinaison, perspective, grilles et pages sans texte. |
-| `archive`, `flow`, `reader`, `packbits`, `scan`, `tiff`, `indesign`, `material` | Archives avec membres inchangés, sauvegardes volumineuses, PSD et PSB avec canaux et masques, fichiers creux de 5 Gio, polices et TextShapeR, TIFF, IDML vertical, matériaux CLIP avec et sans transparence. |
+| `textmask`, `lettering`, `bubble`, `perspective`, `outline`, `glyphs` | Lettres et ponctuation, césures, dimensions, détection et modification des bulles, trames, inclinaison, perspective, grilles et pages sans texte. |
+| `archive`, `flow`, `reader`, `psd-index`, `packbits`, `scan`, `tiff`, `indesign`, `material` | Archives avec membres inchangés, sauvegardes volumineuses, PSD et PSB avec canaux et masques, fichiers creux de 5 Gio, polices et TextShapeR, TIFF, IDML vertical, matériaux CLIP avec et sans transparence. |
+| `pictures` | Décodage de PNG, JPEG et WebP, résolution Photoshop et EXIF, orientation, couleur, transparence, fichiers modifiés et entrées tronquées. |
 | `export`, `upscale`, `local-ai` | Décodage indépendant des images, transmission binaire, profils, réglages, vérification du catalogue et du stockage des modèles, erreurs d’installation, arrêt et reprise. |
 
 Les tests qui comparent les anciens et nouveaux traitements à l’intérieur de la même vue web isolent le calcul du moteur d’affichage. Les tests qui démarrent les deux applications vérifient en plus les différences entre Chromium et WebKit. Les résultats des modèles locaux et des tests de fichiers ne permettent pas de conclure à la disponibilité de services distants.
@@ -58,6 +59,9 @@ Après la préparation des [applications de mesure](benchmarks/README.md), les c
 ```sh
 node tests/transfer.cjs
 node tests/compare-blends.cjs
+node tests/compare-typography.cjs
+node tests/compare-glyphs.cjs
+node tests/compare-pictures.cjs
 node tests/compare-jpeg.cjs
 node tests/compare-webp.cjs
 ```

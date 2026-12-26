@@ -15831,6 +15831,16 @@
       worker.terminate();
     }
   };
+  const nativePicture = async (file) => {
+    const decoded = await window.TypeRDesktop?.readPicture?.(file);
+    if (!decoded) return;
+    const { width, height, image, resolution } = decoded;
+    refuseIfTooLarge(width, height);
+    const bitmap = newCanvas(width, height);
+    bitmap.getContext("2d").putImageData(image, 0, 0);
+    const layer = newRaster(app.names?.background || "Background", { bitmap, isBackground: true });
+    return { width, height, resolution, layers: [layer] };
+  };
   const tiffPage = async (file) => {
     const { bitmap, width, height, resolution, hasAlpha } = await decodeTiff(file);
     const name = hasAlpha ? (app.names?.layer || "Layer") + " 0" : app.names?.background || "Background";
@@ -20458,6 +20468,16 @@
         return doc;
       }
       if (isTiff(file, name)) return ops.addDoc({ ...await tiffPage(file), name, path: key, handle, stamp });
+      if (window.TypeRDesktop?.readPicture) {
+        const page = await nativePicture(file);
+        if (page) {
+          const doc = ops.addDoc({ ...page, name, path: key, handle, stamp });
+          const practice = window.TypeRGuide?.pageNumberOf?.(file);
+          if (practice) doc.practicePage = practice;
+          return doc;
+        }
+      }
+      if (file.metadataOnly && window.TypeRDesktop?.sourceBlob) file = await window.TypeRDesktop.sourceBlob(file);
       const resolution = await imageResolution(file);
       const url = URL.createObjectURL(file);
       try {
@@ -20480,6 +20500,11 @@
         const read = indexed || await window.TypeRPSD.read(await file.arrayBuffer(), name, file, metadataOnly);
         return createDoc(Object.assign(read, { name, path: "batch://" + newId() }));
       }
+      if (window.TypeRDesktop?.readPicture) {
+        const page = await nativePicture(file);
+        if (page) return createDoc({ ...page, name, path: "batch://" + newId() });
+      }
+      if (file.metadataOnly && window.TypeRDesktop?.sourceBlob) file = await window.TypeRDesktop.sourceBlob(file);
       const url = URL.createObjectURL(file);
       try {
         const image = await new Promise((resolve, reject) => {

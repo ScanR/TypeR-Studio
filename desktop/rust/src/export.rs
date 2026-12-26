@@ -20,7 +20,7 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     }
 }
 
-fn predictor(filter: u8, a: u8, b: u8, c: u8) -> u8 {
+pub(crate) fn predictor(filter: u8, a: u8, b: u8, c: u8) -> u8 {
     match filter {
         1 => a,
         2 => b,

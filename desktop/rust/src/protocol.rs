@@ -119,6 +119,13 @@ impl Studio {
                     args,
                 )?));
             }
+            "decode/picture" => {
+                return Ok(Output::Bytes(crate::picture::read(
+                    &self.files,
+                    args,
+                    body,
+                )?));
+            }
             "decode/psd-merged" => return Ok(Output::Bytes(self.psd_sources.merged(args)?)),
             "decode/psd-index" => {
                 return Ok(Output::Bytes(self.psd_sources.begin(&self.files, args)?));

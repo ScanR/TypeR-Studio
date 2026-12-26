@@ -72,6 +72,7 @@ impl Assets {
             folder: None,
         }
     }
+    #[cfg(not(windows))]
     pub fn bundled_fonts(&self) -> bool {
         self.folder.is_none()
             || SEED

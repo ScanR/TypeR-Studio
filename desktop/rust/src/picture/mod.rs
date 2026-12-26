@@ -1,0 +1,272 @@
+//! Bounded decoding for RGB and monochrome still images. A failed
+//! fast path leaves the original File and its normal decoder intact.
+mod jpeg;
+mod resolution;
+mod rgba;
+
+use crate::files::{Files, Key};
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+use std::io::{Cursor, Read};
+
+const HEAD: usize = 16;
+const MAX_INPUT: usize = 64 * 1024 * 1024;
+const MAX_PIXELS: usize = 32 * 1024 * 1024;
+
+fn packet(w: usize, h: usize, dpi: f64) -> Option<Vec<u8>> {
+    if !(1..=60000).contains(&w) || !(1..=60000).contains(&h) || w * h > MAX_PIXELS {
+        return None;
+    }
+    let mut out = vec![0; HEAD + 4 * w * h];
+    out[..4].copy_from_slice(&(w as u32).to_le_bytes());
+    out[4..8].copy_from_slice(&(h as u32).to_le_bytes());
+    out[8..HEAD].copy_from_slice(&dpi.to_le_bytes());
+    Some(out)
+}
+
+// Chromium writes this exact sRGB profile in canvas JPEGs and WebPs.
+// Unknown or split profiles must still go through colour management.
+fn canvas_srgb(bytes: &[u8]) -> bool {
+    use sha2::{Digest, Sha256};
+    bytes.len() == 456
+        && format!("{:x}", Sha256::digest(bytes))
+            == "12afb4d9953adee0607d347daee5b78b18d6b3cab2d572b88970703f5edb37bc"
+}
+
+fn webp(bytes: &[u8]) -> Option<Vec<u8>> {
+    use webp_turbo::{AlphaOutput, DecodeLimits, read};
+    let picture = read(
+        bytes,
+        DecodeLimits::new(MAX_PIXELS as u64).with_max_memory(256 * 1024 * 1024),
+    )
+    .ok()?;
+    if picture.is_animated()
+        || picture.icc_profile().is_some_and(|icc| !canvas_srgb(icc))
+        || picture.xmp().is_some()
+    {
+        return None;
+    }
+    let dpi = if let Some(exif) = picture.exif() {
+        resolution::exif(exif)?
+    } else {
+        0.
+    };
+    let mut out = packet(picture.width() as usize, picture.height() as usize, dpi)?;
+    picture
+        .write_rgba8(&mut out[HEAD..], AlphaOutput::Straight)
+        .ok()?;
+    Some(out)
+}
+
+fn png(data: &[u8]) -> Option<Vec<u8>> {
+    let (dpi, gamma) = resolution::png(data)?;
+    let mut pixels = if data.get(24..29) == Some(&[8, 6, 0, 0, 0][..]) {
+        rgba::rgba(data, dpi)?
+    } else {
+        read_png(data, dpi)?
+    };
+    if let Some(gamma) = gamma {
+        let table: [u8; 256] = std::array::from_fn(|value| {
+            let linear = (value as f64 / 255.).powf(100000. / f64::from(gamma));
+            let out = if linear <= 0.0031308 {
+                12.92 * linear
+            } else {
+                1.055 * linear.powf(1. / 2.4) - 0.055
+            };
+            (255. * out).round() as u8
+        });
+        for color in pixels[HEAD..].as_chunks_mut::<4>().0 {
+            for c in &mut color[..3] {
+                *c = table[*c as usize];
+            }
+        }
+    }
+    Some(pixels)
+}
+fn read_png(data: &[u8], dpi: f64) -> Option<Vec<u8>> {
+    use png::{ColorType, Transformations};
+    let mut decoder = png::Decoder::new(Cursor::new(data));
+    decoder.set_limits(png::Limits {
+        bytes: 64 * 1024 * 1024,
+    });
+    decoder.set_transformations(Transformations::EXPAND);
+    let mut reader = decoder.read_info().ok()?;
+    let info = reader.info();
+    if info.bit_depth == png::BitDepth::Sixteen || info.animation_control.is_some() {
+        return None;
+    }
+    let mut out = packet(info.width as usize, info.height as usize, dpi)?;
+    let n = reader.output_buffer_size()?;
+    if n > out.len() - HEAD {
+        return None;
+    }
+    let image = reader.next_frame(&mut out[HEAD..]).ok()?;
+    reader.finish().ok()?;
+    if image.buffer_size() != n || image.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    let pixels = &mut out[HEAD..];
+    if image.color_type != ColorType::Rgba {
+        let step = image.color_type.samples();
+        if n != pixels.len() / 4 * step {
+            return None;
+        }
+        for i in (0..pixels.len() / 4).rev() {
+            let src = i * step;
+            let v = pixels[src];
+            let pixel = match image.color_type {
+                ColorType::Grayscale => [v, v, v, 255],
+                ColorType::GrayscaleAlpha => [v, v, v, pixels[src + 1]],
+                ColorType::Rgb => [v, pixels[src + 1], pixels[src + 2], 255],
+                _ => return None,
+            };
+            pixels[i * 4..i * 4 + 4].copy_from_slice(&pixel);
+        }
+    }
+    Some(out)
+}
+pub(super) fn decode(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() > MAX_INPUT {
+        return None;
+    }
+    match bytes.get(..4)? {
+        b"\x89PNG" => png(bytes),
+        b"RIFF" if bytes.get(8..12)? == b"WEBP" => webp(bytes),
+        [0xff, 0xd8, 0xff, _] => jpeg::decode(bytes),
+        _ => None,
+    }
+}
+pub fn read(files: &Files, args: &Value, body: &[u8]) -> Result<Vec<u8>> {
+    if !body.is_empty() {
+        return decode(body).context("NotSupportedError");
+    }
+    let key: Key = serde_json::from_value(args["key"].clone())?;
+    let expected = args["stamp"].as_str().context("NotReadableError")?;
+    files.inspect(&key, Some(expected), |mut file, len| {
+        ensure!(len <= MAX_INPUT as u64, "NotSupportedError");
+        let mut bytes = vec![0; len as usize];
+        file.read_exact(&mut bytes)?;
+        decode(&bytes).context("NotSupportedError")
+    })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use png::{BitDepth, ColorType, Filter};
+    fn file(
+        w: u32,
+        h: u32,
+        kind: ColorType,
+        bits: BitDepth,
+        filter: Filter,
+        raw: &[u8],
+    ) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, w, h);
+        encoder.set_color(kind);
+        encoder.set_depth(bits);
+        encoder.set_filter(filter);
+        if kind == ColorType::Indexed {
+            encoder.set_palette(vec![255u8, 14, 55, 0, 254, 19, 128, 19, 9, 83, 1, 199]);
+            encoder.set_trns(vec![0u8, 155, 255, 255]);
+        }
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(raw).unwrap();
+        writer.finish().unwrap();
+        bytes
+    }
+    #[test]
+    fn png_full_rgba_fast_path_matches_independent_scanline_decoder() {
+        for (w, h) in [(1, 137), (2, 9), (311, 1), (107, 98), (1800, 311)] {
+            let mut state = 343u32;
+            let source: Vec<u8> = (0..4 * w * h)
+                .map(|_| {
+                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (state >> 24) as u8
+                })
+                .collect();
+            for filter in [
+                Filter::NoFilter,
+                Filter::Sub,
+                Filter::Up,
+                Filter::Avg,
+                Filter::Paeth,
+                Filter::Adaptive,
+            ] {
+                let b = file(w, h, ColorType::Rgba, BitDepth::Eight, filter, &source);
+                let actual = decode(&b).unwrap();
+                assert_eq!(&actual[HEAD..], &source[..]);
+                assert_eq!(actual, read_png(&b, 0.).unwrap());
+                let mut invalid = b;
+                let at = invalid.len() / 2;
+                invalid[at] ^= 1;
+                assert!(decode(&invalid).is_none());
+            }
+        }
+    }
+    #[test]
+    fn png_expands_gray_rgb_palette_and_key_alpha_without_premultiplication() {
+        let samples: &[(_, _, &[u8], &[u8])] = &[
+            (
+                ColorType::Grayscale,
+                BitDepth::One,
+                &[0b01010000],
+                &[
+                    0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255,
+                ],
+            ),
+            (
+                ColorType::GrayscaleAlpha,
+                BitDepth::Eight,
+                &[1, 0, 2, 127, 3, 200, 4, 255],
+                &[1, 1, 1, 0, 2, 2, 2, 127, 3, 3, 3, 200, 4, 4, 4, 255],
+            ),
+            (
+                ColorType::Indexed,
+                BitDepth::Two,
+                &[0b00011011],
+                &[
+                    255, 14, 55, 0, 0, 254, 19, 155, 128, 19, 9, 255, 83, 1, 199, 255,
+                ],
+            ),
+            (
+                ColorType::Rgb,
+                BitDepth::Eight,
+                &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+                &[0, 1, 2, 255, 3, 4, 5, 255, 6, 7, 8, 255, 9, 10, 11, 255],
+            ),
+        ];
+        for &(kind, bits, raw, expected) in samples {
+            let png = file(4, 1, kind, bits, Filter::Adaptive, raw);
+            assert_eq!(&decode(&png).unwrap()[HEAD..], expected);
+        }
+        let high = file(
+            4,
+            1,
+            ColorType::Grayscale,
+            BitDepth::Sixteen,
+            Filter::Up,
+            &[0; 8],
+        );
+        assert!(decode(&high).is_none());
+    }
+    #[test]
+    fn rejects_missing_truncated_or_oversized_input() {
+        let raw = vec![183; 6 * 23 * 4];
+        let png = file(6, 23, ColorType::Rgba, BitDepth::Eight, Filter::Sub, &raw);
+        let jpg = crate::export::from_canvas(raw, 6, 23, true, 95).unwrap();
+        assert_eq!(decode(&jpg).unwrap().len(), HEAD + 6 * 23 * 4);
+        for b in [&jpg, &png] {
+            for cut in 0..b.len() {
+                assert!(
+                    decode(&b[..cut]).is_none(),
+                    "Truncated length {cut} of {}",
+                    b.len()
+                );
+            }
+        }
+        for size in [[usize::MAX, 0], [1, 60001], [32 * 1024, 32768], [0, 9]] {
+            assert!(packet(size[0], size[1], 0.).is_none());
+        }
+    }
+}

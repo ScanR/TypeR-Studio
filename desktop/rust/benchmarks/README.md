@@ -23,6 +23,7 @@ node benchmarks/launch.cjs 15 reports/launch.json
 node benchmarks/cadence.cjs 5 reports/cadence.json
 node benchmarks/chapter.cjs 7 reports/chapter.json
 node benchmarks/open.cjs 5 reports/open.json
+node benchmarks/pictures.cjs 5 reports/pictures.json
 node benchmarks/scan.cjs 5 reports/scan.json
 node benchmarks/archive.cjs 5 reports/archive.json
 node benchmarks/editor.cjs 5 reports/editor.json
@@ -37,5 +38,6 @@ Pour cibler un problème, ajouter les noms de scénarios à la dernière command
 * `memory.py` relève l’empreinte physique macOS, y compris les pages compressées, et le temps CPU utilisateur et système. Il tient compte des processus auxiliaires Chromium ou WebKit, y compris les services XPC de contenu, réseau et GPU. La sélection recoupe l’arbre de processus, les responsabilités et les créations observées pendant le lancement. Un échantillon ambigu est rejeté. Les pics sont échantillonnés et peuvent ignorer des pointes très brèves.
 * `cadence.cjs` compare 240 intervalles d’affichage avec la cadence du système et l’option rapide. Les tests `brush` et `preset` mesurent des tracés réels, leurs intervalles d’affichage et les fins de trait. Un intervalle ne mesure pas à lui seul la latence entre le stylet et l’écran.
 * `chapter.cjs` ouvre un dossier de 300 pages, avec un PNG et 299 liens physiques vers un PSD de 1 536 × 2 048. `scan.cjs` parcourt deux fois 48 pages de 1 800 × 2 400 et douze dialogues chacune. Les liens réduisent l’espace nécessaire et rendent la lecture répétée favorable au cache. `archive.cjs` teste l’ouverture, la lecture et la mise à jour d’une archive de 24 pages. `open.cjs` mesure les ouvertures de fichiers indépendants.
+* `pictures.cjs` mesure sept images couleur, grises ou transparentes de 1 800 × 2 400 produites une seule fois dans Electron. Pour chaque entrée, `ms` s’arrête à la création du document et `displayMs` à la relecture du calque. La référence JPEG inclut le rendu CPU de Chromium et l’écart avec son rendu écran. La validation du décodeur Rust exige la même empreinte que le rendu CPU.
 * Les benchmarks de traitement calculent des empreintes SHA-256 hors des intervalles de calcul. Le détail de chaque scénario détermine ce qui est comparé, par exemple les pixels, le masque ou le texte. Les exportations avec compression destructive et les PSD contenant des métadonnées peuvent avoir des tailles différentes. Les tests de décodage et d’interopérabilité sont détaillés dans [TESTS.md](../TESTS.md).
 * La résolution de l’horloge de WebKit est souvent d’une milliseconde. Une valeur nulle signifie que l’opération se situe sous le seuil de mesure. Le résultat ne permet pas de calculer un facteur d’accélération pour cette opération.

@@ -20,12 +20,13 @@ desktop.fileInfo = (handle, listed) => {
 // of MiB. Keep a strong disk stamp, and materialise the full File only for
 // non-page archives, an explicit download, or the compatibility reader.
 desktop.openSource=async handle=>{
-  if(handle?.typerRustHandle!==1||!/\.(?:zip|tiff?|ps[db])$/i.test(handle.name))return handle.getFile();
+  if(handle?.typerRustHandle!==1||!/\.(?:zip|tiff?|ps[db]|png|jpe?g|webp)$/i.test(handle.name))return handle.getFile();
   const meta=await call("fs/stat",{key:handle.key});
   const result={metadataOnly:true,name:meta.name,lastModified:meta.modified,size:meta.size,type:meta.type};
   const grant={key:handle.key,stamp:meta.stamp};
   fileKeys.set(result,grant);
   if(/\.ps[db]$/i.test(handle.name))return desktop.psdSource?.(result,grant)||handle.getFile();
+  if(/\.(?:png|jpe?g|webp)$/i.test(handle.name)&&(!desktop.readPicture||meta.size>64*1024*1024))return handle.getFile();
   return result;
 };
 desktop.chapterZip=async(file,handle)=>{
@@ -93,6 +94,23 @@ desktop.sourceBlob=async file=>{
   if(fileKeys.get(current)?.stamp!==grant.stamp)throw new DOMException(file.name,"NotReadableError");
   return current;
 };
+// File grants are stamped snapshots. If the file changed on disk the
+// native read is refused and the caller decodes the original File.
+desktop.readPicture=async file=>{
+  if(!file?.size||file.size>64*1024*1024||!/\.(?:png|jpe?g|webp)$/i.test(file.name))return;
+  try{
+    const grant=fileKeys.get(file);
+    const raw=grant?null:new Uint8Array(await file.arrayBuffer());
+    const bytes=await call("decode/picture",grant||{},raw);
+    if(!bytes||bytes.length<20)return;
+    const view=new DataView(bytes.buffer,bytes.byteOffset,16);
+    const width=view.getUint32(0,true),height=view.getUint32(4,true);
+    if(bytes.length!==16+width*height*4)return;
+    const pixels=new Uint8ClampedArray(bytes.buffer,bytes.byteOffset+16,width*height*4);
+    return {image:new ImageData(pixels,width,height),width,height,resolution:view.getFloat64(8,true)||null};
+  }catch{return;}
+};
+
 // Prefer a stamp-checked read directly from the file. Unsaved TIFFs from
 // an archive use their own immutable bytes. JPEG-compressed tiles and
 // uncommon layouts still use the platform decoder in the TIFF worker.
@@ -369,11 +387,14 @@ Object.assign(window, {
   showDirectoryPicker: async options => (await pick("directory",options))[0],
 });
 
-const entriesFor = async handles => {
+const entriesFor = async (handles,drop=false) => {
   const entries = [];
   for (const h of handles) {
     const handle = reviveHandle(h);
-    const file = h.kind==="directory" ? null : await desktop.openSource(handle);
+    // A picture dropped on an asset library or pattern picker is consumed
+    // directly by createImageBitmap, so retain normal File semantics there.
+    const picture=drop && /\.(?:png|jpe?g|webp)$/i.test(h.name);
+    const file=h.kind==="directory"?null:await (picture?handle.getFile():desktop.openSource(handle));
     entries.push({file,handle});
   }
   return entries;
@@ -385,7 +406,7 @@ listen("open", async handles => {
 let dragged = [];
 listen("drag", async ({type,handles,position,altKey}) => {
   if (type==="dragenter") dragged=handles;
-  if (type==="drop") dragged=await entriesFor(handles);
+  if (type==="drop") dragged=await entriesFor(handles,true);
   const items=dragged.map(row=>({kind:"file",type:row.type || row.file?.type || "",
     getAsFile:()=>row.file || null,getAsFileSystemHandle:async()=>row.handle || null}));
   const dataTransfer={types:["Files"],items,files:dragged.map(item=>item.file).filter(Boolean)};

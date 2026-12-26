@@ -22,6 +22,7 @@ mod menu;
 mod models;
 mod net;
 mod photoshop;
+mod picture;
 mod presence;
 mod protocol;
 mod psd;

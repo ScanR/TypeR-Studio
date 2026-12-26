@@ -17,6 +17,33 @@ fn builtin_glyphs(out: &std::path::Path) {
         .expect("Reading the bundled fonts");
     assert!(result.success(), "Converting builtin fonts");
 }
+// COFF links the whole TurboJPEG object even though only its memory
+// decoder is used. mozjpeg-sys 2.2.3 ships the four format adapters it
+// references but does not compile them as part of turbojpeg_api.
+fn jpeg_for_windows() {
+    let paths = env::var_os("DEP_JPEG_INCLUDE").expect("JPEG include paths");
+    let includes: Vec<_> = env::split_paths(&paths).collect();
+    let vendor = includes
+        .iter()
+        .find(|dir| dir.join("turbojpeg.c").is_file())
+        .expect("mozjpeg-sys source directory");
+    let mut support = cc::Build::new();
+    support
+        .includes(&includes)
+        .define("BMP_SUPPORTED", None)
+        .define("PPM_SUPPORTED", None)
+        .warnings(false);
+    for f in ["rdppm.c", "wrppm.c", "rdbmp.c", "wrbmp.c"] {
+        support.file(vendor.join(f));
+    }
+    support.cargo_metadata(false).compile("typer_jpeg_io");
+    println!(
+        "cargo:rustc-link-search=native={}",
+        env::var("OUT_DIR").unwrap()
+    );
+    println!("cargo:rustc-link-lib=static:+whole-archive=typer_jpeg_io");
+}
+
 fn main() {
     for name in [
         "../../web",
@@ -41,6 +68,7 @@ fn main() {
         println!("cargo:rerun-if-changed={name}");
     }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        jpeg_for_windows();
         println!("cargo:rerun-if-changed=resources/typer-studio.ico");
         println!("cargo:rerun-if-changed=resources/windows.manifest");
         let mut res = winresource::WindowsResource::new();
