@@ -169,10 +169,15 @@ impl Updates {
             info.id == id && supports(&info.min_shell),
             "Incompatible version"
         );
-        Ok(Assets {
+        let candidate = Assets {
             info,
             folder: Some(folder),
-        })
+        };
+        ensure!(
+            candidate.supports_recovery()?,
+            "Incompatible session reader"
+        );
+        Ok(candidate)
     }
     pub fn choose(&self) -> Result<Assets> {
         let seed = Assets::embedded();
@@ -284,6 +289,16 @@ impl Updates {
         });
         if let Some(e) = error.into_inner().unwrap() {
             return Err(e);
+        }
+        // A newer site for the Electron branch can still contain an
+        // older reader which would make the user's open pages disappear.
+        if !(Assets {
+            info: release.clone(),
+            folder: Some(building.path().to_owned()),
+        })
+        .supports_recovery()?
+        {
+            return Ok("none");
         }
         fs::write(building.path().join(SIGNED), signed)?;
         let target = self.root.join(&release.id);

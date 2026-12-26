@@ -1,0 +1,373 @@
+//! Process-owned, crash-tolerant storage for the editor's open documents.
+//! A .page file is the commit point. It is replaced atomically only after
+//! all referenced chunks have been written and synced. A failed operation
+//! cannot invalidate the previous page. The next open reclaims orphans.
+mod codec;
+use crate::{protocol::Output, util::token};
+use anyhow::{Context, Result, bail, ensure};
+use codec::{CHUNK, MAX_RECORD, digest, pack, unpack};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+const EXTERNAL: usize = 8 * 1024 * 1024;
+const STAMP: &[u8] = b"TypeR.P1";
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct Head {
+    uid: String,
+    rev: String,
+    name: String,
+    at: u32,
+    blocks: Vec<String>,
+}
+
+// Sync every staged file. macOS additionally drains the drive's cache
+// once for the whole set of blocks and once for the published page, via
+// the directory barriers in replace(). Avoid a full drive flush per strip.
+fn stage(path: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = path.parent().context("Missing recovery folder")?;
+    fs::create_dir_all(dir)?;
+    ensure!(
+        dir.symlink_metadata()?.is_dir(),
+        "Invalid recovery directory"
+    );
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".staging-")
+        .tempfile_in(dir)?;
+    tmp.write_all(bytes)?;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the temporary file owns this descriptor until persist.
+        if unsafe { libc::fsync(tmp.as_raw_fd()) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    tmp.as_file().sync_data()?;
+    tmp.persist(path)?;
+    Ok(())
+}
+
+fn valid_uid(uid: &str) -> bool {
+    (3..=128).contains(&uid.len())
+        && uid
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        && uid.contains('-')
+}
+fn valid_hash(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+fn load(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let meta = path.symlink_metadata()?;
+    ensure!(
+        meta.is_file() && meta.len() <= limit as u64,
+        "Invalid recovery file"
+    );
+    Ok(fs::read(path)?)
+}
+fn wrap(head: &Head, bytes: &[u8]) -> Result<Vec<u8>> {
+    let json = serde_json::to_vec(head)?;
+    ensure!(json.len() <= EXTERNAL, "Too many references");
+    let mut out = Vec::with_capacity(STAMP.len() + 4 + json.len() + bytes.len() + 32);
+    out.extend_from_slice(STAMP);
+    out.extend((json.len() as u32).to_le_bytes());
+    out.extend(json);
+    out.extend_from_slice(bytes);
+    let sum = Sha256::digest(&out);
+    out.extend_from_slice(&sum);
+    Ok(out)
+}
+
+fn parse<'a>(uid: &str, data: &'a [u8]) -> Result<(Head, &'a [u8])> {
+    ensure!(
+        data.starts_with(STAMP) && data.len() >= 49,
+        "Invalid page format"
+    );
+    let (page, expected) = data.split_at(data.len() - 32);
+    ensure!(
+        &Sha256::digest(page)[..] == expected,
+        "Damaged recovery page"
+    );
+    let len = u32::from_le_bytes(page[8..12].try_into().unwrap()) as usize;
+    ensure!(
+        len <= EXTERNAL && page.len() >= 12 + len + 5,
+        "Invalid recovery header"
+    );
+    let header: Head = serde_json::from_slice(&page[12..12 + len])?;
+    ensure!(
+        header.uid == uid && valid_uid(uid) && header.blocks.iter().all(|id| valid_hash(id)),
+        "Invalid recovery references"
+    );
+    Ok((header, &page[12 + len..]))
+}
+
+#[derive(Default)]
+struct State {
+    epoch: String,
+    heads: HashMap<String, Head>,
+    lost: HashSet<String>,
+    counts: HashMap<String, usize>,
+    new: HashSet<String>,
+}
+
+pub struct Store {
+    root: PathBuf,
+    state: Mutex<State>,
+}
+impl Store {
+    pub fn new(profile: &Path) -> Self {
+        Self {
+            root: profile.join("Recovery-v1"),
+            state: Mutex::default(),
+        }
+    }
+    pub fn reset(&self) {
+        *self.state.lock().unwrap() = State::default();
+    }
+    fn block(&self, key: &str) -> PathBuf {
+        self.root.join(format!("{key}.bin"))
+    }
+    fn page(&self, uid: &str) -> PathBuf {
+        self.root.join(format!("{uid}.page"))
+    }
+    fn open(&self) -> Result<Value> {
+        let mut state = self.state.lock().unwrap();
+        if state.epoch.is_empty() {
+            let mut s = State::default();
+            let mut candidates = Vec::new();
+            if self.root.try_exists()? {
+                ensure!(
+                    self.root.symlink_metadata()?.is_dir(),
+                    "Invalid recovery directory"
+                );
+                for entry in fs::read_dir(&self.root)? {
+                    let entry = entry?;
+                    let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                        continue;
+                    };
+                    if name.starts_with(".staging-") && entry.file_type()?.is_file() {
+                        let _ = fs::remove_file(entry.path());
+                    } else if let Some(uid) = name.strip_suffix(".page") {
+                        let file = load(&entry.path(), EXTERNAL + MAX_RECORD + 64);
+                        let head = file
+                            .as_deref()
+                            .ok()
+                            .and_then(|bytes| parse(uid, bytes).ok())
+                            .map(|pair| pair.0);
+                        if let Some(head) = head {
+                            for key in &head.blocks {
+                                *s.counts.entry(key.clone()).or_default() += 1;
+                            }
+                            s.heads.insert(uid.to_owned(), head);
+                        } else {
+                            s.lost.insert(uid.to_owned());
+                        }
+                    } else if let Some(key) = name.strip_suffix(".bin")
+                        && valid_hash(key)
+                        && entry.file_type()?.is_file()
+                    {
+                        candidates.push(key.to_owned());
+                    }
+                }
+            }
+            // Damaged pages can still be recovered by hand; never delete
+            // any chunk whose owner may be one of those pages.
+            if s.lost.is_empty() {
+                for key in candidates {
+                    if !s.counts.contains_key(&key) {
+                        let _ = fs::remove_file(self.block(&key));
+                    }
+                }
+            }
+            s.epoch = token();
+            *state = s;
+        }
+        let records: Vec<_> = state
+            .heads
+            .values()
+            .map(|h| json!({"uid":h.uid,"at":h.at,"rev":h.rev,"name":h.name}))
+            .collect();
+        Ok(json!({"epoch":state.epoch,"records":records,"lost":state.lost}))
+    }
+    fn put(&self, epoch: &str, bytes: &[u8], rgba: bool) -> Result<Value> {
+        ensure!(
+            !bytes.is_empty() && bytes.len() <= CHUNK,
+            "Oversized recovery block"
+        );
+        let key = digest(bytes);
+        let file = self.block(&key);
+        let exists = file.try_exists()?;
+        // Never reuse a damaged block, even if its name is correct.
+        let hit = exists
+            && self
+                .read_block(&key)
+                .is_ok_and(|original| original == bytes);
+        let encoded = (!hit).then(|| pack(bytes, rgba));
+        let mut s = self.state.lock().unwrap();
+        s.check(epoch)?;
+        if let Some(encoded) = encoded {
+            stage(&file, &encoded)?;
+        } else {
+            ensure!(file.is_file(), "Recovery block disappeared");
+        }
+        s.new.insert(key.clone());
+        Ok(json!(key))
+    }
+    fn read_block(&self, key: &str) -> Result<Vec<u8>> {
+        ensure!(valid_hash(key), "Invalid recovery key");
+        let out = unpack(&load(&self.block(key), CHUNK + 5)?, CHUNK)?;
+        ensure!(digest(&out) == key, "Damaged recovery data");
+        Ok(out)
+    }
+    fn replace(
+        &self,
+        epoch: &str,
+        uid: &str,
+        expected: Option<&str>,
+        next: Option<(Head, Vec<u8>)>,
+    ) -> Result<Value> {
+        ensure!(valid_uid(uid), "Invalid document id");
+        let mut s = self.state.lock().unwrap();
+        s.check(epoch)?;
+        ensure!(!s.lost.contains(uid), "Unrecoverable document");
+        let old = s.heads.get(uid);
+        ensure!(
+            old.map(|h| h.rev.as_str()) == expected,
+            "InvalidModificationError"
+        );
+        let prev = old.cloned();
+        let reply = if let Some((head, encoded)) = next {
+            for key in &head.blocks {
+                ensure!(
+                    valid_hash(key)
+                        && (s.counts.contains_key(key) || s.new.contains(key))
+                        && self.block(key).symlink_metadata()?.is_file(),
+                    "Missing recovery block"
+                );
+            }
+            let bytes = wrap(&head, &encoded)?;
+            #[cfg(unix)]
+            if head.blocks.iter().any(|key| s.new.contains(key)) {
+                fs::File::open(&self.root)?.sync_all()?;
+            }
+            stage(&self.page(uid), &bytes)?;
+            for key in &head.blocks {
+                s.new.remove(key);
+                *s.counts.entry(key.clone()).or_default() += 1;
+            }
+            let rev = head.rev.clone();
+            s.heads.insert(uid.to_owned(), head);
+            json!(rev)
+        } else {
+            ensure!(prev.is_some(), "NotFoundError");
+            fs::remove_file(self.page(uid))?;
+            s.heads.remove(uid);
+            Value::Null
+        };
+        // If the filesystem cannot confirm the directory rename, leave
+        // older blocks in place until the next successful open.
+        #[cfg(unix)]
+        let durable = fs::File::open(&self.root)
+            .and_then(|f| f.sync_all())
+            .is_ok();
+        #[cfg(not(unix))]
+        let durable = true;
+        if let Some(prev) = prev {
+            for key in &prev.blocks {
+                if let Some(count) = s.counts.get_mut(key) {
+                    *count -= 1;
+                    if *count == 0 {
+                        s.counts.remove(key);
+                        if durable && s.lost.is_empty() && !s.new.contains(key) {
+                            let _ = fs::remove_file(self.block(key));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(reply)
+    }
+    pub fn request(&self, op: &str, args: &Value, input: &[u8]) -> Result<Output> {
+        if op == "open" {
+            return Ok(Output::Json(self.open()?));
+        }
+        let epoch = args["epoch"].as_str().context("Invalid editor")?;
+        let uid = args["uid"].as_str().unwrap_or("");
+        let prior = args["rev"].as_str();
+        let value = match op {
+            "put" => self.put(epoch, input, args["rgba"] == true)?,
+            "space" => {
+                self.state.lock().unwrap().check(epoch)?;
+                let dir = self.root.parent().context("Missing recovery folder")?;
+                let available = fs4::available_space(dir)?;
+                json!({"low":available<512*1024*1024})
+            }
+            "read" => {
+                let key = args["key"].as_str().context("Invalid recovery id")?;
+                {
+                    let s = self.state.lock().unwrap();
+                    s.check(epoch)?;
+                    ensure!(s.counts.contains_key(key), "NotFoundError");
+                }
+                return self.read_block(key).map(Output::Bytes);
+            }
+            "get" => {
+                let data = {
+                    let s = self.state.lock().unwrap();
+                    s.check(epoch)?;
+                    let head = s.heads.get(uid).context("NotFoundError")?;
+                    ensure!(Some(head.rev.as_str()) == prior, "InvalidModificationError");
+                    load(&self.page(uid), EXTERNAL + MAX_RECORD + 64)?
+                };
+                let (head, payload) = parse(uid, &data)?;
+                ensure!(Some(head.rev.as_str()) == prior, "InvalidModificationError");
+                return unpack(payload, MAX_RECORD).map(Output::Bytes);
+            }
+            "commit" => {
+                ensure!(
+                    input.len() > 4 && input.len() <= EXTERNAL + MAX_RECORD + 4,
+                    "Invalid record size"
+                );
+                let len = u32::from_le_bytes(input[..4].try_into().unwrap()) as usize;
+                ensure!(
+                    len < EXTERNAL && len + 4 < input.len() && input.len() - 4 - len <= MAX_RECORD,
+                    "Invalid document header"
+                );
+                let mut head: Head = serde_json::from_slice(&input[4..4 + len])?;
+                ensure!(
+                    head.uid == uid && head.name.len() <= 65536,
+                    "Invalid document identity"
+                );
+                head.blocks.sort_unstable();
+                head.blocks.dedup();
+                head.rev = token();
+                let encoded = pack(&input[4 + len..], false);
+                self.replace(epoch, uid, prior, Some((head, encoded)))?
+            }
+            "forget" => self.replace(epoch, uid, prior, None)?,
+            _ => bail!("NotSupportedError"),
+        };
+        Ok(Output::Json(value))
+    }
+}
+impl State {
+    fn check(&self, epoch: &str) -> Result<()> {
+        ensure!(!self.epoch.is_empty() && self.epoch == epoch, "AbortError");
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests;

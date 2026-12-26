@@ -9,6 +9,7 @@
   "use strict";
 
   const PS = window.TypeRPhotoshop;
+  const recovery = window.TypeRDesktop?.recoveryV1;
   const { app, ops } = PS;
   const ACTIVE = "typer.web.activeDocument";
   const WAIT = 400;
@@ -140,6 +141,12 @@
         if (!keep.ids.has(value)) keep.ids.set(value, keep.next++);
         used.set(keep.ids.get(value), value);
         out = { [TAG]: keep.ids.get(value) };
+      } else if (value instanceof Map || value instanceof Set) {
+        const map = value instanceof Map;
+        out = map ? new Map() : new Set();
+        seen.set(value, out);
+        if (map) value.forEach((v, k) => out.set(pack(k), pack(v)));
+        else value.forEach((v) => out.add(pack(v)));
       } else if (Array.isArray(value)) {
         if (field === "paint" && value.length >= 16) {
           const longer = paintLists.get(value[0]);
@@ -302,9 +309,11 @@
     let keep = kept.get(doc);
     if (!keep) {
       keep = newKeep(newUid());
-      keep.release = await takeLock(keep.uid);
+      // The desktop process holds the profile's exclusive lock. Only the
+      // web and imported sessions can compete with other browser tabs.
+      if (!recovery) keep.release = await takeLock(keep.uid);
       kept.set(doc, keep);
-      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => false);
+      if (!recovery && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => false);
     }
     const content = contentOf(doc);
     const view = viewOf(doc);
@@ -336,6 +345,18 @@
     });
     record.next = keep.next;
     if (shared) record.package = shared;
+    if (recovery && !keep.legacy) {
+      // The desktop publishes a page and its immutable pixels in a single
+      // revision. Sessions imported from Electron keep their original store
+      // until closed, so a failed conversion cannot strand a document.
+      const saved = await recovery.save(record, used, shared ? pkg.files : null, keep, () => app.docs.includes(doc));
+      if (saved) {
+        keep.content = content;
+        keep.view = view;
+        keep.package = shared;
+      }
+      return;
+    }
     // The pixels first: a record never points at something that isn't there
     for (const [number, source] of used) {
       if (keep.written.has(number)) continue;
@@ -413,15 +434,23 @@
   let timer = 0;
   let waitingSince = 0;
   let lastEstimate = 0;
-  let sweeping = false;
-  let again = false;
+  let pendingSweep = null;
   let failing = false;
 
   // Said once, while there's still room to do something about it
   let warnedLow = false;
   const warnWhenStorageIsLow = async () => {
-    if (warnedLow || !navigator.storage || !navigator.storage.estimate || Date.now() - lastEstimate < 60000) return;
+    if (warnedLow || Date.now() - lastEstimate < 60000) return;
     lastEstimate = Date.now();
+    if (recovery) {
+      const storage = await recovery.space().catch(() => null);
+      if (storage?.low) {
+        warnedLow = true;
+        PS.announce("storage-low");
+        return;
+      }
+    }
+    if (!navigator.storage?.estimate) return;
     const { usage, quota } = await navigator.storage.estimate().catch(() => ({}));
     if (usage && quota && usage / quota > 0.9) {
       warnedLow = true;
@@ -430,20 +459,15 @@
   };
 
   // `all`: the pages only passing by too (the tab is being left)
-  const sweep = async (all) => {
-    timer = 0;
-    if (sweeping) {
-      again = true;
-      return;
-    }
-    sweeping = true;
+  const saveOpen = async (all) => {
     waitingSince = 0;
     let later = 0;
     try {
       for (const [doc, keep] of Array.from(kept)) {
         if (app.docs.includes(doc)) continue;
+        if (recovery && !keep.legacy) await recovery.forget(keep);
+        else await forget(keep.uid);
         kept.delete(doc);
-        await forget(keep.uid);
         if (keep.release) keep.release();
       }
       // The page on screen first, and a page that doesn't fit leaves its turn to the others
@@ -473,12 +497,21 @@
       if (!failing) PS.announce("documents-not-kept");
       failing = true;
     }
-    sweeping = false;
-    if (again) {
-      again = false;
-      schedule();
-    } else if (later && !timer) timer = setTimeout(sweep, later + 50);
+    if (later && !timer) timer = setTimeout(sweep, later + 50);
   };
+
+  // A desktop close can arrive while a different page is being written.
+  // Wait for that pass, then include edits and tabs closed in the meantime.
+  function sweep(all) {
+    timer = 0;
+    if (pendingSweep) {
+      if (all === true) return pendingSweep.then(() => flush());
+      schedule();
+      return pendingSweep;
+    }
+    pendingSweep = saveOpen(all).finally(() => { pendingSweep = null; });
+    return pendingSweep;
+  }
 
   // Each change starts the wait over, up to this: work without a pause still gets kept
   function schedule() {
@@ -488,7 +521,7 @@
   }
   const flush = () => {
     clearTimeout(timer);
-    sweep(true);
+    return sweep(true);
   };
 
   PS.on((type) => {
@@ -543,15 +576,22 @@
   };
 
   const unpacked = async (record, keep, shelf) => {
-    const rows = await inStore("pixels", "readonly", (store) => store.getAll(pixelsOf(record.uid)));
+    const rows = keep.pixels ? [] : await inStore("pixels", "readonly", (store) => store.getAll(pixelsOf(record.uid)));
     const byNumber = new Map(rows.map((row) => [row.key[1], row]));
     const spots = [];
     const strokes = [];
     const paintLists = new Map();
+    const containers = [];
     const seen = new Set();
     const visit = (value) => {
       if (value === null || typeof value !== "object" || ArrayBuffer.isView(value) || seen.has(value)) return;
       seen.add(value);
+      if (value instanceof Map || value instanceof Set) {
+        const entries = Array.from(value);
+        containers.push([value, entries]);
+        visit(entries);
+        return;
+      }
       if (value.t === "stroke" && value.points) strokes.push(value);
       Object.keys(value).forEach((key) => {
         const item = value[key];
@@ -570,17 +610,23 @@
     const numbers = Array.from(new Set(spots.map((spot) => spot.number)));
     const made = new Map();
     // A few at a time: decoding happens away from the page
-    for (let at = 0; at < numbers.length; at += 4) {
-      await Promise.all(numbers.slice(at, at + 4).map(async (number) => {
-        const row = byNumber.get(number);
-        if (!row) throw Object.assign(new Error("Some of its pixels are missing"), { missing: true });
-        const made_ = await decoded(row);
+    const batch = keep.pixels ? 2 : 4;
+    for (let at = 0; at < numbers.length; at += batch) {
+      await Promise.all(numbers.slice(at, at + batch).map(async (number) => {
+        const row = keep.pixels ? keep.pixels.get(number) : byNumber.get(number);
+        if (!row) throw Object.assign(new Error("Some of its pixels are missing"), { missing: !keep.pixels });
+        const made_ = keep.pixels ? await recovery.loadPixels(row) : await decoded(row);
         made.set(number, made_);
         keep.ids.set(made_, number);
         keep.written.add(number);
       }));
     }
     spots.forEach((spot) => { spot.parent[spot.key] = made.get(spot.number); });
+    for (const [container, entries] of containers) {
+      container.clear();
+      if (container instanceof Map) entries.forEach(([k, v]) => container.set(k, v));
+      else entries.forEach((v) => container.add(v));
+    }
     for (const stroke of strokes) {
       const data = stroke.points;
       if (!(data instanceof Float64Array)) continue; // Older sessions store pairs directly.
@@ -634,6 +680,9 @@
   // their tabs as they come.
   const restoreAll = async ({ progress, failed, elsewhere }) => {
     let records = [];
+    const snapshots = await recovery?.opened;
+    if (snapshots?.error) failed("TypeR Studio", snapshots.error);
+    for (const uid of snapshots?.lost || []) failed(uid, new Error("Unreadable recovery entry"));
     try {
       if (window.TypeRDesktop?.preloadWorkspace) {
         // An empty workspace often has no pixel or package data either.
@@ -645,14 +694,16 @@
           packages = tx.objectStore("packages").openKeyCursor();
           return tx.objectStore("documents").getAll();
         });
-        if (!records.length && !pixels.result && !packages.result) return;
+        if (!records.length && !pixels.result && !packages.result && !snapshots?.records.length) return;
       } else {
         records = await inStore("documents", "readonly", (store) => store.getAll());
       }
     } catch (error) {
       console.warn("TypeR web: no kept documents", error);
-      return;
+      if (!snapshots?.records.length) return;
     }
+    const native = new Set(snapshots?.records || []);
+    if (native.size) records.push(...native);
     records.sort((a, b) => a.at - b.at);
     const place = new Map(records.map((record) => [record.uid, record.at]));
     let active = null;
@@ -668,7 +719,7 @@
     let first = null;
     let held = false;
     for (const record of order) {
-      const release = await claim(record.uid);
+      const release = native.has(record) ? () => {} : await claim(record.uid);
       if (!release) {
         held = true;
         continue;
@@ -680,11 +731,13 @@
       try {
         const keep = newKeep(record.uid);
         keep.release = release;
-        await unpacked(record, keep, shelf);
-        keep.package = record.package || null;
-        await window.TypeRFonts.ready(fontsOf(record));
-        const doc = ops.restoreDoc(record, record === first);
-        if (record.archiveId) doc.archiveId = record.archiveId;
+        keep.legacy = !native.has(record);
+        const snapshot = keep.legacy ? record : await recovery.load(record, keep, shelf);
+        await unpacked(snapshot, keep, shelf);
+        keep.package = snapshot.package || null;
+        await window.TypeRFonts.ready(fontsOf(snapshot));
+        const doc = ops.restoreDoc(snapshot, record === first);
+        if (snapshot.archiveId) doc.archiveId = snapshot.archiveId;
         rank.set(doc, place.get(record.uid));
         kept.set(doc, keep);
         app.docs.sort((a, b) => (rank.has(a) ? rank.get(a) : Infinity) - (rank.has(b) ? rank.get(b) : Infinity));
@@ -694,7 +747,7 @@
         console.error(error);
         failed(record.name, error);
         release();
-        if (error.missing) await forget(record.uid);
+        if (error.missing && !native.has(record)) await forget(record.uid);
       }
       if (record === first) progress(null);
     }

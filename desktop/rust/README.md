@@ -33,6 +33,12 @@ sudo apt-get install xvfb xauth dbus-x11 libgl1-mesa-dri
 
 Sur Linux, `--no-appimage` évite le téléchargement du [lanceur AppImage](https://github.com/AppImage/type2-runtime). Sa version et son empreinte sont fixées dans `scripts/appimage.cjs`. Un cache local est accepté via `TYPER_RUNTIME_DIR`. Sur Mac, `--plain` génère un DMG classique sans la dépendance de mise en page. Sans `TYPER_CODESIGN_IDENTITY`, la signature Mac est locale. La notarisation et la publication sont des opérations distinctes.
 
+## Reprendre un travail interrompu
+
+L’application conserve les pages ouvertes dans le dossier `Recovery-v1` du profil Rust. Les pixels sont écrits et vérifiés par blocs de 8 Mio au plus. Les états d’un même historique partagent leurs calques inchangés. Chaque page devient récupérable à la publication atomique de sa nouvelle version. Une fermeture brutale pendant l’écriture laisse la dernière version validée disponible. Les changements effectués depuis peuvent être perdus. L’enregistrement de session ne remplace donc pas la commande Enregistrer.
+
+À la réouverture, l’éditeur charge d’abord l’onglet actif. Il signale les pages illisibles et conserve leurs blocs. Une ancienne page importée reste dans IndexedDB jusqu’à sa fermeture. La mise à jour des fichiers web exige que la nouvelle version du lecteur de session puisse encore accéder au format du profil Rust.
+
 ## Reprendre un espace Electron
 
 Les profils « TypeR Studio » et « TypeR Studio Rust » sont séparés. Pour tester l’édition Rust sans modifier le profil Electron, ouvrir l’application Rust normalement. Pour importer les données Electron, fermer les deux éditions et lancer la commande suivante **avant le premier lancement de Rust**. Une destination déjà remplie est refusée.
@@ -57,6 +63,7 @@ Les deux éditions comprennent le même lien `typer-studio:` et le même protoco
 | `raster/` | Rust compilé en WebAssembly pour les opérations synchrones en plein tracé ou dans un worker. Pinceaux, retouche, effets, couleurs, lettrage, tracés et placement des onomatopées, déformations, bulles, perspective, masques de texte, redimensionnement, détection des trames, pixels PSD et matériaux Clip Studio. Les deux versions avec et sans SIMD partagent un même flux compressé. |
 | `glyphs/` | Mise en forme, mesures et tracé des lettres en Rust et WebAssembly sur Mac et Linux. Les quatre polices livrées sont disponibles hors ligne. Les styles et alphabets non pris en charge passent par le moteur de texte de la plateforme. |
 | `src/fonts.rs`, `src/photoshop.rs`, `src/presence.rs` | Polices système et variables, installation, communication avec le panneau et présence Discord. |
+| `src/recovery/`, `bridge/recovery.js`, `src/transfer.rs` | Versions atomiques de la session, restauration des calques, historique partagé et import depuis Electron. |
 | `src/accounts.rs`, `src/local_ai.rs`, `src/accelerator.rs`, `src/upscale.rs` | Connexions isolées, FLUX, UpscaleR et moteurs locaux. Les poids sont téléchargés à la demande. Sur macOS 13 les connexions aux services utilisent un stockage temporaire. |
 | `src/updates.rs`, `src/release.rs` | Mises à jour du site et de l’exécutable, validation de signature, reprise et retour à la dernière version de contenu confirmée. |
 

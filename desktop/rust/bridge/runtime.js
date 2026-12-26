@@ -33,6 +33,7 @@ const desktop = {
   preloadWorkspace:true,
   stageDirtyPixels:platform!=="windows",
   tiledStrokeReplay:true,
+  coalesceDabs:platform==="mac",
   softwarePaint:platform==="linux",
   alive:()=>send("alive"),
   ready:()=>{
@@ -87,7 +88,15 @@ listen("close",async()=>{
   try {panel?.dispatchEvent(new panel.Event("beforeunload"));}catch{}
   const ev=new Event("beforeunload",{cancelable:true});
   const safe=window.dispatchEvent(ev);
-  send("close-result",safe && !ev.defaultPrevented);
+  if(!safe||ev.defaultPrevented)return send("close-result",false);
+  try{
+    // A just-closed tab or an unmodified new page can still have an
+    // outstanding transaction. Recheck for edits made while waiting.
+    await window.TypeRSession?.flush?.();
+    const PS=window.TypeRPhotoshop;
+    const changed=PS?.app.docs.some(doc=>PS.isDirty(doc)&&!window.TypeRSession?.isKept(doc));
+    send("close-result",!changed);
+  }catch{send("close-result",false);}
 });
 addEventListener("mousedown",e=>{
   if (e.button===0 && e.target.closest?.(".mbar") && !e.target.closest("button,select,a,input,.mbar__menus,.menu__list"))

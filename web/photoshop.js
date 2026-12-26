@@ -3525,7 +3525,9 @@
           let base;
           let sharedBase = false;
           const saved = savedTiles && savedTiles.get(key);
-          if (saved) {
+          if (live.replay) {
+            base = null;
+          } else if (saved) {
             base = saved.canvas;
             sharedBase = Boolean(base);
           } else {
@@ -3571,6 +3573,12 @@
           }
           if (needClip) cc.restore();
         }
+        if (live.replay) continue;
+        if (live.defer) {
+          fade.dirty = true;
+          tile.dirty = unionOf(tile.dirty, { left: l, top: t, right: l + w, bottom: t + h });
+          continue;
+        }
         ctx.globalAlpha = 1;
         ctx.globalCompositeOperation = "source-over";
         ctx.clearRect(l, t, w, h);
@@ -3580,6 +3588,32 @@
     }
     ctx.restore();
     return true;
+  };
+  // Composite a translucent stroke only when it is displayed or committed.
+  // Several pen events can arrive before a frame. Keep the affected portion
+  // of the cover tile and the original base for later visits to that tile.
+  const flushFade = (entry, live) => {
+    if (!entry || !live?.defer || !live.fade || !live.fade.dirty) return;
+    live.fade.dirty = false;
+    const ctx = entry.ctx;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    for (const tile of live.fade.tiles.values()) {
+      if (!tile.dirty) continue;
+      const { left: l, top: t, right, bottom } = tile.dirty;
+      tile.dirty = null;
+      const w = right - l;
+      const h = bottom - t;
+      if (tile.drawn) {
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "source-over";
+        ctx.clearRect(l, t, w, h);
+        if (tile.base) ctx.drawImage(tile.base, l - tile.x, t - tile.y, w, h, l, t, w, h);
+      }
+      layFaded(ctx, live.op, tile.cover, l - tile.x, t - tile.y, w, h, l, t, false);
+      tile.drawn = true;
+    }
+    ctx.restore();
   };
   const dropFade = (live) => {
     if (!live.fade) return;
@@ -3599,13 +3633,25 @@
     if (window.TypeRDesktop?.tiledStrokeReplay) {
       const m = ctx.getTransform();
       if (m.a === 1 && m.b === 0 && m.c === 0 && m.d === 1) {
-        const live = { op };
+        // A hard stroke is a vector path. WebKit rounds its coverage
+        // differently if another path starts before the tile is sampled.
+        const live = { op, replay: op.hardness < 100 && window.TypeRDesktop.coalesceDabs };
         const entry = { canvas: ctx.canvas, ctx };
         try {
           for (let i = 0; i < op.points.length; i++) {
             const segment = i ? [op.points[i - 1], op.points[i]] : [op.points[i]];
             fadeSegment(entry, live, segment, -m.e, -m.f, mask);
           }
+          if (!live.replay) return;
+          // No preview is displayed during reconstruction. Accumulate all
+          // segments on the same tiles as a live stroke, then composite each
+          // tile once, without reading the full-size layer between points.
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          for (const tile of live.fade?.tiles.values() || []) {
+            layFaded(ctx, op, tile.cover, 0, 0, tile.w, tile.h, tile.x, tile.y, mask);
+          }
+          ctx.restore();
         } finally { dropFade(live); }
         return;
       }
@@ -4213,6 +4259,7 @@
       return layer.bitmap ? { canvas: asCanvas(layer.bitmap), x: (layer.left || 0) + dx, y: (layer.top || 0) + dy } : null;
     }
     const entry = rasterEntry(layer, doc);
+    if (live) flushFade(entry, doc.liveStroke);
     return { canvas: entry.canvas, x: entry.cx0 + dx, y: entry.cy0 + dy, version: entry.version };
   };
 
@@ -17900,6 +17947,7 @@
         captureBeforeStroke(entry, live, onC);
         if (live.op.source) cloneSegment(entry, live, segment);
         else if (live.op.opacity < 1) {
+          live.defer = live.op.hardness < 100 && Boolean(window.TypeRDesktop?.coalesceDabs);
           if (!fadeSegment(entry, live, segment, entry.cx0, entry.cy0, false)) return;
         } else drawOp(entry.ctx, live.op, segment);
         entry.version++;
@@ -17916,6 +17964,7 @@
       // Smoothing: the stroke ends where the pointer was let go
       if (live.steady) live.steady.end(extendSteadied);
       doc.liveStroke = null;
+      if (live.defer) flushFade(rasterCache.get(live.layerId), live);
       dropFade(live);
       if (live.retouch) {
         endRetouch(doc, live);

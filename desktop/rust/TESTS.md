@@ -16,6 +16,7 @@ La compilation `--features automation` accepte des commandes de test dans deux t
 
 | Suites dans `tests/` | Référence et contrôles |
 | --- | --- |
+| `recovery`, `fade` | Arrêt forcé et réouverture, onglets InDesign partageant des fichiers, écriture pendant une fermeture, tableau de pixels avec transparence, trait semi-transparent rejoué en entier et à chaque aperçu avec masques et effacement. |
 | `contract`, `desktop`, `chapter`, `restore`, `streams` | Contrat public du preload Electron, panneau, droits, annulation d’écriture, modifications externes, dossier de 36 pages, PSD rouvert dans un nouveau processus, positions au-delà de 4 Gio. |
 | `accounts`, `discord`, `photoshop` | Échanges locaux simulés avec les services, comptes séparés, déconnexion, annulation, trames fragmentées, protection des modifications Photoshop, ouverture par une seconde instance réelle. |
 | `updates`, `release` | Clés éphémères, contenus valides et corrompus, signature refusée, téléchargement incrémental, version incompatible, mise à jour interrompue, retour arrière. Les cibles sont des dossiers de test. |

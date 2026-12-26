@@ -71,6 +71,13 @@ test("signed, incremental offline releases",async t=>{
     changed.set(css,cache);
     assert.equal(await hasMark(),false);
   });
+  await t.test("A newer signed site must still understand the open documents",async()=>{
+    changed.set("web/session.js",Buffer.from("window.TypeRSession={};"));
+    manifest=publish();
+    assert.equal(await check(page),"none");
+    changed.delete("web/session.js");
+    assert.equal(await hasMark(),false);
+  });
   await t.test("valid retry, changed files only, no duplicate update",async()=>{
     manifest=publish();
     requests.length=0;

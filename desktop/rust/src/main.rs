@@ -26,6 +26,7 @@ mod picture;
 mod presence;
 mod protocol;
 mod psd;
+mod recovery;
 #[cfg(all(target_os = "macos", feature = "high-refresh"))]
 mod refresh;
 mod release;

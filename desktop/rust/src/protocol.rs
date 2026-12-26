@@ -30,6 +30,7 @@ pub struct Studio {
     pub fonts: Arc<crate::fonts::Fonts>,
     uploads: crate::archive::Uploads,
     psd_sources: crate::psd::snapshot::Book,
+    recovery: crate::recovery::Store,
     quick: crate::engine::QuickSelection,
     align: crate::engine::Aligner,
     pub credential: String,
@@ -44,6 +45,7 @@ impl Studio {
         self.files.cancel_all();
         self.uploads.clear();
         self.psd_sources.clear();
+        self.recovery.reset();
         self.quick.clear();
         self.align.clear();
     }
@@ -58,6 +60,7 @@ impl Studio {
         Ok(Arc::new(Self {
             uploads: Default::default(),
             psd_sources: Default::default(),
+            recovery: crate::recovery::Store::new(&profile),
             quick: Default::default(),
             align: Default::default(),
             upscale: crate::upscale::Upscale::new(&profile),
@@ -99,6 +102,9 @@ impl Studio {
                 return rx
                     .recv_timeout(std::time::Duration::from_secs(30))
                     .context("NotReadableError")?;
+            }
+            name if name.starts_with("recovery/") => {
+                return self.recovery.request(&name[9..], args, body);
             }
             "raster" => return Ok(Output::Bytes(raster(args["scalar"] == true)?)),
             "flow" => return crate::flow::inspect(&self.files, args),

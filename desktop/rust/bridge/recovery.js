@@ -1,0 +1,294 @@
+// JS owns DOM canvases and the immutable object graph shared by undo steps.
+// Rust owns the versioned page, content-addressed blocks and commit order.
+// This format is independent of the platform webview's quota and cache.
+desktop.recoveryV1=(()=>{
+  const chunk=8*1024*1024,inline=65536;
+  const encoder=new TextEncoder(),decoder=new TextDecoder("utf-8",{fatal:true});
+  const opened=call("recovery/open").catch(error=>({error,records:[],lost:[]}));
+  const request=async(op,args,bytes)=>{
+    const {epoch,error}=await opened;
+    if(error)throw error;
+    return call("recovery/"+op,{epoch,...args},bytes);
+  };
+  const requireValid=valid=>{
+    if(!valid)throw new DOMException("Invalid document recovery data","NotReadableError");
+  };
+  const sumParts=parts=>parts.reduce((n,[,size])=>n+size,0);
+  // Bound in-flight memory independently of page height. Strip writes
+  // settle before the page can be committed.
+  async function blocks(size,get,step=chunk,rgba=false){
+    const refs=[];
+    for(let i=0;i<size;){
+      const promises=[];
+      for(let j=0;j<3&&i<size;j++,i+=step){
+        const at=i,length=Math.min(size-at,step);
+        const upload=async()=>{
+          const bytes=await get(at,length);
+          requireValid(bytes.byteLength===length);
+          return [await request("put",{rgba},bytes),length];
+        };
+        promises.push(upload());
+      }
+      const batch=await Promise.allSettled(promises);
+      for(const row of batch){
+        if(row.status!=="fulfilled")throw row.reason;
+        refs.push(row.value);
+      }
+    }
+    return refs;
+  }
+  async function fetchBlocks(refs,put){
+    let offset=0;
+    for(let i=0;i<refs.length;i+=2){
+      const parts=await Promise.all(refs.slice(i,i+2).map(async([key,length])=>{
+        const data=await request("read",{key});
+        requireValid(data.length===length);
+        return data;
+      }));
+      for(const data of parts){put(offset,data);offset+=data.length;}
+    }
+  }
+  const bytesOf=value=>new Uint8Array(value.buffer,value.byteOffset,value.byteLength);
+  const external=value=>blocks(value.length,(i,n)=>value.subarray(i,i+n));
+  const readArray=async refs=>{
+    const total=sumParts(refs);
+    requireValid(Number.isSafeInteger(total)&&total>=0&&total<=0x7fffffff);
+    const dst=new Uint8Array(total);
+    await fetchBlocks(refs,(at,data)=>dst.set(data,at));
+    return dst.buffer;
+  };
+  function view(name,buffer,offset,length){
+    if(name==="DataView")return new DataView(buffer,offset,length);
+    requireValid(/^(?:Uint(?:8|8Clamped|16|32)|Int(?:8|16|32)|Float(?:16|32|64)|BigInt64|BigUint64)Array$/.test(name));
+    const Type=window[name];
+    requireValid(Type&&length%Type.BYTES_PER_ELEMENT===0);
+    return new Type(buffer,offset,length/Type.BYTES_PER_ELEMENT);
+  }
+  async function savePixels(source){
+    if(ArrayBuffer.isView(source))return {type:source.constructor.name,refs:await external(bytesOf(source))};
+    const {width:w,height:h}=source;
+    if(!w||!h)return {w,h,refs:[]};
+    const row=w*4;
+    requireValid(row<=chunk);
+    const ctx=source.getContext("2d",{willReadFrequently:true});
+    const rows=Math.floor(chunk/row);
+    const refs=await blocks(h*row,(at,n)=>ctx.getImageData(0,at/row,w,n/row).data,rows*row,true);
+    // A CPU and a GPU surface can unpremultiply a semitransparent
+    // pixel differently. Preserve the layer's original surface setting.
+    return {w,h,refs,cpu:!!ctx.getContextAttributes?.().willReadFrequently};
+  }
+  async function loadPixels({type,refs,w,h,cpu}){
+    if(type){
+      const buffer=await readArray(refs);
+      return view(type,buffer,0,buffer.byteLength);
+    }
+    requireValid(Number.isSafeInteger(w)&&Number.isSafeInteger(h)&&w>=0&&h>=0&&sumParts(refs)===w*h*4);
+    const canvas=TypeRPhotoshop.newCanvas(w,h);
+    if(w&&h){
+      const ctx=canvas.getContext("2d",cpu?{willReadFrequently:true}:undefined);
+      await fetchBlocks(refs,(at,b)=>{
+        requireValid(b.length%(w*4)===0);
+        const data=new Uint8ClampedArray(b.buffer,b.byteOffset,b.byteLength);
+        ctx.putImageData(new ImageData(data,w,b.length/(4*w)),0,at/(w*4));
+      });
+    }
+    return canvas;
+  }
+
+  // Flat reference table, with a binary tail for small typed arrays.
+  // JSON.stringify on the actual document would duplicate undo states,
+  // drop -0 / undefined, flatten file handles and lose object identity.
+  function graph(root){
+    const seen=new Map(),table=[],tail=[],assets=[];
+    let size=0;
+    function add(value){
+      if(value===null||typeof value==="string"||typeof value==="boolean"||
+        (typeof value==="number"&&Number.isFinite(value)&&!Object.is(value,-0)))return value;
+      if(typeof value==="number")return ["n",Object.is(value,-0)?"-0":String(value)];
+      if(typeof value==="bigint")return ["i",String(value)];
+      if(typeof value!=="object")return ["u"];
+      if(seen.has(value))return seen.get(value);
+      const ref=[table.length];
+      seen.set(value,ref);
+      table.push(null);
+      let row;
+      if(value instanceof FileSystemHandle)row=["h",value.kind,value.name,value.key];
+      else if(value instanceof Date)row=["d",add(value.getTime())];
+      else if(value instanceof RegExp)row=["r",value.source,value.flags];
+      else if(value instanceof Set)row=["s",Array.from(value,add)];
+      else if(value instanceof Map)row=["m",Array.from(value,([k,v])=>[add(k),add(v)])];
+      else if(ArrayBuffer.isView(value))row=["v",value.constructor.name,add(value.buffer),value.byteOffset,value.byteLength];
+      else if(value instanceof ImageData)row=["p",add(value.data),value.width,value.height];
+      else if(value instanceof ArrayBuffer&&value.byteLength<=inline){
+        row=["b",size,value.byteLength];size+=value.byteLength;
+        tail.push(new Uint8Array(value));
+      }else if(value instanceof ArrayBuffer||value instanceof Blob){
+        row=["e",assets.length];
+        assets.push(value);
+      }else{
+        const array=Array.isArray(value);
+        const keys=Object.keys(value);
+        const dense=array&&keys.length===value.length&&(!keys.length||keys.at(-1)===String(value.length-1));
+        row=dense?["a",value.map(add)]:["o",keys.map(key=>[key,add(value[key])]),array?value.length:null];
+      }
+      table[ref[0]]=row;
+      return ref;
+    }
+    return {root:add(root),table,tail,size,assets};
+  }
+  async function saveAsset(item){
+    if(item instanceof ArrayBuffer)return {refs:await external(new Uint8Array(item))};
+    const refs=await blocks(item.size,async(i,n)=>new Uint8Array(await item.slice(i,i+n).arrayBuffer()));
+    return {refs,mime:item.type,name:item.name,lastModified:item.lastModified};
+  }
+  async function loadAsset({refs,mime,name,lastModified}){
+    if(mime===undefined)return readArray(refs);
+    const parts=[];
+    await fetchBlocks(refs,(_,p)=>parts.push(p));
+    return name===undefined?new Blob(parts,{type:mime}):new File(parts,name,{type:mime,lastModified});
+  }
+  function unpack({root,table},tail,assets){
+    const cache=new Map();
+    function read(input){
+      if(!Array.isArray(input))return input;
+      const [i,val]=input;
+      if(i==="n")return Number(val);
+      if(i==="u")return undefined;
+      if(i==="i")return BigInt(val);
+      if(cache.has(i))return cache.get(i);
+      requireValid(Number.isSafeInteger(i)&&i>=0&&i<table.length);
+      const [tag,a,b,c,d]=table[i];
+      let value;
+      switch(tag){
+        case "s":value=new Set();cache.set(i,value);for(const v of a)value.add(read(v));break;
+        case "m":value=new Map();cache.set(i,value);for(const [k,v]of a)value.set(read(k),read(v));break;
+        case "a":value=[];cache.set(i,value);for(const v of a)value.push(read(v));break;
+        case "o":{
+          value=b===null?{}:new Array(b);cache.set(i,value);
+          for(const [k,v] of a)Object.defineProperty(value,k,{value:read(v),enumerable:true,writable:true,configurable:true});
+          break;
+        }
+        case "h":value=reviveHandle({kind:a,name:b,key:c});break;
+        case "d":value=new Date(read(a));break;
+        case "r":value=new RegExp(a,b);break;
+        case "b":requireValid(a>=0&&b>=0&&a+b<=tail.length);value=tail.slice(a,a+b).buffer;break;
+        case "v":value=view(a,read(b),c,d);break;
+        case "p":value=new ImageData(read(a),b,c);break;
+        case "e":requireValid(a>=0&&a<assets.length);value=assets[a];break;
+        default:requireValid(false);
+      }
+      cache.set(i,value);
+      return value;
+    }
+    return read(root);
+  }
+
+  // Only immutable pixel ids and package files are reused across saves.
+  // A buffer stored inline in the record may change during the session.
+  const packages=new WeakMap();
+  function trackPackage(keep,files,data){
+    if(keep.files===files)return;
+    if(keep.files){
+      const entry=packages.get(keep.files);
+      if(entry&&--entry.users===0)packages.delete(keep.files);
+    }
+    keep.files=files;
+    if(!files)return;
+    const entry=packages.get(files);
+    if(entry)entry.users++;
+    else packages.set(files,{data,users:1});
+  }
+  const packAsset=async item=>{
+    const g=graph(item);
+    const assets=[];
+    for(const part of g.assets)assets.push(await saveAsset(part));
+    const graphBytes=encoder.encode(JSON.stringify({root:g.root,table:g.table,assets}));
+    const bytes=new Uint8Array(4+graphBytes.length+g.size);
+    new DataView(bytes.buffer).setUint32(0,graphBytes.length,true);
+    bytes.set(graphBytes,4);
+    let at=4+graphBytes.length;
+    for(const tail of g.tail){bytes.set(tail,at);at+=tail.length;}
+    return {refs:await external(bytes),assets};
+  };
+  const unpackAsset=async({refs})=>{
+    const bytes=new Uint8Array(await readArray(refs));
+    const n=new DataView(bytes.buffer).getUint32(0,true);
+    const index=JSON.parse(decoder.decode(bytes.subarray(4,4+n)));
+    const assets=[];
+    for(const item of index.assets)assets.push(await loadAsset(item));
+    return unpack(index,bytes.subarray(4+n),assets);
+  };
+  const addParts=(keys,{refs})=>{for(const [key] of refs)keys.add(key);};
+  async function save(record,used,files,keep,alive){
+    const {uid,name,at}=record,keys=new Set();
+    const pix=new Map(),g=graph(record),externalAssets=new WeakMap();
+    for(const [id,source]of used){
+      if(!alive())return false;
+      const row=keep.pixels?.get(id)||await savePixels(source);
+      addParts(keys,row);pix.set(id,row);
+    }
+    let pkg;
+    if(files){
+      pkg=packages.get(files)?.data||await packAsset(files);
+      addParts(keys,pkg);
+      for(const a of pkg.assets)addParts(keys,a);
+    }
+    const assets=[];
+    for(const item of g.assets){
+      const row=keep.assets?.get(item)||await saveAsset(item);
+      if(item instanceof Blob)externalAssets.set(item,row);
+      assets.push(row);addParts(keys,row);
+    }
+    if(!alive())return false;
+    const head=encoder.encode(JSON.stringify({uid,name,at,blocks:Array.from(keys),rev:""}));
+    const json=encoder.encode(JSON.stringify({root:g.root,table:g.table,assets,pixels:Array.from(pix),pkg}));
+    const bytes=new Uint8Array(8+head.length+json.length+g.size);
+    const meta=new DataView(bytes.buffer);
+    meta.setUint32(0,head.length,true);bytes.set(head,4);
+    meta.setUint32(4+head.length,json.length,true);bytes.set(json,8+head.length);
+    let offset=8+head.length+json.length;
+    for(const tail of g.tail){bytes.set(tail,offset);offset+=tail.length;}
+    keep.revision=await request("commit",{uid,rev:keep.revision},bytes);
+    keep.pixels=pix;
+    keep.assets=externalAssets;
+    trackPackage(keep,files,pkg);
+    return true;
+  }
+  async function load(summary,keep,shelf){
+    const {uid,rev}=summary;
+    const bytes=await request("get",{uid,rev});
+    const n=new DataView(bytes.buffer,bytes.byteOffset).getUint32(0,true);
+    requireValid(n<=bytes.length-4);
+    const index=JSON.parse(decoder.decode(bytes.subarray(4,n+4)));
+    const assets=[];
+    keep.assets=new WeakMap();
+    for(const item of index.assets){
+      const asset=await loadAsset(item);
+      if(asset instanceof Blob)keep.assets.set(asset,item);
+      assets.push(asset);
+    }
+    const record=unpack(index,bytes.subarray(n+4),assets);
+    requireValid(record.uid===uid);
+    if(index.pkg){
+      const key="rust:"+record.package;
+      if(!shelf.has(key)){
+        shelf.set(key,unpackAsset(index.pkg));
+        shelf.get(key).catch(()=>shelf.delete(key));
+      }
+      const files=await shelf.get(key);
+      trackPackage(keep,files,index.pkg);
+      record.idml.pkg.files=files;
+    }
+    keep.revision=rev;
+    keep.pixels=new Map(index.pixels);
+    return record;
+  }
+  return {
+    opened,save,load,loadPixels,
+    space:()=>request("space"),
+    async forget(keep){
+      if(keep.revision)await request("forget",{uid:keep.uid,rev:keep.revision});
+      trackPackage(keep,null);
+    }
+  };
+})();

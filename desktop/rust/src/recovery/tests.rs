@@ -1,0 +1,143 @@
+use super::*;
+fn open(store: &Store) -> String {
+    store.open().unwrap()["epoch"].as_str().unwrap().to_owned()
+}
+fn write(store: &Store, epoch: &str, bytes: &[u8]) -> String {
+    store
+        .put(epoch, bytes, false)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+fn commit(
+    store: &Store,
+    epoch: &str,
+    uid: &str,
+    rev: Option<&str>,
+    keys: &[&str],
+    data: &[u8],
+) -> Result<String> {
+    let h = json!({"name":"A","rev":"","uid":uid,"blocks":keys,"at":0});
+    let header = serde_json::to_vec(&h)?;
+    let mut packet = (header.len() as u32).to_le_bytes().to_vec();
+    packet.extend(header);
+    packet.extend(data);
+    let args = json!({"epoch":epoch,"uid":uid,"rev":rev});
+    let Output::Json(out) = store.request("commit", &args, &packet)? else {
+        panic!()
+    };
+    Ok(out.as_str().unwrap().into())
+}
+
+#[test]
+fn the_previous_head_survives_partial_commits_and_a_crash() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path());
+    let epoch = open(&store);
+    let a = write(&store, &epoch, &[1; 7000]);
+    let first = commit(&store, &epoch, "one-test", None, &[&a], b"first").unwrap();
+    let b = write(&store, &epoch, &[2; 9000]);
+    let c = write(&store, &epoch, &[3; 100]);
+    fs::remove_file(store.block(&c)).unwrap();
+    assert!(commit(&store, &epoch, "one-test", Some(&first), &[&b, &c], b"bad").is_err());
+    assert!(commit(&store, &epoch, "one-test", None, &[&b], b"stale").is_err());
+    store.reset();
+    let current = open(&store);
+    assert!(!store.block(&b).exists());
+    assert!(
+        commit(
+            &store,
+            &epoch,
+            "one-test",
+            Some(&first),
+            &[],
+            b"stale writer"
+        )
+        .is_err()
+    );
+    let args = json!({"epoch":current,"uid":"one-test","rev":first});
+    let Output::Bytes(data) = store.request("get", &args, &[]).unwrap() else {
+        panic!()
+    };
+    assert_eq!(data, b"first");
+    assert_eq!(store.read_block(&a).unwrap(), vec![1; 7000]);
+    let next = commit(&store, &current, "one-test", Some(&first), &[], b"next").unwrap();
+    assert!(!store.block(&a).exists());
+    assert!(store.request("forget", &args, &[]).is_err());
+    assert!(store.request("get", &args, &[]).is_err());
+    store
+        .replace(&current, "one-test", Some(&next), None)
+        .unwrap();
+    assert_eq!(store.open().unwrap()["records"], json!([]));
+}
+
+#[test]
+fn shared_blocks_live_until_the_last_page_closes() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path());
+    let epoch = open(&store);
+    let a = write(&store, &epoch, &[3; 8000]);
+    let b = write(&store, &epoch, &[4; 9000]);
+    let one = commit(&store, &epoch, "one-doc", None, &[&a, &b, &a], b"1").unwrap();
+    let two = commit(&store, &epoch, "two-doc", None, &[&a], b"2").unwrap();
+    store.reset();
+    let epoch = open(&store);
+    store.replace(&epoch, "one-doc", Some(&one), None).unwrap();
+    assert_eq!(store.read_block(&a).unwrap(), vec![3; 8000]);
+    assert!(!store.block(&b).exists());
+    store.replace(&epoch, "two-doc", Some(&two), None).unwrap();
+    assert!(!store.block(&a).exists());
+}
+
+#[test]
+fn corrupt_records_do_not_trigger_purge_or_replacement() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path());
+    let epoch = open(&store);
+    let data = [19; 64000];
+    let key = write(&store, &epoch, &data);
+    let rev = commit(&store, &epoch, "one-doc", None, &[&key], b"hello").unwrap();
+    let packet = fs::read(store.page("one-doc")).unwrap();
+    for end in 0..packet.len() {
+        assert!(parse("one-doc", &packet[..end]).is_err());
+    }
+    let mut bad = packet.clone();
+    for i in 0..packet.len() {
+        bad[i] ^= 31;
+        assert!(parse("one-doc", &bad).is_err());
+        bad[i] ^= 31;
+    }
+    fs::write(store.block(&key), pack(&[8; 64000], false)).unwrap();
+    assert!(store.read_block(&key).is_err());
+    assert_eq!(write(&store, &epoch, &data), key);
+    assert_eq!(store.read_block(&key).unwrap(), data);
+    fs::write(store.page("one-doc"), &packet[..44]).unwrap();
+    store.reset();
+    let epoch = open(&store);
+    assert_eq!(store.open().unwrap()["lost"], json!(["one-doc"]));
+    assert!(store.replace(&epoch, "one-doc", Some(&rev), None).is_err());
+    assert!(commit(&store, &epoch, "one-doc", None, &[], b"bad").is_err());
+    assert!(store.block(&key).is_file());
+    assert!(commit(&store, &epoch, "../abc-doc", None, &[], b"bad").is_err());
+    assert!(store.read_block("../../bad").is_err());
+    assert!(commit(&store, &epoch, "other-doc", None, &["../bad.bin"], b"bad").is_err());
+}
+#[cfg(unix)]
+#[test]
+fn links_are_never_followed_out_of_the_profile() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path());
+    let outside = temp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &store.root).unwrap();
+    assert!(store.open().is_err());
+    fs::remove_file(&store.root).unwrap();
+    let epoch = open(&store);
+    let key = write(&store, &epoch, b"example");
+    let other = outside.join("shared");
+    fs::rename(store.block(&key), &other).unwrap();
+    std::os::unix::fs::symlink(&other, store.block(&key)).unwrap();
+    assert!(store.read_block(&key).is_err());
+    assert!(commit(&store, &epoch, "link-doc", None, &[&key], b"bad").is_err());
+}

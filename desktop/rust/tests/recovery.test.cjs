@@ -1,0 +1,202 @@
+"use strict";
+const path=require("node:path"),fs=require("node:fs");
+const assert=require("node:assert/strict"),test=require("node:test");
+const {launch,workspace}=require("./driver.cjs");
+const {createSession,flushSession,inspectSession}=require("./session-fixture.cjs");
+const entries=(root,extension)=>fs.readdirSync(root).filter(name=>name.endsWith(extension)).sort();
+const dataSize=(root,keys)=>keys.reduce((total,k)=>total+fs.statSync(path.join(root,k)).size,0);
+const stop=async app=>{
+  if(!app.child.kill("SIGKILL"))throw Error("Unable to simulate an interrupted application");
+  await app.stopped;
+};
+test("Autosave preserves pixels, graph identity, external assets and undo steps",async t=>{
+  const work=workspace(),root=path.join(work.profile,"Recovery-v1");
+  let app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const fixture=process.env.TYPER_LARGE_TESTS?{w:1800,h:2400}:{w:644,h:1089};
+  const seed=await app.evaluate("(async()=>{("+createSession+")("+JSON.stringify(fixture)+");return ("+flushSession+")();})()",null,120000);
+  t.diagnostic(JSON.stringify(seed));
+  const baseline=await app.evaluate(inspectSession);
+  assert.ok(baseline.shared&&baseline.dirty&&baseline.paint===64);
+  assert.equal(entries(root,".page").length,1);
+  const keys=entries(root,".bin");
+  assert.ok(keys.length>=5);
+  assert.ok(dataSize(root,keys)<fixture.w*fixture.h*5);
+  const firstTimes=keys.map(k=>fs.statSync(path.join(root,k),{bigint:true}).mtimeNs);
+  await t.test("Layer edits only replace the page record",async()=>{
+    await app.evaluate(()=>{
+      TypeRPhotoshop.ops.newLayer("Unpublished");
+      TypeRSession.flush();
+    });
+    await app.waitForFunction(()=>TypeRSession.isKept(TypeRPhotoshop.app.doc));
+    assert.deepEqual(entries(root,".bin"),keys);
+    assert.deepEqual(firstTimes,keys.map(k=>fs.statSync(path.join(root,k),{bigint:true}).mtimeNs));
+    await app.evaluate(()=>{TypeRPhotoshop.ops.undo();TypeRSession.flush();});
+    await app.waitForFunction(()=>TypeRSession.isKept(TypeRPhotoshop.app.doc));
+    baseline.length++;
+  });
+  await t.test("Abrupt exit, then a different process and no recovery worker",async()=>{
+    await stop(app);
+    app=await launch({...work,timeoutMs:60000});
+    assert.deepEqual(await app.evaluate(inspectSession),baseline);
+    assert.deepEqual(await app.evaluate(()=>{
+      const {app,ops}=TypeRPhotoshop;
+      const before=app.doc.historyIndex;
+      ops.redo();
+      const last=app.doc.state.layers.at(-1).name;
+      ops.undo();
+      return [last,before===app.doc.historyIndex];
+    }),["Unpublished",true]);
+  });
+  await t.test("Shared and sliced typed arrays, large files and cyclic graphs",async()=>{
+    await app.evaluate(()=>{
+      const PS=TypeRPhotoshop,doc=PS.app.doc;
+      const b=new Float64Array([Math.PI,-0,NaN,Infinity,-Infinity,6]);
+      const shared={all:b,slice:b.subarray(2),bytes:new DataView(b.buffer,8,24)};
+      const refs=new Map([[shared,new Set([shared,"oui"])]]);
+      shared.refs=refs;
+      const sparse=[];sparse[3]=undefined;sparse[5]=12n;
+      const array=new Uint8Array(8*1024*1024+15).fill(117);
+      const file=new File([array],"Æther 漫画.bin",{type:"application/octet-stream",lastModified:1729383});
+      const canvas=PS.newCanvas(299,102);
+      const ctx=canvas.getContext("2d",{willReadFrequently:true});
+      const image=ctx.createImageData(299,102);
+      for(let i=0;i<image.data.length;i+=4)image.data.set([171,62,233,i/4%256],i);
+      ctx.putImageData(image,0,0);
+      const props={shared,refs,sparse,file,date:new Date(18654),regex:/^[abc]/gi,
+        invalidDate:new Date(NaN),canvas,a:array,b:array,img:image};
+      const layer=PS.newRaster("Identity",{bitmap:canvas,fixture:props});
+      PS.commitEdit(doc,"Identity",{layers:doc.state.layers.concat(layer),activeIds:[layer.id]});
+      TypeRSession.flush();
+    });
+    await app.waitForFunction(()=>TypeRSession.isKept(TypeRPhotoshop.app.doc),null,{timeout:30000});
+    const check=async()=>{
+      const layer=TypeRPhotoshop.app.doc.state.layers.at(-1);
+      const v=layer.fixture,b=v.shared.all;
+      const raw=new Uint8Array(await v.file.arrayBuffer());
+      const pix=layer.bitmap.getContext("2d").getImageData(0,0,299,102).data;
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",pix)));
+      return {valid:[
+        v.shared.refs===v.refs,v.refs.get(v.shared).has(v.shared),v.refs.get(v.shared).has("oui"),
+        b.buffer===v.shared.slice.buffer,b.buffer===v.shared.bytes.buffer,
+        b[0]===Math.PI,Object.is(b[1],-0),Number.isNaN(v.shared.slice[0]),b[3]===Infinity,b[4]===-Infinity,
+        v.shared.bytes.byteOffset===8,v.shared.bytes.byteLength===24,
+        v.a===v.b,v.a.length===raw.length,v.a.every((x,i)=>x===raw[i]&&x===117),
+        v.file.name==="Æther 漫画.bin",v.file.lastModified===1729383,v.file.type==="application/octet-stream",
+        !(2 in v.sparse),3 in v.sparse,v.sparse[5]===12n,v.date.getTime()===18654,Number.isNaN(v.invalidDate.getTime()),
+        v.regex.source==="^[abc]"&&v.regex.flags==="gi",v.canvas===layer.bitmap,v.img instanceof ImageData&&v.img.data[2]===233
+      ],hash};
+    };
+    const expected=await app.evaluate(check);
+    assert.ok(expected.valid.every(Boolean),JSON.stringify(expected.valid));
+    await app.reload();
+    assert.deepEqual(await app.evaluate(check),expected);
+  });
+  await t.test("Shared pages are retained until their final close",async()=>{
+    await app.evaluate(()=>{
+      const {app,ops}=TypeRPhotoshop,doc=app.doc;
+      const other=ops.addDoc({name:"Page 2",path:"new://2",width:doc.width,height:doc.height,
+          resolution:doc.resolution,layers:doc.state.layers});
+      ops.newLayer("Second edit");
+      TypeRSession.flush();
+    });
+    await app.waitForFunction(()=>TypeRPhotoshop.app.docs.every(d=>TypeRSession.isKept(d)));
+    assert.equal(entries(root,".page").length,2);
+    await app.evaluate(()=>{
+      const {app,ops}=TypeRPhotoshop;
+      ops.closeDoc(app.docs.find(d=>d.name!=="Page 2"));
+      return TypeRSession.flush();
+    });
+    await tWait(()=>entries(root,".page").length===1);
+    await app.reload();
+    assert.deepEqual(await app.evaluate(()=>{
+      const {app}=TypeRPhotoshop;
+      return [app.docs.length,app.doc.name,app.doc.state.layers.at(-2).fixture?.file.size];
+    }),[1,"Page 2",8*1024*1024+15]);
+    await app.evaluate(()=>{TypeRPhotoshop.ops.closeDoc(TypeRPhotoshop.app.doc);TypeRSession.flush();});
+    await tWait(()=>entries(root,".page").length===0&&entries(root,".bin").length===0);
+  });
+  assert.deepEqual(app.problems,[]);
+});
+async function tWait(predicate){
+  const end=Date.now()+15000;
+  while(!predicate()){
+    if(Date.now()>end)throw Error("No saved revision");
+    await new Promise(resolve=>setTimeout(resolve,30));
+  }
+}
+test("One InDesign package across tabs, replacement while autosave is busy and immediate quit",async t=>{
+  const work=workspace(),root=path.join(work.profile,"Recovery-v1");
+  let app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const expected=await app.evaluate(async()=>{
+    const PS=TypeRPhotoshop,{ops}=PS;
+    const pkg={id:"source.idml#story",name:"story.idml",format:"idml",saves:0,files:{
+      "designmap.xml":new TextEncoder().encode("<Document/>"),
+      "Stories/Story_45.xml":new Uint8Array(643742).fill(17),
+      "Links/picture.png":new Uint8Array(67180).fill(68),
+    }};
+    const docs=[];
+    for(const name of ["Page 1","Page 2","Page 3"]){
+      const doc=ops.newDocument({name,width:111,height:222,resolution:72});
+      doc.idml={pkg,name};
+      docs.push(doc);
+    }
+    const first=TypeRSession.flush();
+    const newer={...pkg.files,"Stories/Story_45.xml":new Uint8Array(116785).fill(77)};
+    pkg.files=newer;pkg.saves=1;
+    ops.newLayer("A new edit");
+    await Promise.all([first,TypeRSession.flush()]);
+    return docs.map(doc=>[doc.name,TypeRSession.isKept(doc)]);
+  });
+  assert.deepEqual(expected,[["Page 1",true],["Page 2",true],["Page 3",true]]);
+  assert.equal(entries(root,".page").length,3);
+  assert.equal(entries(root,".bin").length,3);
+  const check=async()=>{
+    const {app}=TypeRPhotoshop;
+    const pkg=app.doc.idml.pkg,story=pkg.files["Stories/Story_45.xml"];
+    return [app.docs.map(d=>d.name),app.docs.every(d=>d.idml.pkg===pkg),pkg.saves,
+      story instanceof Uint8Array,story.length,story[8],app.doc.name,app.doc.state.layers.at(-1).name];
+  };
+  await app.reload();
+  assert.deepEqual(await app.evaluate(check),[["Page 1","Page 2","Page 3"],true,1,true,116785,77,"Page 3","A new edit"]);
+  await app.evaluate(()=>{const {app,ops}=TypeRPhotoshop;ops.closeDoc(app.docs[0]);});
+  const result=app.waitEvent("close-result");
+  app.send({cmd:"close"});
+  // Moving the current tab left is itself unsaved until the reindex is committed.
+  if(!await result){
+    await app.waitForFunction(()=>TypeRPhotoshop.app.docs.every(d=>TypeRSession.isKept(d)));
+    const second=app.waitEvent("close-result");app.send({cmd:"close"});
+    assert.equal(await second,true);
+  }
+  await app.stopped;
+  app=await launch(work);
+  assert.deepEqual(await app.evaluate(check),[["Page 2","Page 3"],true,1,true,116785,77,"Page 3","A new edit"]);
+  assert.equal(entries(root,".page").length,2);
+  assert.deepEqual(app.problems,[]);
+});
+test("The last page cannot close over a new edit while the flush is pending",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  await app.evaluate(async()=>{
+    const PS=TypeRPhotoshop;
+    PS.ops.newDocument({name:"A",width:123,height:234,resolution:72});
+    PS.ops.newLayer("A");
+    await TypeRSession.flush();
+    const real=TypeRSession.flush;
+    TypeRSession.flush=async()=>{
+      await real();
+      return window.hold||(window.hold=new Promise(resolve=>{window.doneSaving=resolve;}));
+    };
+  });
+  const result=app.waitEvent("close-result");
+  app.send({cmd:"close"});
+  await app.waitForFunction(()=>window.doneSaving);
+  await app.evaluate(()=>{
+    TypeRPhotoshop.ops.newLayer("Last");
+    window.doneSaving();
+  });
+  assert.equal(await result,false);
+  assert.equal(await app.evaluate(()=>TypeRPhotoshop.app.doc.state.layers.at(-1).name),"Last");
+  assert.deepEqual(app.problems,[]);
+});
