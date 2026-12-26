@@ -9474,8 +9474,9 @@
     for (let y = 0; y < canvas.height; y += rows) {
       const pixels = ctx.getImageData(0, y, canvas.width, Math.min(rows, canvas.height - y));
       const data = pixels.data;
-      let changed = false;
-      for (let i = 0; i < data.length; i += 4) {
+      const converted = window.TypeRDesktop?.grayscalePixels?.(data);
+      let changed = Boolean(converted);
+      if (converted === undefined) for (let i = 0; i < data.length; i += 4) {
         if (!data[i + 3] || (data[i] === data[i + 1] && data[i] === data[i + 2])) continue;
         data[i] = data[i + 1] = data[i + 2] = grayValue(data[i], data[i + 1], data[i + 2]);
         changed = true;
@@ -9500,8 +9501,8 @@
       const picture = patternOf(pattern);
       if (!picture) return pattern;
       const { w, h, data } = picture;
-      let pixels;
-      for (let i = 0; i < data.length; i += 4) {
+      let pixels = window.TypeRDesktop?.grayscalePixels?.(data, true);
+      if (pixels === undefined) for (let i = 0; i < data.length; i += 4) {
         if (data[i] === data[i + 1] && data[i] === data[i + 2]) continue;
         pixels ||= new Uint8ClampedArray(data);
         pixels.fill(grayValue(data[i], data[i + 1], data[i + 2]), i, i + 3);
@@ -13310,6 +13311,11 @@
   };
   const sameTables = (a, b) => Boolean(a && b) && sameLut(a[0], b[0]) && sameLut(a[1], b[1]) && sameLut(a[2], b[2]);
   const levelsPaint = (session, tables) => {
+    if (session.native) {
+      session.native.paint(tables);
+      session.painted = tables ? [tables[0], tables[1], tables[2]] : null;
+      return;
+    }
     const { source, output, box, inside, ctx } = session;
     const width = source.width;
     const bw = box.right - box.left;
@@ -19808,7 +19814,6 @@
       const canvas = newCanvas(width, height);
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
       ctx.drawImage(visual.canvas, 0, 0);
-      const source = ctx.getImageData(0, 0, width, height);
       let box = { left: 0, top: 0, right: width, bottom: height };
       let inside = null;
       const selection = doc.state.selection;
@@ -19821,6 +19826,14 @@
           bottom: Math.min(height, Math.ceil(b.bottom - visual.y)),
         };
         if (box.right <= box.left || box.bottom <= box.top) return { error: "outside" };
+      }
+      const native = window.TypeRDesktop?.beginLevels?.(ctx, box, selection, visual, histogram);
+      if (native) {
+        doc.levels = { id: layer.id, visual, canvas, box, native, shown: false, painted: null };
+        return { histograms: native.histograms, selection: Boolean(selection), name: layer.name };
+      }
+      const source = ctx.getImageData(0, 0, width, height);
+      if (selection) {
         const m = selection.mask;
         if (m) {
           const bw = box.right - box.left;

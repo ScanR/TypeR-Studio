@@ -7,6 +7,7 @@ mod bubble;
 mod composite;
 mod gradient;
 mod lettering;
+mod levels;
 mod material;
 mod mesh;
 mod outline;

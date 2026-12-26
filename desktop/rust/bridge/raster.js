@@ -1001,6 +1001,61 @@
     if(cover)cover.data.set(bytes(api,dst,n*4));
     return true;
   };
+  // Levels and Brightness/Contrast hold independent WASM memory for
+  // the current dialog. Both ImageData objects are views on it. Allocate
+  // everything before binding the views, never grow memory during a drag.
+  desktop.beginLevels=(ctx,box,selection,visual,histogram)=>{
+    const {left,top,right,bottom}=box,w=right-left,h=bottom-top,n=w*h;
+    if(!raster||!n||n>32*1024*1024||![w,h,left,top].every(Number.isSafeInteger))return;
+    const mask=selection?.mask;
+    const dx=mask?left+visual.x-mask.left:0,dy=mask?top+visual.y-mask.top:0;
+    if(mask&&(!Number.isInteger(dx)||!Number.isInteger(dy)||mask.width*mask.height!==mask.data?.length))return;
+    try{
+      const api=new WebAssembly.Instance(raster,{math:Math}).exports;
+      const src=api.plane(0,n),dst=api.plane(1,n),tables=api.plane(2,0),inside=mask?api.plane(5,n):0;
+      if(!src||!dst||!tables||mask&&!inside)return;
+      bytes(api,src,n*4).set(ctx.getImageData(left,top,w,h).data);
+      if(mask){
+        const clip=bytes(api,inside,n);
+        const first=Math.max(0,-dx),last=Math.min(w,mask.width-dx);
+        if(last>first)for(let y=Math.max(0,-dy);y<Math.min(h,mask.height-dy);y++){
+          const at=(y+dy)*mask.width+dx;
+          clip.set(mask.data.subarray(at+first,at+last),y*w+first);
+        }
+      }
+      const flags=api.levels_prepare(+!!mask,+!!histogram);
+      if(!flags)return;
+      let histograms=null;
+      if(histogram){
+        const at=api.levels_histogram();
+        const channel=i=>new Uint32Array(api.memory.buffer,at+1024*i,256).slice();
+        histograms={r:channel(0),g:channel(1),b:channel(2),rgb:channel(3)};
+      }
+      const image=addr=>new ImageData(new Uint8ClampedArray(api.memory.buffer,addr,n*4),w,h);
+      const source=image(src),output=image(dst),map=bytes(api,tables,768);
+      if(output.data.buffer!==api.memory.buffer)return;
+      return {histograms,paint(lut){
+        if(!lut){ctx.putImageData(source,left,top);return;}
+        const same=lut[0]===lut[1]&&lut[0]===lut[2];
+        map.set(lut[0]);
+        if(!same||!(flags&1)){map.set(lut[1],256);map.set(lut[2],512);}
+        api.levels_paint(+!!mask,same?flags&1:0,flags&2);
+        ctx.putImageData(output,left,top);
+      }};
+    }catch{ /* A platform may require a transferable ImageData buffer. */ }
+  };
+  desktop.grayscalePixels=(data,includeClear=false)=>{
+    const n=data.length/4,api=planes(n);
+    if(!api)return;
+    const src=api.plane(0,n);
+    if(!src)return;
+    const input=bytes(api,src,data.length);
+    input.set(data);
+    if(!api.grayscale(+includeClear))return null;
+    if(includeClear)return new Uint8ClampedArray(input);
+    data.set(input);
+    return data;
+  };
   desktop.selectionRings=(mask,w,h,left,top)=>{
     const n=w*h,api=planes(n);
     if(!api||mask.length!==n||!Number.isSafeInteger(left)||!Number.isSafeInteger(top)||
