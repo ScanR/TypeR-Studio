@@ -143,7 +143,17 @@ if(platform==="mac"||platform==="linux"){
   // its float precision before fitting the outline. Tiny differences are
   // amplified on circular SFX when negative tracking closes the entire path.
   const fp=Math.fround;
-  const pixels=size=>fp(Math.floor(fp(fp(size)*100))/100);
+  const units=new WeakMap();
+  function pixels(size,bytes){
+    const px=fp(Math.floor(fp(fp(size)*100))/100);
+    if(platform!=="linux")return px;
+    // In the Linux reference, FreeType first quantises to 26.6 pixels
+    // and applies the font's 16.16 scale. Large outlines use a 64 px base.
+    const em=units.get(bytes);
+    if(!em)return px;
+    const hint=px>256?64:px;
+    return Math.round(Math.floor(hint*64)*65536/em)*em/4194304*(px>256?px/64:1);
+  }
   const extent=new Float32Array(1),bits=new Uint32Array(extent.buffer);
   function farEdge(start,end){
     extent[0]=end-start;
@@ -167,14 +177,15 @@ if(platform==="mac"||platform==="linux"){
         engine();
         if(!prepare(bytes,shown))return;
         const ptr=api.measure_text(tracking,flags);
-        row=ptr?new Float64Array(api.memory.buffer,ptr,7).slice():null;
+        row=ptr?new Float64Array(api.memory.buffer,ptr,8).slice():null;
+        if(row)units.set(bytes,row[7]);
         recent.set(key,row);
         measured+=192+key.length*2;
         if(measured>2*1024*1024){layouts=new WeakMap();measured=0;}
       }catch{clearTimeout(expires);release();return;}
     }
     if(!row)return;
-    const px=pixels(size);
+    const px=pixels(size,bytes);
     const left=fp(fp(row[1])*px),top=fp(fp(row[3])*px);
     const extra=tracking?(size-px)*tracking:0;
     return {
@@ -210,7 +221,7 @@ if(platform==="mac"||platform==="linux"){
           const spacing=spacingOf(style)*item.size;
           const flags=features(style,spacing);
           const expected=line.m.placed.length===1?line.m.advance:0;
-          if(!api.add_text(x0+line.x+item.x,y0+line.baseline-item.shift,pixels(item.size),zoom,expected,spacing,
+          if(!api.add_text(x0+line.x+item.x,y0+line.baseline-item.shift,pixels(item.size,bytes),zoom,expected,spacing,
               weight.page,stroke?.size||0,flags))return false;
         }
       }

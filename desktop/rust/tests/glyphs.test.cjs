@@ -21,10 +21,13 @@ test("Font programs, Unicode layout and final type coverage in the system WebVie
         const missing=metrics("\u0378",18);
         const contextual=metrics("العربية",18);
         const expected=line.length*.03*24;
-        return {small:a.width/13,big:b.width/89,baseline,track:tracked.width-baseline.width,expected,
+        return {small:a.width,big:b.width,baseline,track:tracked.width-baseline.width,expected,
           fallback:!missing&&!contextual};
       },font);
-      assert.ok(Math.abs(rows.small-rows.big)<1e-10);
+      // Bundled fonts have 1,000 units per em. FreeType stores its
+      // scale as a fixed-point integer with 16 fractional bits.
+      const size=px=>process.platform==="linux"?Math.round(px*64*65536/1000)*1000/(64*65536):px;
+      assert.ok(Math.abs(rows.small/size(13)-rows.big/size(89))<1e-10);
       assert.ok(Math.abs(rows.track-rows.expected)<1e-6);
       assert.ok(rows.baseline.width>100&&rows.baseline.actualBoundingBoxAscent>10);
       assert.ok(rows.fallback);

@@ -15,7 +15,7 @@ struct Workspace {
     font: Vec<u8>,
     alternate: Vec<u8>,
     data: Vec<u8>,
-    metrics: [f64; 7],
+    metrics: [f64; 8],
     // The paths stay in font units. Only the coverage calculation depends
     // on where the text landed on the page.
     paths: BTreeMap<u32, Path>,
@@ -123,6 +123,7 @@ pub extern "C" fn measure_text(tracking: f64, options: u32) -> *const f64 {
                 visible(-bottom),
                 f64::from(font.ascender()) / em,
                 -f64::from(font.descender()) / em,
+                em,
             ];
             Some(s.metrics.as_ptr())
         })
