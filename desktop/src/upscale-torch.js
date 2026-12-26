@@ -9,11 +9,8 @@ const { download } = require("./local-ai");
 const { bridge } = require("./upscale-cuda");
 const windows = process.platform === "win32";
 const mac = process.platform === "darwin";
-const archive = mac && process.arch === "arm64" ? {
-  url: "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.13.18%2B20261211-aarch64-apple-darwin-install_only_stripped.tar.gz",
-  sha256: "20f92cc152f5aa46ea47acace237833feb7c1b2a538e7845cca186aa69f99041", size: 22954497,
-} : process.arch === "x64" && require("./upscale-cuda.json")[process.platform]?.[0];
-const packages = ["spandrel==0.4.2", "numpy==2.3.5", "packaging==25.0", "safetensors==0.6.2"];
+const { macArm, packages } = require("./upscale-torch.json");
+const archive = mac && process.arch === "arm64" ? macArm : process.arch === "x64" && require("./upscale-cuda.json")[process.platform]?.[0];
 const python = root => path.join(root, "python", windows ? "python.exe" : "bin/python3");
 
 function record(dir, accelerated) {

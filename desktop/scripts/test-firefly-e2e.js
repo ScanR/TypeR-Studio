@@ -94,9 +94,12 @@ async function main() {
       menu.find(entry => entry?.label === "Settings…").action();
     });
     await page.getByRole("button", { name: /^(Generative Fill|Remplissage génératif)$/ }).click();
-    await page.waitForFunction(() => document.querySelector(".gensettings__credits strong")?.textContent.includes("188/250"));
-    const creditFacts = await page.evaluate(() => {
-      const panel = document.querySelector(".gensettings__credits");
+    // Escape discarded the previous provider choice. Both Adobe and Gemini
+    // have a balance card. Select Adobe as a user would before refreshing.
+    await page.locator('.gensettings select:has(option[value="adobe"])').selectOption("adobe");
+    const balance = page.locator(".gensettings__credits:visible");
+    await balance.locator("strong").filter({ hasText: "188/250" }).waitFor();
+    const creditFacts = await balance.evaluate((panel) => {
       return { hidden: panel.hidden, remaining: panel.querySelector("progress").value, total: panel.querySelector("progress").max, text: panel.textContent };
     });
     assert.equal(creditFacts.hidden, false);
@@ -104,15 +107,15 @@ async function main() {
     assert.equal(creditFacts.total, 250);
     assert.match(creditFacts.text, /November 24, 2026|24 November 2026|24 novembre 2026/);
     await app.evaluate(() => { global.creditValue.remaining = 0; });
-    await page.click(".gensettings__credits button");
-    await page.waitForFunction(() => document.querySelector(".gensettings__credits strong")?.textContent.includes("0/250"));
-    assert.equal(await page.$eval(".gensettings__credits progress", progress => progress.value), 0);
+    await balance.locator("button").click();
+    await balance.locator("strong").filter({ hasText: /\b0\/250\b/ }).waitFor();
+    assert.equal(await balance.locator("progress").evaluate(progress => progress.value), 0);
     await app.evaluate(() => { global.creditValue = { status: "unavailable" }; });
-    await page.click(".gensettings__credits button");
-    await page.waitForFunction(() => /unavailable|indisponible/.test(document.querySelector(".gensettings__credits strong")?.textContent || ""));
-    assert.equal(await page.$eval(".gensettings__credits progress", progress => progress.hidden), true);
+    await balance.locator("button").click();
+    await balance.locator("strong").filter({ hasText: /unavailable|indisponible/i }).waitFor();
+    assert.equal(await balance.locator("progress").evaluate(progress => progress.hidden), true);
     await app.evaluate(() => { global.creditValue = { status: "ready", total: 250, remaining: 188, resetAt: null }; });
-    await page.click(".gensettings__credits button");
+    await balance.locator("button").click();
     await page.waitForFunction(() => window.creditTestState?.remaining === 188);
     await page.keyboard.press("Escape");
     console.log("ok Adobe credit display: 188/250, meter, reset date, refresh, zero and unavailable states");
@@ -192,11 +195,14 @@ async function main() {
       }, { model });
       assert.equal(facts.selected, model);
       assert.equal(facts.name, definition.name);
-      assert.equal(facts.aligned, true);
+      // A mask-aware partner edits in place. Reference-only models must
+      // be registered against the source before applying the selection.
+      assert.equal(facts.aligned, !definition.mask, model);
       assert.deepEqual(facts.size, [602, 394]);
       const request = await app.evaluate(() => global.fireflyRequest);
       assert.equal(request.model, model);
-      assert.equal(request.prompt, image5.defaultPrompt);
+      if (definition.mask) assert.match(request.prompt, /^Fill the selected area .*No text/);
+      else assert.equal(request.prompt, image5.defaultPrompt);
       if (definition.mask) {
         const alpha = await page.evaluate(async base64 => {
           const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob());

@@ -144,8 +144,12 @@
   const open = async (file, handle, pageFiles, id = crypto.getRandomValues(new Uint32Array(4)).join("-")) => {
     check(file.size <= MAX_TOTAL);
     const rar = /\.rar$/i.test(file.name);
-    const buffer = await file.arrayBuffer();
-    const source = rar ? await readRar(buffer) : zipEntries(buffer, true);
+    let source = !rar && await window.TypeRDesktop?.chapterZip?.(file, handle);
+    if (!source) {
+      if (file.metadataOnly) file = await handle.getFile();
+      const buffer = await file.arrayBuffer();
+      source = rar ? await readRar(buffer) : zipEntries(buffer, true);
+    }
     const members = new Map();
     const pages = [];
     for (const entry of source.entries) {
@@ -181,6 +185,27 @@
           const entries = Array.from(members.values()).filter((entry) => entry !== previous);
           entries.push(next);
           check(entries.length <= MAX_ENTRIES && entries.reduce((sum, entry) => sum + entry.size, 0) <= MAX_TOTAL);
+          if (source.rewrite) {
+            const saved = !download && archive.target === handle && await source.rewrite(next, previous);
+            if (saved) {
+              stamp = saved;
+              // The new record is now readable on disk. A retained Blob for
+              // every page would keep the entire edited chapter in memory.
+              delete next.blob;
+              members.set(key(path), next);
+              return pageHandle(next, name);
+            }
+            // A download must remain a self-contained snapshot, including
+            // untouched ancillary files and the original archive comment.
+            const current = await source.snapshot();
+            const full = zipEntries(await current.arrayBuffer(), true);
+            for (const packed of full.entries) {
+              const entry = members.get(key(packed.name));
+              check(entry);
+              Object.assign(entry, packed);
+            }
+            source = full;
+          }
           if (!rar) {
             // Compress only the new PSD. Its packed record is reused on the next save.
             const packed = await writeArchive([{ name: path, data: new Uint8Array(await blob.arrayBuffer()) }]);
@@ -218,8 +243,9 @@
       kind: "archive", name, path: entry.name, archive,
       isSameEntry: async (other) => other?.archive === archive && other.path === entry.name,
       async getFile() {
-        const body = entry.blob || await source.read(entry);
-        return new File([body], name, { type: mime(name), lastModified: entry.time ? entry.time * 1000 : file.lastModified });
+        const current = source.rewrite ? members.get(key(entry.name)) || entry : entry;
+        const body = current.blob || await source.read(current);
+        return new File([body], name, { type: mime(name), lastModified: current.time ? current.time * 1000 : file.lastModified });
       },
     });
     const entries = pages.map((entry) => {

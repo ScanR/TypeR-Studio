@@ -30,6 +30,7 @@ function fixture(t, fetch, execFile) {
     module: mod, Buffer, console, setTimeout, clearTimeout, AbortController, AbortSignal, fetch,
     process: { platform: "win32", env: { TYPER_LOCAL_AI_DIR: dir }, on() {} },
     require(name) {
+      if (name === "./local-ai.json") return structuredClone(require("../src/local-ai.json"));
       if (name === "electron") return { app: { on() {}, whenReady: () => new Promise(() => {}) } };
       if (name === "child_process") return { spawn, execFile, execFileSync: () => context.taskList };
       if (name === "os") return { ...os, totalmem: () => 24 * 1024 ** 3 };

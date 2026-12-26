@@ -481,6 +481,10 @@
   // that wrote them did, but its rows follow the surface. And the upright strokes of the
   // letters, at the second, where no line does.
   const detect = (gray, w, h, options = {}) => {
+    if (typeof window !== "undefined" && window.TypeRDesktop?.perspective) {
+      const result = window.TypeRDesktop.perspective(gray, w, h, options.lean || 0);
+      if (result !== undefined) return result;
+    }
     let picture = { data: Float32Array.from(gray), w, h };
     let scale = 1;
     while (Math.max(picture.w, picture.h) > 720) {

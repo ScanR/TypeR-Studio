@@ -1,0 +1,13 @@
+{
+  "macArm": {
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.13.18%2B20261211-aarch64-apple-darwin-install_only_stripped.tar.gz",
+    "sha256": "20f92cc152f5aa46ea47acace237833feb7c1b2a538e7845cca186aa69f99041",
+    "size": 22954497
+  },
+  "packages": [
+    "spandrel==0.4.2",
+    "numpy==2.3.5",
+    "packaging==25.0",
+    "safetensors==0.6.2"
+  ]
+}

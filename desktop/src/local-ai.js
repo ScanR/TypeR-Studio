@@ -18,29 +18,9 @@ const { setTimeout: sleep } = require("node:timers/promises");
 const { pipeline } = require("stream/promises");
 const { app } = require("electron");
 
-const RELEASES = "https://github.com/leejet/stable-diffusion.cpp/releases/download/";
-const ENGINES = {
-  // Universal (Apple silicon and Intel), built for macOS 26 and later
-  darwin: { url: `${RELEASES}master-1056-9234ad8/sd-master-9234ad8-bin-Darwin-macOS-26.7.2-arm64.zip`, sha256: "a7c38d68b8a493fb46e35b353c789de7df406c18628ab72b73e4be0cf19b831d", size: 37890774, server: "sd-server" },
-  // Vulkan: NVIDIA, AMD and Intel graphics cards alike, the processor otherwise. No older than
-  // master-1060: before it, FLUX's large operations went to the processor on Intel and AMD
-  // cards, about six times slower (stable-diffusion.cpp #2291)
-  win32: { url: `${RELEASES}master-1060-0b3b98d/sd-master-0b3b98d-bin-win-vulkan-x64.zip`, sha256: "187644dc23cb391921196502291515d84f2fd8956468268b340410d42bd38265", size: 29941980, server: "sd-server.exe" },
-};
-const HF = "https://huggingface.co/";
-const FILES = {
-  vae: { name: "flux2-vae.safetensors", url: `${HF}unsloth/FLUX.2-VAE/resolve/bda21a63a9d498e7e718221c75f0a7fed443369f/split_files/vae/flux2-vae.safetensors`, sha256: "d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5", size: 336213556 },
-  klein2: { name: "flux-2-klein-4b-Q5_K_M.gguf", url: `${HF}unsloth/FLUX.2-klein-4B-GGUF/resolve/a09d5bb51ac4000ccd9643d10e9db3ed14200508/flux-2-klein-4b-Q5_K_M.gguf`, sha256: "58c01c75fee2272eadb127f53e26dd05a5a8e7f812e37c36fa44603301f91e54", size: 3073368640 },
-  qwen3: { name: "Qwen3-4B-Q4_K_M.gguf", url: `${HF}unsloth/Qwen3-4B-GGUF/resolve/22c9fc8a8c7700b76a1789366280a6a5a1ad1120/Qwen3-4B-Q4_K_M.gguf`, sha256: "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a", size: 2497281312 },
-  klein3: { name: "flux3-image-klein-Q4_K.gguf", url: `${HF}leejet/flux-3-image-klein-GGUF/resolve/1c2ad2f9b9247ccca6506a23bdb033fdb0873321/flux3-image-klein-Q4_K.gguf`, sha256: "19ddbfbed61da4bb16ebf169aaf48e9e5db43aba557be1ee537e9f00f586092e", size: 3514023104 },
-  qwen3vl: { name: "Qwen3VL-4B-Instruct-Q4_K_M.gguf", url: `${HF}Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/1cd86afb9a95c410a6038ab3b40d8b578c892266/Qwen3VL-4B-Instruct-Q4_K_M.gguf`, sha256: "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a", size: 2497281664 },
-};
-// Each model: its diffusion model, its text encoder, the VAE they share, and its steps (FLUX 3
-// Klein is made for 16; 8 erase as well, in half the time)
-const MODELS = {
-  "flux2-klein-4b": { diffusion: "klein2", llm: "qwen3", vae: "vae", steps: 4 },
-  "flux3-klein": { diffusion: "klein3", llm: "qwen3vl", vae: "vae", steps: 8 },
-};
+// Shared, pinned downloads for the Rust and Electron editions. Both FLUX
+// models use the same VAE. Eight steps suffice for erasure with FLUX 3.
+const { engines: ENGINES, models: MODELS, files: FILES } = require("./local-ai.json");
 // The server keeps its model in memory (about 5 GB) this long after the last fill
 const IDLE = 5 * 60 * 1000;
 const START_LIMIT = 3 * 60 * 1000;

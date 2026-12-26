@@ -807,7 +807,12 @@
   root.addEventListener("pointerleave", () => {
     if (!drag) fitLines();
   });
-  new ResizeObserver(fitLines).observe(lines);
+  // Fitting the text can resize the row itself (when the panel reopens,
+  // for example). Apply the new size outside the observer's layout pass.
+  let fitFrame = 0;
+  new ResizeObserver(() => {
+    if (!fitFrame) fitFrame = requestAnimationFrame(() => { fitFrame = 0; fitLines(); });
+  }).observe(lines);
 
   const languageSelect = $("breaks-language");
   ["auto"].concat(Hyphenation.LANGUAGES).forEach((code) => {

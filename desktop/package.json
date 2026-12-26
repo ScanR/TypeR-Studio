@@ -12,6 +12,9 @@
   "main": "src/main.js",
   "scripts": {
     "content": "node scripts/build-content.js",
+    "start:rust": "cd rust && cargo run --locked --release",
+    "test:rust": "node rust/scripts/check.cjs",
+    "dist:rust": "node rust/scripts/package.cjs",
     "start": "npm run content && node scripts/start.js",
     "test": "npm run content && node scripts/test-e2e.js",
     "update-key": "node scripts/generate-update-key.js",

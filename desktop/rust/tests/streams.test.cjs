@@ -1,0 +1,93 @@
+"use strict";
+const assert=require("node:assert/strict"),test=require("node:test");
+const path=require("node:path"),fs=require("node:fs");
+const {launch,workspace}=require("./driver.cjs");
+test("Streaming and atomic replacement",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const file=path.join(work.dir,"book.psb");
+  fs.writeFileSync(file,"ABCDEFGHIJKLMNO");
+  await app.pick(file);
+  await app.evaluate(async()=>{window.book=await showSaveFilePicker();window.old=await book.getFile();});
+  await t.test("FIFO without awaiting each operation, keep existing bytes, zero extension",async()=>{
+    const result=await app.evaluate(async()=>{
+      const out=await book.createWritable({keepExistingData:true});
+      const parts=new Uint8Array([0,0,50,51,52,0]);
+      await Promise.all([
+        out.seek(2),out.write("1"),out.write(parts.subarray(2,5)),
+        out.write({type:"write",position:9,data:new Blob(["x"])}),
+        out.write({type:"truncate",size:12}),out.truncate(18),out.close()
+      ]);
+      const late=await out.write("must reject").then(()=>false,()=>true);
+      return [await old.text(),await (await book.getFile()).text(),late];
+    });
+    assert.deepEqual(result,["ABCDEFGHIJKLMNO","AB1234GHIxKL"+"\0".repeat(6),true]);
+  });
+  await t.test("Worker transfer, mutation and structured cloning leave File snapshots immutable",async()=>{
+    assert.deepEqual(await app.evaluate(async()=>{
+      const f=await book.getFile(),copy=structuredClone(f);
+      const a=await f.arrayBuffer();
+      const b=await f.arrayBuffer();
+      new Uint8Array(a).fill(0);
+      const port=new MessageChannel();
+      port.port1.postMessage(b,[b]);
+      port.port1.close();port.port2.close();
+      return [b.byteLength,await f.text(),await copy.text(),new TextDecoder().decode(await f.arrayBuffer())];
+    }),[0,...Array(3).fill("AB1234GHIxKL"+"\0".repeat(6))]);
+  });
+  await t.test("Competing streams cannot silently overwrite one another",async()=>{
+    const count=await app.evaluate(async()=>{
+      const writers=await Promise.all([book.createWritable(),book.createWritable()]);
+      await Promise.all(writers.map((w,i)=>w.write("revision "+i)));
+      return (await Promise.allSettled(writers.map(w=>w.close()))).map(x=>x.status).sort();
+    });
+    assert.deepEqual(count,["fulfilled","rejected"]);
+    assert.match(fs.readFileSync(file,"utf8"),/^revision [01]$/);
+  });
+  await t.test("An invalid operation or abort drops the temporary file",async()=>{
+    const content=fs.readFileSync(file);
+    const errors=await app.evaluate(async()=>{
+      const into=await book.createWritable();await into.write(new Uint8Array(1024*1024));
+      const error=await into.seek(-1).then(()=>false,e=>e.name);
+      const stop=new AbortController();
+      const stream=new ReadableStream({start(controller){controller.enqueue(new Uint8Array(1200000));}});
+      const saving=stream.pipeTo(await book.createWritable(),{signal:stop.signal}).then(()=>false,e=>e.name);
+      setTimeout(()=>stop.abort(),50);
+      return [error,await saving];
+    });
+    assert.deepEqual(errors,["TypeError","AbortError"]);
+    assert.deepEqual(fs.readFileSync(file),content);
+    assert.deepEqual(fs.readdirSync(work.dir).filter(name=>name.startsWith(".typer-")),[]);
+  });
+  await t.test("Stream of 780 short chunks, flush before overwrite, data views",async()=>{
+    const size=await app.evaluate(async()=>{
+      const out=await book.createWritable();
+      for(let i=0;i<780;i++){
+        const part=new Uint8Array(5124).fill(i%251+1);
+        await out.write(new DataView(part.buffer,2,5120));
+      }
+      await out.seek(5119);await out.write("end");await out.close();
+      return (await book.getFile()).size;
+    });
+    const data=fs.readFileSync(file);
+    assert.equal(size,780*5120);
+    assert.equal(data.length,size);
+    assert.equal(data.subarray(5119,5122).toString(),"end");
+    assert.ok(data.every((byte,i)=>i>=5119&&i<=5121||byte===Math.floor(i/5120)%251+1));
+  });
+  await t.test("Seek across a sparse PSB past the 32-bit boundary",{skip:process.platform==="win32"},async()=>{
+    const offset=5*1024**3+123;
+    await app.evaluate(async pos=>{
+      const w=await book.createWritable();
+      await w.write("8BPS");await w.seek(pos);await w.write("DATA");await w.close();
+    },offset);
+    assert.equal(fs.statSync(file).size,offset+4);
+    const fd=fs.openSync(file,"r");
+    try{
+      const data=Buffer.alloc(10);
+      assert.equal(fs.readSync(fd,data,0,data.length,offset-6),10);
+      assert.equal(data.toString(),"\0".repeat(6)+"DATA");
+    }finally{fs.closeSync(fd);}
+  });
+  assert.deepEqual(app.problems,[]);
+});

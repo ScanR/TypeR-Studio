@@ -1,0 +1,120 @@
+use std::{env, process::Command};
+
+fn builtin_glyphs(out: &std::path::Path) {
+    println!("cargo:rerun-if-changed=scripts/font-ink.cjs");
+    let faces = [
+        "wildjess-normal",
+        "wildjess-italic",
+        "wildjess-bolditalic",
+        "bangers-400",
+    ];
+    let result = Command::new("node")
+        .arg("scripts/font-ink.cjs")
+        .arg(out)
+        .arg(out.join("wasm/wasm32-unknown-unknown/production/typer_glyphs.wasm"))
+        .args(faces)
+        .status()
+        .expect("Reading the bundled fonts");
+    assert!(result.success(), "Converting builtin fonts");
+}
+fn main() {
+    for name in [
+        "../../web",
+        "../../images",
+        "../../i18n.js",
+        "../../assets/brand",
+        "../../assets/fonts",
+        "../package.json",
+        "../scripts/site-files.js",
+        "scripts/pack.cjs",
+        "../src/upscale-cuda.json",
+        "../src/upscale-trt.json",
+        "../src/provider-bytes.js",
+        "../src/gemini-protocol.js",
+        "../src/gemini-core.js",
+        "../src/firefly-models.js",
+        "../src/firefly-client.js",
+        "../src/firefly-credits.js",
+        "../src/firefly-session-context.js",
+        "bridge/provider.js",
+    ] {
+        println!("cargo:rerun-if-changed={name}");
+    }
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=resources/typer-studio.ico");
+        println!("cargo:rerun-if-changed=resources/windows.manifest");
+        let mut res = winresource::WindowsResource::new();
+        if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") && !cfg!(windows) {
+            let triple = env::var("TARGET").unwrap();
+            let prefix = match triple.as_str() {
+                "x86_64-pc-windows-gnu" => "x86_64-w64-mingw32",
+                "aarch64-pc-windows-gnullvm" => "aarch64-w64-mingw32",
+                _ => panic!("Use a supported Windows target"),
+            };
+            res.set_windres_path(&format!("{prefix}-windres"))
+                .set_ar_path(&format!("{prefix}-ar"));
+        }
+        res.set_icon("resources/typer-studio.ico")
+            .set_manifest_file("resources/windows.manifest")
+            .set("FileDescription", "TypeR Studio")
+            .set("ProductName", "TypeR Studio Rust")
+            .set("CompanyName", "ScanR")
+            .set("OriginalFilename", "typer-studio.exe")
+            .compile()
+            .expect("Embedding the Windows icon and version");
+    }
+    println!("cargo:rerun-if-changed=glyphs/src");
+    println!("cargo:rerun-if-changed=glyphs/build.rs");
+    println!("cargo:rerun-if-changed=glyphs/Cargo.toml");
+    println!("cargo:rerun-if-changed=raster/src");
+    println!("cargo:rerun-if-changed=raster/Cargo.toml");
+    let out = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    println!("cargo:rerun-if-changed=Cargo.lock");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    // Build the synchronous raster library for the renderer with the same
+    // locked workspace. A distinct output directory avoids the parent cargo
+    // build lock. Never pass the native linker's flags to the wasm compiler.
+    let target = out.join("wasm");
+    let wasm = Command::new(env::var_os("CARGO").unwrap())
+        .args([
+            "build",
+            "--lib",
+            "--locked",
+            "--package",
+            "typer-raster",
+            "--package",
+            "typer-glyphs",
+            "--profile",
+            "production",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--target-dir",
+        ])
+        .arg(&target)
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .env_remove("CARGO_BUILD_BUILD_DIR")
+        .env("RUSTFLAGS", "-Clink-arg=-zstack-size=262144")
+        .status()
+        .expect("Compiling the synchronous raster engine");
+    assert!(
+        wasm.success(),
+        "Install the Rust target with rustup target add wasm32-unknown-unknown"
+    );
+    std::fs::copy(
+        target.join("wasm32-unknown-unknown/production/typer_raster.wasm"),
+        out.join("raster.wasm"),
+    )
+    .expect("Embedding the renderer kernels");
+    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    let status = Command::new("node")
+        .args([
+            "scripts/pack.cjs",
+            &env::var("OUT_DIR").unwrap(),
+            env!("CARGO_PKG_VERSION"),
+        ])
+        .status()
+        .expect("Building the offline edition requires Node.js");
+    assert!(status.success(), "Could not package TypeR Studio");
+    builtin_glyphs(&out);
+}

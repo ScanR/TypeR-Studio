@@ -126,7 +126,7 @@ async function check() {
       TypeRTouch.closeSheet();
       TypeRApp.openPages();
     });
-    await page.locator("dialog[open] .btn--main", { hasText: "Choisir des pages" }).click();
+    await page.locator("dialog[open] .btn--main", { hasText: "Pages ou archive…" }).click();
     await page.waitForFunction(() => TypeRApp.chapter()?.at === 0);
     assert((await page.evaluate(() => reads.length)) < 5, "Opening read the whole chapter");
     await page.evaluate(async () => {

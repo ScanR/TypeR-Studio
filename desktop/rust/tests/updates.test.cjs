@@ -1,0 +1,106 @@
+"use strict";
+const test=require("node:test");
+const assert=require("node:assert/strict");
+const crypto=require("node:crypto");
+const fs=require("node:fs");
+const path=require("node:path");
+const http=require("node:http");
+const {once}=require("node:events");
+const {REPO,describe}=require("../../scripts/site-files");
+const {workspace,launch}=require("./driver.cjs");
+const hash=bytes=>crypto.createHash("sha256").update(bytes).digest("hex");
+const check=page=>page.evaluate(()=>TypeRDesktop.checkForUpdates());
+test("signed, incremental offline releases",async t=>{
+  const work=workspace();
+  const {publicKey,privateKey}=crypto.generateKeyPairSync("ed25519");
+  const {files}=describe();
+  const css="web/app.css", html="web/index.html";
+  const changed=new Map([[css,Buffer.concat([fs.readFileSync(path.join(REPO,css)),Buffer.from("\n/* test update */")])]]);
+  let stamp=Date.now()+60000;
+  function publish(extra={},wrongHash=false) {
+    const out=structuredClone(files);
+    for(const [name,data] of changed) out[name]={size:data.length,sha256:wrongHash?"0".repeat(64):hash(data)};
+    const id=hash(JSON.stringify(out)).slice(0,16);
+    const payload=JSON.stringify({id,builtAt:++stamp,minShell:"0.1.0",files:out,...extra});
+    return {payload,signature:crypto.sign(null,Buffer.from(payload),privateKey).toString("base64")};
+  }
+  let manifest=publish();
+  const requests=[];
+  const server=http.createServer((req,res)=>{
+    const name=decodeURIComponent(new URL(req.url,"http://localhost").pathname.slice(1));
+    requests.push(name);
+    if(name==="web/desktop-update.json") return res.end(JSON.stringify(manifest));
+    if(!changed.has(name)){res.writeHead(404);res.end();return;}
+    res.end(changed.get(name));
+  });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  let page;
+  t.after(async()=>{try{await page?.close();}finally{server.closeAllConnections();server.close();work.remove();}});
+  const env={TYPER_UPDATE_SITE:"http://127.0.0.1:"+server.address().port,TYPER_TEST_PUBLIC_KEY:publicKey.export({type:"spki",format:"pem"})};
+  const boot=until=>launch({...work,env,until});
+  const hasMark=()=>page.evaluate(async()=>(await (await fetch("app.css")).text()).includes("/* test update */"));
+  page=await boot();
+  await t.test("original bytes, range and update preferences",async()=>{
+    assert.equal(await hasMark(),false);
+    const range=await page.evaluate(async()=>{
+      const reply=await fetch("app.js",{headers:{Range:"bytes=17000-17499"}});
+      return [reply.status,Array.from(new Uint8Array(await reply.arrayBuffer()))];
+    });
+    assert.equal(range[0],206);
+    assert.deepEqual(Buffer.from(range[1]),fs.readFileSync(path.join(REPO,"web/app.js")).subarray(17000,17500));
+    assert.deepEqual(await page.evaluate(async()=>[await TypeRDesktop.autoUpdates.get(),await TypeRDesktop.autoUpdates.set(false),await TypeRDesktop.autoUpdates.get()]),[true,false,false]);
+  });
+  await t.test("unsigned, corrupt, incompatible, invalid path, offline",async()=>{
+    manifest.signature=Buffer.alloc(64,1).toString("base64");
+    assert.equal(await check(page),"failed");
+    changed.set("web/measure.js",Buffer.alloc(1000,1));
+    manifest=publish({},true);
+    assert.equal(await check(page),"failed");
+    changed.delete("web/measure.js");
+    manifest=publish({minShell:"99.1.1"});
+    assert.equal(await check(page),"none");
+    manifest=publish({id:"../../escape"});
+    assert.equal(await check(page),"failed");
+    manifest=publish({files:{...files,"web/../unsafe":files[css]}});
+    assert.equal(await check(page),"failed");
+    manifest=publish();
+    const cache=changed.get(css);
+    changed.delete(css);
+    assert.equal(await check(page),"failed");
+    changed.set(css,cache);
+    assert.equal(await hasMark(),false);
+  });
+  await t.test("valid retry, changed files only, no duplicate update",async()=>{
+    manifest=publish();
+    requests.length=0;
+    assert.equal(await check(page),"ready");
+    assert.deepEqual(requests,["web/desktop-update.json",css]);
+    assert.equal(await hasMark(),false);
+    assert.equal(await check(page),"none");
+    const dir=path.join(work.profile,"content",JSON.parse(manifest.payload).id);
+    assert.deepEqual(fs.readdirSync(dir).sort(),["manifest.json","web"]);
+    assert.deepEqual(fs.readdirSync(path.join(dir,"web")),["app.css"]);
+  });
+  await t.test("activate only at launch, preserve settings",async()=>{
+    await page.close();
+    page=await boot();
+    assert.equal(await hasMark(),true);
+    assert.equal(await page.evaluate(()=>TypeRDesktop.autoUpdates.get()),false);
+    assert.equal(await check(page),"none");
+  });
+  await t.test("failed boot rolls back to confirmed revision and refuses repeat",async()=>{
+    changed.set(html,Buffer.from("<!doctype html><title>broken boot</title>"));
+    manifest=publish();
+    assert.equal(await check(page),"ready");
+    await page.close();
+    page=await boot("test-dom");
+    assert.equal(await page.evaluate(()=>document.title),"broken boot");
+    assert.ok(!page.events.find(row=>row.event==="alive"));
+    await page.close();
+    page=await boot();
+    assert.equal(await hasMark(),true);
+    assert.equal(await check(page),"none");
+    assert.deepEqual(page.problems,[]);
+  });
+});

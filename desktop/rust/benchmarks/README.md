@@ -1,0 +1,41 @@
+# Comparer Electron et Rust sur Mac
+
+Créer la référence Electron avant de modifier le code du site. L’application de référence n’est jamais modifiée sur place. L’instrumentation s’applique à une copie opérant exclusivement dans un profil temporaire. Aucun test ne lance le logiciel installé dans Applications.
+
+```sh
+cd desktop
+npm ci
+node scripts/build-content.js
+CSC_IDENTITY_AUTO_DISCOVERY=false ./node_modules/.bin/electron-builder \
+  --mac --dir --arm64 -c.directories.output=test-output/rust/electron \
+  -c.mac.identity=- -c.mac.notarize=false -c.mac.hardenedRuntime=false --publish never
+cd rust
+node benchmarks/instrument-electron.cjs "../test-output/rust/electron/mac-arm64/TypeR Studio.app"
+node scripts/bundle-mac.cjs --production --bench
+```
+
+Pour utiliser un paquet déjà construit, passer son chemin absolu à `instrument-electron.cjs`. Sur Intel, adapter `--arm64` et le chemin du répertoire au processeur. La construction de mesure Rust ajoute le pilote à la même configuration d’optimisation que la version distribuable. Pour le poids sur disque, utiliser la version de production **sans** `--bench` et le paquet Electron d’origine.
+
+Lancer les mesures en série. Garder la même résolution, le même facteur d’échelle et le même mode d’alimentation. Ne pas exécuter d’autre build ou d’essai graphique pendant les relevés. Le premier argument est le nombre de répétitions par application. Le deuxième est le fichier de résultats.
+
+```sh
+node benchmarks/launch.cjs 15 reports/launch.json
+node benchmarks/cadence.cjs 5 reports/cadence.json
+node benchmarks/chapter.cjs 7 reports/chapter.json
+node benchmarks/open.cjs 5 reports/open.json
+node benchmarks/scan.cjs 5 reports/scan.json
+node benchmarks/archive.cjs 5 reports/archive.json
+node benchmarks/editor.cjs 5 reports/editor.json
+```
+
+Pour cibler un problème, ajouter les noms de scénarios à la dernière commande, par exemple `node benchmarks/editor.cjs 3 reports/brush.json brush preset psd`. Les fichiers de `reports` sont des sorties locales. Ils peuvent contenir des identifiants de processus et ne sont pas inclus dans le dépôt.
+
+## Mesures
+
+* Chaque couple inverse l’ordre des applications à la répétition suivante. Les deux éditeurs signalent `alive` puis `ready` sur leur sortie standard. Le chronomètre part au lancement du processus. La visite guidée et les annonces sont désactivées. Le pilote refuse une fenêtre masquée, un document initial ou une taille différente de 1 280 × 800.
+* Les lancements sont des créations de processus. `fresh` utilise un nouveau profil, `reopen` le même profil après une ouverture de chauffe exclue des médianes. Les caches disque du système restent chauds. `launch.cjs` attend 2,3 secondes après `ready` pour mesurer la mémoire au repos et le temps CPU cumulé.
+* `memory.py` relève l’empreinte physique macOS, y compris les pages compressées, et le temps CPU utilisateur et système. Il tient compte des processus auxiliaires Chromium ou WebKit, y compris les services XPC de contenu, réseau et GPU. La sélection recoupe l’arbre de processus, les responsabilités et les créations observées pendant le lancement. Un échantillon ambigu est rejeté. Les pics sont échantillonnés et peuvent ignorer des pointes très brèves.
+* `cadence.cjs` compare 240 intervalles d’affichage avec la cadence du système et l’option rapide. Les tests `brush` et `preset` mesurent des tracés réels, leurs intervalles d’affichage et les fins de trait. Un intervalle ne mesure pas à lui seul la latence entre le stylet et l’écran.
+* `chapter.cjs` ouvre un dossier de 300 pages, avec un PNG et 299 liens physiques vers un PSD de 1 536 × 2 048. `scan.cjs` parcourt deux fois 48 pages de 1 800 × 2 400 et douze dialogues chacune. Les liens réduisent l’espace nécessaire et rendent la lecture répétée favorable au cache. `archive.cjs` teste l’ouverture, la lecture et la mise à jour d’une archive de 24 pages. `open.cjs` mesure les ouvertures de fichiers indépendants.
+* Les benchmarks de traitement calculent des empreintes SHA-256 hors des intervalles de calcul. Le détail de chaque scénario détermine ce qui est comparé, par exemple les pixels, le masque ou le texte. Les exportations avec compression destructive et les PSD contenant des métadonnées peuvent avoir des tailles différentes. Les tests de décodage et d’interopérabilité sont détaillés dans [TESTS.md](../TESTS.md).
+* La résolution de l’horloge de WebKit est souvent d’une milliseconde. Une valeur nulle signifie que l’opération se situe sous le seuil de mesure. Le résultat ne permet pas de calculer un facteur d’accélération pour cette opération.

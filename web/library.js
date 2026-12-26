@@ -121,7 +121,7 @@
   let calls = 0;
   const ask = (message, transfer, each) => new Promise((resolve, reject) => {
     if (!worker) {
-      worker = new Worker("csp-worker.js");
+      worker = window.TypeRDesktop?.createMaterialWorker?.() || new Worker("csp-worker.js");
       worker.onmessage = (event) => {
         const call = waiting.get(event.data.id);
         if (call) call(event.data);
@@ -411,7 +411,8 @@
       ctx.putImageData(strip, 0, row);
     }
   };
-  const analyse = (payload) => new Promise((resolve, reject) => {
+  const analyse = (payload) => window.TypeRDesktop?.copyScreentone?.(payload) || analyseInWorker(payload);
+  const analyseInWorker = (payload) => new Promise((resolve, reject) => {
     const worker = new Worker("inpaint.js");
     worker.onmessage = ({ data }) => {
       if (data.ready) return;

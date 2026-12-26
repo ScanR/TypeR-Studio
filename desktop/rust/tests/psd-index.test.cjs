@@ -1,0 +1,196 @@
+"use strict";
+const path=require("node:path"),fs=require("node:fs");
+const assert=require("node:assert/strict"),test=require("node:test");
+const {launch,workspace}=require("./driver.cjs");
+const {prepare}=require("./chapter.cjs");
+const {layered,sample}=require("./psd-fixture.cjs");
+const {makeSource}=require("./scan.cjs");
+function makeGlobal(source,big,tag){
+  const slot=big?8:4,at=34+slot;
+  const parts=big?Number(source.readBigUInt64BE(at)):source.readUInt32BE(at);
+  const section=source.subarray(at,at+slot+parts);
+  const tagHeader=Buffer.from("8BIM"+tag),outer=Buffer.alloc(slot);
+  const body=Buffer.concat([Buffer.alloc(slot+4),tagHeader,section,Buffer.alloc(section.length%4)]);
+  if(big)outer.writeBigUInt64BE(BigInt(body.length));else outer.writeUInt32BE(body.length);
+  return Buffer.concat([source.subarray(0,34),outer,body,Buffer.alloc(2)]);
+}
+test("Indexed editing of PSDs and PSBs",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const dir=path.join(work.dir,"layered");fs.mkdirSync(dir);
+  await prepare(app,"rust",dir);
+  await app.evaluate(()=>{
+    const PS=TypeRPhotoshop;
+    window.describeSource=async model=>{
+      const image=async canvas=>{
+        if(!canvas)return null;
+        const {width:w,height:h}=canvas;
+        const pixels=canvas.getContext("2d").getImageData(0,0,w,h).data;
+        const hash=await crypto.subtle.digest("SHA-256",pixels);
+        return [w,h,[...new Uint8Array(hash)]];
+      };
+      return {width:model.width,height:model.height,resolution:model.resolution,notes:model.notes,
+        layers:await Promise.all(model.layers.map(async l=>[l.kind,l.name,l.visible,l.left,l.top,
+          l.params?.layerText?.textKey,await image(l.bitmap||l.raw?.canvas),await image(l.raw?.mask?.canvas)]))};
+    };
+    window.bracket=async(name)=>{
+      const h=await benchDirectory.getFileHandle(name);
+      const file=await h.getFile();
+      const f=await TypeRDesktop.openSource(h);
+      const plain=await TypeRPSD.read(await file.arrayBuffer(),name,file);
+      const indexed=await TypeRPSD.readIndexed(f,name);
+      if(!indexed)throw Error("No indexed document "+name+" "+file.size);
+      return [await describeSource(plain),await describeSource(indexed)];
+    };
+    window.openIndexed=async(name)=>{
+      const h=await benchDirectory.getFileHandle(name);
+      const f=await TypeRDesktop.openSource(h);
+      let bytes=0;
+      const exposed=TypeRDesktop.psdIndex;
+      TypeRDesktop.psdIndex=async source=>{
+        const out=await exposed(source);
+        bytes=out.buffer.byteLength;
+        return out;
+      };
+      const fallback=TypeRDesktop.sourceBlob;
+      TypeRDesktop.sourceBlob=()=>{throw Error("Unexpected complete source read");};
+      try{
+        const doc=await PS.ops.openBlob(f,name,undefined,h);
+        return {size:f.size,bytes,w:doc.width,h:doc.height,
+          layers:doc.state.layers.map(l=>[l.name,l.kind,l.params?.layerText?.textKey])};
+      }finally{TypeRDesktop.psdIndex=exposed;TypeRDesktop.sourceBlob=fallback;}
+    };
+  });
+  const w=674,h=569;
+  for(const depth of [8,16,32])for(const compression of [0,1,2,3])for(const big of [false,true]){
+    const name="ink-"+depth+"-"+compression+(big?".psb":".psd");
+    const global=big&&depth>8&&compression%2===0;
+    await t.test(name+(global?" additional layers":""),async()=>{
+      const spec={w,h,mode:3,depth,big,compression,flat:compression===1,mask:true,alpha:true};
+      const bytes=layered(spec);
+      fs.writeFileSync(path.join(dir,name),global?makeGlobal(bytes,big,"Lr"+depth):bytes);
+      const [baseline,indexed]=await app.evaluate(name=>bracket(name),name);
+      assert.deepEqual(indexed,baseline);
+      assert.ok(indexed.layers.some(l=>l[0]==="raster"&&l[6]?.[0]===w));
+      fs.unlinkSync(path.join(dir,name));
+    });
+  }
+  for(const big of [true,false]){
+    const name="gray"+(big?".psb":".psd");
+    await t.test(name+" ZIP with transparency",async()=>{
+      fs.writeFileSync(path.join(dir,name),layered({w:1313,h:824,mode:1,depth:8,big,compression:2,mask:true,alpha:true}));
+      const [baseline,indexed]=await app.evaluate(name=>bracket(name),name);
+      assert.deepEqual(indexed,baseline);
+    });
+  }
+  for(const name of ["page.psd","page.psb"]){
+    await t.test(name+" mixed text and graphics, save after a different file replaced the original",async()=>{
+      await app.evaluate(makeSource,{name,w:1201,h:1549,n:6});
+      const [baseline,indexed]=await app.evaluate(name=>bracket(name),name);
+      assert.deepEqual(indexed,baseline);
+      const live=await app.evaluate(name=>openIndexed(name),name);
+      assert.ok(live.size>1048576&&live.bytes<live.size/3);
+      assert.equal(live.layers.filter(l=>l[2]?.startsWith("Une page")).length,6);
+      const first=path.join(dir,name),moved=first+".bak";
+      fs.renameSync(first,moved);fs.writeFileSync(first,"nouveau fichier");
+      const hashes=await app.evaluate(async name=>{
+        const PS=TypeRPhotoshop;
+        const hash=async b=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",b))].join();
+        const lib=await TypeRPSD.library();
+        const channels=async bytes=>{
+          const options={skipCompositeImageData:true,useRawData:true};
+          const layer=lib.readPsd(new Uint8Array(bytes),options).children.find(l=>l.name==="Scan");
+          return Promise.all(layer.rawData.channels.map(c=>hash(c.data)));
+        };
+        const before=await (await benchDirectory.getFileHandle(name+".bak")).getFile();
+        const initial=await channels(await before.arrayBuffer());
+        const a=await channels(await TypeRPSD.write(PS.app.doc,name));
+        const again=await channels(await TypeRPSD.write(PS.app.doc,name));
+        PS.ops.closeDoc(PS.app.doc);
+        return [initial,a,again];
+      },name);
+      assert.ok(hashes[0].length>=3);
+      assert.deepEqual(hashes[1],hashes[0]);
+      assert.deepEqual(hashes[2],hashes[0]);
+      assert.equal(fs.readFileSync(first,"utf8"),"nouveau fichier");
+    });
+  }
+  if(process.platform!=="win32")await t.test("5 GiB composite tail never enters the WebView",async()=>{
+    const name="large.psb",file=path.join(dir,name);
+    fs.writeFileSync(file,layered({w,h,mode:3,big:true,compression:0,alpha:false}));
+    fs.truncateSync(file,5*1024**3);
+    const live=await app.evaluate(name=>openIndexed(name),name);
+    assert.deepEqual([live.w,live.h,live.size],[w,h,5*1024**3]);
+    assert.ok(live.bytes<4096);
+    await app.evaluate(()=>TypeRPhotoshop.ops.closeDoc(TypeRPhotoshop.app.doc));
+    fs.unlinkSync(file);
+  });
+  await t.test("Invalidated, disposed and out-of-bounds snapshots cannot be read",async()=>{
+    const name="invalid.psd",file=path.join(dir,name);
+    fs.writeFileSync(file,layered({w,h,mode:3,compression:0,alpha:false}));
+    await app.evaluate(async name=>{
+      const h=await benchDirectory.getFileHandle(name);
+      window.pending=await TypeRDesktop.openSource(h);
+      window.pinned=await TypeRDesktop.psdIndex(pending);
+    },name);
+    fs.writeFileSync(file,"now changed");
+    const checks=await app.evaluate(async()=>{
+      const fails=fn=>fn().then(()=>false,()=>true);
+      const key=pinned.original.snapshot;
+      const range=(start,end)=>__typerTestCall("decode/psd-range",{snapshot:key,start,end});
+      const checks=[await fails(()=>TypeRDesktop.psdIndex(pending)),
+        await fails(()=>range(8,7)),await fails(()=>range(1,2**32))];
+      await __typerTestCall("decode/psd-release",{snapshot:key});
+      checks.push(await fails(()=>range(0,2)));
+      return checks;
+    });
+    assert.ok(checks.every(Boolean));
+  });
+  for(const depth of [8,16])for(const mode of [1,3])for(const big of [false,true])for(const pack of [false,true]){
+    const name="flat"+[depth,mode,+pack].join("-")+(big?".psb":".psd");
+    await t.test(name,async()=>{
+      const file=path.join(dir,name);
+      sample(file,{w:1237,h:897,mode,depth,pack,big});
+      const [reference,found]=await app.evaluate(name=>bracket(name),name);
+      assert.deepEqual(found,reference);
+      fs.unlinkSync(file);
+    });
+  }
+  await t.test("A flattened PSD reopens through the native composite decoder",async()=>{
+    const name="flat.psd";
+    sample(path.join(dir,name),{w,h,mode:3,depth:8});
+    const result=await app.evaluate(async name=>{
+      const h=await benchDirectory.getFileHandle(name);
+      const f=await TypeRDesktop.openSource(h);
+      const psd=await TypeRPSD.readIndexed(f,name);
+      const doc=await TypeRPhotoshop.ops.readDetached(f,name);
+      try{return [!!psd,doc.width,doc.height,!!doc.state.layers[0]?.bitmap];}
+      finally{TypeRPhotoshop.ops.dropDetached(doc);}
+    },name);
+    assert.deepEqual(result,[true,w,h,true]);
+  });
+  await t.test("Reload releases pinned originals and a pending exclusive save",async()=>{
+    const file=path.join(dir,"uncommitted.psd");
+    fs.writeFileSync(file,layered({w,h,compression:0,alpha:false}));
+    const original=fs.readFileSync(file);
+    const id=await app.evaluate(async()=>{
+      const h=await benchDirectory.getFileHandle("uncommitted.psd");
+      window.pin=await TypeRDesktop.psdIndex(await TypeRDesktop.openSource(h));
+      window.pendingWriter=await h.createWritable({mode:"exclusive"});
+      await pendingWriter.write("Unfinished changes");
+      return pin.original.snapshot;
+    });
+    await app.reload();
+    await prepare(app,"rust",dir);
+    const ok=await app.evaluate(async snapshot=>{
+      const denied=await __typerTestCall("decode/psd-range",{snapshot,start:0,end:1}).then(()=>false,()=>true);
+      const h=await benchDirectory.getFileHandle("uncommitted.psd");
+      const writer=await h.createWritable({mode:"exclusive"});
+      await writer.abort();
+      return denied;
+    },id);
+    assert.ok(ok);
+    assert.ok(fs.readFileSync(file).equals(original));
+  });
+  assert.deepEqual(app.problems,[]);
+});

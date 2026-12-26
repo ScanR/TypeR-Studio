@@ -1,0 +1,673 @@
+// Rust/WebAssembly for work that must complete in the current pointer event.
+// Fetch once from the native host. Each brush instance owns its tiles, so
+// drawing a library thumbnail cannot damage a live stroke in another document.
+{
+  const modes=["normal","erase","replace","compare","multiply","screen","overlay","darken","lighten",
+    "color dodge","color burn","linear dodge","linear burn","subtract","hard light","difference","exclusion"];
+  const channels=mode=>mode==="gray"?1:mode==="rgb"?3:0;
+  let raster,rasterBytes,loading;
+  const load=()=>loading ||= call("raster").then(bytes=>WebAssembly.compile(rasterBytes=bytes)).then(module=>{
+    raster=module;
+  }).catch(error=>{loading=null;console.warn("TypeR raster engine",error);});
+  // Compile alongside the first styles, scripts and session reads. The
+  // editor can paint immediately, including when a kernel is unsupported.
+  desktop.rasterReady=load().then(()=>!!raster);
+
+  function rasterWorker(script){
+    const worker=new Worker(script+"?typer-rust=1");
+    // Opening a PSD from the file manager can race the initial Wasm
+    // compilation. Attach it to this worker as soon as it becomes ready.
+    const attach=()=>{
+      if(!raster)return;
+      try{worker.postMessage({type:"raster",payload:raster});}
+      catch{worker.postMessage({type:"raster",payload:rasterBytes});}
+    };
+    if(raster)attach(); else load().then(attach);
+    return worker;
+  }
+  desktop.createPsdWorker=()=>rasterWorker("psd-worker.js");
+  desktop.createMaterialWorker=()=>rasterWorker("csp-worker.js");
+
+  desktop.beginBrush=({brush,ready,hard,inner,ink,sub,opacity,rim})=>{
+    if(!raster || brush.paperAt || brush.toneBackground || !Number.isFinite(inner) ||
+      !Number.isFinite(rim) || rim>4096 || ready.tips.some(t=>t.width*t.height>32*1024*1024))return;
+    if(ready.texture?.light.length>32*1024*1024)return;
+    const edge=brush.settings.edge;
+    const api=new WebAssembly.Instance(raster,{math:Math}).exports;
+    api.brush_begin(channels(ready.mode),+hard,+!!brush.settings.darken,inner);
+    if(ready.texture){
+      const t=ready.texture;
+      const style=t.mode==="compare"?2:t.mode==="subtract"||t.mode==="outline"?1:0;
+      const out=api.brush_paper(t.width,t.height,t.scale,t.cos,t.sin,t.density,style,+t.perDab);
+      if(!out)return;
+      new Float32Array(api.memory.buffer,out,t.width*t.height).set(t.light);
+    }
+    const ids=new Map();
+    function tip(plane){
+      if(!plane)return 0;
+      const existing=ids.get(plane);
+      if(existing)return existing;
+      const {width,height,alpha,rgb,gray}=plane;
+      const n=width*height,c=gray?1:rgb?3:0;
+      const out=api.brush_tip(width,height,c);
+      const data=new Uint8Array(api.memory.buffer,out,n*(1+c));
+      data.set(alpha.subarray(0,n));
+      if(c)data.set((gray||rgb).subarray(0,n*c),n);
+      ids.set(plane,ids.size+1);
+      return ids.size;
+    }
+    const paint=(x,y,w,h,plain)=>{
+      const ptr=api.brush_paint(x,y,w,h,ink[0],ink[1],ink[2],sub[0],sub[1],sub[2],plain?1:opacity,
+        plain?0:rim,edge?.darkness||0,edge?.opacity||0);
+      if(!ptr)throw Error("Brush area exceeds the document size");
+      return ptr;
+    };
+    function composite(pt,left,top,image,size,stride){
+      const {width:w,height:h}=image,{sel}=pt;
+      paint(left,top,w,h,pt.blend==="replace");
+      const under=api.brush_tile(w,h);
+      const mask=sel?api.brush_mask(w,h):0;
+      const data=new Uint8Array(api.memory.buffer,under,w*h*4);
+      // Original pixels are kept in the editor's undo tiles. Copy the
+      // intersection of each row only, including partial tiles on the edges.
+      for(let y=0;y<h;y++){
+        const py=top+y,ty=Math.floor(py/size);
+        for(let x=0;x<w;){
+          const px=left+x,tx=Math.floor(px/size);
+          const tile=pt.tiles.get(ty*stride+tx);
+          const count=Math.min(w-x,(tx+1)*size-px);
+          const start=((py-ty*size)*tile.width+px-tx*size)*4;
+          data.set(tile.data.subarray(start,start+4*count),(y*w+x)*4);
+          x+=count;
+        }
+      }
+      if(sel){
+        const coverage=new Uint8Array(api.memory.buffer,mask,w*h);
+        coverage.fill(0);
+        const first=sel.mask?sel.left:Math.floor(sel.left-.5)+1;
+        const last=sel.mask?sel.left+sel.mask.width:Math.ceil(sel.right-.5);
+        const lo=Math.max(left,first),hi=Math.min(left+w,last);
+        if(hi>lo)for(let y=0;y<h;y++){
+          const py=top+y,out=y*w+lo-left;
+          if(sel.mask){
+            if(py<sel.top||py>=sel.top+sel.mask.height)continue;
+            const source=(py-sel.top)*sel.mask.width+lo-sel.left;
+            coverage.set(sel.mask.data.subarray(source,source+hi-lo),out);
+          }else if(py+.5>sel.top&&py+.5<sel.bottom)coverage.fill(1,out,out+hi-lo);
+        }
+      }
+      const result=api.brush_blend(Math.max(0,modes.indexOf(pt.blend)),+!!pt.lock,+!!pt.masked,pt.gray||0,pt.opacity,+!!sel);
+      if(!result)throw Error("Brush tile mismatch");
+      image.data.set(new Uint8Array(api.memory.buffer,result,w*h*4));
+      return image;
+    }
+    return {
+      dab:(level,x,y,right,bottom,cx,cy,w,h,cos,sin,flow,flipX,flipY,density)=>
+        api.brush_dab(tip(level),x,y,right,bottom,cx,cy,w,h,cos,sin,flow,(flipX?1:0)|(flipY?2:0),density),
+      band:(level,x,y,right,bottom,a,b,flow,density,quarter)=>
+        api.brush_band(tip(level),x,y,right,bottom,a.x,a.y,a.nx,a.ny,a.half,a.u,b.x,b.y,b.nx,b.ny,b.half,b.u,flow,density,quarter),
+      reset:api.brush_clear,
+      composite,
+      read(x,y,w,h,out,plain){
+        const at=paint(x,y,w,h,plain);
+        out.set(new Float32Array(api.memory.buffer,at,w*h*4));
+        return out;
+      }
+    };
+  };
+  // Pixel transfers here must finish within the current compositing pass.
+  // Never retain an ArrayBuffer view across an allocation in WebAssembly.
+  const blendNames = ["normal","linear burn","linear light","vivid light","pin light","hard mix",
+    "subtract","divide","lighter color","darker color","dissolve"];
+  const shapes = ["linear","radial","reflected","diamond","angle"];
+  desktop.beginRetouch=(rt,tile,stride)=>{
+    if(!raster||tile!==128||rt.side>2052)return;
+    const {doc,sel,side,finger,range,tiles}=rt;
+    const tool=["smudge","blur","sharpen","dodge","burn"].indexOf(rt.tool);
+    if(tool<0)return;
+    const flags=(rt.lock?1:0)|(rt.gray?2:0)|(rt.all?4:0);
+    if(finger&&!finger.every(v=>Number.isInteger(v)&&v>=0&&v<=255))return;
+    const color=finger?(finger[0]<<16)|(finger[1]<<8)|finger[2]:-1;
+    const api=new WebAssembly.Instance(raster,{math:Math}).exports;
+    const layout=api.retouch_init(doc.width,doc.height,tool,side,flags,
+      range==="shadows"?-1:range==="highlights"?1:0,rt.keep,rt.radius,color);
+    if(!layout)return;
+    new Float32Array(api.memory.buffer,layout,side*side).set(rt.lay);
+    if(sel){
+      const m=sel.mask,w=m?.width||0,h=m?.height||0;
+      if(m&&(!w||!h||m.data.length!==w*h||!(m.data instanceof Uint8Array||m.data instanceof Uint8ClampedArray)))return;
+      const ptr=api.retouch_selection(sel.left,sel.top,sel.right||0,sel.bottom||0,w,h);
+      if(!ptr)return;
+      if(m)bytes(api,ptr,w*h).set(m.data);
+    }
+    function visit(left,top,w,h,apply){
+      for(let y=Math.floor(top/tile);y*tile<top+h;y++){
+        for(let x=Math.floor(left/tile);x*tile<left+w;x++)apply(y*stride+x);
+      }
+    }
+    return {
+      load(left,top,w,h,data,orig){
+        const ptr=api.retouch_input(w,h),n=w*h*4;
+        if(!ptr)throw Error("Retouch tile allocation");
+        const values=bytes(api,ptr,orig?2*n:n);
+        values.set(data);
+        if(orig)values.set(orig,n);
+        if(!api.retouch_load(left,top,w,h))throw Error("Retouch tile dimensions");
+        visit(left,top,w,h,id=>{if(!tiles.has(id))tiles.set(id,{dirty:false});});
+      },
+      dab(x0,y0,left,top,w,h,ensure){
+        const r=tool===0?0:rt.halo;
+        ensure(rt,Math.max(0,left-r),Math.max(0,top-r),Math.min(doc.width,left+w+r),Math.min(doc.height,top+h+r));
+        if(!api.retouch_dab(left,top,w,h,left-x0,top-y0))return false;
+        visit(left,top,w,h,id=>{tiles.get(id).dirty=true;});
+        return true;
+      },
+      image(left,top,w,h){
+        const ptr=api.retouch_image(left,top,w,h);
+        if(!ptr)throw Error("Retouch image dimensions");
+        const result=new ImageData(w,h);
+        result.data.set(bytes(api,ptr,w*h*4));
+        return result;
+      }
+    };
+  };
+
+  const effectBlends=["source-over","multiply","screen","darken","lighten","exclusion","difference","overlay","hard-light"];
+  desktop.blendRgba=(dst,src,mode)=>{
+    const code=effectBlends.indexOf(mode);
+    if(code<0||src.length!==dst.length)return false;
+    const n=src.length/4,api=planes(n);
+    if(!api)return false;
+    const from=api.plane(0,n),to=api.plane(1,n);
+    bytes(api,from,src.length).set(src);
+    bytes(api,to,dst.length).set(dst);
+    api.composite_rgba(code);
+    dst.set(bytes(api,to,dst.length));
+    return true;
+  };
+  desktop.drawEffect=(ctx,canvas,x,y,mode)=>{
+    if(!raster||mode!=="multiply"&&mode!=="hard-light")return false;
+    const {a,b,c,d,e,f}=ctx.getTransform();
+    if(a!==1||b!==0||c!==0||d!==1||!Number.isInteger(x+e)||!Number.isInteger(y+f))return false;
+    const left=Math.max(x+e,0),top=Math.max(y+f,0);
+    const w=Math.min(x+e+canvas.width,ctx.canvas.width)-left;
+    const h=Math.min(y+f+canvas.height,ctx.canvas.height)-top;
+    if(w<=0||h<=0)return true;
+    if(w>32767)return false;
+    const tile=document.createElement("canvas");
+    tile.width=w;
+    tile.height=Math.max(1,Math.min(h,Math.floor(524288/w),8192));
+    const temp=tile.getContext("2d",{willReadFrequently:true});
+    const src=canvas.getContext("2d");
+    ctx.save();
+    try{
+      ctx.resetTransform();
+      ctx.globalCompositeOperation="source-over";
+      for(let pos=0;pos<h;pos+=tile.height){
+        const rows=Math.min(tile.height,h-pos);
+        const dst=ctx.getImageData(left,top+pos,w,rows);
+        const part=src.getImageData(left-x-e,top-y-f+pos,w,rows);
+        desktop.blendRgba(dst.data,part.data,mode);
+        temp.putImageData(dst,0,0);
+        // Keep the destination's clip in force, including partial redraws.
+        // putImageData on the destination would ignore it.
+        ctx.clearRect(left,top+pos,w,rows);
+        ctx.drawImage(tile,0,0,w,rows,left,top+pos,w,rows);
+      }
+    }finally{
+      ctx.restore();
+      tile.width=0;
+    }
+    return true;
+  };
+
+  // A layer's alpha crosses the bridge once. Each effect uses that same
+  // coverage and a reusable mask. Only the finished RGBA planes come back.
+  desktop.layerEffects=(w,h,sw,sh,ox,oy,pixels)=>{
+    if(!raster||w*h>16*1024*1024||sw*sh*4!==pixels.length)return;
+    const api=new WebAssembly.Instance(raster,{math:Math}).exports;
+    const src=api.fx_begin(w,h,sw,sh,ox,oy);
+    if(!src)return;
+    bytes(api,src,pixels.length).set(pixels);
+    const dst=api.fx_shape();
+    const update=(out,fn)=>{
+      const view=bytes(api,dst,out.length);
+      view.set(out);fn();out.set(view);
+    };
+    const number=v=>Number.isFinite(v)?Math.max(0,Math.min(255,v)):0;
+    return {
+      get coverage(){return new Float32Array(api.memory.buffer,api.fx_coverage(),w*h);},
+      filter(x,y,invert,grow,blur){api.fx_filter(x,y,+invert,grow,blur);},
+      paint(out,kind,flag,opacity,color,a=0,b=0){
+        const mode={shadow:0,inner:1,solid:2,satin:3,bevel:4}[kind];
+        update(out,()=>api.fx_paint(mode,+!!flag,number(color?.r),number(color?.g),number(color?.b),opacity,a,b));
+      },
+      gradient(out,table,opacity,info){
+        const address=api.fx_palette(1025,1);
+        new Float32Array(api.memory.buffer,address,4100).set(table);
+        const {style,reverse,cx,cy,c,s,turn,half,chord}=info;
+        const mode=["linear","radial","diamond","reflected","angle"].indexOf(style);
+        update(out,()=>api.fx_gradient(mode,+reverse,cx,cy,c,s,turn,half,chord,opacity));
+      },
+      pattern(out,data,pw,ph,c,s,scale,fx,fy,px,py,opacity){
+        if(pw*ph*4!==data.length)return false;
+        const address=api.fx_palette(pw,ph);
+        if(!address)return false;
+        new Float32Array(api.memory.buffer,address,data.length).set(data);
+        update(out,()=>api.fx_pattern(pw,ph,c,s,scale,fx,fy,px,py,opacity));
+        return true;
+      },
+      stack(items,fill){
+        const codes=items.map(item=>effectBlends.indexOf(item.blend));
+        if(codes.includes(-1))return false;
+        api.fx_start_stack(fill);
+        items.forEach(({image},i)=>{
+          bytes(api,dst,image.data.length).set(image.data);
+          api.fx_add(codes[i]);
+        });
+        api.fx_stack();
+        return true;
+      },
+      finish(out,done,fill){
+        if(done)bytes(api,api.fx_overlay_bytes(),done.length).set(done);
+        update(out,()=>api.fx_finish(fill));
+      }
+    };
+  };
+
+  let shared, release, lastUsed;
+  function collect() {
+    if(!shared)return;
+    const remaining = lastUsed + 2000 - performance.now();
+    if(remaining>0){release=setTimeout(collect,remaining);return;}
+    release=null;
+    shared=null;
+  }
+  function planes(n) {
+    if(!raster || !Number.isSafeInteger(n) || n<1 || n>32*1024*1024)return;
+    // Keep a reusable module during a drag. Large canvases should be
+    // collectible as soon as the tool stops, even if the document stays open.
+    const api=shared ||= new WebAssembly.Instance(raster,{math:Math}).exports;
+    lastUsed=performance.now();
+    if(!release&&(n>=262144||api.memory.buffer.byteLength>4*1024*1024))release=setTimeout(collect,2000);
+    return api;
+  }
+  const bytes=(api,ptr,n)=>new Uint8Array(api.memory.buffer,ptr,n);
+  function anchors(data,at,n){
+    const points=[];
+    for(let i=0;i<n;++i,at+=7)points.push([
+      data[at],data[at+1],data[at+2],data[at+3],data[at+4],data[at+5],data[at+6]
+    ]);
+    return points;
+  }
+  desktop.outline={
+    trace(alpha,w,h,{iso,speck,tolerance=.6,angle=.8,reach=4,forced},raw=false){
+      if(forced?.length || w*h!==alpha.length || !(alpha instanceof Uint8Array||alpha instanceof Uint8ClampedArray))return;
+      const api=planes(w*h);
+      const input=api?.outline_mask(alpha.length);
+      if(!input)return;
+      bytes(api,input,alpha.length).set(alpha);
+      const offset=api.outline_trace(w,h,iso||128,speck||3,tolerance,angle,reach,+raw);
+      if(!offset)return;
+      const data=new Float64Array(api.memory.buffer,offset);
+      const result=[];
+      for(let i=1;i<data[0];){
+        const n=data[i++];
+        result.push(raw?Array.from(data.subarray(i,i+n*2)):anchors(data,i,n));
+        i+=n*(raw?2:7);
+      }
+      return result;
+    },
+    fit(points,tolerance,angle,reach,forced){
+      if(points.length<3)return;
+      const n=points.length*2+(forced?.length||0),api=planes(n);
+      const input=api?.outline_points(n);
+      if(!input)return;
+      const src=new Float64Array(api.memory.buffer,input,n);
+      let i=0;
+      for(const p of points){src[i++]=p[0];src[i++]=p[1];}
+      if(forced?.length)src.set(forced,i);
+      const offset=api.outline_fit(points.length,tolerance,angle,reach);
+      if(!offset)return;
+      const out=new Float64Array(api.memory.buffer,offset);
+      return anchors(out,1,out[0]);
+    },
+    nearest(contours,x,y){
+      let n=0;
+      for(const c of contours)n+=1+c.length*7;
+      if(n<28)return;
+      const api=planes(n);
+      const input=api?.outline_points(n);
+      if(!input)return;
+      const src=new Float64Array(api.memory.buffer,input,n);
+      let i=0;
+      for(const c of contours){
+        src[i++]=c.length;
+        for(const p of c){
+          src[i++]=p[0];src[i++]=p[1];src[i++]=p[2];src[i++]=p[3];
+          src[i++]=p[4];src[i++]=p[5];src[i++]=p[6];
+        }
+      }
+      const offset=api.outline_nearest(x,y);
+      if(!offset)return;
+      const r=new Float64Array(api.memory.buffer,offset,7);
+      return {c:r[0],i:r[1],t:r[2],x:r[3],y:r[4],d2:r[5],distance:r[6]};
+    }
+  };
+  function bubbleMask(mask,w,h,apply){
+    const api=planes(w*h);
+    if(!api||mask.length!==w*h||w>500000||h>500000)return;
+    const ptr=api.plane(5,w*h);
+    bytes(api,ptr,mask.length).set(mask);
+    return apply(api,ptr);
+  }
+  // Geometry uses measured word widths and kerning from the editor, so
+  // fallback fonts and language-specific punctuation keep the same metrics.
+  desktop.lettering={
+    fit(op,text,room,k,n=0,clear=0,extra){
+      const m=text.words.length, h=room?.half.length||0;
+      if(!m||m>1024||n>64||n>m||h>65536||!Number.isFinite(k)||k<=0)return;
+      const len=6+3*m+h+n;
+      const api=planes(len);
+      if(!api)return;
+      const ptr=api.lettering_input(len);
+      if(!ptr)return;
+      const src=new Float64Array(api.memory.buffer,ptr,len);
+      src[0]=text.lead;src[1]=text.asc;src[2]=text.desc;src[3]=text.hyphen||0;
+      src[4]=room?.top||0;src[5]=room?.cy||0;
+      let j=6;
+      for(let i=0;i<m;i++){
+        const w=text.words[i];
+        src[j++]=w.w;src[j++]=w.gap;src[j++]=+!!w.hy;
+      }
+      if(h)src.set(room.half,j);
+      if(extra)src.set(extra,j+h);
+      const ret=api.lettering_fit(op,m,h,k,n,clear);
+      if(!ret)return;
+      const data=new Float64Array(api.memory.buffer,ret,op===0?2:1);
+      const value=data[0];
+      if(op===0)return data[1] ? {n:data[1],clear:value} : {clear:value,n:0};
+      if(op===4)return value===1;
+      if(op!==1)return value;
+      if(!Number.isFinite(value))return null;
+      const lines=new Float64Array(api.memory.buffer,ret+8,4*n);
+      const ends=[],widths=[],bands=[];
+      for(let i=0;i<lines.length;i+=4){
+        ends.push(lines[i]);widths.push(lines[i+1]);bands.push([lines[i+2],lines[i+3]]);
+      }
+      return {ends,cost:value,widths,bands};
+    },
+    shared(bubble,cx,cy,own,others,lent){
+      if(!own||!others?.length||others.length>1024||bubble.height>65536)return;
+      const boxes=[own,...others];
+      let len=4*boxes.length+bubble.height;
+      for(let y=0;y<bubble.height;y++)len+=bubble.runs[y].length;
+      const api=planes(len);
+      if(!api)return;
+      const ptr=api.lettering_input(len);
+      if(!ptr)return;
+      const data=new Float64Array(api.memory.buffer,ptr,len);
+      let i=0;
+      for(const b of boxes){
+        data[i++]=b.left;data[i++]=b.top;data[i++]=b.right;data[i++]=b.bottom;
+      }
+      for(let y=0;y<bubble.height;y++){
+        const line=bubble.runs[y];
+        data[i++]=line.length;data.set(line,i);i+=line.length;
+      }
+      const ret=api.lettering_room(others.length,cx,bubble.top,lent||0,bubble.height);
+      if(ret)return {top:bubble.top,half:new Float32Array(new Float64Array(api.memory.buffer,ret,bubble.height)),cx,cy};
+    }
+  };
+  desktop.textMask={
+    process(op,mask,w,h,rgba,r=0,least=0){
+      const size=w*h;
+      if(!Number.isInteger(r)||r<0||r>500000||least<0||!Number.isInteger(least)||mask.length!==size ||
+        (op>1&&rgba?.length!==4*size)||w>500000||h>500000)return;
+      const api=planes(size);
+      if(!api)return;
+      const input=api.plane(5,size);
+      bytes(api,input,size).set(mask);
+      if(op>1)bytes(api,api.plane(0,size),size*4).set(rgba);
+      const ret=api.text_mask(op,w,h,r,least);
+      if(!ret)return;
+      if(op===0)return bytes(api,ret,size).slice();
+      if(op===2)return new Int32Array(api.memory.buffer,ret,size).slice();
+      if(op===3){mask.set(bytes(api,ret,size));return mask;}
+      const n=api.text_areas(),out=[];
+      const bounds=new Uint32Array(api.memory.buffer,ret,n*6);
+      const data=api.text_data();
+      for(let j=0;j<bounds.length;j+=6){
+        const left=bounds[j],top=bounds[j+1],width=bounds[j+2],height=bounds[j+3];
+        out.push({left,top,width,height,data:bytes(api,data+bounds[j+5],width*height).slice(),count:bounds[j+4]});
+      }
+      return out;
+    },
+    block(data,stride,left,top,w,h,model,kind,scope){
+      if(left<0||top<0||w<1||h<1||left+w>stride||(top+h)*stride*4>data.length)return;
+      const size=w*h,api=planes(size);
+      if(!api)return;
+      const input=api.plane(5,size),page=api.plane(0,size);
+      const isOutline=kind===-1;
+      const selected=isOutline&&scope?.mask;
+      const clip=selected?api.text_scope(size):0;
+      const hasMask=model?.length===size;
+      if(hasMask)bytes(api,input,size).set(model);
+      const roi=bytes(api,page,size*4);
+      const bits=selected&&bytes(api,clip,size);
+      for(let i=0;i<h;i++){
+        const at=(top+i)*stride+left;
+        roi.set(data.subarray(at*4,(at+w)*4),i*w*4);
+        if(selected)bits.set(selected.subarray(at,at+w),i*w);
+      }
+      const ret=api.text_block(w,h,kind,isOutline?+!!selected:+hasMask);
+      if(ret)return bytes(api,ret,size).slice();
+    }
+  };
+  desktop.bubbles={
+    pick(data,w,h,x,y,tolerance){
+      const n=w*h,api=planes(n);
+      if(!api||n*4!==data.length||w>500000||h>500000||!(tolerance>=0&&tolerance<=255))return;
+      const src=api.plane(0,n),mask=api.plane(5,n),ray=api.bubble_rays();
+      bytes(api,src,n*4).set(data);
+      const dirs=new Float64Array(api.memory.buffer,ray,32);
+      for(let i=0;i<16;i++){
+        const angle=i*Math.PI/8;
+        dirs[2*i]=Math.cos(angle);
+        dirs[2*i+1]=Math.sin(angle);
+      }
+      const result=api.bubble_region(w,h,x,y,tolerance);
+      if(!result)return;
+      const [id,left,top,right,bottom]=new Uint32Array(api.memory.buffer,result,5);
+      if(id===0||id===256)return {error:id?"small":"background"};
+      return {labels:bytes(api,mask,n).slice(),region:{id,box:{left,top,right,bottom}}};
+    },
+    complete(rgb,known,w,h){
+      const n=w*h;
+      if(n>8*1024*1024||rgb.length!==3*n)return;
+      return bubbleMask(known,w,h,api=>{
+        const ptr=api.bubble_paper(n);
+        if(!ptr)return;
+        new Float32Array(api.memory.buffer,ptr,rgb.length).set(rgb);
+        if(api.bubble_complete(w,h))return new Float32Array(api.memory.buffer,ptr,rgb.length).slice();
+      });
+    },
+    render(model,shape,options,left,top,w,h,spike,allocate){
+      const {source,under,footprint}=model;
+      const N=model.count,n=shape.n,sw=source.width,sh=source.height,a=w*h,b=sw*sh;
+      if(a>8*1024*1024||b>8*1024*1024||sw<2||sh<2||source.rgba.length!==4*b||footprint.length!==b)return;
+      const api=planes(Math.max(a,b));
+      if(!api)return;
+      const src=api.plane(0,b),dst=api.plane(1,a),mask=api.plane(5,b);
+      const addr=api.bubble_layout(N,n,b,a,(under?1:0)|(spike?2:0));
+      if(!addr)return;
+      const [meta,contour,background,sprite,gaps,coveredAt]=new Uint32Array(api.memory.buffer,addr,6);
+      const header=new Float64Array(api.memory.buffer,meta,28);
+      header.set([left,top,source.left,source.top,model.stroke,model.edge,model.line,model.inner,
+        ...model.ink,...model.fill,...model.outside,model.fillLuma]);
+      if(spike){
+        header.set([model.spike.anchorIndex,...spike.anchor,...spike.anchorNew,...spike.tip,...spike.tipNew,spike.turnBy],18);
+        new Float32Array(api.memory.buffer,sprite,b).set(model.spike.mask);
+      }else header.fill(0,18);
+      const coords=new Float64Array(api.memory.buffer,contour,3*N+4*n);
+      coords.set(model.points);coords.set(model.angle,N*2);
+      coords.set(shape.x,N*3);coords.set(shape.y,N*3+n);coords.set(shape.src,N*3+2*n);coords.set(shape.angle,N*3+3*n);
+      bytes(api,src,4*b).set(source.rgba);
+      bytes(api,mask,b).set(footprint);
+      if(under)bytes(api,background,3*b).set(under);
+      const quick=!!options.quick,painted=(model.plainOutside||!!under)&&options.paintGap!==false;
+      const flags=(shape.inverted?1:0)|(model.plainOutside?2:0)|(model.flat||quick?4:0)|(options.cleared?8:0)|
+        (model.halo?16:0)|(painted?32:0);
+      const gapCount=api.bubble_render(w,h,sw,sh,flags);
+      if(gapCount<0)return;
+      const out=(key,Type,ptr,len)=>{
+        const result=quick?allocate(key,Type,len):new Type(len);
+        result.set(bytes(api,ptr,len));
+        return result;
+      };
+      return {left,top,width:w,height:h,rgba:out("rgba",Uint8ClampedArray,dst,4*a),
+        gap:out("gap",Uint8Array,gaps,a),gapCount,covered:out("covered",Uint8Array,coveredAt,a),painted,quick};
+    },
+    distance(mask,w,h){
+      return bubbleMask(mask,w,h,api=>{
+        const out=api.bubble_distances(w,h,0);
+        if(out)return new Float32Array(api.memory.buffer,out,w*h).slice();
+      });
+    },
+    morph(mask,w,h,amount,shrink){
+      return bubbleMask(mask,w,h,(api,ptr)=>{
+        if(api.bubble_morph(w,h,amount,+shrink))return bytes(api,ptr,w*h).slice();
+      });
+    },
+    fill(mask,w,h){
+      return bubbleMask(mask,w,h,(api,ptr)=>{
+        if(api.bubble_holes(w,h))return bytes(api,ptr,w*h).slice();
+      });
+    },
+    pieces(mask,w,h){
+      return bubbleMask(mask,w,h,api=>{
+        const labels=api.bubble_pieces(w,h);
+        if(!labels)return;
+        const label=new Int32Array(api.memory.buffer,labels,w*h).slice();
+        const sizes=Array.from(new Uint32Array(api.memory.buffer,api.bubble_sizes(),api.bubble_count()));
+        return {label,sizes};
+      });
+    }
+  };
+  desktop.layMesh=(out,w,h,pixels,sw,sh,destX,destY,cols,rows)=>{
+    const count=(cols+1)*(rows+1);
+    const api=planes(Math.max(w*h,sw*sh));
+    if(!api||out.length!==w*h*4||pixels.length!==sw*sh*4||!Number.isSafeInteger(count)||count>65536)return false;
+    const source=api.plane(0,sw*sh),target=api.plane(1,w*h),grid=api.mesh_grid(count);
+    if(!source || !target || !grid)return false;
+    const points=new Float64Array(api.memory.buffer,grid,count*2);
+    for(let i=0;i<count;i++){
+      points[2*i]=destX(i);
+      points[2*i+1]=destY(i);
+    }
+    bytes(api,source,pixels.length).set(pixels);
+    const dest=bytes(api,target,out.length);
+    dest.set(out);
+    if(!api.mesh_render(sw,sh,w,h,cols,rows))return false;
+    out.set(dest);
+    return true;
+  };
+  desktop.perspective=(gray,w,h,lean)=>{
+    if(!raster || !(gray instanceof Uint8Array || gray instanceof Uint8ClampedArray) ||
+      !Number.isInteger(w) || !Number.isInteger(h) || !Number.isFinite(lean) || gray.length!==w*h)return;
+    const api=planes(w*h);
+    if(!api)return;
+    if(!release)release=setTimeout(collect,2000);
+    const ptr=api.perspective_input(gray.length);
+    if(!ptr)return;
+    bytes(api,ptr,gray.length).set(gray);
+    const out=api.perspective_detect(w,h,lean);
+    if(!out)return null;
+    const [a,b,c,x,y,z,along,down]=new Float64Array(api.memory.buffer,out,8);
+    return {across:[a,b,c],down:[x,y,z],found:{across:!!along,down:!!down}};
+  };
+  desktop.blurPixels=(pixels,w,h,settings,clamp,out,weights,opaque,locked)=>{
+    const n=w*h,api=planes(n);
+    if(!api || !settings || w>500000 || h>500000)return false;
+    const {motion,k,recursive:f}=settings;
+    const coeff=motion || k || [f.n0,f.n1,f.n2,f.n3,f.m1,f.m2,f.m3,f.m4,f.d1,f.d2,f.d3,f.d4,f.causal,f.anti];
+    if(coeff.length>43)return false;
+    const table=api.blur_table(),buffer=out?api.plane(0,n):api.blur_channel(n);
+    const mask=weights&&api.plane(5,weights.length);
+    new Float64Array(api.memory.buffer,table,coeff.length).set(coeff);
+    if(weights)bytes(api,mask,weights.length).set(weights);
+    const view=()=>out?bytes(api,buffer,n*4):new Float32Array(api.memory.buffer,buffer,n);
+    view().set(pixels);
+    if(!api.blur(w,h,motion?0:coeff.length,(clamp?1:0)|(out?2:0)|(opaque?4:0)|(locked?8:0)|(weights?16:0),
+      out?.left||0,out?.top||0,out?.right||w,out?.bottom||h))return false;
+    pixels.set(view());
+    return true;
+  };
+  desktop.adjustPixels=(pixels,adjustment,tables)=>{
+    const api=planes(pixels.length/4);
+    if(!api)return false;
+    const src=api.plane(0,pixels.length/4);
+    bytes(api,src,pixels.length).set(pixels);
+    if(tables){
+      const map=bytes(api,api.plane(2,0),3*256);
+      for(let i=0;i<3;i++)map.set(tables[i],i*256);
+      api.adjust_map(+(adjustment.type==="threshold"||adjustment.type==="gradient map"));
+    }else{
+      const {hue=0,saturation=0,lightness=0}=(adjustment.colorize?adjustment.colorization:adjustment.master)||{};
+      api.adjust_hue(hue,saturation,lightness,+!!adjustment.colorize);
+    }
+    pixels.set(bytes(api,src,pixels.length));
+    return true;
+  };
+  desktop.mixPixels=(pixels,backdrop,mode,limits,opacity,x,y,width)=>{
+    if(!Number.isInteger(width)||width<1||pixels.length!==backdrop.length||
+      limits?.length>8||mode==="dissolve"&&(!Number.isInteger(x)||!Number.isInteger(y)))return false;
+    const n=pixels.length/4,api=planes(n);
+    if(!api)return false;
+    const src=api.plane(0,n),dst=api.plane(1,n);
+    bytes(api,src,pixels.length).set(pixels);
+    bytes(api,dst,pixels.length).set(backdrop);
+    if(limits?.length){
+      const ptr=api.plane(3,0);
+      const data=new Float64Array(api.memory.buffer,ptr,limits.length*6);
+      limits.forEach(({index,source,range},i)=>data.set([index,+source,...range],i*6));
+    }
+    if(!api.mix(Math.max(0,blendNames.indexOf(mode)),limits?.length||0,opacity,x,y,width))return false;
+    pixels.set(bytes(api,src,pixels.length));
+    return true;
+  };
+  desktop.gradientPixels=(spec,box,scale,ramp,image,cover)=>{
+    const {width:w,height:h}=image,n=w*h;
+    const api=planes(n);
+    if(!api||ramp.length!==4100)return false;
+    const src=api.plane(0,n),dst=cover&&api.plane(1,n);
+    const ptr=api.plane(4,0);
+    new Float32Array(api.memory.buffer,ptr,4100).set(ramp);
+    const [sx,sy]=spec.start,style=shapes.indexOf(spec.type);
+    const flags=(cover?1:0)|(spec.reverse?2:0)|(spec.dither!==false?4:0);
+    if(!api.gradient(w,h,box.left,box.top,scale,sx,sy,spec.end[0]-sx,spec.end[1]-sy,
+      style<0?0:style,spec.opacity===undefined?1:spec.opacity,flags))return false;
+    image.data.set(bytes(api,src,n*4));
+    if(cover)cover.data.set(bytes(api,dst,n*4));
+    return true;
+  };
+  desktop.wandPixels=(pixels,w,h,x,y,tolerance,contiguous,alpha)=>{
+    const n=w*h,api=planes(n);
+    if(!api||pixels.length!==n*4||!Number.isFinite(tolerance)||tolerance<0)return null;
+    const src=api.plane(0,n),mask=api.plane(5,n);
+    bytes(api,src,n*4).set(pixels);
+    if(!api.wand(w,h,x,y,Math.min(255,tolerance),(contiguous?1:0)|(alpha?2:0)))return null;
+    const [left,top,right,bottom]=new Uint32Array(api.memory.buffer,api.plane(7,0),4);
+    return {seen:bytes(api,mask,n).slice(),left,top,right,bottom};
+  };
+  desktop.chamfer=(dist,w,h,free)=>{
+    const n=w*h,api=planes(n);
+    if(!api||dist.length!==n)return false;
+    const ptr=api.plane(6,n);
+    const plane=new Uint16Array(api.memory.buffer,ptr,n);
+    plane.set(dist);
+    if(!api.chamfer(w,h,+!!free))return false;
+    dist.set(plane);
+    return true;
+  };
+}

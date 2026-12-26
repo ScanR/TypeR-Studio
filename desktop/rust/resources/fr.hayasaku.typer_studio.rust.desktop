@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=TypeR Studio Rust
+GenericName=Image editor
+GenericName[fr]=Éditeur d’images
+Comment=Typeset manga, manhwa and comics
+Comment[fr]=Lettrage de mangas, de manhwas et de bandes dessinées
+Exec=typer-studio-rust %U
+Icon=fr.hayasaku.typer_studio.rust
+Terminal=false
+StartupNotify=true
+Categories=Graphics;2DGraphics;RasterGraphics;
+MimeType=image/vnd.adobe.photoshop;image/png;image/jpeg;image/webp;image/tiff;application/zip;x-scheme-handler/typer-studio;

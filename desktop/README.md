@@ -4,12 +4,17 @@ L'application de bureau de TypeR, pour Mac, Windows et Linux. Elle embarque le m
 web (`web/`) et ajoute ce qu'un onglet ne peut pas faire : barre de menus du Mac, raccourcis de
 Photoshop, ouverture depuis le système, hors-ligne dès le premier lancement, mises à jour signées.
 
+L’[édition Rust](rust/README.md) utilise la vue web du système et conserve un profil séparé.
+Pour la lancer après avoir installé la cible Rust WebAssembly, utiliser `npm run start:rust`.
+Les vérifications et les builds de cette édition passent par `npm run test:rust` et
+`npm run dist:rust`. Les commandes ci-dessous restent celles de l’édition Electron.
+
 ## Au quotidien
 
 ```sh
 npm install          # une seule fois
 npm start            # lance l'app depuis les sources
-npm test             # 41 vérifications sur l'app réelle, sans connexion
+npm test             # vérifications sur l'app réelle, sans connexion
 ```
 
 ### Adobe Firefly, connexion expérimentale

@@ -576,6 +576,11 @@
     return { advance, ascent, descent, inkLeft, inkRight, fontAscent, fontDescent, placed };
   };
 
+  // GTK's canvas can round every letter to a whole pixel. Use one font
+  // measurement for fitting a line, placing it and walking its caret.
+  const runMetrics = (shown, style, size) =>
+    window.TypeRDesktop?.measureGlyphs?.(Fonts.resolve(style), style, shown, size, spacingOf(style)) || measureCtx.measureText(shown);
+
   const measureRuns = (runs, resolution) => {
     if (runs.length && runs[0].vertical) return measureColumn(runs, resolution);
     let advance = 0;
@@ -599,7 +604,7 @@
       if (before && before.style.kerning && !run.style.kerning && run.style.autoKern !== "manual" && before.text && run.text && sameLetters(before.style, run.style, resolution)) {
         const left = shownText({ text: before.text.slice(-1), style: run.style });
         const right = shownText({ text: run.text[0], style: run.style });
-        advance += (measureCtx.measureText(left + right).width - measureCtx.measureText(left).width - measureCtx.measureText(right).width) * scaleX;
+        advance += (runMetrics(left + right, run.style, size).width - runMetrics(left, run.style, size).width - runMetrics(right, run.style, size).width) * scaleX;
       }
       // Each letter kerned by hand is drawn on its own, after its space (none at a line's start).
       // A tab draws nothing: what follows it starts at the next stop.
@@ -611,7 +616,7 @@
           return;
         }
         const shown = shownText({ text, style: run.style });
-        const m = measureCtx.measureText(shown);
+        const m = runMetrics(shown, run.style, size);
         placed.push({ run, shown, text, x: advance, size, scaleX, scaleY, shift });
         inkLeft = Math.min(inkLeft, advance - m.actualBoundingBoxLeft * scaleX);
         inkRight = Math.max(inkRight, advance + m.actualBoundingBoxRight * scaleX);
@@ -1020,7 +1025,7 @@
       const share = ch ? hangShare(ch) : 0;
       if (!share) return ends.push(0);
       setRunFont(measureCtx, item.run.style, item.size);
-      ends.push(measureCtx.measureText(ch).width * item.scaleX * share);
+      ends.push(runMetrics(ch, item.run.style, item.size).width * item.scaleX * share);
     });
     return ends;
   };
@@ -1394,7 +1399,10 @@
     return remember(result);
   };
 
-  const anchorOf = (lt, doc) => [(lt.textClickPoint.horizontal / 100) * doc.width, (lt.textClickPoint.vertical / 100) * doc.height];
+  // Pixel coordinates stored as percentages can drift by a fraction of a
+  // floating-point unit after a one-pixel nudge, changing the rounded bounds.
+  const anchorPx = (percent, size) => Math.round(percent * size * 1e7) / 1e9;
+  const anchorOf = (lt, doc) => [anchorPx(lt.textClickPoint.horizontal, doc.width), anchorPx(lt.textClickPoint.vertical, doc.height)];
 
   const layoutLayer = (layer, doc) => {
     const lt = layer.params.layerText;
@@ -1618,7 +1626,7 @@
             continue;
           }
           const sub = sameLen ? shownFull.slice(0, k) : shownText({ text: src.slice(0, k), style });
-          xs.push(line.x + measureCtx.measureText(sub).width * scaleX + moved(k));
+          xs.push(line.x + runMetrics(sub, style, runSize).width * scaleX + moved(k));
         }
         return xs;
       }
@@ -1688,6 +1696,10 @@
                     if (k >= line.firstGap && k < line.lastGap && piece[k] === " ") delta += line.extra;
                     cachedXs[k+1] += delta;
                   }
+                  // WebKit can round the full run differently from the sum
+                  // of its words. The last caret belongs at the drawn edge.
+                  const edge = line.x + line.m.advance;
+                  if (Math.abs(cachedXs[len] - edge) < 1 / 1024) cachedXs[len] = edge;
                 }
               }
               return cachedXs;
@@ -3285,9 +3297,10 @@
     const image = new ImageData(w, h);
     const px = image.data;
     const covered = gray ? new ImageData(w, h) : null;
-    const grays = gray ? new Float32Array(GRADIENT_STEPS + 1) : null;
-    if (gray) for (let i = 0; i <= GRADIENT_STEPS; i++) grays[i] = 0.299 * table[i * 4] + 0.587 * table[i * 4 + 1] + 0.114 * table[i * 4 + 2];
-    for (let y = 0; y < h; y++) {
+    const native = window.TypeRDesktop?.gradientPixels?.(spec, box, scale, table, image, covered);
+    const grays = !native && gray ? new Float32Array(GRADIENT_STEPS + 1) : null;
+    if (grays) for (let i = 0; i <= GRADIENT_STEPS; i++) grays[i] = 0.299 * table[i * 4] + 0.587 * table[i * 4 + 1] + 0.114 * table[i * 4 + 2];
+    if (!native) for (let y = 0; y < h; y++) {
       const py = box.top + (y + 0.5) / scale;
       for (let x = 0; x < w; x++) {
         let t = place(box.left + (x + 0.5) / scale, py);
@@ -3580,6 +3593,23 @@
   // Such a stroke drawn again from its points, piece by piece as it was painted
   const drawFaded = (ctx, op, mask) => {
     if (!op.points.length) return;
+    // The antialiasing of a subpixel path on one large surface can differ
+    // from the tiles used live. Replay the same tile intersections for
+    // opacity, erasure and masks so a long undo restores the exact pixels.
+    if (window.TypeRDesktop?.tiledStrokeReplay) {
+      const m = ctx.getTransform();
+      if (m.a === 1 && m.b === 0 && m.c === 0 && m.d === 1) {
+        const live = { op };
+        const entry = { canvas: ctx.canvas, ctx };
+        try {
+          for (let i = 0; i < op.points.length; i++) {
+            const segment = i ? [op.points[i - 1], op.points[i]] : [op.points[i]];
+            fadeSegment(entry, live, segment, -m.e, -m.f, mask);
+          }
+        } finally { dropFade(live); }
+        return;
+      }
+    }
     const box = tipBox(op.points, op.size);
     const cover = canvasLike(ctx.canvas, box.width, box.height);
     const c = cover.getContext("2d");
@@ -3941,6 +3971,15 @@
     live.savedTiles = null;
     live.savedBytes = 0;
   };
+  const notePainted = (entry, rect) => {
+    if (!entry.paintedTiles || emptyRect(rect)) return;
+    for (let y = Math.floor(rect.top / UNDO_TILE); y * UNDO_TILE < rect.bottom; y++) {
+      for (let x = Math.floor(rect.left / UNDO_TILE); x * UNDO_TILE < rect.right; x++) entry.paintedTiles.add(y * 65536 + x);
+    }
+  };
+  // A tile must not hold on to the full previous revision of the GPU image.
+  // Route the copy through one small shared surface, without a CPU readback.
+  let undoScratch = null;
   const captureBeforeStroke = (entry, live, rect) => {
     if (!live || !live.savedTiles || emptyRect(rect)) return;
     const tx0 = Math.floor(rect.left / UNDO_TILE);
@@ -3971,7 +4010,12 @@
         const canvas = canvasLike(entry.canvas, w, h);
         const c = canvas.getContext("2d");
         c.globalCompositeOperation = "copy";
-        c.drawImage(entry.canvas, x, y, w, h, 0, 0, w, h);
+        if (window.TypeRDesktop?.stageDirtyPixels && entry.canvas.width * entry.canvas.height > 2e6 && !readOften.has(entry.canvas)) {
+          if (!undoScratch) undoScratch = newCanvas(UNDO_TILE, UNDO_TILE).getContext("2d");
+          undoScratch.globalCompositeOperation = "copy";
+          undoScratch.drawImage(entry.canvas, x, y, w, h, 0, 0, w, h);
+          c.drawImage(undoScratch.canvas, 0, 0);
+        } else c.drawImage(entry.canvas, x, y, w, h, 0, 0, w, h);
         live.savedTiles.set(key, { x, y, w, h, key, canvas });
         live.savedBytes += bytes;
       }
@@ -4058,7 +4102,9 @@
           const patch = entry.undos.pop();
           for (const tile of patch.tiles) {
             entry.ctx.clearRect(tile.x, tile.y, tile.w, tile.h);
-            if (tile.canvas) {
+            if (tile.before) {
+              entry.ctx.putImageData(tile.before, tile.x, tile.y);
+            } else if (tile.canvas) {
               entry.ctx.drawImage(tile.canvas, tile.x, tile.y);
               releaseCanvas(tile.canvas);
             } else if (entry.paintedTiles) {
@@ -4085,7 +4131,9 @@
       const cx1 = Math.max(doc.width, doc.width - dx, left + w);
       const cy1 = Math.max(doc.height, doc.height - dy, top + h);
       const canvas = newCanvas(cx1 - cx0, cy1 - cy0);
-      const cpu = forPreset || (entry && readOften.has(entry.canvas));
+      // WebKitGTK switches backing stores after repeated pixel reads.
+      // Mixing the two changes edge antialiasing when replaying pen history.
+      const cpu = forPreset || window.TypeRDesktop?.softwarePaint || (entry && readOften.has(entry.canvas));
       const ctx = canvas.getContext("2d", cpu ? { willReadFrequently: true } : undefined);
       if (cpu) readOften.add(canvas);
       // Undo starts from the nearest picture saved along the way, not from the first stroke
@@ -4116,26 +4164,36 @@
     if (entry.paint.length < paint.length) {
       let dirty = null;
       const trackUndo = paint.length - entry.paint.length <= 4;
+      // Only two checkpoints survive. Replaying a restored chapter must not
+      // allocate dozens of full-page canvases or a prefix for every stroke.
+      const oldestMark = (Math.floor(paint.length / MARK_EVERY) - 1) * MARK_EVERY;
+      let bounded = true;
       for (let i = entry.paint.length; i < paint.length; i++) {
         const op = paint[i];
         const opRect = paintOpRect(op);
         let tempLive = null;
-        if (trackUndo && opRect) {
-          tempLive = { savedTiles: new Map(), savedBytes: 0 };
+        if (opRect) {
           const onC = withinCanvas({ left: opRect.left - entry.cx0, top: opRect.top - entry.cy0, right: opRect.right - entry.cx0, bottom: opRect.bottom - entry.cy0 }, entry.canvas);
-          captureBeforeStroke(entry, tempLive, onC);
-          dirty = unionOf(dirty, onC);
+          if (trackUndo) {
+            tempLive = { savedTiles: new Map(), savedBytes: 0 };
+            captureBeforeStroke(entry, tempLive, onC);
+          } else notePainted(entry, onC);
+          if (bounded) dirty = unionOf(dirty, onC);
         } else {
-          // Non-tracked op may paint anywhere on the layer: stop assuming untouched tiles are blank
+          // A fill can change any pixel. A later stroke must not narrow it.
           entry.paintedTiles = null;
+          bounded = false;
           dirty = null;
         }
         drawOp(entry.ctx, op);
-        const nextSlice = i === paint.length - 1 ? paint : paint.slice(0, i + 1);
-        if (tempLive && tempLive.savedTiles && tempLive.savedTiles.size) {
-          pushUndoPatch(entry, nextSlice, i === entry.paint.length ? entry.paint : paint.slice(0, i), Array.from(tempLive.savedTiles.values()), tempLive.savedBytes);
+        const checkpoint = i + 1 >= oldestMark && (i + 1) % MARK_EVERY === 0;
+        if (checkpoint || tempLive?.savedTiles?.size) {
+          const nextSlice = i === paint.length - 1 ? paint : paint.slice(0, i + 1);
+          if (tempLive?.savedTiles?.size) {
+            pushUndoPatch(entry, nextSlice, i === entry.paint.length ? entry.paint : paint.slice(0, i), Array.from(tempLive.savedTiles.values()), tempLive.savedBytes);
+          }
+          if (checkpoint) markRaster(entry, nextSlice);
         }
-        if ((i + 1) % MARK_EVERY === 0) markRaster(entry, nextSlice);
       }
       entry.paint = paint;
       entry.version++;
@@ -4246,6 +4304,7 @@
     const h = Math.min(doc.height, (my1 + 1) * RT_TILE) - rtop;
     const data = rtRead(rt, rl, rtop, w, h, false);
     const orig = rt.all ? rtRead(rt, rl, rtop, w, h, true) : null;
+    if (rt.native) return rt.native.load(rl, rtop, w, h, data, orig);
     for (let ty = my0; ty <= my1; ty++) {
       for (let tx = mx0; tx <= mx1; tx++) {
         const key = ty * RT_KEY + tx;
@@ -4541,6 +4600,7 @@
   // its alpha; sampling all layers, the page's pixels where the stroke passed, the target's own
   // elsewhere
   const rtImage = (rt, left, top, width, height) => {
+    if (rt.native) return rt.native.image(left, top, width, height);
     const image = new ImageData(width, height);
     const out = image.data;
     for (let ty = Math.floor(top / RT_TILE); ty * RT_TILE < top + height; ty++) {
@@ -4658,7 +4718,6 @@
     const half = Math.ceil(size / 2) + 1;
     rt.half = half;
     rt.side = half * 2;
-    rt.kw = new Float32Array(rt.side * rt.side);
     const cover = dabCoverage(size, Math.max(0, Math.min(100, Number(fields.hardness) || 0)), rt.side);
     const smudge = tool === "smudge";
     rt.spacing = Math.max(1, smudge ? size * SMUDGE_SPACING : size / 4);
@@ -4676,6 +4735,9 @@
       const gray = grayOf(finger);
       rt.finger = rt.gray ? [gray, gray, gray, 255] : [finger.r, finger.g, finger.b, 255];
     }
+    rt.native = window.TypeRDesktop?.beginRetouch?.(rt, RT_TILE, RT_KEY);
+    if (rt.native) rt.lay = null;
+    else rt.kw = new Float32Array(rt.side * rt.side);
     doc.liveStroke = live;
     return true;
   };
@@ -4703,7 +4765,9 @@
       const right = Math.min(rt.doc.width, x0 + rt.side);
       const bottom = Math.min(rt.doc.height, y0 + rt.side);
       if (right <= left || bottom <= top) return;
-      const changed = rt.tool === "smudge" ? smudgeDab(rt, x0, y0, left, top, right - left, bottom - top) : focusDab(rt, x0, y0, left, top, right - left, bottom - top);
+      const changed = rt.native
+        ? rt.native.dab(x0, y0, left, top, right - left, bottom - top, rtEnsure)
+        : (rt.tool === "smudge" ? smudgeDab : focusDab)(rt, x0, y0, left, top, right - left, bottom - top);
       if (changed) area = unionOf(area, { left, top, right, bottom });
     });
     if (area) rtShow(rt, live, area);
@@ -4883,6 +4947,7 @@
   // A rectangle of the page as the stroke leaves it: what was there and the stroke over it
   const ptImage = (pt, left, top, width, height) => {
     const image = new ImageData(width, height);
+    if (pt.stroke.composite) return pt.stroke.composite(pt, left, top, image, PT_TILE, PT_KEY);
     const out = image.data;
     const n = width * height * 4;
     if (!pt.buffer || pt.buffer.length < n) pt.buffer = new Float32Array(n);
@@ -5000,9 +5065,7 @@
       // Preserve the bounds used by PSD export and undo checkpoints.
       const rect = withinCanvas({ left: area.left - pt.ox - found.x0, top: area.top - pt.oy - found.y0,
         right: area.right - pt.ox - found.x0, bottom: area.bottom - pt.oy - found.y0 }, entry.canvas);
-      for (let y = Math.floor(rect.top / UNDO_TILE); y * UNDO_TILE < rect.bottom; y++) {
-        for (let x = Math.floor(rect.left / UNDO_TILE); x * UNDO_TILE < rect.right; x++) entry.paintedTiles.add(y * 65536 + x);
-      }
+      notePainted(entry, rect);
     }
     ptEnsure(pt, found, area.left, area.top, area.right, area.bottom);
     const image = ptImage(pt, area.left, area.top, area.right - area.left, area.bottom - area.top);
@@ -5066,6 +5129,8 @@
       });
       piece();
     }
+    const patch = !pt.masked && pieces.length && found?.entry === pt.entry &&
+      window.TypeRDesktop?.presetUndo?.(pt, found.entry, PT_TILE, PT_KEY, UNDO_STROKE_MAX);
     pt.tiles.clear();
     pt.buffer = null;
     if (!pieces.length) {
@@ -5091,8 +5156,12 @@
     const paint = appendStroke(layer.paint, op);
     const entry = rasterCache.get(layer.id);
     if (entry === pt.entry) {
+      const previous = entry.paint;
       entry.paint = paint;
-      if (paint.length % MARK_EVERY === 0) markRaster(entry, paint);
+      if (patch) pushUndoPatch(entry, paint, previous, patch.tiles, patch.bytes);
+      // A preset already stores its painted strips and the recent before-images.
+      // Space full snapshots farther apart while undo has those tiles.
+      if (paint.length % (patch ? 4 * MARK_EVERY : MARK_EVERY) === 0) markRaster(entry, paint);
     } else if (entry) forgetRaster(layer.id, entry);
     if (effectsOn(layer)) settleEffects(doc, layer.id);
     commitState(doc, name, { layers: replaceLayer(doc, layer, { paint }) }, undefined, strokeEnd(doc, layer, live));
@@ -5360,7 +5429,7 @@
   // A text's lines on a canvas, through `transform`, then the anti-aliasing and the blend of
   // the letters' edges: into the page, or into the stroke they stand on.
   // `bands`: the only rows to draw (see keptRows)
-  const drawText = (canvas, ctx, transform, k, lines, stroke, layer, antiAlias, opacity, bands, skipFinish) => {
+  const drawText = (canvas, ctx, transform, k, lines, stroke, layer, antiAlias, opacity, bands, skipFinish, whole) => {
     const [a, b, c, d, e, f] = transform;
     const straight = a === 1 && b === 0 && c === 0 && d === 1 && !verticalOf(layer.params.layerText);
     const gradientStroke = Boolean(stroke && (strokeIsGradient(stroke) || (stroke.outer && stroke.outer.color && stroke.outer.color.gradient)));
@@ -5374,7 +5443,12 @@
       const margin = Math.ceil(strokeReach(stroke) + largest * 0.5 + 8);
       lineBounds = lines.map((line) => [line.baseline - line.m.ascent - margin, line.baseline + line.m.descent + margin]);
     }
-    drawFromOutlines(canvas, ctx, transform, k, (g, x0, y0, tileW, tileH) => {
+    // The Rust renderer computes coverage directly for complete, unrotated
+    // bubbles. Keep the same renderer for every band of a cached paragraph.
+    const direct = whole && straight && window.TypeRDesktop?.drawGlyphs && fillOf(layer) === 1 &&
+      (!stroke || (strokeUnder(layer, stroke) && !stroke.part && !stroke.outer && !stroke.third)) &&
+      window.TypeRDesktop.drawGlyphs(ctx, lines, e, f, k, antiAlias, oneColourOf(layer), stroke, Fonts.resolve, weightOf, spacingOf);
+    if (!direct) drawFromOutlines(canvas, ctx, transform, k, (g, x0, y0, tileW, tileH) => {
       if (lineBounds) {
         const minY = y0 - f;
         const maxY = y0 + tileH - f;
@@ -5599,7 +5673,7 @@
   const drawTextFrom = (entry, ctx, pad, relative, stroke, layer, doc, antiAlias, opacity, entryKey, forLayout) => {
     const { canvas, x, y } = entry;
     const k = outlineScale(relative.lines, 1);
-    const draw = (bands, scale, skipFinish) => drawText(canvas, ctx, [1, 0, 0, 1, -x, -y], scale || k, relative.lines, stroke, layer, antiAlias, opacity, bands, skipFinish);
+    const draw = (bands, scale, skipFinish, whole) => drawText(canvas, ctx, [1, 0, 0, 1, -x, -y], scale || k, relative.lines, stroke, layer, antiAlias, opacity, bands, skipFinish, whole);
     // Drawn whole each time: letters large enough to be drawn at their own size, which is
     // quick, and whose edges a band would cut otherwise; a gradient, which spans all the
     // letters; and a stroke inside the letters or below 100%, drawn apart on canvases that
@@ -5621,7 +5695,7 @@
         if (raw) {
           image = raw.canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
         } else {
-          draw(undefined, k, true);
+          draw(undefined, k, true, true);
           image = ctx.getImageData(0, 0, canvas.width, canvas.height);
           keepText(forLayout, rawKey, { canvas, x, y }, { id: layer.id, params: layer.params, unblended: true });
           entry.canvas = newCanvas(canvas.width, canvas.height);
@@ -5630,7 +5704,7 @@
         entry.canvas.getContext("2d", { willReadFrequently: true }).putImageData(image, 0, 0);
         return;
       }
-      draw();
+      draw(undefined, k, false, true);
       return;
     }
     // All that the pixels of a line depend on, besides the line itself
@@ -5682,6 +5756,7 @@
   // A picture laid on a grid of points, triangle by triangle: `pixels` (sw × sh) spread over
   // `cols` × `rows` cells, the cell corners where destX and destY put them in `out` (W × H)
   const layMesh = (out, W, H, pixels, sw, sh, destX, destY, cols, rows) => {
+    if (window.TypeRDesktop?.layMesh?.(out, W, H, pixels, sw, sh, destX, destY, cols, rows)) return;
     const triangle = (x0, y0, s0, t0, x1, y1, s1, t1, x2, y2, s2, t2) => {
       const area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
       if (Math.abs(area) < 1e-6) return;
@@ -6515,7 +6590,7 @@
       else if (t > 1) t = 1;
       return reverse ? 1 - t : t;
     };
-    return { table, at };
+    return { table, at, style, reverse, cx, cy, c, s, turn, half, chord };
   };
   // The gradient as a picture w × h, across `box`: what a stroke with Fill Type Gradient is
   // painted with
@@ -6538,9 +6613,11 @@
     return canvas;
   };
   // Gradient Overlay over the letters (w × h, at ox, oy in the map), spanning their own bounds
-  const fxGradient = (px, w, h, shape, W, ox, oy, effect, box) => {
-    const { table, at } = fxRamp(effect, box);
+  const fxGradient = (px, w, h, shape, W, ox, oy, effect, box, native) => {
+    const ramp = fxRamp(effect, box);
+    const { table, at } = ramp;
     const opacity = fxNumber(effect.opacity, 0, 100, 100) / 100;
+    if (native) return native.gradient(px, table, opacity, ramp);
     for (let y = 0; y < h; y++) {
       let m = (y + oy) * W + ox;
       let o = y * w * 4;
@@ -6556,7 +6633,7 @@
   // Pattern Overlay over the letters (w × h, at ox, oy in the map): the pattern repeated from
   // their top left, moved by its phase, at its scale and angle. `fx`, `fy`: where these letters
   // are in the layer's, for a part of them.
-  const fxPattern = (px, w, h, shape, W, ox, oy, effect, fx = 0, fy = 0) => {
+  const fxPattern = (px, w, h, shape, W, ox, oy, effect, fx = 0, fy = 0, native) => {
     const pattern = patternOf(effect.pattern);
     if (!pattern || !pattern.w || !pattern.h) return;
     const opacity = fxNumber(effect.opacity, 0, 100, 100) / 100;
@@ -6568,6 +6645,10 @@
     const phaseY = (effect.phase && Number(effect.phase.y)) || 0;
     const { w: pw, h: ph } = pattern;
     const data = patternFiltered(pattern, scale);
+    if (native) {
+      if (native.pattern(px, data, pw, ph, c, s, scale, fx, fy, phaseX, phaseY, opacity)) return;
+      shape = native.coverage;
+    }
     const tw = pw * scale;
     const th = ph * scale;
     // Photoshop repeats an unrotated tile from its first pixel. For a rotation it
@@ -6725,18 +6806,20 @@
     const W = sw + mL + mR;
     const H = sh + mT + mB;
     const N = W * H;
-    const shape = new Float32Array(N);
-    for (let y = 0, o = 3; y < sh; y++) {
+    const native = window.TypeRDesktop?.layerEffects?.(W, H, sw, sh, mL, mT, alpha);
+    const shape = native ? null : new Float32Array(N);
+    if (!native) for (let y = 0, o = 3; y < sh; y++) {
       for (let x = 0, m = (y + mT) * W + mL; x < sw; x++, m++, o += 4) shape[m] = alpha[o] / 255;
     }
-    const work = shadows.length || glow || innerShadows.length || innerGlow || satin || bevel ? new Float32Array(N) : null;
+    const work = !native && (shadows.length || glow || innerShadows.length || innerGlow || satin || bevel) ? new Float32Array(N) : null;
     let dist = null;
     // Shift, grow, blur: the effect's own shape in `work`
     const spread = (effect, amount, dx, dy, invert) => {
       const size = fxSize(effect);
       const s = fxNumber(amount, 0, 100, 0) / 100;
-      fxShift(shape, work, W, H, dx, dy, invert);
       const grow = Math.round(size * s);
+      if (native) return native.filter(dx, dy, invert, grow, Math.min(FX_MAX_BLUR, size - grow));
+      fxShift(shape, work, W, H, dx, dy, invert);
       if (grow > 0) {
         if (!dist) dist = new Float32Array(N);
         fxGrow(work, W, H, grow, dist);
@@ -6751,13 +6834,16 @@
       spread(effect, amount, dx, dy, false);
       // Layer Knocks Out Drop Shadow off (`knockout: false`): the shadow stays whole under them
       const keep = effect.knockout === false ? 0 : normal ? 1 - fill : 1;
-      for (let i = 0; i < N; i++) {
+      if (!native) for (let i = 0; i < N; i++) {
         let v = work[i];
         if (ranged) v = v >= 0.5 ? 1 : v * 2;
         work[i] = v * (1 - shape[i] * keep);
       }
       if (!outside.length || !merged) outside.push({ image: new ImageData(W, H), blend: fxBlendOf(effect) });
-      fxPaint(outside[outside.length - 1].image.data, W, H, work, W, 0, 0, null, false, fxNumber(effect.opacity, 0, 100, 100) / 100, effect.color);
+      const plane = outside[outside.length - 1].image.data;
+      const opacity = fxNumber(effect.opacity, 0, 100, 100) / 100;
+      if (native) native.paint(plane, "shadow", ranged, opacity, effect.color, keep);
+      else fxPaint(plane, W, H, work, W, 0, 0, null, false, opacity, effect.color);
     };
     for (const shadow of shadows) around(shadow, shadow.spread, ...fxOffset(shadow), false);
     if (glow) around(glow, glow.spread, 0, 0, true);
@@ -6773,15 +6859,24 @@
     };
     if (pattern) {
       const anchor = pattern.align === false ? origin : null;
-      fxPattern(onLetters(pattern), sw, sh, shape, W, mL, mT, pattern, (part ? part.x : 0) + (anchor ? anchor.x : 0), (part ? part.y : 0) + (anchor ? anchor.y : 0));
+      fxPattern(onLetters(pattern), sw, sh, shape, W, mL, mT, pattern, (part ? part.x : 0) + (anchor ? anchor.x : 0), (part ? part.y : 0) + (anchor ? anchor.y : 0), native);
     }
-    for (const gradient of stack("gradientOverlay")) fxGradient(onLetters(gradient), sw, sh, shape, W, mL, mT, gradient, part ? part.box : box);
-    for (const overlay of stack("colorOverlay")) fxPaint(onLetters(overlay), sw, sh, null, W, mL, mT, shape, false, fxNumber(overlay.opacity, 0, 100, 100) / 100, overlay.color);
+    const insidePaint = (effect, solid, ranged) => {
+      const px = onLetters(effect);
+      const opacity = fxNumber(effect.opacity, 0, 100, 100) / 100;
+      if (native) native.paint(px, solid ? "solid" : "inner", ranged, opacity, effect.color);
+      else fxPaint(px, sw, sh, solid ? null : work, W, mL, mT, shape, ranged, opacity, effect.color);
+    };
+    for (const gradient of stack("gradientOverlay")) fxGradient(onLetters(gradient), sw, sh, shape, W, mL, mT, gradient, part ? part.box : box, native);
+    for (const overlay of stack("colorOverlay")) insidePaint(overlay, true, false);
     if (innerGlow) {
       spread(innerGlow, innerGlow.choke, 0, 0, true);
-      fxPaint(onLetters(innerGlow), sw, sh, work, W, mL, mT, shape, true, fxNumber(innerGlow.opacity, 0, 100, 100) / 100, innerGlow.color);
+      insidePaint(innerGlow, false, true);
     }
-    if (satin) {
+    if (satin && native) {
+      native.filter(0, 0, false, 0, fxSize(satin));
+      native.paint(onLetters(satin), "satin", satin.invert, satin.opacity / 100, satin.color, ...fxOffset(satin));
+    } else if (satin) {
       // The difference between two softened silhouettes, shifted in opposite directions.
       const [dx,dy] = fxOffset(satin);
       const soft = shape.slice();
@@ -6795,7 +6890,7 @@
     }
     for (const innerShadow of innerShadows) {
       spread(innerShadow, innerShadow.choke, ...fxOffset(innerShadow), true);
-      fxPaint(onLetters(innerShadow), sw, sh, work, W, mL, mT, shape, false, fxNumber(innerShadow.opacity, 0, 100, 100) / 100, innerShadow.color);
+      insidePaint(innerShadow, false, false);
     }
     if (ring) {
       const picture = newCanvas(sw, sh);
@@ -6810,18 +6905,21 @@
     }
     if (bevel && bevel.size > 0) {
       // An inner bevel from the local slope of the softened height map.
-      const soft = shape.slice();
+      const soft = native ? null : shape.slice();
       const size = fxSize(bevel);
-      fxBlur(soft,W,H,Math.min(FX_MAX_BLUR,size));
+      if (native) native.filter(0, 0, false, 0, size);
+      else fxBlur(soft,W,H,Math.min(FX_MAX_BLUR,size));
       const angle = bevel.angle*Math.PI/180;
       const scale = size * (bevel.strength/100) * Math.cos(bevel.altitude*Math.PI/180) * (bevel.down ? -1 : 1);
       const dx = Math.cos(angle)*scale, dy = Math.sin(angle)*scale;
       for (const sign of [-1,1]) {
-        for (let y=mT;y<mT+sh;y++) for (let i=y*W+mL;i<y*W+mL+sw;i++) {
+        if (!native) for (let y=mT;y<mT+sh;y++) for (let i=y*W+mL;i<y*W+mL+sw;i++) {
           work[i] = Math.max(0,sign*((soft[i-1]-soft[i+1])*dx+(soft[i+W]-soft[i-W])*dy));
         }
         const side = sign > 0 ? "highlight" : "shadow";
-        fxPaint(onLetters({blend:bevel[side+"Blend"]}),sw,sh,work,W,mL,mT,shape,false,bevel[side+"Opacity"]/100,bevel[side+"Color"]);
+        const to = onLetters({blend:bevel[side+"Blend"]});
+        if (native) native.paint(to, "bevel", false, bevel[side+"Opacity"]/100, bevel[side+"Color"], sign*dx, sign*dy);
+        else fxPaint(to,sw,sh,work,W,mL,mT,shape,false,bevel[side+"Opacity"]/100,bevel[side+"Color"]);
       }
     }
     // One picture, or the layer and what goes under it
@@ -6849,30 +6947,34 @@
       // as if each pixel the letters touch were whole, then cut to how much they cover it. A
       // pixel half covered gets half of the result, not half of each effect over half of the
       // letters, which would leave its edge thicker than the letters.
-      const own = new ImageData(sw, sh);
-      const o4 = own.data;
-      for (let o = 0; o < o4.length; o += 4) {
-        if (!alpha[o + 3]) continue;
-        o4[o] = alpha[o];
-        o4[o + 1] = alpha[o + 1];
-        o4[o + 2] = alpha[o + 2];
-        o4[o + 3] = fill * 255;
+      let done;
+      if (!native?.stack(inside, fill)) {
+        const own = new ImageData(sw, sh);
+        const o4 = own.data;
+        for (let o = 0; o < o4.length; o += 4) {
+          if (!alpha[o + 3]) continue;
+          o4[o] = alpha[o];
+          o4[o + 1] = alpha[o + 1];
+          o4[o + 2] = alpha[o + 2];
+          o4[o + 3] = fill * 255;
+        }
+        const letters = newCanvas(sw, sh);
+        const l = letters.getContext("2d", { willReadFrequently: true });
+        l.putImageData(own, 0, 0);
+        const picture = newCanvas(sw, sh);
+        const p = picture.getContext("2d");
+        inside.forEach(({ image, blend }) => {
+          p.putImageData(image, 0, 0);
+          l.globalCompositeOperation = blend;
+          l.drawImage(picture, 0, 0);
+        });
+        done = l.getImageData(0, 0, sw, sh).data;
       }
-      const letters = newCanvas(sw, sh);
-      const l = letters.getContext("2d", { willReadFrequently: true });
-      l.putImageData(own, 0, 0);
-      const picture = newCanvas(sw, sh);
-      const p = picture.getContext("2d");
-      inside.forEach(({ image, blend }) => {
-        p.putImageData(image, 0, 0);
-        l.globalCompositeOperation = blend;
-        l.drawImage(picture, 0, 0);
-      });
-      const done = l.getImageData(0, 0, sw, sh).data;
       // In place of the letters: what is under them (their stroke, their shadow) stays
       const region = ctx.getImageData(-left, -top, sw, sh);
       const px = region.data;
-      for (let o = 0; o < px.length; o += 4) {
+      if (native) native.finish(px, done, fill);
+      else for (let o = 0; o < px.length; o += 4) {
         const a = alpha[o + 3] / 255;
         if (!a) continue;
         const lettersA = a * fill;
@@ -7244,6 +7346,7 @@
     target.globalAlpha = alpha;
     visual.under.forEach((item) => {
       const picture = alpha < 1 ? underCut(item, visual) : item.canvas;
+      if (alpha === 1 && !matrix && !clip && window.TypeRDesktop?.drawEffect?.(target, picture, item.x + ox, item.y + oy, item.blend)) return;
       target.globalCompositeOperation = item.blend;
       target.drawImage(clip ? confinedTo(picture, item.x + ox, item.y + oy, clip) : picture, item.x + ox, item.y + oy);
     });
@@ -8879,7 +8982,8 @@
           const top = Math.max(y, rect.top);
           const width = Math.min(x + visual.canvas.width, rect.right) - left;
           const height = Math.min(y + visual.canvas.height, rect.bottom) - top;
-          if (width > 0 && height > 0) target.drawImage(visual.canvas, left - x, top - y, width, height, left, top, width, height);
+          if (width > 0 && height > 0 && !window.TypeRDesktop?.drawPatch?.(target, visual.canvas, left - x, top - y, width, height, left, top, width, height))
+            target.drawImage(visual.canvas, left - x, top - y, width, height, left, top, width, height);
         } else blendImage(target, visual.canvas, x, y, blend, alpha);
         return;
       }
@@ -9200,6 +9304,10 @@
   let idleExportWorker, exportIdleTimer;
   const optimizeImage = async (blob, signal) => {
     if (!blob || signal?.aborted) return blob;
+    if (blob.type === "image/png" && window.TypeRDesktop?.optimizePng) {
+      try { return await window.TypeRDesktop.optimizePng(blob, signal); }
+      catch { if (signal?.aborted) return blob; }
+    }
     if (blob.type === "image/png" && (typeof CompressionStream !== "function" || typeof DecompressionStream !== "function")) return blob;
     let worker, timer, cancel;
     try {
@@ -9713,7 +9821,9 @@
       const i = p * 4;
       return Math.abs(data[i] - r0) <= tolerance && Math.abs(data[i + 1] - g0) <= tolerance && Math.abs(data[i + 2] - b0) <= tolerance;
     };
-    const { seen, left, top, right, bottom } = floodMarks(w, h, sx, sy, similar, app.contiguous !== false);
+    const contiguous = app.contiguous !== false;
+    const { seen, left, top, right, bottom } = window.TypeRDesktop?.wandPixels?.(data, w, h, sx, sy, tolerance, contiguous, false)
+      || floodMarks(w, h, sx, sy, similar, contiguous);
     const boxW = right - left + 1;
     const boxH = bottom - top + 1;
     const mask = new Uint8Array(boxW * boxH);
@@ -9804,6 +9914,7 @@
   // How far each cell of a grid is from the cells at 0, in thirds of a cell (a 3-4 chamfer,
   // close to a disc), in place. The grid's sides count as 0 too, unless they are `free`.
   const chamferDistance = (dist, gw, gh, free) => {
+    if (window.TypeRDesktop?.chamfer?.(dist, gw, gh, free)) return;
     for (let y = 0; y < gh; y++) {
       for (let x = 0; x < gw; x++) {
         const i = y * gw + x;
@@ -10313,7 +10424,8 @@
       const i = p * 4;
       return Math.abs(data[i] - r0) <= BUBBLE_TOLERANCE && Math.abs(data[i + 1] - g0) <= BUBBLE_TOLERANCE && Math.abs(data[i + 2] - b0) <= BUBBLE_TOLERANCE;
     };
-    const { seen, left, top, right, bottom } = floodMarks(w, h, sx, sy, similar, true);
+    const { seen, left, top, right, bottom } = window.TypeRDesktop?.wandPixels?.(data, w, h, sx, sy, BUBBLE_TOLERANCE, true, false)
+      || floodMarks(w, h, sx, sy, similar, true);
     if (right < 0) return null;
     return { seen, w, bounds: rectFrom(left, top, right + 1, bottom + 1) };
   };
@@ -10802,7 +10914,9 @@
       if (seed[3] === 0 && data[i + 3] === 0) return true;
       return Math.abs(data[i] - seed[0]) <= tolerance && Math.abs(data[i + 1] - seed[1]) <= tolerance && Math.abs(data[i + 2] - seed[2]) <= tolerance && Math.abs(data[i + 3] - seed[3]) <= tolerance;
     };
-    const { seen, left, top, right, bottom } = floodMarks(w, h, sx, sy, similar, bucket ? app.bucketContiguous : app.magicContiguous !== false);
+    const contiguous = bucket ? app.bucketContiguous : app.magicContiguous !== false;
+    const { seen, left, top, right, bottom } = window.TypeRDesktop?.wandPixels?.(data, w, h, sx, sy, tolerance, contiguous, true)
+      || floodMarks(w, h, sx, sy, similar, contiguous);
     if (right < 0) return null;
     const soft = bucket ? app.bucketAntiAlias : app.magicAntiAlias !== false;
     const pad = soft ? 1 : 0;
@@ -13233,7 +13347,7 @@
   const BLUR_PREVIEW_PIXELS = 4e6;
   // What a blur does to a plane of numbers, and how far it reaches: Gaussian Blur's, given by
   // its variance, or another filter's own { plane(plane, W, H), reach } (Motion Blur's)
-  const blurOf = (how) => (typeof how === "number" ? { reach: blurReach(how), plane: (plane, W, H) => blurPlane(plane, W, H, how) } : how);
+  const blurOf = (how) => (typeof how === "number" ? { variance: how, reach: blurReach(how), plane: (plane, W, H) => blurPlane(plane, W, H, how) } : how);
 
   /* Filter > Blur > Motion Blur: each pixel the mean of those on a line through it at `angle`
      (0: across, 90: up and down, counterclockwise as Photoshop's): `distance` + 1 pixels of it,
@@ -13248,7 +13362,7 @@
     const turn = ((Number(angle) || 0) * Math.PI) / 180;
     const c = Math.cos(turn);
     const sn = -Math.sin(turn);
-    return { reach: Math.ceil(length / 2) + 2, plane: (plane, W, H) => motionPlane(plane, W, H, c, sn, length) };
+    return { motion: [c, sn, length], reach: Math.ceil(length / 2) + 2, plane: (plane, W, H) => motionPlane(plane, W, H, c, sn, length) };
   };
   // Along each line: `get(i)` the line's i-th pixel (i from 0 to n - 1), `put(i, v)` its mean,
   // over `half` pixels each side (a fraction of a pixel at the ends)
@@ -13274,6 +13388,7 @@
   };
   const motionPlane = (plane, W, H, c, sn, length) => {
     if (length < 1 || !W || !H) return;
+    if (window.TypeRDesktop?.blurPixels?.(plane, W, H, { motion: [c, sn, length] }, true)) return;
     const across = Math.abs(c) >= Math.abs(sn);
     // Pixels along: x for a line closer to horizontal, y otherwise; `step`: how far the other
     // way each one goes
@@ -13434,9 +13549,16 @@
       y1 = y;
     }
   };
+  const blurSettings = (how) => {
+    if (how?.motion) return how;
+    const variance = typeof how === "number" ? how : how.variance;
+    if (!(variance > 1e-3)) return null;
+    return variance < 9 ? blurKernel(variance) : { recursive: dericheOf(Math.sqrt(variance)) };
+  };
   // A plane of W × H values blurred in place, across then down. Lines of nothing are skipped.
   const blurPlane = (plane, W, H, variance, clamp = true) => {
     if (!(variance > 1e-3)) return;
+    if (window.TypeRDesktop?.blurPixels?.(plane, W, H, blurSettings(variance), clamp)) return;
     const n = Math.max(W, H);
     const a = new Float64Array(n);
     const b = new Float64Array(n);
@@ -13468,6 +13590,7 @@
   // a Background, no alpha to weigh by. `keepAlpha`: Lock Transparent Pixels, only the colours.
   const blurImage = (image, variance, out, weight, opaque, keepAlpha) => {
     const { width: W, height: H, data } = image;
+    if (window.TypeRDesktop?.blurPixels?.(data, W, H, blurSettings(variance), true, out, weight, opaque, keepAlpha)) return;
     const N = W * H;
     const ow = out.right - out.left;
     let alpha = null;
@@ -13674,7 +13797,7 @@
   const startAligner = () => new Promise((resolve, reject) => {
     let worker;
     try {
-      worker = new Worker("align-worker.js");
+      worker = window.TypeRDesktop?.createAlignmentWorker?.() || new Worker("align-worker.js");
     } catch (error) {
       reject(error);
       return;
@@ -15164,10 +15287,12 @@
 
   // The same pixel operations run locally for small fills and off the UI
   // thread for large tiles. Only these pure functions go into the worker.
-  const finishTile = (part, reference, mask, tones, detail) => {
+  const finishTile = (part, reference, mask, tones, detail, matched) => {
     const { data, width, height } = part;
-    if (tones) matchTones(data, reference, mask, width, height);
-    keepGrayscale(data, reference, mask, width, height);
+    if (!matched) {
+      if (tones) matchTones(data, reference, mask, width, height);
+      keepGrayscale(data, reference, mask, width, height);
+    }
     if (detail) restoreDetail(data, reference, mask, width, height);
   };
   const pageFinisher = (tones, detail, signal) => {
@@ -15180,6 +15305,8 @@
       stop,
       async apply(part, reference, mask) {
         signal?.throwIfAborted();
+        const matched = await window.TypeRDesktop?.matchTones?.(part, reference, mask, tones, true, signal, detail);
+        if (matched) return part;
         if (!unavailable && part.width * part.height > 256 * 256) {
           try {
             if (!worker) {
@@ -15206,7 +15333,7 @@
               worker.onmessage = event => done(resolve, event.data);
               worker.onerror = worker.onmessageerror = event => done(reject, new Error(event.message || "Tile worker failed"));
               signal?.addEventListener("abort", abort, { once: true });
-              try { worker.postMessage([part, reference, mask, tones, detail]); }
+              try { worker.postMessage([part, reference, mask, tones, detail, matched]); }
               catch (error) { done(reject, error); }
             });
           } catch (error) {
@@ -15216,7 +15343,7 @@
             unavailable = true;
           }
         }
-        finishTile(part, reference, mask, tones, detail);
+        finishTile(part, reference, mask, tones, detail, matched);
         return part;
       },
     };
@@ -15242,7 +15369,10 @@
       }
     }
     const groups = window.TypeRTextMask.split(occupied, cols, rows, 1, 1);
-    const tile = 1024, margin = 64, overlap = 160;
+    // A native pass reuses one integral image. Keeping medium selections
+    // in one tile avoids four independently estimated tone planes.
+    const tile = window.TypeRDesktop?.matchTones && Math.max(width, height) <= 1664 ? 1664 : 1024;
+    const margin = 64, overlap = 160;
     const scratch = newCanvas(1, 1);
     const ctx = scratch.getContext("2d", { willReadFrequently: true });
     let lastYield = performance.now();
@@ -15357,6 +15487,12 @@
     };
   });
   const inpaint = async (payload, options, progress) => {
+    if (window.TypeRDesktop?.inpaint) {
+      try {
+        const filled = await window.TypeRDesktop.inpaint(payload, options, progress);
+        if (filled) return filled;
+      } catch { /* use the web worker */ }
+    }
     const worker = await startInpaintWorker();
     if (!worker) {
       if (!window.TypeRInpaint) throw new Error("inpaint.js isn't loaded.");
@@ -15448,6 +15584,10 @@
     return blendWorker;
   };
   const patchBlend = async (payload, progress) => {
+    if (window.TypeRDesktop?.patchBlend) {
+      const result = await window.TypeRDesktop.patchBlend(payload, progress).catch(() => null);
+      if (result) return result;
+    }
     const worker = await startBlendWorker();
     if (!worker) {
       if (!window.TypeRPatchBlend) throw new Error("patch-blend.js isn't loaded.");
@@ -15661,6 +15801,15 @@
 
   const isTiff = (file, name = file.name) => /\.tiff?$/i.test(name) || file.type === "image/tiff";
   const decodeTiff = async (file) => {
+    const direct = await window.TypeRDesktop?.readTiff?.(file);
+    if (direct) {
+      const { image, width, height, resolution, hasAlpha } = direct;
+      refuseIfTooLarge(width, height);
+      const bitmap = newCanvas(width, height);
+      bitmap.getContext("2d").putImageData(image, 0, 0);
+      return { bitmap, width, height, hasAlpha, resolution: sensiblePpi(resolution) };
+    }
+    if (file.metadataOnly) file = await window.TypeRDesktop.sourceBlob(file);
     const worker = new Worker("tiff-worker.js");
     try {
       const { bitmap: image, resolution, hasAlpha } = await new Promise((resolve, reject) => {
@@ -18059,11 +18208,8 @@
         if (clip.canvas) h.drawImage(clip.canvas, clip.x, clip.y);
         else h.fillRect(clip.x, clip.y, clip.width, clip.height);
       }
-      const soft = newCanvas(width, height);
+      const soft = blurAlpha(hard, Math.max(0.6, Math.min(2, size / 24)));
       const s = soft.getContext("2d", { willReadFrequently: true });
-      s.filter = `blur(${Math.max(0.6, Math.min(2, size / 24))}px)`;
-      s.drawImage(hard, 0, 0);
-      s.filter = "none";
       s.drawImage(hard, 0, 0);
       const softData = s.getImageData(0, 0, width, height).data;
       const mask = new Uint8Array(width * height);
@@ -18758,9 +18904,13 @@
         const laidData = lctx.getImageData(0, 0, width, height);
         const pageData = actx.getImageData(0, 0, width, height).data;
         if (tuned && tuned.histogram && !fixed) matchLevels(laidData.data, pageData, holeData);
-        if (tones) matchTones(laidData.data, pageData, selData, width, height);
-        if (!fixed) keepGrayscale(laidData.data, pageData, selData, width, height);
-        if (!fixed && !(tuned && tuned.detail === false)) restoreDetail(laidData.data, pageData, selData, width, height);
+        const detail = !fixed && !(tuned && tuned.detail === false);
+        const matched = await window.TypeRDesktop?.matchTones?.(laidData, pageData, selData, tones, !fixed, signal, detail);
+        if (!matched) {
+          if (tones) matchTones(laidData.data, pageData, selData, width, height);
+          if (!fixed) keepGrayscale(laidData.data, pageData, selData, width, height);
+        }
+        if (detail && !matched) restoreDetail(laidData.data, pageData, selData, width, height);
         lctx.putImageData(laidData, 0, 0);
       }
       progress(0.95);
@@ -20301,7 +20451,8 @@
         // Told by the file's first bytes, before anything is decoded
         const head = new DataView(await file.slice(0, 26).arrayBuffer());
         if (head.byteLength >= 26 && head.getUint32(0) === 0x38425053) refuseIfTooLarge(head.getUint32(18), head.getUint32(14));
-        const read = await window.TypeRPSD.read(await file.arrayBuffer(), name, file);
+        const indexed = file.metadataOnly && await window.TypeRPSD.readIndexed?.(file, name);
+        const read = indexed || await window.TypeRPSD.read(await file.arrayBuffer(), name, file);
         const doc = ops.addDoc(Object.assign(read, { name, path: key, handle, stamp }));
         emit("psd-opened", { doc, missing: read.missingFonts, notes: read.notes });
         return doc;
@@ -20325,7 +20476,8 @@
       if (/\.ps[db]$/i.test(name)) {
         const head = new DataView(await file.slice(0, 26).arrayBuffer());
         if (head.byteLength >= 26 && head.getUint32(0) === 0x38425053) refuseIfTooLarge(head.getUint32(18), head.getUint32(14));
-        const read = await window.TypeRPSD.read(await file.arrayBuffer(), name, file, metadataOnly);
+        const indexed = !metadataOnly && file.metadataOnly && await window.TypeRPSD.readIndexed?.(file, name);
+        const read = indexed || await window.TypeRPSD.read(await file.arrayBuffer(), name, file, metadataOnly);
         return createDoc(Object.assign(read, { name, path: "batch://" + newId() }));
       }
       const url = URL.createObjectURL(file);
@@ -20792,7 +20944,7 @@
     setRunFont(measureCtx, base, size);
     const fits = vertical
       ? (candidate) => measureRuns([{ text: candidate, style: base, vertical: true }], resolution).advance <= width
-      : (candidate) => measureCtx.measureText(candidate).width <= width;
+      : (candidate) => runMetrics(candidate, base, size).width <= width;
     const language = hyphenRules ? hyphenLanguage(base) : null;
     // Where `word`, already cut at `from`, can be cut again so that `line` ends with its
     // start and a hyphen: the latest such place, or -1
@@ -21060,7 +21212,8 @@
     if (page?.handle) {
       const open = app.docs.find((doc) => doc.path === path);
       if (open) return { open };
-      return { file: await window.TypeRApp.chapterFile(page).catch(() => null) };
+      const scan = window.TypeRDesktop?.psdMetadata?.(page.handle);
+      return { file: await (scan || window.TypeRApp.chapterFile(page)).catch(() => null) };
     }
     const file = app.files.get(path);
     const open = file && app.docs.find((doc) => doc.path === path && doc.stamp === fileStamp(file));

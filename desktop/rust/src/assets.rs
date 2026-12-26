@@ -1,0 +1,310 @@
+// Only entries in the embedded index or an authenticated manifest are routable.
+// Bytes remain compressed in the executable until a document requests them.
+use crate::util::{ext, leaf};
+use anyhow::{Context, Result, ensure};
+use percent_encoding::percent_decode_str;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+use wry::http::{Request, Response};
+
+const PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/assets.brpack"));
+const INDEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/assets.json"));
+static SEED: std::sync::LazyLock<Assets> = std::sync::LazyLock::new(Assets::embedded);
+const HEAD: &str = r#"<head>
+  <script src="desktop.js"></script>
+  <link rel="stylesheet" href="desktop.css">"#;
+pub type Body = Cow<'static, [u8]>;
+pub type Reply = Response<Body>;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Asset {
+    pub sha256: String,
+    pub size: usize,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    stored: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skip: Option<usize>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Manifest {
+    pub id: String,
+    pub built_at: u64,
+    pub min_shell: String,
+    pub files: BTreeMap<String, Asset>,
+}
+
+pub struct Assets {
+    pub info: Manifest,
+    pub folder: Option<PathBuf>,
+}
+
+pub fn valid_path(path: &str) -> bool {
+    path.split('/')
+        .all(|name| leaf(name).is_ok() && !name.contains(':'))
+        && (path == "i18n.js"
+            || ["web/", "assets/brand/", "assets/fonts/", "images/"]
+                .iter()
+                .any(|base| path.starts_with(base)))
+}
+
+pub fn check_bytes(entry: &Asset, bytes: &[u8]) -> Result<()> {
+    ensure!(
+        bytes.len() == entry.size && format!("{:x}", Sha256::digest(bytes)) == entry.sha256,
+        "Content hash mismatch"
+    );
+    Ok(())
+}
+
+impl Assets {
+    pub fn embedded() -> Self {
+        Self {
+            info: serde_json::from_slice(INDEX).expect("pack index"),
+            folder: None,
+        }
+    }
+    pub fn bundled_fonts(&self) -> bool {
+        self.folder.is_none()
+            || SEED
+                .info
+                .files
+                .iter()
+                .filter(|(k, _)| k.starts_with("assets/fonts/"))
+                .all(|(k, v)| self.matches(k, v))
+    }
+    pub fn matches(&self, file: &str, entry: &Asset) -> bool {
+        self.info
+            .files
+            .get(file)
+            .is_some_and(|meta| meta.size == entry.size && meta.sha256 == entry.sha256)
+    }
+    pub fn read(&self, file: &str) -> Result<Body> {
+        let meta = self.info.files.get(file).context("Unknown resource")?;
+        if let Some(root) = &self.folder {
+            ensure!(valid_path(file), "Invalid resource");
+            if SEED.matches(file, meta) {
+                return SEED.read(file);
+            }
+            let path = root.join(file);
+            ensure!(
+                path.canonicalize()?.starts_with(root)
+                    && path.metadata()?.len() == meta.size as u64,
+                "Invalid file"
+            );
+            let bytes = fs::read(path)?;
+            check_bytes(meta, &bytes)?;
+            return Ok(Cow::Owned(bytes));
+        }
+        let bytes = PACK
+            .get(meta.offset..meta.offset + meta.stored)
+            .context("Invalid pack")?;
+        let Some(skip) = meta.skip else {
+            ensure!(meta.size == bytes.len(), "Invalid asset range");
+            return Ok(Cow::Borrowed(bytes));
+        };
+        let mut stream = brotli_decompressor::Decompressor::new(bytes, 32 * 1024);
+        if skip > 0 {
+            let count =
+                std::io::copy(&mut stream.by_ref().take(skip as u64), &mut std::io::sink())?;
+            ensure!(count == skip as u64, "Truncated block");
+        }
+        let mut out = Vec::with_capacity(meta.size);
+        stream.take(meta.size as u64).read_to_end(&mut out)?;
+        ensure!(out.len() == meta.size, "Truncated pack");
+        Ok(Cow::Owned(out))
+    }
+
+    pub fn serve(&self, req: &Request<Vec<u8>>) -> Reply {
+        if !matches!(req.method().as_str(), "GET" | "HEAD") {
+            return empty(405);
+        }
+        let Ok(path) = percent_decode_str(req.uri().path()).decode_utf8() else {
+            return empty(400);
+        };
+        let mut file = path.strip_prefix('/').unwrap_or(&path).to_string();
+        if file.ends_with('/') {
+            file.push_str("index.html");
+        }
+        if !valid_path(&file) {
+            return empty(403);
+        }
+        if !self.info.files.contains_key(&file) {
+            return empty(404);
+        }
+        let tag = format!("\"{}-{}\"", self.info.id, env!("CARGO_PKG_VERSION"));
+        let headers = req.headers();
+        let response = Response::builder()
+            .header("Content-Type", mime(Path::new(&file)))
+            .header("Accept-Ranges", "bytes")
+            .header("Cache-Control", "no-cache")
+            .header("X-Content-Type-Options", "nosniff")
+            .header("ETag", &tag);
+        if !headers.contains_key("range") && headers.get("if-none-match").is_some_and(|s| s == &tag)
+        {
+            return response.status(304).body(Vec::new().into()).unwrap();
+        }
+        let Ok(mut data) = self.read(&file) else {
+            return empty(404);
+        };
+        if file == "web/vendor/ag-psd.js" && req.uri().query() == Some("typer-rust=1") {
+            data = psd_writer(data);
+        }
+        if file == "web/index.html" {
+            data = String::from_utf8_lossy(&data)
+                .replacen("<head>", HEAD, 1)
+                .into_bytes()
+                .into();
+        }
+        let length = data.len();
+        let response = if let Some(range) = headers.get("range") {
+            let Some((start, end)) = range.to_str().ok().and_then(|r| byte_range(r, length)) else {
+                return response
+                    .status(416)
+                    .header("Content-Range", format!("bytes */{length}"))
+                    .body(Vec::new().into())
+                    .unwrap();
+            };
+            data = match data {
+                Cow::Borrowed(bytes) => Cow::Borrowed(&bytes[start..=end]),
+                Cow::Owned(bytes) => Cow::Owned(bytes[start..=end].to_vec()),
+            };
+            response
+                .status(206)
+                .header("Content-Range", format!("bytes {start}-{end}/{length}"))
+        } else {
+            response.status(200)
+        };
+        response
+            .header("Content-Length", data.len())
+            .body(if req.method() == "HEAD" {
+                Vec::new().into()
+            } else {
+                data
+            })
+            .unwrap()
+    }
+}
+
+fn byte_range(request: &str, len: usize) -> Option<(usize, usize)> {
+    let (a, b) = request.trim().strip_prefix("bytes=")?.split_once('-')?;
+    let last = len.checked_sub(1)?;
+    let (start, end) = if a.is_empty() {
+        (len.saturating_sub(b.parse().ok()?), last)
+    } else {
+        (
+            a.parse().ok()?,
+            if b.is_empty() {
+                last
+            } else {
+                last.min(b.parse().ok()?)
+            },
+        )
+    };
+    (start <= end).then_some((start, end))
+}
+
+// The bundled reader accepts raw layer channels but its writer always
+// re-encodes the composite. Allow an already packed composite for this exact
+// build, only inside the PSD worker. Leave the distributed JS, the main
+// thread, and any newly downloaded revision of the library untouched.
+fn psd_writer(original: Body) -> Body {
+    const VENDOR: &str = "10ae01caf2b4d37dd2e205940b050078477546e25e948b5e19014265981fe83b";
+    if format!("{:x}", Sha256::digest(&original)) != VENDOR {
+        return original;
+    }
+    let Ok(source) = std::str::from_utf8(&original) else {
+        return original;
+    };
+    let mut patched=source
+        .replacen("const w=!!h&&i&&(0,oe.hasAlpha)(h);","const w=I.typerComposite?.alpha??(!!h&&i&&(0,oe.hasAlpha)(h));",1)
+        .replacen("f.tempBuffer=void 0,ce===3&&e===8&&(!h||fe(h))){G(f,1);",
+            "f.tempBuffer=void 0,I.typerComposite){G(f,1);ve(f,I.typerComposite.data)}else if(ce===3&&e===8&&(!h||fe(h))){G(f,1);",1);
+    patched.push_str("\n;self.agPsd.typerComposite=true;");
+    patched.into_bytes().into()
+}
+
+pub fn empty(status: u16) -> Reply {
+    Response::builder()
+        .status(status)
+        .body(Vec::new().into())
+        .unwrap()
+}
+
+pub fn mime(name: &Path) -> &'static str {
+    match ext(name).as_str() {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "txt" | "properties" => "text/plain; charset=utf-8",
+        "webmanifest" => "application/manifest+json",
+        "wasm" => "application/wasm",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "jpg" | "jpeg" => "image/jpeg",
+        "tif" | "tiff" => "image/tiff",
+        "ico" => "image/x-icon",
+        "gif" => "image/gif",
+        "mp4" => "video/mp4",
+        "svg" => "image/svg+xml",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "ttc" | "otc" => "font/collection",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "psd" | "psb" => "image/vnd.adobe.photoshop",
+        "zip" => "application/zip",
+        "rar" => "application/vnd.rar",
+        "idml" => "application/vnd.adobe.indesign-idml-package",
+        "indd" | "indt" => "application/x-indesign",
+        _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn embedded_copy_is_lossless() {
+        let assets = Assets::embedded();
+        for (file, meta) in &assets.info.files {
+            assert!(valid_path(file), "{file}");
+            check_bytes(meta, &assets.read(file).unwrap()).unwrap();
+        }
+    }
+    #[test]
+    fn range_and_traversal() {
+        let assets = Assets::embedded();
+        let send = |name: &str, range: &str| {
+            assets.serve(
+                &Request::get(name)
+                    .header("range", range)
+                    .body(Vec::new())
+                    .unwrap(),
+            )
+        };
+        let bytes = assets.read("web/app.js").unwrap();
+        assert_eq!(
+            &**send("/web/app.js", "bytes=17000-17499").body(),
+            &bytes[17000..17500]
+        );
+        assert_eq!(
+            &**send("/web/app.js", "bytes=-3").body(),
+            &bytes[bytes.len() - 3..]
+        );
+        assert_eq!(send("/web/app.js", "bytes=9-3").status(), 416);
+        assert_eq!(send("/web/app.js", "bytes=-0").status(), 416);
+        assert_eq!(send("/web/%2e%2e/i18n.js", "bytes=0-").status(), 403);
+        assert_eq!(send("/web/%5c..%2fi18n.js", "bytes=0-").status(), 403);
+        assert_eq!(send("/web/unknown", "bytes=0-").status(), 404);
+    }
+}

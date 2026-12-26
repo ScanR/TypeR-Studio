@@ -1,0 +1,11 @@
+desktop.photoshop={
+  list:()=>call("photoshop/list"),
+  open:(id,paths,script,replace)=>call("photoshop/open",{id,paths,script,replace:replace===true}),
+  sendsScript:true,
+  whereStart:async(name,directory)=>locateStart(name,Boolean(directory)),
+  whereEnd:locateEnd,
+  ...(platform==="linux"?{}:{
+    locate:()=>call("photoshop/locate"),
+    forget:()=>call("photoshop/forget"),
+  })
+};

@@ -1,0 +1,309 @@
+use rustybuzz::ttf_parser::OutlineBuilder;
+#[derive(Clone, Copy, Default)]
+struct Pt(f64, f64);
+impl Pt {
+    fn mid(self, p: Pt) -> Pt {
+        Pt((self.0 + p.0) * 0.5, (self.1 + p.1) * 0.5)
+    }
+    fn flat(self, b: Pt, c: Pt) -> bool {
+        let d = self.0 + c.0 - 2.0 * b.0;
+        let e = self.1 + c.1 - 2.0 * b.1;
+        d * d + e * e < 0.000625
+    }
+}
+#[derive(Default)]
+pub(super) struct Mask {
+    w: usize,
+    h: usize,
+    origin: Pt,
+    k: f64,
+    deltas: Vec<f32>,
+    start: Pt,
+    at: Pt,
+    budget: usize,
+}
+impl Mask {
+    pub fn reset(&mut self, w: usize, h: usize) {
+        self.w = w;
+        self.h = h;
+        self.budget = 16 * 1024 * 1024;
+        let n = (w + 1) * h;
+        self.deltas.clear();
+        self.deltas.resize(n, 0.0);
+    }
+    pub fn origin(&mut self, x: f64, y: f64, k: f64) {
+        self.origin = Pt(x, y);
+        self.k = k;
+    }
+    pub fn end(&mut self) {
+        self.line(self.start);
+    }
+    fn project(&self, x: f32, y: f32) -> Pt {
+        Pt(
+            self.origin.0 + f64::from(x) * self.k,
+            self.origin.1 - f64::from(y) * self.k,
+        )
+    }
+    // A segment crossing a row adds its signed height to the coverage
+    // of all pixels to its right. Store the first difference so this needs
+    // only the two neighbours on short edges. Integrate the linear part
+    // exactly between successive cell boundaries on the long edges.
+    fn line(&mut self, end: Pt) {
+        if self.budget == 0 {
+            return;
+        }
+        let start = std::mem::replace(&mut self.at, end);
+        if start.1 == end.1 {
+            return;
+        }
+        let (p, q, sign) = if start.1 < end.1 {
+            (start, end, 1.)
+        } else {
+            (end, start, -1.)
+        };
+        let cells = 1
+            + (q.0 - p.0).abs().min(self.w as f64) as usize
+            + (q.1 - p.1).min(self.h as f64) as usize;
+        self.budget = self.budget.saturating_sub(cells);
+        if self.budget == 0 {
+            return;
+        }
+        let slope = (q.0 - p.0) / (q.1 - p.1);
+        let width = self.w + 1;
+        for j in (p.1.floor() as usize)..(q.1.ceil() as usize).min(self.h) {
+            let t = p.1.max(j as f64);
+            let b = q.1.min((j + 1) as f64);
+            let a = p.0 + (t - p.1) * slope;
+            let c = p.0 + (b - p.1) * slope;
+            let l = a.min(c).clamp(0., self.w as f64);
+            let r = a.max(c).clamp(0., self.w as f64);
+            let row = &mut self.deltas[j * width..(j + 1) * width];
+            let dy = (b - t) * sign;
+            let i = l as usize;
+            if i >= self.w {
+                continue;
+            }
+            if r <= i as f64 + 1.0 {
+                let u = dy * ((l + r) * 0.5 - i as f64);
+                row[i] += (dy - u) as f32;
+                row[i + 1] += u as f32;
+            } else {
+                let k = dy / (r - l);
+                let last = r.ceil() as usize;
+                let mut x = l;
+                for n in i..last {
+                    let right = r.min((n + 1) as f64);
+                    let weight = k * (right - x);
+                    let u = weight * ((x + right) * 0.5 - n as f64);
+                    row[n] += (weight - u) as f32;
+                    row[n + 1] += u as f32;
+                    x = right;
+                }
+            }
+        }
+    }
+    fn quad(&mut self, control: Pt, end: Pt, depth: usize) {
+        if depth >= 12 || self.at.flat(control, end) {
+            self.line(end);
+            return;
+        }
+        let a = self.at.mid(control);
+        let b = control.mid(end);
+        self.quad(a, a.mid(b), depth + 1);
+        self.quad(b, end, depth + 1);
+    }
+    fn cubic(&mut self, a: Pt, b: Pt, end: Pt, depth: usize) {
+        if depth >= 12 || self.at.flat(a, b) && a.flat(b, end) {
+            self.line(end);
+            return;
+        }
+        let u = self.at.mid(a);
+        let v = a.mid(b);
+        let w = b.mid(end);
+        let x = u.mid(v);
+        let y = v.mid(w);
+        self.cubic(u, x, x.mid(y), depth + 1);
+        self.cubic(y, w, end, depth + 1);
+    }
+    pub fn paint(&mut self, path: &tiny_skia_path::Path, x: f64, y: f64, k: f64) -> Option<()> {
+        use tiny_skia_path::PathSegment::*;
+        self.origin(x, y, k);
+        for seg in path.segments() {
+            match seg {
+                MoveTo(p) => self.move_to(p.x, p.y),
+                LineTo(p) => self.line_to(p.x, p.y),
+                QuadTo(a, p) => self.quad_to(a.x, a.y, p.x, p.y),
+                CubicTo(a, b, p) => self.curve_to(a.x, a.y, b.x, b.y, p.x, p.y),
+                Close => self.close(),
+            }
+            if self.budget == 0 {
+                return None;
+            }
+        }
+        self.end();
+        Some(())
+    }
+    pub fn compose(
+        &self,
+        out: &mut [u8],
+        pad: f64,
+        fill: u32,
+        outline: u32,
+        edge: Option<&Self>,
+        backing: Option<&Self>,
+    ) {
+        let front = fill.to_le_bytes();
+        let back = outline.to_le_bytes();
+        let coverage = |v: f32| {
+            let v = v.abs();
+            // The desktop downsamples by repeated halving, dropping small
+            // fractional remainders only on partially covered pixels.
+            if v >= 0.99999 {
+                255
+            } else {
+                (255. * v + 0.5 - pad as f32) as u8
+            }
+        };
+        let stride = self.w + 1;
+        for (row, line) in out.chunks_exact_mut(self.w * 4).enumerate() {
+            let (mut center, mut extra, mut ring) = (0f32, 0f32, 0f32);
+            for (col, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let at = row * stride + col;
+                center += self.deltas[at];
+                let mut ink = center.abs();
+                if let Some(add) = edge {
+                    extra += add.deltas[at];
+                    ink = ink.max(extra.abs());
+                }
+                let a = coverage(ink);
+                pixel[..3].copy_from_slice(&front[..3]);
+                pixel[3] = a;
+                let Some(mask) = backing else {
+                    continue;
+                };
+                ring += mask.deltas[at];
+                let under = coverage(ring);
+                if under == 0 || a == 255 {
+                    continue;
+                }
+                let total = (u32::from(a) + u32::from(under)).min(255);
+                for i in 0..3 {
+                    pixel[i] = ((u32::from(front[i]) * u32::from(a)
+                        + u32::from(back[i]) * (total - u32::from(a))
+                        + total / 2)
+                        / total) as u8;
+                }
+                pixel[3] = total as u8;
+            }
+        }
+    }
+}
+impl OutlineBuilder for Mask {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.start = self.project(x, y);
+        self.at = self.start;
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.line(self.project(x, y));
+    }
+    fn quad_to(&mut self, x: f32, y: f32, x1: f32, y1: f32) {
+        self.quad(self.project(x, y), self.project(x1, y1), 0);
+    }
+    fn curve_to(&mut self, x: f32, y: f32, x1: f32, y1: f32, x2: f32, y2: f32) {
+        self.cubic(
+            self.project(x, y),
+            self.project(x1, y1),
+            self.project(x2, y2),
+            0,
+        );
+    }
+    fn close(&mut self) {
+        self.end();
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tiny_skia_path::PathBuilder;
+    fn rectangle(x: f32, y: f32, w: f32, h: f32, reverse: bool, b: &mut PathBuilder) {
+        b.move_to(x, y);
+        if reverse {
+            b.line_to(x, y + h);
+            b.line_to(x + w, y + h);
+            b.line_to(x + w, y);
+        } else {
+            b.line_to(x + w, y);
+            b.line_to(x + w, y + h);
+            b.line_to(x, y + h);
+        }
+        b.close();
+    }
+    fn alpha(path: &tiny_skia_path::Path) -> Vec<u8> {
+        let mut mask = Mask::default();
+        mask.reset(20, 18);
+        mask.paint(path, 0., 18., 1.).unwrap();
+        let mut pixels = vec![0; 4 * 20 * 18];
+        mask.compose(&mut pixels, 0., 0x00aa22, 0, None, None);
+        pixels.as_chunks::<4>().0.iter().map(|p| p[3]).collect()
+    }
+    #[test]
+    fn exact_area_on_fractional_pixel_origins() {
+        for n in 0..=32 {
+            let x = (n % 8) as f32 / 8. + 1.;
+            let y = (n % 9) as f32 / 16. + 2.;
+            let mut shape = PathBuilder::new();
+            rectangle(x, y, 7.25, 8.5, n % 2 == 0, &mut shape);
+            let coverage = alpha(&shape.finish().unwrap());
+            for (at, value) in coverage.into_iter().enumerate() {
+                let a = (at % 20) as f32;
+                let b = (17 - at / 20) as f32;
+                let overlap = |p: f32, v: f32, len: f32| ((p + 1.).min(v + len) - p.max(v)).max(0.);
+                let exact = overlap(a, x, 7.25) * overlap(b, y, 8.5);
+                assert_eq!(value, (exact * 255.).round() as u8);
+            }
+        }
+    }
+    #[test]
+    fn counters_shrink_in_both_font_winding_conventions() {
+        for winding in [true, false] {
+            let mut shape = PathBuilder::new();
+            rectangle(3., 3., 14., 12., winding, &mut shape);
+            rectangle(6., 6., 8., 6., !winding, &mut shape);
+            let base = shape.finish().unwrap();
+            let widened = crate::path::expand(&base, 2., 8., false, false).unwrap();
+            let plain = alpha(&base);
+            let wide = alpha(&widened);
+            for (x, y, from, to) in [
+                (0, 0, 0, 0),
+                (2, 9, 0, 255),
+                (3, 9, 255, 255),
+                (6, 9, 0, 255),
+                (7, 9, 0, 0),
+                (10, 9, 0, 0),
+                (17, 9, 0, 255),
+            ] {
+                assert_eq!(plain[y * 20 + x], from);
+                assert_eq!(wide[y * 20 + x], to);
+            }
+        }
+    }
+    #[test]
+    fn straight_diagonal_splits_are_complementary() {
+        let mut p = PathBuilder::new();
+        p.move_to(1., 1.);
+        p.line_to(17., 17.);
+        p.line_to(1., 17.);
+        p.close();
+        let cover = alpha(&p.finish().unwrap());
+        for y in 1..17 {
+            for x in 1..17 {
+                let target = match x.cmp(&y) {
+                    std::cmp::Ordering::Less => 255,
+                    std::cmp::Ordering::Greater => 0,
+                    _ => 128,
+                };
+                assert_eq!(cover[(17 - y) * 20 + x], target);
+            }
+        }
+    }
+}

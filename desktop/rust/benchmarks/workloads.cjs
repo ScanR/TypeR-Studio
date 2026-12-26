@@ -1,0 +1,155 @@
+"use strict";
+// Use the original test scripts' page functions so both builds run the same
+// brush presets, stroke counts, 400-layer file and pair of 62-layer saves.
+const fs=require("node:fs");
+const path=require("node:path");
+function extract(file,start,end){
+  const source=fs.readFileSync(path.resolve(__dirname,"../../../"+file),"utf8");
+  const a=source.indexOf(start),b=source.indexOf(end,a);
+  if(a<0||b<a)throw Error("Update the workload delimiters for "+file);
+  return source.slice(a,b);
+}
+const psd=extract("scripts/bench-studio-psd.js","async () => {","\n    });\n  } finally")+"}";
+const studio=extract("scripts/bench-studio.js","async count => {","}, count);")+"}";
+const brush=extract("scripts/bench-brush.js","async function measure(scenario)","\nasync function main");
+const toneSource=extract("web/photoshop.js","  const matchTones =","  const restoreDetail =");
+async function detail(source,make){
+  const {part,page,mask}=make({w:1088,h:1496,mode:"color",pitch:5.72,angle:17,ink:true});
+  const t=performance.now();
+  let result;
+  if(TypeRDesktop.matchTones){
+    if(!await TypeRDesktop.matchTones(part,page,mask,true,true,null,true))throw Error("Missing detail");
+    result=part.data;
+  }else{
+    const js="onmessage=({data:[part,page,mask]})=>{const {data:d,width:w,height:h}=part;matchTones(d,page,mask,w,h);keepGrayscale(d,page,mask,w,h);restoreDetail(d,page,mask,w,h);postMessage(d,[d.buffer]);}";
+    const url=URL.createObjectURL(new Blob([source,"\n",js],{type:"text/javascript"}));
+    const worker=new Worker(url);URL.revokeObjectURL(url);
+    try{
+      result=await new Promise((resolve,reject)=>{
+        worker.onmessage=e=>resolve(e.data);
+        worker.onerror=e=>reject(Error(e.message));
+        worker.postMessage([part,page,mask]);
+      });
+    }finally{worker.terminate();}
+  }
+  const ms=performance.now()-t;
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",result)),x=>x.toString(16).padStart(2,"0")).join("");
+  return {ms,hash};
+}
+async function filters(options){
+  const start=performance.now.bind(performance);
+  const w=1600,h=2100,seed0=123461;
+  let seed=seed0;
+  const pixels=new Uint8ClampedArray(w*h*4);
+  for(let i=0;i<pixels.length;i+=4){
+    seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    pixels[i]=seed&255;pixels[i+1]=seed>>>12&255;pixels[i+2]=seed>>>24;pixels[i+3]=255;
+  }
+  const output={};
+  for(const [mode,v] of [
+    ["sharp",{radius:6,threshold:19,strength:121}],
+    ["dust",{radius:4,threshold:17}],
+    ["median",{radius:7}],
+    ["deform",{matrix:[1.05,0.02,-0.05,0.01,.91,.2,.04,.05]}],
+    ["channel",{channel:"rgb",inverse:true}],
+  ]) {
+    const input=new ImageData(pixels.slice(),w,h);
+    const t=start();
+    const worker=TypeRDesktop.createFilterWorker?.() || new Worker("studio-worker.js");
+    const result=await new Promise((resolve,reject)=>{
+      worker.onmessage=e=>resolve(e.data);
+      worker.onerror=e=>reject(new Error(e.message||"filter"));
+      worker.postMessage({mode,v,pixels:input},[input.data.buffer]);
+    });
+    const ms=start()-t;
+    worker.terminate();
+    if(result.width!==w||result.height!==h)throw Error(mode);
+    const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",result.data));
+    output[mode]={ms,hash:Array.from(digest,x=>x.toString(16).padStart(2,"0")).join("")};
+  }
+  return output;
+}
+async function tones(src){
+  const width=1232,height=1312;
+  const part=new ImageData(width,height),page=new Uint8ClampedArray(part.data.length);
+  const mask=new Uint8ClampedArray(page.length);
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+    const i=4*(y*width+x);
+    const v=((x>>4)+(y>>3))%80+150;
+    part.data[i]=v-18;part.data[i+1]=v-13;part.data[i+2]=v-10;part.data[i+3]=255;
+    page[i]=page[i+1]=page[i+2]=v;page[i+3]=255;
+    if(x>65&&y>65&&x<width-30&&y<height-100)mask[i+3]=255;
+  }
+  const start=performance.now();
+  let result;
+  if(TypeRDesktop.matchTones){
+    if(!await TypeRDesktop.matchTones(part,page,mask,true,true))throw Error("Native tone pass failed");
+    result=part;
+  }else{
+    const url=URL.createObjectURL(new Blob([src,"\nonmessage=({data:[part,p,m]})=>{const {data:d,width:w,height:h}=part;matchTones(d,p,m,w,h);keepGrayscale(d,p,m,w,h);postMessage(part,[d.buffer]);}"],{type:"text/javascript"}));
+    const worker=new Worker(url);URL.revokeObjectURL(url);
+    result=await new Promise((resolve,reject)=>{
+      worker.onmessage=e=>resolve(e.data);
+      worker.onerror=e=>reject(Error(e.message));
+      worker.postMessage([part,page,mask]);
+    });
+    worker.terminate();
+  }
+  const ms=performance.now()-start;
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",result.data)),x=>x.toString(16).padStart(2,"0")).join("");
+  return {ms,hash};
+}
+async function exporting(){
+  const width=1600,height=2100;
+  const canvas=Object.assign(document.createElement("canvas"),{width,height});
+  const ctx=canvas.getContext("2d"),buf=ctx.createImageData(width,height);
+  const pixel=new Uint32Array(buf.data.buffer);
+  for(let i=0;i<pixel.length;i++){
+    const val=(((i%width)>>3)*7+((i/width)>>4)*13)&255;
+    pixel[i]=0xff000000|val*0x10101;
+  }
+  ctx.putImageData(buf,0,0);
+  const output={};
+  for(const type of ["png","jpeg","webp"]){
+    const t0=performance.now(),mime="image/"+type;
+    const native=await TypeRDesktop.encodeImage?.(canvas,mime,92);
+    const original=native || (type==="webp"&&TypeRDesktop.encodeWebp?await TypeRDesktop.encodeWebp(canvas,.92):
+      await new Promise(resolve=>canvas.toBlob(resolve,mime,.92)));
+    if(original?.type!==mime)throw Error(type+" missing");
+    const t1=performance.now();
+    const encoded=native||type==="webp"?original:await TypeRPhotoshop.optimizeImage(original);
+    const t2=performance.now();
+    const decoded=await createImageBitmap(encoded);
+    if(decoded.width!==width||decoded.height!==height)throw Error(type+" dimensions");
+    decoded.close();
+    output[type]={ms:t2-t0,encodeMs:t1-t0,original:original.size,bytes:encoded.size};
+  }
+  return output;
+}
+async function fonts(){
+  const t0=performance.now();
+  const first=await window.queryLocalFonts();
+  const t1=performance.now();
+  const second=await window.queryLocalFonts();
+  if(!first.length||!second.length)throw Error("No local fonts");
+  return {ms:t1-t0,again:performance.now()-t1,count:first.length,repeat:second.length};
+}
+const retouch=require("./retouch.cjs");
+module.exports={
+  ...Object.fromEntries(["selection","inpaint","patch","align"].map(which=>[which,"("+retouch+")('"+which+"')"])),
+  psd:"("+psd+")()",studio:"("+studio+")(400)",
+  brush:"("+brush+")('history')",preset:"("+brush+")('preset')",
+  composite:"("+require("./composite.cjs")+")()",
+  blur:require("./blur.cjs"),
+  detection:"("+require("./detection.cjs")+")("+require("../tests/textmask-fixture.cjs")+")",
+  outline:"("+require("./outline.cjs")+")()",
+  typography:"("+require("./typography.cjs")+")()",
+  lettering:"("+require("./lettering.cjs")+")("+require("../tests/lettering-fixture.cjs")+")",
+  styles:"("+require("./styles.cjs")+")("+require("../tests/styles-fixture.cjs")+")",
+  paint:"("+require("./paint.cjs")+")("+require("../tests/retouch-fixture.cjs")+")",
+  bubbles:"("+require("./bubbles.cjs")+")("+require("../tests/bubble-fixture.cjs")+")",
+  perspective:"("+require("./perspective.cjs")+")("+require("../tests/perspective-fixture.cjs")+")",
+  filters:"("+filters+")()",export:"("+exporting+")()",fonts:"("+fonts+")()",
+  detail:"("+detail+")("+JSON.stringify(extract("web/photoshop.js","  const matchTones =","  const restoreSolidBackgrounds ="))+","+require("../tests/detail-fixture.cjs")+")",
+  tones:"("+tones+")("+JSON.stringify(toneSource)+")",
+};

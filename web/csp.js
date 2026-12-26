@@ -304,6 +304,8 @@
   const pictureOf = (attribute, stream) => {
     const { width, height, across, down } = attribute;
     if (!(width > 0 && height > 0) || width * height > 120e6 || across * down > 1e6) return null;
+    const native = root.TypeRMaterial?.(attribute, stream);
+    if (native !== undefined) return native;
     const blocks = blocksOf(stream, across * down);
     const color = attribute.planes === 4;
     const bits = attribute.alphaRow === 32;

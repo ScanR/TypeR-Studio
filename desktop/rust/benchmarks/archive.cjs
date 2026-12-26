@@ -1,0 +1,91 @@
+"use strict";
+// Actual app and file handles. All pages are valid, independently readable
+// PSD and PNG files. The test archive lives only in the temporary profile.
+const {start,workspace,wait,monitor}=require("./common.cjs");
+const {prepare}=require("../tests/chapter.cjs");
+const {archive}=require("../tests/zip-fixture.cjs");
+const {sample}=require("../tests/psd-fixture.cjs");
+const assert=require("node:assert/strict");
+const fs=require("node:fs"),path=require("node:path");
+const runs=Number(process.argv[2]||3);
+const report=path.resolve(process.argv[3]||"reports/archive.json");
+const pages=24;
+function fixtures(work){
+  const folder=path.join(work.dir,"chapter");
+  fs.mkdirSync(folder);
+  const target=path.join(folder,"pages.zip");
+  const file=path.join(work.dir,"sample.psd");
+  sample(file,{w:1024,h:1536});
+  const data=fs.readFileSync(file);
+  const {PNG}=require(path.resolve(path.dirname(require.resolve("playwright-core/package.json")),"lib/utilsBundle.js"));
+  const png=new PNG({width:320,height:480});
+  png.data.fill(255);
+  const entries=[{name:"000.png",data:PNG.sync.write(png),descriptor:true}];
+  for(let i=1;i<pages;i++)entries.push({name:String(i).padStart(3,"0")+".psd",data,store:true});
+  const a=archive(entries);
+  fs.writeFileSync(target,a.bytes);
+  return {folder,target,bytes:a.bytes.length};
+}
+async function loadBook(){
+  const target=await benchDirectory.getFileHandle("pages.zip");
+  const t0=performance.now();
+  const file=await (TypeRDesktop.openSource?.(target)||target.getFile());
+  await TypeRApp.openFiles([{file,handle:target}]);
+  const ms=performance.now()-t0;
+  const {app,ops}=TypeRPhotoshop;
+  if(app.doc?.name!=="000.png"||!app.doc?.handle?.archive)throw Error("Chapter did not open");
+  const first=TypeRApp.chapter().pages;
+  const start=performance.now();
+  const content=await TypeRApp.chapterFile(TypeRApp.chapterPage("web-file://"+first.at(-1).name));
+  const body=await content.arrayBuffer();
+  const readMs=performance.now()-start;
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",body)),x=>x.toString(16).padStart(2,"0")).join("");
+  return {ms,readMs,hash,pages:first.length};
+}
+async function writeBook(){
+  const {app,ops}=TypeRPhotoshop;
+  ops.newText(120,100,"Layer");
+  const start=performance.now();
+  if(!await TypeRApp.save(app.doc))throw Error("Cannot save");
+  const ms=performance.now()-start;
+  if(app.doc.name!=="000.psd"||TypeRPhotoshop.isDirty(app.doc))throw Error("Failed to save");
+  return ms;
+}
+async function run(name,index){
+  const tmp=workspace();let app,stop;
+  try{
+    const {folder,target,bytes}=fixtures(tmp);
+    app=await start(name,tmp.profile);
+    await prepare(app,name,folder);
+    await wait(1000);
+    const mem=app.memory();
+    if(mem.processes.some(p=>p.uncertain)||mem.processes.length<4)throw Error("Invalid sample, check process ownership");
+    stop=await monitor(mem.processes.map(p=>p.pid));
+    const {ms,hash,pages:count,readMs}=await app.evaluate(loadBook,null,90000);
+    const open=await stop();stop=null;
+    assert.equal(count,pages);
+    const after=app.memory();
+    stop=await monitor(after.processes.map(p=>p.pid));
+    const saveMs=await app.evaluate(writeBook,null,90000);
+    const write=await stop();stop=null;
+    const final=app.memory();
+    require("node:child_process").execFileSync("unzip",["-tq",target]);
+    const psd=require("node:child_process").execFileSync("unzip",["-p",target,"000.psd"]);
+    assert.equal(psd.subarray(0,4).toString(),"8BPS");
+    return {name,index,pages,bytes,openMs:ms,readMs,saveMs,hash,baselineMiB:mem.physical/1048576,
+      importPeakMiB:open.peak/1048576,savePeakMiB:write.peak/1048576,
+      cpuOpenMs:(after.cpu_ns-mem.cpu_ns)/1e6,cpuSaveMs:(final.cpu_ns-after.cpu_ns)/1e6,errors:app.problems};
+  }finally{try{if(stop)await stop();if(app)await app.close();}finally{tmp.remove();}}
+}
+(async()=>{
+  const samples=[];
+  const targets=process.env.TYPER_BENCH_TARGETS?.split(",")||["electron","rust"];
+  fs.mkdirSync(path.dirname(report),{recursive:true});
+  for(let i=0;i<runs;i++)for(const name of i%2?[...targets].reverse():targets){
+    try{
+      const data=await run(name,i);console.log(JSON.stringify(data));samples.push(data);
+    }catch(error){console.error(name,i,error);process.exitCode=1;}
+    fs.writeFileSync(report,JSON.stringify({samples},null,2)+"\n");
+  }
+  assert.equal(new Set(samples.map(sample=>sample.hash)).size,1,"Archive members differ between applications");
+})().catch(error=>{console.error(error);process.exitCode=1;});

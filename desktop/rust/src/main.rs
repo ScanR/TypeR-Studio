@@ -1,0 +1,585 @@
+#![cfg_attr(
+    all(target_os = "windows", not(feature = "automation")),
+    windows_subsystem = "windows"
+)]
+mod accelerator;
+mod accounts;
+mod archive;
+mod assets;
+#[cfg(feature = "automation")]
+mod automation;
+#[cfg(not(windows))]
+mod clipboard;
+mod engine;
+mod export;
+mod files;
+mod flow;
+mod fonts;
+mod instance;
+mod local_ai;
+#[cfg(target_os = "macos")]
+mod menu;
+mod models;
+mod net;
+mod photoshop;
+mod presence;
+mod protocol;
+mod psd;
+#[cfg(all(target_os = "macos", feature = "high-refresh"))]
+mod refresh;
+mod release;
+#[cfg(target_os = "macos")]
+mod scroll;
+mod tiff;
+mod transfer;
+mod updates;
+mod upscale;
+mod util;
+mod window;
+
+use anyhow::Result;
+use protocol::Studio;
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use tao::{
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder},
+};
+use util::*;
+use window::emit;
+use wry::{WebContext, WebView};
+
+enum Message {
+    Page(String, Value),
+    AccountResult(accounts::Provider, Value),
+    #[cfg(not(windows))]
+    Clipboard(
+        clipboard::Operation,
+        crossbeam_channel::Sender<Result<protocol::Output>>,
+    ),
+    Launch(instance::Launch),
+    Pick(Value, crossbeam_channel::Sender<Vec<PathBuf>>),
+    Drag(wry::DragDropEvent),
+    Crashed,
+    #[cfg(target_os = "macos")]
+    Close,
+    Update,
+    Emit(&'static str, Value),
+    #[cfg(feature = "automation")]
+    Test(Value),
+}
+
+fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--import-electron")
+    {
+        if let Err(error) = transfer::run() {
+            eprintln!("TypeR Studio import: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--local-engine")
+    {
+        if local_ai::supervisor().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Err(error) = run() {
+        eprintln!("TypeR Studio: {error:#}");
+        if !cfg!(feature = "automation") {
+            rfd::MessageDialog::new()
+                .set_title("TypeR Studio")
+                .set_description(error.to_string())
+                .set_level(rfd::MessageLevel::Error)
+                .show();
+        }
+        std::process::exit(1);
+    }
+}
+
+fn deliver(studio: &Studio, view: &WebView, paths: &mut Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    let pages: Vec<_> = std::mem::take(paths)
+        .into_iter()
+        .filter(|p| files::openable(p) && p.is_file())
+        .collect();
+    if pages.is_empty() {
+        return;
+    }
+    match studio.files.grant(&pages, true, false) {
+        Ok(handles) => emit(view, "open", &Value::Array(handles)),
+        Err(error) => log(&studio.profile, error),
+    }
+}
+
+fn run() -> Result<()> {
+    let testing =
+        cfg!(feature = "automation") && std::env::var_os("TYPER_RUST_AUTOMATION").is_some();
+    if testing {
+        anyhow::ensure!(
+            std::env::var_os("TYPER_USER_DATA").is_some(),
+            "Tests require an isolated profile"
+        );
+    }
+    #[cfg(feature = "automation")]
+    let mut picks = std::collections::VecDeque::<Vec<PathBuf>>::new();
+    let profile = profile()?;
+    let initial = instance::Launch::args();
+    let Some(instance) = instance::Instance::claim(&profile, &initial)? else {
+        return Ok(());
+    };
+    let mut event_builder = EventLoopBuilder::<Message>::with_user_event();
+    #[cfg(target_os = "linux")]
+    if !testing {
+        use tao::platform::unix::EventLoopBuilderExtUnix;
+        event_builder.with_app_id("fr.hayasaku.typer_studio.rust");
+    }
+    #[allow(unused_mut)]
+    let mut events = event_builder.build();
+    #[cfg(target_os = "macos")]
+    if testing {
+        use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+        events.set_activation_policy(ActivationPolicy::Accessory);
+        events.set_activate_ignoring_other_apps(false);
+        events.set_dock_visibility(false);
+    }
+    #[cfg(all(feature = "automation", target_os = "macos"))]
+    if testing && automation::options()["cleanup"] == true {
+        anyhow::ensure!(
+            automation::temporary(&profile),
+            "Expected an isolated test profile"
+        );
+        automation::discard_store(&profile, events);
+    }
+    instance.forward(events.create_proxy())?;
+    let studio = Studio::new(profile, events.create_proxy(), testing)?;
+    studio.fonts.watch(events.create_proxy());
+    let mut context = WebContext::new(Some(studio.profile.join("WebView")));
+    #[cfg(target_os = "macos")]
+    let mut menu = {
+        menu::attach(events.create_proxy());
+        menu::install(&Value::Null, "Quit")?
+    };
+    let window = window::build_window(&events, &studio)?;
+    let view = std::rc::Rc::new(window::build_view(&studio, &window, &mut context)?);
+    #[cfg(target_os = "macos")]
+    let scroll_monitor = scroll::monitor(&view);
+    let mut ready = false;
+    let mut scheduled = false;
+    let mut watchdog = studio
+        .assets
+        .folder
+        .as_ref()
+        .map(|_| Instant::now() + Duration::from_secs(30));
+    let mut pending: Vec<PathBuf> = Vec::new();
+    let mut waiting_script = None;
+    let _ = studio.proxy.send_event(Message::Launch(initial));
+    let mut strings = Value::Null;
+    let mut farewell = false;
+    let mut closing = false;
+    let mut restart = false;
+    let mut farewell_limit = None;
+    let mut last_crash: Option<Instant> = None;
+    #[cfg(feature = "automation")]
+    if testing {
+        automation::start(events.create_proxy());
+    }
+    #[cfg(not(windows))]
+    let mut board = None;
+    let mut accounts = accounts::Accounts::new(&studio);
+    events.run(move |event, target, flow| {
+        let _keep = &context;
+        #[cfg(target_os = "macos")]
+        let _bar = (&menu, &scroll_monitor);
+        let mut close = false;
+        let mut quit = false;
+        match event {
+            Event::Opened { urls } => {
+                let exchange = urls.iter().any(|u| u.scheme() == "typer-studio");
+                let files = urls
+                    .into_iter()
+                    .filter_map(|u| u.to_file_path().ok())
+                    .collect();
+                let _ = studio
+                    .proxy
+                    .send_event(Message::Launch(instance::Launch { files, exchange }));
+            }
+            Event::UserEvent(Message::Launch(mut launch)) => {
+                if launch.exchange
+                    && let Some((files, script)) = studio.photoshop.take()
+                {
+                    launch.files.extend(files);
+                    if script.is_some() {
+                        waiting_script = script;
+                    }
+                }
+                pending.extend(launch.files);
+                if ready {
+                    if !testing {
+                        window.set_minimized(false);
+                        window.set_focus();
+                    }
+                    deliver(&studio, &view, &mut pending);
+                    if let Some(script) = waiting_script.take() {
+                        emit(&view, "import", &script);
+                    }
+                }
+            }
+            Event::Reopen { .. } => {
+                window.set_minimized(false);
+                window.set_visible(true);
+                window.set_focus();
+            }
+            Event::UserEvent(Message::AccountResult(provider, data)) => {
+                accounts.result(&view, provider, data)
+            }
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::CloseRequested,
+                ..
+            } if window_id != window.id() => accounts.close_window(&view, window_id),
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => close = true,
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(Message::Close) => close = true,
+            #[cfg(not(windows))]
+            Event::UserEvent(Message::Clipboard(op, tx)) => {
+                board
+                    .get_or_insert_with(|| clipboard::Board::new(testing))
+                    .request(op, tx);
+            }
+            Event::UserEvent(Message::Pick(args, tx)) => {
+                #[cfg(feature = "automation")]
+                let paths = if testing {
+                    picks.pop_front().unwrap_or_default()
+                } else {
+                    studio.dialog(&args, &window, &strings)
+                };
+                #[cfg(not(feature = "automation"))]
+                let paths = studio.dialog(&args, &window, &strings);
+                let _ = tx.send(paths);
+            }
+            Event::UserEvent(Message::Update) => {
+                let studio = studio.clone();
+                std::thread::spawn(move || {
+                    studio.updates.check(&studio);
+                });
+            }
+            Event::UserEvent(Message::Emit("menu", value)) => window::menu(&view, &studio, &value),
+            Event::UserEvent(Message::Emit(event, value)) => emit(&view, event, &value),
+            Event::UserEvent(Message::Drag(event)) => {
+                window::drag(event, &studio, &window, &view, window::drop_alt())
+            }
+            Event::UserEvent(Message::Crashed) => {
+                let path = studio.profile.join("crashes.json");
+                let mut crashes: Vec<Value> = read_json(&path).unwrap_or_default();
+                crashes.push(json!({"at":now(),"crash":"Crash: web content process stopped"}));
+                let _ = write_json(&path, &crashes[crashes.len().saturating_sub(20)..].to_vec());
+                log(&studio.profile, "Web content process stopped");
+                let repeat = last_crash.is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+                last_crash = Some(Instant::now());
+                if !repeat
+                    || (!testing
+                        && rfd::MessageDialog::new()
+                            .set_parent(&window)
+                            .set_title("TypeR Studio")
+                            .set_description(
+                                strings["crashed"]
+                                    .as_str()
+                                    .unwrap_or("TypeR Studio stopped working."),
+                            )
+                            .set_buttons(rfd::MessageButtons::OkCancel)
+                            .show()
+                            == rfd::MessageDialogResult::Ok)
+                {
+                    ready = false;
+                    closing = false;
+                    studio.discard_page();
+                    studio.local_ai.stop();
+                    studio.upscale.reset();
+                    accounts.close(&view);
+                    let _ = view.reload();
+                } else {
+                    quit = true;
+                }
+            }
+            #[cfg(feature = "automation")]
+            Event::UserEvent(Message::Test(cmd)) if testing => match cmd["cmd"].as_str() {
+                Some("quit") => quit = true,
+                Some("reload") => {
+                    studio.discard_page();
+                    ready = false;
+                    let _ = view.reload();
+                }
+                #[cfg(target_os = "macos")]
+                Some("input") => {
+                    let sent = automation::input(&view, &cmd);
+                    automation::report("test-result", &json!({"id":cmd["id"],"value":sent}));
+                }
+                Some("viewport") => {
+                    let width = cmd["w"].as_u64().unwrap_or(1280).clamp(300, 4096);
+                    let height = cmd["h"].as_u64().unwrap_or(800).clamp(320, 4096);
+                    window.set_inner_size(tao::dpi::LogicalSize::new(width as u32, height as u32));
+                    automation::report("test-result", &json!({"id":cmd["id"],"value":true}));
+                }
+                Some("drop") => {
+                    let paths = serde_json::from_value(cmd["paths"].clone()).unwrap_or_default();
+                    let position =
+                        serde_json::from_value(cmd["position"].clone()).unwrap_or((100, 100));
+                    window::drag(
+                        wry::DragDropEvent::Drop { paths, position },
+                        &studio,
+                        &window,
+                        &view,
+                        cmd["altKey"] == true,
+                    );
+                    automation::report("test-result", &json!({"id":cmd["id"],"value":true}));
+                }
+                Some("pick") => {
+                    picks.push_back(
+                        serde_json::from_value(cmd["paths"].clone()).unwrap_or_default(),
+                    );
+                    automation::report("test-result", &json!({"id":cmd["id"],"value":true}));
+                }
+                Some("menu") => window::menu(&view, &studio, &cmd["action"]),
+                Some("close") => close = true,
+                Some("open") => {
+                    pending.extend(
+                        serde_json::from_value::<Vec<PathBuf>>(cmd["paths"].clone())
+                            .unwrap_or_default(),
+                    );
+                    if ready {
+                        deliver(&studio, &view, &mut pending);
+                    }
+                }
+                _ => emit(&view, "test-eval", &cmd),
+            },
+            Event::UserEvent(Message::Page(method, value)) => match method.as_str() {
+                #[cfg(target_os = "macos")]
+                "text-edit" => {
+                    use wry::WebViewExtMacOS;
+                    // Only standard one-argument NSResponder actions. The
+                    // responder is our own WebView, never a global app.
+                    let action = match value.as_str() {
+                        Some("paste") => Some(objc2::sel!(paste:)),
+                        Some("copy") => Some(objc2::sel!(copy:)),
+                        Some("cut") => Some(objc2::sel!(cut:)),
+                        _ => None,
+                    };
+                    if let Some(action) = action {
+                        #[cfg(feature = "automation")]
+                        if testing {
+                            // Never send a system pasteboard operation while
+                            // the driver is using its own named clipboard.
+                            automation::report("text-edit", &value);
+                            return;
+                        }
+                        unsafe {
+                            view.webview().tryToPerform_with(action, None);
+                        }
+                    }
+                }
+                "alive" => {
+                    watchdog = None;
+                    if let Err(error) = studio.updates.confirm(&studio.assets.info.id) {
+                        log(&studio.profile, error);
+                    }
+                    #[cfg(all(feature = "automation", target_os = "macos"))]
+                    if testing {
+                        use tao::platform::macos::WindowExtMacOS;
+                        let native =
+                            unsafe { &*window.ns_window().cast::<objc2_app_kit::NSWindow>() };
+                        native.orderFrontRegardless();
+                        automation::report(
+                            "visible",
+                            &json!([
+                                native.isVisible(),
+                                native.occlusionState().0,
+                                native.isKeyWindow()
+                            ]),
+                        );
+                    }
+                    if !testing || !cfg!(target_os = "macos") {
+                        window.set_visible(true);
+                    }
+                    #[cfg(feature = "automation")]
+                    if testing {
+                        automation::report("alive", &json!({"content":studio.assets.info.id}));
+                    }
+                }
+                "ready" => {
+                    ready = true;
+                    if !scheduled {
+                        scheduled = true;
+                        studio.updates.schedule(&studio);
+                        if let Err(e) = studio.photoshop.note_installed() {
+                            log(&studio.profile, e);
+                        }
+                    }
+                    #[cfg(feature = "automation")]
+                    if testing {
+                        automation::report("ready", &json!({"content":studio.assets.info.id}));
+                    }
+                    deliver(&studio, &view, &mut pending);
+                    if let Some(script) = waiting_script.take() {
+                        emit(&view, "import", &script);
+                    }
+                }
+                "strings" => strings = value,
+                #[cfg(target_os = "macos")]
+                "menu" => match menu::install(&value, strings["quit"].as_str().unwrap_or("Quit")) {
+                    Ok(new) => {
+                        menu = new;
+                        #[cfg(feature = "automation")]
+                        if testing {
+                            automation::report("menu", &json!(menu.items().len()));
+                        }
+                        let _ = &menu;
+                    }
+                    Err(err) => log(&studio.profile, err),
+                },
+                "account" => accounts.action(target, &view, value),
+                "cancel-upscale" => studio.upscale.cancel(),
+                "stop-upscale" => studio.upscale.stop(),
+                "close-output" => studio
+                    .upscale
+                    .close_output(value.as_str().unwrap_or_default()),
+                "cancel-local" => studio.local_ai.cancel(value.as_str().unwrap_or_default()),
+                "discord" => studio.discord.set(value),
+                #[cfg(windows)]
+                "titleBar" => window::caption(&window, &value),
+                "drag-window" => {
+                    let _ = window.drag_window();
+                }
+                "maximize" => window.set_maximized(!window.is_maximized()),
+                "show-log" => {
+                    log(&studio.profile, "Show log");
+                    if !testing {
+                        let _ = open::that_detached(studio.profile.join("logs/main.log"));
+                    }
+                }
+                "farewell" => farewell = value == true && !testing,
+                "farewell-shown" => farewell_limit = None,
+                "farewell-done" => {
+                    closing = false;
+                    close = true;
+                }
+                "restart" => {
+                    restart = true;
+                    close = true;
+                }
+                "close-result" if closing => {
+                    let discard = strings["discard"].as_str().unwrap_or("Don't save");
+                    let cancel = strings["cancel"].as_str().unwrap_or("Cancel");
+                    quit = value == true
+                        || (!testing
+                            && rfd::MessageDialog::new()
+                                .set_parent(&window)
+                                .set_title("TypeR Studio")
+                                .set_description(
+                                    strings["closeTitle"]
+                                        .as_str()
+                                        .unwrap_or("Save your changes before closing?"),
+                                )
+                                .set_level(rfd::MessageLevel::Warning)
+                                .set_buttons(rfd::MessageButtons::OkCancelCustom(
+                                    cancel.into(),
+                                    discard.into(),
+                                ))
+                                .show()
+                                == rfd::MessageDialogResult::Custom(discard.into()));
+                    if !quit {
+                        restart = false;
+                        closing = false;
+                    }
+                    #[cfg(feature = "automation")]
+                    if testing {
+                        automation::report("close-result", &json!(quit));
+                    }
+                }
+                #[cfg(feature = "automation")]
+                "test-exit" if testing => quit = true,
+                #[cfg(feature = "automation")]
+                method if testing && method.starts_with("test-") => {
+                    automation::report(method, &value)
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        if farewell_limit.is_some_and(|t| Instant::now() >= t) {
+            farewell_limit = None;
+            closing = false;
+            close = true;
+        }
+        if close && !closing {
+            if !ready {
+                quit = true;
+            } else if farewell && !restart {
+                farewell = false;
+                closing = true;
+                farewell_limit = Some(Instant::now() + Duration::from_millis(1500));
+                emit(&view, "farewell", &Value::Null);
+            } else {
+                closing = true;
+                emit(&view, "close", &Value::Null);
+            }
+        }
+        if watchdog.is_some_and(|t| Instant::now() >= t) {
+            log(
+                &studio.profile,
+                "Content failed to load, reverting on next launch",
+            );
+            quit = true;
+            restart = true;
+        }
+        let account_deadline = accounts.tick(&view);
+        *flow = if quit {
+            studio.files.cancel_all();
+            studio.local_ai.stop();
+            studio.upscale.reset();
+            accounts.close(&view);
+            if !testing {
+                window::save_bounds(&window, &studio.profile);
+            }
+            let executable = std::env::current_exe();
+            let installer = studio
+                .updates
+                .native
+                .apply(restart, testing)
+                .unwrap_or_else(|error| {
+                    log(&studio.profile, format!("Installing update: {error:#}"));
+                    false
+                });
+            instance.release();
+            if restart
+                && !testing
+                && !installer
+                && let Ok(exe) = executable
+            {
+                let _ = std::process::Command::new(exe).spawn();
+            }
+            ControlFlow::Exit
+        } else if let Some(deadline) = [farewell_limit, watchdog, account_deadline]
+            .into_iter()
+            .flatten()
+            .min()
+        {
+            ControlFlow::WaitUntil(deadline)
+        } else {
+            ControlFlow::Wait
+        };
+    })
+}

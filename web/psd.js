@@ -43,7 +43,7 @@
         jobs.clear();
       };
       try {
-        candidate = new Worker("psd-worker.js");
+        candidate = window.TypeRDesktop?.createPsdWorker?.() || new Worker("psd-worker.js");
       } catch (error) {
         resolve(null);
         return;
@@ -142,9 +142,16 @@
     const ready = await startWorker();
     if (ready) {
       try {
-        const psd = await askWorker("read", { buffer }, file ? [buffer] : []);
-        withCanvases(psd, file);
-        return psd;
+        const reader = workerFeatures.layerDecoder && file ? window.TypeRDesktop?.psdReader?.(file) : null;
+        try {
+          const psd = reader
+            ? await askWorker("read", { buffer, decoder: reader.port }, [buffer, reader.port])
+            : await askWorker("read", { buffer }, file ? [buffer] : []);
+          withCanvases(psd, file);
+          return psd;
+        } finally {
+          reader?.close();
+        }
       } catch (error) {
         // A real problem with the file is said; a worker that couldn't finish is replaced below
         if (!error.unsent) throw error;
@@ -1261,10 +1268,28 @@
     const item = listOfXmp(xmp,"studio").find(r => r?.kind === "reading" && Array.isArray(r.data?.notes));
     return item && readingData(item.data);
   };
-  const read = async (buffer, name, file, metadataOnly = false) => {
-    const psd = metadataOnly ? (await library()).readPsd(new Uint8Array(buffer), {
+  const readIndexed = async (file, name) => {
+    if (!window.TypeRDesktop?.psdIndex || !file.metadataOnly) return;
+    if (!await startWorker() || !workerFeatures.indexedLayers) return;
+    const source = await window.TypeRDesktop.psdIndex(file).catch(() => null);
+    if (!source) return;
+    const { original, buffer } = source;
+    const reader = window.TypeRDesktop.psdReader(original);
+    try {
+      const psd = await askWorker("read", { buffer, indexed: true, decoder: reader.port }, [buffer, reader.port]);
+      withCanvases(psd, original);
+      return await read(null, name, null, false, psd);
+    } catch {
+      source.abort();
+    } finally {
+      reader?.close();
+    }
+  };
+
+  const read = async (buffer, name, file, metadataOnly = false, decoded = null) => {
+    const psd = decoded || (metadataOnly ? (await library()).readPsd(new Uint8Array(buffer), {
       skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true, logMissingFeatures: false,
-    }) : await decode(buffer, file);
+    }) : await decode(buffer, file));
     const info = psd.imageResources && psd.imageResources.resolutionInfo;
     const resolution = (info && info.horizontalResolution) || 72;
     const doc = { width: psd.width, height: psd.height, resolution };
@@ -2462,7 +2487,7 @@
     }
   };
 
-  const pixelsForWorker = async (holder, transfer, readPixels) => {
+  const pixelsForWorker = async (holder, transfer, readPixels, codec, index) => {
     const { canvas } = holder;
     delete holder.canvas;
     if (!canvas || !canvas.width || !canvas.height) return;
@@ -2470,7 +2495,7 @@
     // for several frames. Transfer a snapshot and read its pixels off-thread.
     const ctx = canvas.getContext("2d");
     let image = readPixels?.get(canvas);
-    if (!image && workerFeatures.bitmaps && canvas.width * canvas.height >= 512 * 1024 &&
+    if (!image && !codec && workerFeatures.bitmaps && canvas.width * canvas.height >= 512 * 1024 &&
         !ctx.getContextAttributes?.().willReadFrequently && typeof createImageBitmap === "function") {
       try {
         const bitmap = await createImageBitmap(canvas);
@@ -2482,12 +2507,14 @@
       }
     }
     if (!image) image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const pending = codec?.afterRead?.(image);
+    if (pending) await pending;
     if (readPixels) readPixels.delete(canvas);
     holder.imageData = { typerImage: true, width: image.width, height: image.height, data: image.data };
-    transfer.push(image.data.buffer);
+    if (!codec || !(await codec.add(holder, transfer, index))) transfer.push(image.data.buffer);
   };
   // The same tree with transferable pixels instead of canvases, which cannot leave the page
-  const nodeForWorker = async (from, transfer, job) => {
+  const nodeForWorker = async (from, transfer, job, index) => {
     const { psb, colorMode, readPixels } = job;
     if (performance.now() >= job.until) {
       await yieldToEditor();
@@ -2507,13 +2534,13 @@
       if (node.mask) delete node.mask.canvas;
       if (node.realMask) delete node.realMask.canvas;
     } else {
-      await pixelsForWorker(node, transfer, readPixels);
+      await pixelsForWorker(node, transfer, readPixels, index !== undefined && job.codec, index);
       if (node.mask) await pixelsForWorker(node.mask, transfer, readPixels);
       if (node.realMask) await pixelsForWorker(node.realMask, transfer, readPixels);
     }
     if (node.children) {
       const children = [];
-      for (const child of node.children) children.push(await nodeForWorker(child, transfer, job));
+      for (const child of node.children) children.push(await nodeForWorker(child, transfer, job, index === -1 && !child.children ? children.length : undefined));
       node.children = children;
     }
     return node;
@@ -2613,7 +2640,9 @@
           });
         }
         const remember = refresh ? Array.from(scans.keys()) : [];
-        const psd = await nodeForWorker(root, transfer, { psb: Boolean(options.psb), colorMode: root.colorMode, readPixels, until: performance.now() + 8 });
+        const codec = workerFeatures.nativeCodec && window.TypeRDesktop?.preparePsd?.(root, options);
+        const psd = await nodeForWorker(root, transfer, { psb: Boolean(options.psb), colorMode: root.colorMode, readPixels, codec, until: performance.now() + 8 }, -1);
+        if (codec) await codec.finish();
         const result = await askWorker("write", { psd, options, thumbnail, remember }, transfer);
         if (!remember.length) return result;
         // Hold at most one export's worth of compressed channels. Detached
@@ -2838,5 +2867,5 @@
     }
   };
 
-  window.TypeRPSD = { readingOfXmp, read, readText, write, library, sfxOfXmp, xmpWithSfx, effectsFromPsd, strokeFromEffects };
+  window.TypeRPSD = { readingOfXmp, read, readIndexed, readText, write, library, sfxOfXmp, xmpWithSfx, effectsFromPsd, strokeFromEffects };
 })();

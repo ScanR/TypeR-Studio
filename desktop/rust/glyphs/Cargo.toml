@@ -1,0 +1,12 @@
+[package]
+name = "typer-glyphs"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rustybuzz = "0.20.1"
+tiny-skia-path = "0.12.0"

@@ -1,3 +1,13 @@
+// This script is fixed, never constructed from editor input. Called only on firefly.adobe.com.
+const readSession = () => {
+  const ims = window.adobeIMS;
+  if (!ims) return null;
+  if (!ims.isSignedInUser()) return { signedOut: true };
+  const access = ims && ims.getAccessToken();
+  if (!ims || !ims.isSignedInUser() || !access || access.isGuestToken || !access.token) return null;
+  return { token: access.token, expires: new Date(access.expire).getTime() };
+};
+
 // Read Adobe's own, already initialized session. No token generation, setter or
 // challenge manipulation. The internal module is optional and may change with
 // Adobe's builds; IMS login continues to work when it is unavailable.
@@ -39,4 +49,4 @@ const readGenerationContext = async () => {
   };
 };
 
-module.exports = { READ_GENERATION_CONTEXT: `(${readGenerationContext.toString()})()` };
+module.exports = { readSession, readGenerationContext, READ_SESSION: `(${readSession.toString()})()`, READ_GENERATION_CONTEXT: `(${readGenerationContext.toString()})()` };

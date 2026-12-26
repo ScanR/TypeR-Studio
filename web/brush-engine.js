@@ -303,6 +303,7 @@
     let dirty = null;
     // A watercolor edge is read from around each pixel: what changes reaches that far
     const rim = s.edge ? Math.max(1, Math.round(s.edge.width * scale)) : 0;
+    const native = globalThis.TypeRDesktop?.beginBrush?.({ brush, ready, hard, inner: s.hardness, ink: color, sub, opacity, rim });
     const touched = (left, top, right, bottom) => {
       dirty = grow(dirty, left - rim, top - rim, right + rim, bottom + rim);
       bounds = grow(bounds, left - rim, top - rim, right + rim, bottom + rim);
@@ -463,6 +464,10 @@
       const bottom = Math.ceil(cy + ey);
       const round = tip === ROUND;
       const level = round ? null : levelFor(tip, w);
+      if (native) {
+        native.dab(level, left, top, right, bottom, cx, cy, w, h, cos, sin, flow, flipX, flipY, density);
+        return touched(left, top, right, bottom);
+      }
       const sx = round ? 0 : level.width / w;
       const sy = round ? 0 : level.height / h;
       // A round tip's edge: one pixel wide when hard, else from its hardness out
@@ -538,6 +543,10 @@
       const across = (from.half + to.half);
       // Turned a quarter, the tip's height is what goes across the stroke
       const level = round ? null : levelFor(tip, quarter & 1 ? (across * tip.width) / tip.height : across);
+      if (native) {
+        native.band(level, left, top, right, bottom, from, to, flow, density, quarter);
+        return touched(left, top, right, bottom);
+      }
       const texture = perDabPaper ? ready.texture : null;
       for (let ty = Math.floor(top / TILE); ty * TILE < bottom; ty++) {
         for (let tx = Math.floor(left / TILE); tx * TILE < right; tx++) {
@@ -826,6 +835,7 @@
     const steadiness = Math.max(s.stabilize || 0, options.smoothing || 0);
     steady = steadier(steadiness);
     const reset = () => {
+      native?.reset();
       tiles = new Map();
       random = mulberry(seed);
       last = null;
@@ -907,7 +917,9 @@
       },
       // The stroke's pixels over a rectangle of the page: r, g, b (0 to 255) and a (0 to 1);
       // `plain`: without the stroke's opacity
+      composite: native?.composite,
       read(left, top, width, height, out, plain) {
+        if (native) return native.read(left, top, width, height, out, plain);
         const texture = ready.texture && !ready.texture.perDab ? ready.texture : null;
         const edge = s.edge && !plain && bounds ? edgeOver(left, top, width, height) : null;
         out.fill(0, 0, width * height * 4);

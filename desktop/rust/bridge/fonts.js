@@ -1,0 +1,208 @@
+// The same face metadata as the Local Font Access API. An opaque id and a
+// revision prevent a stale entry from resolving to an unrelated font.
+const permissions = navigator.permissions;
+if (permissions) {
+  const query = permissions.query.bind(permissions);
+  const local = Object.assign(new EventTarget(),{name:"local-fonts",state:"granted",onchange:null});
+  permissions.query = options => options?.name==="local-fonts" ? Promise.resolve(local) : query(options);
+}
+// The native watch invalidates this snapshot as soon as the catalogue
+// changes. Keep the opaque revisions in the closures, out of the web API.
+let catalogue;
+const invalidateFaces=()=>{catalogue=undefined;};
+listen("fonts-changed",invalidateFaces);
+window.queryLocalFonts = async ({postscriptNames}={}) => {
+  const names = postscriptNames && new Set(postscriptNames);
+  const pending=catalogue ||= call("fonts/list").then(list=>list.map(({id,revision,index,...meta})=>({
+    ...meta,blob:async()=>{
+      const bytes=await call("fonts/read",{id,revision,index});
+      if (!bytes) throw new DOMException(meta.fullName,"NotReadableError");
+      return new Blob([bytes]);
+    }
+  })));
+  let faces;
+  try{faces=await pending;}
+  catch(error){if(catalogue===pending)invalidateFaces();throw error;}
+  // Keep the objects mutable like the old API, isolated between callers.
+  return (names?faces.filter(f=>names.has(f.postscriptName)):faces).map(f=>({...f}));
+};
+Object.assign(desktop,{
+  // Canvas in WebKit ignores a FontFace's variationSettings. Bake just
+  // the named instance the document needs, including its metrics.
+  instanceFont:async(buffer,settings)=>{
+    if(!settings || !(buffer instanceof ArrayBuffer) || buffer.byteLength<12)return null;
+    const table=new DataView(buffer);
+    const count=table.getUint16(4);
+    if(count>4096 || 12+16*count>buffer.byteLength)return null;
+    for(let i=0;i<count;i++){
+      if(table.getUint32(12+i*16)!==0x66766172)continue; // fvar
+      const axes=Object.fromEntries(Array.from(settings.matchAll(/"([\w ]{4})" (-?[\d.]+)/g),m=>[m[1],Number(m[2])]));
+      return call("fonts/instance",{axes},buffer).then(bytes=>bytes.buffer).catch(()=>null);
+    }
+    return null;
+  },
+  windowsFontFiles:()=>call("fonts/windows"),
+  readWindowsFont:(id,revision)=>call("fonts/read",{id,revision}),
+  newFonts:async()=>{
+    const recent=await call("fonts/recent");
+    if(recent.length)invalidateFaces();
+    return recent;
+  },
+  readFont:id=>call("fonts/read",{id,recent:true}),
+  onFontsChanged:fn=>listen("fonts-changed",fn),
+  fixedFontInstall:true,
+  installFonts:async fonts=>{
+    if (!Array.isArray(fonts) || !fonts.length || fonts.length>200 || fonts.some(f=>!(f?.bytes instanceof Uint8Array)))
+      return {ok:false,message:"Invalid font list"};
+    const header = new TextEncoder().encode(JSON.stringify(fonts.map(({bytes,...meta})=>({...meta,length:bytes.byteLength}))));
+    const length = new DataView(new ArrayBuffer(4));
+    length.setUint32(0,header.length);
+    const result=await call("fonts/install",{},await new Blob([length,header,...fonts.map(f=>f.bytes)]).arrayBuffer());
+    if(result.ok)invalidateFaces();
+    return result;
+  },
+  encodeWebp:async(canvas,quality)=>{
+    const {width,height}=canvas;
+    const {data}=canvas.getContext("2d").getImageData(0,0,width,height);
+    const bytes=await call("encode/webp",{width,height,quality},data);
+    return new Blob([bytes],{type:"image/webp"});
+  }
+});
+// WebKit can include the side bearings in its ink bounds or round each
+// letter before the next. Shape horizontal text from the same font program
+// for line wrapping, caret movement, placing and rasterizing glyphs.
+if(platform==="mac"||platform==="linux"){
+  const programs=new WeakMap(),builtinPrograms=new Map(),accents=new WeakMap();
+  let module,api,active,expires;
+  // Retain a view, not another copy. Releasing a face releases its program.
+  desktop.fontInk=buffer=>{
+    if(!(buffer instanceof ArrayBuffer)||buffer.byteLength<12||buffer.byteLength>8*1024*1024)return;
+    const token={};
+    programs.set(token,new Uint8Array(buffer));
+    return token;
+  };
+  desktop.glyphReady=call("fonts/glyphs").then(async bytes=>{
+    if(!bytes)return false;
+    const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    for(let i=0;i<bytes.length;){
+      const n=view.getUint16(i,true),length=view.getUint32(i+2,true);
+      i+=6;
+      const key=new TextDecoder().decode(bytes.subarray(i,i+n));
+      i+=n;
+      const data=bytes.subarray(i,i+length);
+      i+=length;
+      if(key==="shaper")module=await WebAssembly.compile(data);
+      else builtinPrograms.set(key,data.slice());
+    }
+    for(const [name,bytes] of builtinPrograms){
+      const backup=builtinPrograms.get(name+"-accents");
+      if(backup)accents.set(bytes,backup);
+    }
+    return !!module;
+  }).catch(()=>false);
+  function release(){
+    api=active=expires=null;
+  }
+  const encoder=new TextEncoder();
+  const packed=colour=>colour.r|(colour.g<<8)|(colour.b<<16);
+  const supported=colour=>[colour.r,colour.g,colour.b].every(v=>Number.isInteger(v)&&v>=0&&v<=255);
+
+  function engine(){
+    api ||= new WebAssembly.Instance(module).exports;
+    clearTimeout(expires);
+    expires=setTimeout(release,4000);
+    return api;
+  }
+  function program(font){
+    return font.source==="builtin"?builtinPrograms.get(font.file):programs.get(font.ink);
+  }
+  function prepare(bytes,text){
+    if(!bytes||!text||text.length>16384)return false;
+    if(active!==bytes){
+      const dst=api.font_bytes(bytes.length);
+      if(!dst)return false;
+      new Uint8Array(api.memory.buffer,dst,bytes.length).set(bytes);
+      const backup=accents.get(bytes);
+      if(backup){
+        const p=api.fallback_bytes(backup.length);
+        if(p)new Uint8Array(api.memory.buffer,p,backup.length).set(backup);
+      }
+      active=bytes;
+    }
+    const src=encoder.encode(text);
+    const ptr=api.text_bytes(src.length);
+    if(!ptr)return false;
+    new Uint8Array(api.memory.buffer,ptr,src.length).set(src);
+    return true;
+  }
+  function features(style,spacing){
+    return (style.autoKern==="manual"?1:0)|(style.ligature===false||spacing?10:0)|(style.contextualLigatures===false?4:0);
+  }
+  const contextual=/[\u0300-\u036f\u0590-\u1dff\u2060-\uffff]/;
+  let layouts=new WeakMap(),measured=0;
+  desktop.measureGlyphs=(font,style,shown,size,tracking)=>{
+    if(!module||!shown||style.syntheticItalic||style.fontCaps==="smallCaps"||contextual.test(shown))return;
+    const bytes=program(font);
+    if(!bytes)return;
+    const flags=features(style,tracking);
+    let recent=layouts.get(bytes);
+    if(!recent)layouts.set(bytes,recent=new Map());
+    const key=flags+"/"+tracking+"/"+shown;
+    let row=recent.get(key);
+    if(row===undefined){
+      try{
+        engine();
+        if(!prepare(bytes,shown))return;
+        const ptr=api.measure_text(tracking,flags);
+        row=ptr?new Float64Array(api.memory.buffer,ptr,7).slice():null;
+        recent.set(key,row);
+        measured+=192+key.length*2;
+        if(measured>2*1024*1024){layouts=new WeakMap();measured=0;}
+      }catch{clearTimeout(expires);release();return;}
+    }
+    if(!row)return;
+    return {
+      width:row[0]*size,actualBoundingBoxLeft:row[1]*size,actualBoundingBoxRight:row[2]*size,
+      actualBoundingBoxAscent:row[3]*size,actualBoundingBoxDescent:row[4]*size,
+      fontBoundingBoxAscent:row[5]*size,fontBoundingBoxDescent:row[6]*size
+    };
+  };
+  // The host's layout is authoritative. Shaping any unsupported run, a
+  // missing glyph or an advance difference must leave the canvas untouched.
+  desktop.drawGlyphs=(ctx,lines,x0,y0,zoom,antiAlias,ink,stroke,resolve,weightOf,spacingOf)=>{
+    if(!module||!ink||!supported(ink)||(stroke&&!supported(stroke.color)))return false;
+    const {width:w,height:h}=ctx.canvas;
+    if(!w||!h||w*h>2097152)return false;
+    try{
+      engine();
+      if(!api.begin_text(w,h))return false;
+      let current;
+      for(const line of lines){
+        for(const item of line.m.placed){
+          if(!item.shown)continue;
+          const style=item.run.style;
+          if(style.syntheticItalic||style.syntheticBold||style.fontCaps==="smallCaps"||item.upright||
+            item.scaleX!==1||item.scaleY!==1||contextual.test(item.shown))return false;
+          const bytes=program(resolve(style));
+          // Separate typefaces can use opposite winding conventions.
+          if(current&&current!==bytes||!prepare(bytes,item.shown))return false;
+          current=bytes;
+          const weight=weightOf(style,item.size,antiAlias);
+          const spacing=spacingOf(style)*item.size;
+          const flags=features(style,spacing);
+          const expected=line.m.placed.length===1?line.m.advance:0;
+          if(!api.add_text(x0+line.x+item.x,y0+line.baseline-item.shift,item.size,zoom,expected,spacing,
+              weight.page,stroke?.size||0,flags))return false;
+        }
+      }
+      const ptr=api.finish_text(zoom===1?0:.75,packed(ink),stroke?packed(stroke.color):0);
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(api.memory.buffer,ptr,w*h*4),w,h),0,0);
+      return true;
+    }catch{
+      // Traps (e.g. geometry over budget) may leave a Wasm instance dirty.
+      clearTimeout(expires);
+      release();
+      return false;
+    }
+  };
+}

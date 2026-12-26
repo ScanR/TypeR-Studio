@@ -1,7 +1,7 @@
+const bytesOf = require("./provider-bytes");
 // Firefly web's personal-account protocol. Credentials are supplied by the dedicated Adobe
 // session in the main process, never by the editor. See docs/research/firefly-personal-account.md.
 const { partnerModel, partnerBody } = require("./firefly-models");
-const { createHash } = require("node:crypto");
 const UPLOAD = "https://firefly-clio-imaging.adobe.io/v2/storage/image";
 const FILL = "https://di-me.ff.adobe.io/v2/images/generate-fill";
 const IMAGE5 = "https://image-v5.ff.adobe.io/v1/images/generate-async";
@@ -35,9 +35,9 @@ const safeUrl = (value, image = false) => {
 
 const pngSize = (bytes) => {
   if (!(bytes instanceof Uint8Array) || bytes.length < 33 || bytes.length > MAX_IMAGE) throw new FireflyError("other", "Invalid image size.");
-  const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (!data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) || data.toString("ascii", 12, 16) !== "IHDR") throw new FireflyError("other", "A PNG image is required.");
-  return [data.readUInt32BE(16), data.readUInt32BE(20)];
+  const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (!bytesOf.png(bytes) || !bytesOf.tag(bytes,12,"IHDR")) throw new FireflyError("other", "A PNG image is required.");
+  return [data.getUint32(16), data.getUint32(20)];
 };
 
 const validate = (request) => {
@@ -71,15 +71,15 @@ const limitedBytes = async (response, max) => {
       if (done) break;
       length += value.length;
       if (length > max) throw new FireflyError("other", "Adobe's response is too large.");
-      chunks.push(Buffer.from(value));
+      chunks.push(value);
     }
   } finally { await reader.cancel().catch(() => {}); }
-  return Buffer.concat(chunks, length);
+  return bytesOf.join(chunks,length);
 };
 
 const json = async (response) => {
   const bytes = await limitedBytes(response, 1024 * 1024);
-  try { return JSON.parse(bytes.toString("utf8")); } catch { throw new FireflyError("other", "Adobe returned an unreadable response."); }
+  try { return JSON.parse(bytesOf.decode(bytes)); } catch { throw new FireflyError("other", "Adobe returned an unreadable response."); }
 };
 
 const errorOf = async (response) => {
@@ -176,7 +176,7 @@ const createClient = ({ fetch: requestFetch = fetch, credentials, wait = delay }
       // These headers belong only to generation, never to result downloads.
       const generationHeaders = { "Content-Type": "application/json", Accept: "application/json" };
       if (typeof auth.arpToken === "string" && auth.arpToken.length <= 32768 && !/[\r\n]/.test(auth.arpToken) && auth.arpToken) generationHeaders["x-arp-session-id"] = auth.arpToken;
-      if (typeof auth.userId === "string" && auth.userId && auth.userId.length <= 512 && !/[\r\n]/.test(auth.userId)) generationHeaders["x-nonce"] = createHash("sha256").update(`${auth.userId}-${request.prompt.slice(0, 256)}`).digest("hex");
+      if (typeof auth.userId === "string" && auth.userId && auth.userId.length <= 512 && !/[\r\n]/.test(auth.userId)) generationHeaders["x-nonce"] = await bytesOf.digest(`${auth.userId}-${request.prompt.slice(0, 256)}`);
       let response = await send(endpoint, { method: "POST", headers: generationHeaders, body: JSON.stringify(body) }, false, "generation");
       let result = await json(response);
       const jobUrl = (value) => safeUrl(new URL(value, new URL(endpoint).origin).href);
@@ -200,9 +200,9 @@ const createClient = ({ fetch: requestFetch = fetch, credentials, wait = delay }
       if (instructionEdit) {
         // Image 5 can change dimensions and return PNG, JPEG or WebP. Chromium decodes
         // the bounded image, then the editor aligns it and clips it to the selection.
-        const png = bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+        const png = bytesOf.png(bytes);
         const jpeg = bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
-        const webp = bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP";
+        const webp = bytesOf.webp(bytes);
         if (!png && !jpeg && !webp) throw new FireflyError("noimage", "Adobe returned an unsupported image.");
         return new Uint8Array(bytes);
       }

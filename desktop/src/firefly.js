@@ -2,7 +2,7 @@
 // receives connection state and generated pixels, never cookies or access tokens.
 const { BrowserWindow, session } = require("electron");
 const { createClient, FireflyError } = require("./firefly-client");
-const { READ_GENERATION_CONTEXT } = require("./firefly-session-context");
+const { READ_SESSION, READ_GENERATION_CONTEXT } = require("./firefly-session-context");
 const { fetchCredits } = require("./firefly-credits");
 
 const HOME = "https://firefly.adobe.com/generate/image?view=edit";
@@ -17,15 +17,6 @@ const authUrl = (value) => {
     return url.protocol === "https:" && !url.username && !url.password && (SSO_HOSTS.includes(url.hostname) || AUTH_HOSTS.some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`)));
   } catch { return false; }
 };
-// This script is fixed, never constructed from editor input. Called only on firefly.adobe.com.
-const READ_SESSION = `(() => {
-  const ims = window.adobeIMS;
-  if (!ims) return null;
-  if (!ims.isSignedInUser()) return { signedOut: true };
-  const access = ims && ims.getAccessToken();
-  if (!ims || !ims.isSignedInUser() || !access || access.isGuestToken || !access.token) return null;
-  return { token: access.token, expires: new Date(access.expire).getTime() };
-})()`;
 
 const createFirefly = ({ changed = () => {}, parent = () => null } = {}) => {
   let adobeSession = null;

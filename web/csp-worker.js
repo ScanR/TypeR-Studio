@@ -241,8 +241,38 @@ const loadBrush = (id, file, index) => {
   }
 };
 
+// The desktop shares a compiled module with this worker. Decode one
+// picture per instance so a large texture cannot pin memory between imports.
+const materialReader = (payload) => {
+  const module = payload instanceof WebAssembly.Module ? payload : new WebAssembly.Module(payload);
+  return (attr, stream) => {
+    const { width, height, across, down, planes, imageAt, imageRow } = attr;
+    const bits = attr.alphaRow === 32;
+    const api = new WebAssembly.Instance(module, { math: Math }).exports;
+    if (!api.material_input) return;
+    const input = api.material_input(stream.length);
+    if (!input) return;
+    new Uint8Array(api.memory.buffer, input, stream.length).set(stream);
+    const offset = api.material_decode(width, height, across, down, planes, imageAt, imageRow,
+      (bits ? 1 : 0) | (attr.init[1] ? 2 : 0));
+    if (!offset) return;
+    if (offset === 1) return null;
+    const n = width * height;
+    const bytes = new Uint8Array(api.memory.buffer);
+    const picture = { width, height, alpha: bytes.slice(offset, offset + n) };
+    if (planes === 1) picture.gray = bytes.slice(offset + n, offset + n * 2);
+    if (planes === 4) picture.rgb = bytes.slice(offset + n, offset + n * 4);
+    if (bits) picture.bits = true;
+    return picture;
+  };
+};
 self.onmessage = (event) => {
   const message = event.data || {};
+  if (message.type === "raster") {
+    try { self.TypeRMaterial = materialReader(message.payload); }
+    catch { self.TypeRMaterial = null; }
+    return;
+  }
   if (message.op === "import") importFiles(message.id, message.files);
   else if (message.op === "load") loadBrush(message.id, message.file, message.index);
 };

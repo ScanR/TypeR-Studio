@@ -56,6 +56,8 @@
   };
   // How far each pixel is from the nearest pixel that is `on`, in pixels
   const distanceTo = (on, w, h) => {
+    const distances = root.TypeRDesktop?.bubbles?.distance(on, w, h);
+    if (distances) return distances;
     const n = Math.max(w, h);
     const f = new Float64Array(n);
     const d = new Float64Array(n);
@@ -83,12 +85,16 @@
   };
   // A shape grown, shrunk, opened or closed by a disc of radius r
   const grow = (mask, w, h, r) => {
+    const expanded = root.TypeRDesktop?.bubbles?.morph(mask, w, h, r, false);
+    if (expanded) return expanded;
     const d = distanceTo(mask, w, h);
     const out = new Uint8Array(w * h);
     for (let i = 0; i < w * h; i++) out[i] = d[i] <= r ? 1 : 0;
     return out;
   };
   const shrink = (mask, w, h, r) => {
+    const contracted = root.TypeRDesktop?.bubbles?.morph(mask, w, h, r, true);
+    if (contracted) return contracted;
     const d = distanceTo(not(mask), w, h);
     const out = new Uint8Array(w * h);
     for (let i = 0; i < w * h; i++) out[i] = mask[i] && d[i] > r ? 1 : 0;
@@ -169,6 +175,8 @@
   };
   // What a mask wraps, filled: the pixels that can't reach the window's edge without crossing it
   const fillHoles = (mask, w, h) => {
+    const filled = root.TypeRDesktop?.bubbles?.fill(mask, w, h);
+    if (filled) return filled;
     const outside = new Uint8Array(w * h);
     const queue = new Int32Array(w * h);
     let head = 0;
@@ -198,6 +206,8 @@
   };
   // The pieces of a mask, 4-connected: a label per pixel and each piece's size
   const pieces = (mask, w, h) => {
+    const components = root.TypeRDesktop?.bubbles?.pieces(mask, w, h);
+    if (components) return components;
     const label = new Int32Array(w * h);
     const sizes = [0];
     const queue = new Int32Array(w * h);
@@ -418,6 +428,13 @@
     const tolerance = options.tolerance === undefined ? 32 : options.tolerance;
     const x = clamp(Math.round(cx), 0, W - 1);
     const y = clamp(Math.round(cy), 0, H - 1);
+    const selection = root.TypeRDesktop?.bubbles?.pick(data, W, H, x, y, tolerance) || findRegion(data, W, H, x, y, tolerance);
+    if (selection.error) return selection;
+    const { labels, region } = selection;
+    return inspect(page, labels, region, options);
+  };
+
+  const findRegion = (data, W, H, x, y, tolerance) => {
     const leaks = (r) => {
       const edges = (r.box.left <= 0 ? 1 : 0) + (r.box.top <= 0 ? 1 : 0) + (r.box.right >= W ? 1 : 0) + (r.box.bottom >= H ? 1 : 0);
       return edges >= 3 || r.area > W * H * 0.3 || (r.box.right - r.box.left) * (r.box.bottom - r.box.top) > W * H * 0.6;
@@ -468,6 +485,11 @@
     }
     if (leaks(region)) return { error: "open" };
     if (region.area < 300) return { error: "small" };
+    return { labels, region };
+  };
+
+  const inspect = (page, labels, region, options) => {
+    const { data, width: W, height: H } = page;
 
     // A window around it, wide enough for its line, a halo and the page around
     const PAD = 80;
@@ -1385,6 +1407,8 @@
 
   // Colours carried into the unknown pixels from the known ones, coarser then finer (push-pull)
   const pushPull = (rgb, known, w, h) => {
+    const filled = root.TypeRDesktop?.bubbles?.complete(rgb, known, w, h);
+    if (filled) return filled;
     const levels = [];
     let lw = w;
     let lh = h;
@@ -1504,6 +1528,8 @@
     const w = right - left;
     const h = bottom - top;
     if (w <= 0 || h <= 0) return null;
+    const picture = root.TypeRDesktop?.bubbles?.render(model, shape, options, left, top, w, h, model.spike && spikePlace(model, shape), scratchOf);
+    if (picture) return picture;
     const n = shape.n;
     // How much the outline turns at each point, over a few pixels: a corner where it's sharp
     const MITRE = 7;

@@ -60,13 +60,20 @@ async function main() {
       Worker.prototype.postMessage = function (message, ...args) {
         if (message.type === "write") {
           const layer = message.payload.psd.children.find(l => l.name === "Scan");
-          reused.push(Boolean(layer?.rawData));
+          // Native compression transfers one packet. Preserved channels
+          // from a previous save each own their separate buffer.
+          const parts = layer?.rawData?.channels;
+          const packet = parts?.[0]?.data?.buffer;
+          const packed = Boolean(window.TypeRDesktop?.preparePsd && packet && parts.length >= 3 &&
+            parts.every(c => c.data?.buffer === packet && c.compression === 1) && args[0].includes(packet));
+          reused.push(Boolean(layer?.rawData) && !packed);
+          if (!transferred && packed) transferred = true;
         }
-        if (message.type === "write" && !transferred) {
+        if (message.type === "write" && reused.length === 1) {
           const nodes = message.payload.psd.children;
           const retouch = nodes.find(l => l.name === "Retouch");
           cropped = retouch.imageData.width < width && retouch.imageData.height < height;
-          transferred = nodes.find(l => l.name === "Scan").typerBitmap instanceof ImageBitmap;
+          transferred ||= nodes.find(l => l.name === "Scan").typerBitmap instanceof ImageBitmap;
         }
         if (message.type === "read" && message.payload.textOnly) scanned = true;
         return post.call(this, message, ...args);

@@ -8,31 +8,8 @@ const torch = require("./upscale-torch");
 const cuda = require("./upscale-cuda");
 const { download, isChecked } = require("./local-ai");
 
-const release = "https://github.com/the-database/MangaJaNai/releases/download/";
-const ort = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/";
-const files = {
-  runtime: { name: "ort.webgpu.bundle.min.mjs", size: 117732, sha256: "0730816731ce2cdfb06f273da065d4a1c7091eb9d1756a83b2916c8a89d015e2" },
-  wasm: { name: "ort-wasm-simd-threaded.asyncify.wasm", size: 26781914, sha256: "39f9f0894d478800487ed9f7dbe92618498db320cf55c8e3d89adff8dce658da" },
-  color: { name: "2x_IllustrationJaNai_V3denoise_SPAN_S_30k_fp16_1x3xHxW_dyn-HW_strong_fp16_op23.onnx", size: 851846, sha256: "cd0344ebae36281206827954b730e0f944ce961dbbe059a41a083014f3e7c03a" },
-};
-for (const [height, step, sha256] of [
-  [1200, 70, "4dd1d4a17a7c91414b3c9ac3b1dc724c5d7fbaf413b457ca6fcdf3aa18a3241e"],
-  [1300, 75, "fcb1e5a0b85796f412f55f17b2168f0217e6f8d2e62534b418fab8fdf31c240a"],
-  [1400, 70, "22a72d1afde7005cafa36bbc7e337075ec4182385b1b51ffb0ddabcd51b2354a"],
-  [1500, 90, "f9e153c5d485174870d6190a346bf8cfa2a3130d4fb2e71214879097f737d9df"],
-  [1600, 90, "f06bb093a7c69517baf0b60c90a5fa7fbf2c93183e56d3829716e82534ccd78b"],
-  [1920, 70, "3f9ef3c21c9bf0c44e6521a1f911d8b7ff7b47a72af0ab1012ef3ccc3042bcff"],
-  [2048, 95, "fe45cce48c2d5d9538a5801ed4566b75cc8eaf9f6ce7fdfd10f9ba2cc5388a49"],
-]) files[height] = { name: `2x_MangaJaNai_${height}p_V1_ESRGAN_${step}k.onnx`, size: 33838648, sha256 };
-
-const packs = [
-  { name: "mono.7z", url: release + "1.0.0/MangaJaNai_V1_ONNX.7z", size: 421712273,
-    sha256: "2b94e2bcd7b51c097530ec68c48d04edf2bf03ddfc55c0fbf8a1c6fd0b85e616",
-    models: Object.keys(files).filter(key => Number(key)).map(key => files[key]) },
-  { name: "color.zip", url: release + "3.0.0/IllustrationJaNai_V3denoise_onnx.zip", size: 72377257,
-    sha256: "86d393d5c55a7ac0df986cd42e79a0351ecf89b370752f79d4fd0a9cf3f2aa58", models: [files.color] },
-  ...[files.runtime, files.wasm].map(file => ({ ...file, url: ort + file.name })),
-];
+const { files, packs: downloads } = require("./upscale.json");
+const packs = downloads.map(p => ({ ...p, models: p.models?.map(key => files[key]) }));
 const setting = () => path.join(app.getPath("userData"), "upscale-folder.json");
 function folder() {
   let base = app.getPath("userData");

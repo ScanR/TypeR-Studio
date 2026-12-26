@@ -854,6 +854,27 @@
   /* ------------------------------- the view ------------------------------ */
 
   let docCanvas = document.createElement("canvas");
+  // WebKit can retain the entire backing store of every different source
+  // frame until the GPU has presented it. A moving brush only updates a small
+  // region. Give the display canvas a bounded source, including the filter
+  // margin, while keeping the composite at full resolution for the tools.
+  let displayPatch = null;
+  const displayRegion = (ctx, source, sx, sy, sw, sh, dx, dy, dw, dh, reduction, unit, partial) => {
+    // At high magnification nearest-neighbour sampling must keep the original
+    // pixel grid, including its half-pixel ties at fractional zooms.
+    if (partial && window.TypeRDesktop?.stageDirtyPixels && ctx.imageSmoothingEnabled && source.width * source.height > 2e6 &&
+        sw * sh < 1.6e6 && sw * sh * 3 < source.width * source.height) {
+      const patch = displayPatch || (displayPatch = document.createElement("canvas"));
+      if (patch.width < sw || patch.width > 2 * sw) patch.width = Math.ceil(sw / 64) * 64;
+      if (patch.height < sh || patch.height > 2 * sh) patch.height = Math.ceil(sh / 64) * 64;
+      const buffer = patch.getContext("2d");
+      buffer.globalCompositeOperation = "copy";
+      buffer.drawImage(source, sx, sy, sw, sh, 0, 0, sw, sh);
+      source = patch;
+      sx = sy = 0;
+    }
+    PS.drawReduced(ctx, source, dx, dy, dw, dh, reduction, unit, { x: sx, y: sy, w: sw, h: sh });
+  };
   let canvasReads = false;
   let canvasLayers = null;
   let checker = null;
@@ -1269,7 +1290,7 @@
       const sy = Math.max(0, Math.floor((visT - y) / v.zoom) - pad);
       const sr = Math.min(doc.width, Math.ceil((visR - x) / v.zoom) + pad);
       const sb = Math.min(doc.height, Math.ceil((visB - y) / v.zoom) + pad);
-      if (sr > sx && sb > sy) PS.drawReduced(ctx, docCanvas, x + sx * v.zoom, y + sy * v.zoom, (sr - sx) * v.zoom, (sb - sy) * v.zoom, tones ? v.zoom * ratio : 1, 1 / ratio, { x: sx, y: sy, w: sr - sx, h: sb - sy });
+      if (sr > sx && sb > sy) displayRegion(ctx, docCanvas, sx, sy, sr - sx, sb - sy, x + sx * v.zoom, y + sy * v.zoom, (sr - sx) * v.zoom, (sb - sy) * v.zoom, tones ? v.zoom * ratio : 1, 1 / ratio, partial);
     } else if (part.width && part.height) {
       const pad = Math.ceil(4 / Math.min(1, v.zoom));
       const sx = Math.max(0, Math.floor((visL - x) / v.zoom) - part.left - pad);
@@ -1355,6 +1376,10 @@
       onScreenMeta = null;
       docCanvas.width = 1;
       docCanvas.height = 1;
+      if (displayPatch) {
+        displayPatch.width = displayPatch.height = 0;
+        displayPatch = null;
+      }
       pageHalves.splice(0).forEach((half) => (half.canvas.width = half.canvas.height = 0));
     }
     blit(dirty);
@@ -9680,9 +9705,11 @@
   // removed and its art drawn, it's saved as a PSD where it is (a picture gets a PSD beside it,
   // which the pager then opens) and closed: one page of the chapter in a tab at a time. A page
   // that can't be saved there stays open, to be saved by hand.
-  const chapterFile = async (ref) => {
+  const fileInfo = (handle, listed = false) => window.TypeRDesktop?.fileInfo?.(handle, listed) || handle.getFile();
+  const chapterFile = async (ref, forEditor = false) => {
     try {
-      const file = ref.handle ? await ref.handle.getFile() : ref.file instanceof File ? ref.file : app.files.get(pageKey(ref)) || ref.file;
+      const file = ref.handle ? await (forEditor ? openSource(ref.handle) : ref.handle.getFile())
+        : ref.file instanceof File ? ref.file : app.files.get(pageKey(ref)) || ref.file;
       ref.missing = false;
       return file;
     } catch (error) {
@@ -9700,12 +9727,12 @@
   };
   // Read without a tab, for its text to be found ahead (Review Page by Page); let go with
   // ops.dropDetached()
-  const readBatchPage = async (ref) => ops.readDetached(await chapterFile(ref), ref.file.name);
+  const readBatchPage = async (ref) => ops.readDetached(await chapterFile(ref, true), ref.file.name);
   const openBatchPage = async (page, front) => {
     const { ref } = page;
     let doc = app.docs.find((one) => one.path === pageKey(ref));
     if (!doc) {
-      doc = await ops.openBehind(await chapterFile(ref), ref.file.name, ref.handle);
+      doc = await ops.openBehind(await chapterFile(ref, true), ref.file.name, ref.handle);
       page.opened = true;
     }
     page.doc = doc;
@@ -14158,7 +14185,9 @@
     const vVersion = visual ? (visual.version || 0) : 0;
     const vx = visual ? visual.x : 0;
     const vy = visual ? visual.y : 0;
-    const cpu = vCanvas && PS.offCard(vCanvas);
+    // A thumbnail keeps its source alive until presentation in WebKit. Give
+    // large layers a small independent backing store even when they fit the GPU.
+    const cpu = vCanvas && (PS.offCard(vCanvas) || (window.TypeRDesktop?.stageDirtyPixels && vCanvas.width * vCanvas.height > 2e6));
     if (kept && kept.pixels === pixels && kept.vCanvas === vCanvas && kept.cpu === cpu && kept.vx === vx && kept.vy === vy && kept.dw === doc.width && kept.dh === doc.height) {
       if (kept.vVersion === vVersion) {
         kept.layer = layer;
@@ -14185,7 +14214,10 @@
             ctx.clearRect(tx0, ty0, tx1 - tx0, ty1 - ty0);
             if (sx1 > sx0 && sy1 > sy0) {
               ctx.imageSmoothingQuality = (sx1 - sx0) * (sy1 - sy0) > 4e6 ? "medium" : "high";
-              ctx.drawImage(vCanvas, sx0, sy0, sx1 - sx0, sy1 - sy0, (vx + sx0) * scale, (vy + sy0) * scale, (sx1 - sx0) * scale, (sy1 - sy0) * scale);
+              const w = sx1 - sx0, h = sy1 - sy0;
+              const x = (vx + sx0) * scale, y = (vy + sy0) * scale;
+              if (!window.TypeRDesktop?.drawPatch?.(ctx, vCanvas, sx0, sy0, w, h, x, y, w * scale, h * scale))
+                ctx.drawImage(vCanvas, sx0, sy0, w, h, x, y, w * scale, h * scale);
             }
             ctx.restore();
           }
@@ -16626,6 +16658,7 @@
   // The regular Open picker, the chapter picker and drops all come through here.
   // Non-page ZIPs still belong to the style importer or the brush library.
   const isArchive = (entry) => ARCHIVE.test((entry.file || entry).name);
+  const openSource = (handle) => window.TypeRDesktop?.openSource?.(handle) || handle.getFile();
   const openArchive = async (entry) => {
     const file = entry.file || entry;
     working(fill(T("Opening {name}…"), { name: file.name }));
@@ -16637,9 +16670,10 @@
         await openChapter(book.entries);
         if (book.archive.target?.kind === "file") Recent.add([book.archive.target]).then(renderStartRecent);
       } else if (/\.zip$/i.test(file.name) && book.names.some((name) => /\.(sut|clip|7z)$/i.test(name))) {
+        if (file.metadataOnly) entry = { file: await entry.handle.getFile(), handle: entry.handle };
         window.TypeRLibrary?.importFiles([entry]);
       } else if (/\.zip$/i.test(file.name) && book.names.some((name) => /\.(json|ttf|otf|ttc|otc|woff2?)$/i.test(name))) {
-        await importKits([file]);
+        await importKits([file.metadataOnly ? await entry.handle.getFile() : file]);
       } else toast(T("There is no PSD, TIFF, PNG, JPEG or WebP in this folder."));
     } catch (error) {
       console.warn("TypeR Studio: archive", error);
@@ -16859,7 +16893,7 @@
       }
       commit();
       pkg.name = handle ? handle.name : idmlName(pkg.name);
-      const stamp = handle ? ops.fileStamp(await handle.getFile()) : null;
+      const stamp = handle ? ops.fileStamp(await fileInfo(handle)) : null;
       pkg.stamp = stamp;
       pages.forEach((page, index) => {
         if (handle) page.handle = handle;
@@ -17009,7 +17043,7 @@
     box.showModal();
     go.focus();
   });
-  const clickedJustNow = () => !navigator.userActivation || navigator.userActivation.isActive;
+  const clickedJustNow = () => window.TypeRDesktop?.nativePickers || !navigator.userActivation || navigator.userActivation.isActive;
   // A file or folder picker (`kind`: showOpenFilePicker…) opened in the page's own folder
   // (`near`, a handle), else in the default folder, else where it did last. A folder moved or
   // deleted since doesn't stop it.
@@ -17031,7 +17065,7 @@
       try {
         const handles = await pickIn("showOpenFilePicker", { id: "typer-open-pages", multiple: true, types: OPEN_TYPES, excludeAcceptAllOption: false });
         const entries = [];
-        for (const handle of handles) entries.push({ file: await handle.getFile(), handle });
+        for (const handle of handles) entries.push({ file: await openSource(handle), handle });
         await openFiles(entries);
       } catch (error) {
         if (error.name !== "AbortError") console.error(error);
@@ -17052,11 +17086,12 @@
   // Native getFile copies all the bytes. A chapter only needs names for
   // ordering and script markers. Read matching open files to compare stamps.
   const chapterEntries = async (handles) => {
-    const lazy = window.TypeRMobile && handles.filter((handle) => PAGE_FILES.test(handle.name)).length > 1;
+    const lazy = (window.TypeRMobile || window.TypeRDesktop?.fileInfo) && handles.filter((handle) => PAGE_FILES.test(handle.name)).length > 1;
     const entries = [];
     for (const handle of handles) {
       const defer = lazy && PAGE_FILES.test(handle.name) && !app.docs.some((doc) => ops.sharedPath(doc.path) === "web-file://" + handle.name);
-      entries.push({ file: defer ? new File([], handle.name) : await handle.getFile(), handle });
+      const file = defer ? (window.TypeRMobile ? new File([], handle.name) : await fileInfo(handle, true)) : await openSource(handle);
+      entries.push({ file, handle });
     }
     return entries;
   };
@@ -17132,7 +17167,7 @@
   const openRecentFile = async (row) => {
     try {
       if (row.handle.requestPermission && (await row.handle.requestPermission({ mode: "readwrite" })) !== "granted") return;
-      await openFiles([{ file: await row.handle.getFile(), handle: row.handle }]);
+      await openFiles([{ file: await openSource(row.handle), handle: row.handle }]);
     } catch (error) {
       toast(fill(T("{name} can't be read: {error}"), { name: row.name, error: error.message || error }), true);
       if (error.name === "NotFoundError") Recent.remove(row.id).then(renderStartRecent);
@@ -17892,7 +17927,7 @@
         named.forEach((doc) => {
           if (doc !== same) ops.setAside(doc);
         });
-        if (!page.handle?.archive) ops.registerFile(page.file);
+        if (!page.handle?.archive && !page.file.metadataOnly) ops.registerFile(page.file);
         if (same) same.path = key;
       });
     }
@@ -17928,7 +17963,7 @@
       if (open) switchDoc(open);
       else {
         // Saved over its file, a page reopens as it is on disk now
-        const file = await chapterFile(page);
+        const file = await chapterFile(page, true);
         await openFiles([{ file, handle: page.handle }], quiet === true);
       }
       if (pageOf(app.doc) !== target) return;
@@ -18059,7 +18094,7 @@
       // An external edit while Studio was closed leaves restored tabs detached.
       const handle = kept.archive;
       if (handle.queryPermission && await handle.queryPermission({ mode: "read" }) !== "granted") return;
-      const file = await handle.getFile();
+      const file = await openSource(handle);
       if (ops.fileStamp(file) !== kept.stamp || chapterChosen) return;
       const book = await window.TypeRChapterArchive.open(file, handle, PAGE_FILES, kept.id);
       if (chapterChosen || chapter || !book.entries) return;
@@ -18099,7 +18134,7 @@
         // Never asked for here: a browser only asks at a click. A page moved or deleted since
         // is left out, the others still make the chapter.
         if (handle.queryPermission && (await handle.queryPermission({ mode: "read" })) !== "granted") continue;
-        entries.push({ file: await handle.getFile(), handle });
+        entries.push({ file: await fileInfo(handle), handle });
       } catch (error) {
         console.warn("TypeR web: a page of the chapter is gone", error);
       }
@@ -18196,7 +18231,7 @@
       for (const entry of sources) {
         if (entry.doc) docs.push(entry.doc);
         else {
-          const file = await chapterFile(entry.page);
+          const file = await chapterFile(entry.page, true);
           const doc = await ops.readDetached(file, file.name);
           read.push(doc);
           docs.push(doc);
@@ -18519,7 +18554,7 @@
     try {
       await nextPaint();
       if (!source) {
-        const file = await chapterFile(page);
+        const file = await chapterFile(page, true);
         source = detached = await ops.readDetached(file, file.name);
       }
       const parts = spreadParts(source);
@@ -18937,7 +18972,7 @@
   const changedOnDisk = async (doc) => {
     if (!doc.stamp) return false;
     try {
-      return ops.fileStamp(await doc.handle.getFile()) !== doc.stamp;
+      return ops.fileStamp(await fileInfo(doc.handle)) !== doc.stamp;
     } catch (error) {
       return false;
     }
@@ -19236,7 +19271,7 @@
     const found = [];
     for (const [at, page] of closed.entries()) {
       try {
-        const file = await chapterFile(page);
+        const file = await chapterFile(page, true);
         const stamp = ops.fileStamp(file);
         let kept = pageDigests.get(pageKey(page));
         if (!kept || kept.stamp !== stamp) {
@@ -19278,7 +19313,7 @@
       const openPage = async (page) => {
         working(fill(T("Opening {name}…"), { name: page.file.name }));
         await nextPaint();
-        const doc = await ops.openBehind(await chapterFile(page), page.file.name, page.handle);
+        const doc = await ops.openBehind(await chapterFile(page, true), page.file.name, page.handle);
         opened.push(doc);
         return doc;
       };
@@ -19473,7 +19508,7 @@
   };
 
   // Safari makes a PNG when asked for a WebP: the format is only offered where it really comes out
-  const canWriteWebp = (() => {
+  const canWriteWebp = Boolean(window.TypeRDesktop?.encodeWebp) || (() => {
     try {
       const canvas = document.createElement("canvas");
       canvas.width = canvas.height = 1;
@@ -19514,7 +19549,11 @@
     let blob;
     try {
       if (fit) canvas = fittedCanvas(canvas, fit);
-      blob = await new Promise((resolve) => canvas.toBlob(resolve, type, quality / 100));
+      const encoded = await window.TypeRDesktop?.encodeImage?.(canvas, type, quality);
+      if (encoded) return PS.withResolution(encoded, doc.resolution);
+      blob = type === "image/webp" && window.TypeRDesktop?.encodeWebp
+        ? await window.TypeRDesktop.encodeWebp(canvas, quality / 100)
+        : await new Promise((resolve) => canvas.toBlob(resolve, type, quality / 100));
     } finally {
       canvas.width = canvas.height = 0;
     }
@@ -19606,7 +19645,7 @@
             try {
               const live = app.docs.includes(item.doc) ? item.doc : item.page && app.docs.find((doc) => doc.path === pageKey(item.page));
               if (!live && !item.page) throw new Error(item.name);
-              if (!live) detached = await ops.readDetached(await chapterFile(item.page), item.name);
+              if (!live) detached = await ops.readDetached(await chapterFile(item.page, true), item.name);
               const blob = await imageBlob(live || detached, type, quality);
               if (cancelled) break;
               if (folder) {

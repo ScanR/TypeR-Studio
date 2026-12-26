@@ -1,7 +1,7 @@
 // The Gemini web app's own protocol, as gemini.google.com speaks it: what TypeR sends to edit a
 // picture with the account's Nano Banana, and how it reads the answer. Nothing here touches the
 // network; gemini-web.js sends it from the signed-in page.
-const { randomUUID } = require("node:crypto");
+const randomUUID = () => globalThis.crypto.randomUUID();
 
 const GENERATE = "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate";
 const BATCH = "https://gemini.google.com/_/BardChatUi/data/batchexecute";

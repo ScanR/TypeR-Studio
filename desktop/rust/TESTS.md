@@ -1,0 +1,75 @@
+# Vérifier l’édition Rust
+
+À la racine du dépôt, effectuer une fois la [préparation](README.md) puis utiliser les commandes suivantes.
+
+```sh
+cd desktop
+npm run test:rust
+npm run test:rust -- --large
+```
+
+Le premier lancement normal suffit pour une vérification standard. L’option `--large` ajoute les grandes images aux suites qui en proposent. Utiliser `--kernels` pour limiter le passage à Rust, `--app` pour exécuter uniquement les tests d’intégration. `--no-build` suppose l’exécutable de test déjà construit. Pour Linux sans session graphique, utiliser `xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- npm run test:rust` avec `LIBGL_ALWAYS_SOFTWARE=1`. La CI construit aussi la version de production.
+
+La compilation `--features automation` accepte des commandes de test dans deux tubes locaux, sur un profil dédié. Le pilote crée un espace de travail privé par test et ne se connecte à aucun éditeur déjà ouvert. Il démarre le véritable binaire, attend que l’éditeur soit prêt, transmet les actions, puis vérifie leurs conséquences dans le document et sur disque. Le binaire de distribution n’expose pas ce pilote. `TYPER_RUST_BIN` permet de tester un binaire d’automatisation d’une autre architecture. Les fenêtres Mac de test sont transparentes aux clics et restent rendues sans devenir l’application active.
+
+## Ce que les suites comparent
+
+| Suites dans `tests/` | Référence et contrôles |
+| --- | --- |
+| `contract`, `desktop`, `chapter`, `restore`, `streams` | Contrat public du preload Electron, panneau, droits, annulation d’écriture, modifications externes, dossier de 36 pages, PSD rouvert dans un nouveau processus, positions au-delà de 4 Gio. |
+| `accounts`, `discord`, `photoshop` | Échanges locaux simulés avec les services, comptes séparés, déconnexion, annulation, trames fragmentées, protection des modifications Photoshop, ouverture par une seconde instance réelle. |
+| `updates`, `release` | Clés éphémères, contenus valides et corrompus, signature refusée, téléchargement incrémental, version incompatible, mise à jour interrompue, retour arrière. Les cibles sont des dossiers de test. |
+| `clipboard`, `tiles`, `brush`, `raster`, `retouch` | Gestes et presse-papiers privés selon la plateforme, pinceaux avec pression, bords, textures, déplacement du calque, opacité, cinq outils de retouche, annulation et rétablissement, comparaison du tracé avec les références JavaScript. |
+| `engine`, `selection`, `patch`, `inpaint`, `screentone`, `tones`, `detail`, `align` | Comparaison des pixels, des masques, des transformations et des états intermédiaires avec les workers et les algorithmes existants. Pour le bruit non déterministe, vérification des contraintes statistiques. |
+| `blur`, `styles`, `mesh`, `pixels` | Flous de calques, styles, modes de fusion, transparence, déformation de texte, sélections et dégradés. Les contrôles portent sur le résultat en mémoire et sur la présence effective du chemin Rust. |
+| `textmask`, `lettering`, `bubble`, `perspective` | Lettres et ponctuation, césures, dimensions, détection et modification des bulles, trames, inclinaison, perspective, grilles et pages sans texte. |
+| `archive`, `flow`, `reader`, `packbits`, `scan`, `tiff`, `indesign`, `material` | Archives avec membres inchangés, sauvegardes volumineuses, PSD et PSB avec canaux et masques, fichiers creux de 5 Gio, polices et TextShapeR, TIFF, IDML vertical, matériaux CLIP avec et sans transparence. |
+| `export`, `upscale`, `local-ai` | Décodage indépendant des images, transmission binaire, profils, réglages, vérification du catalogue et du stockage des modèles, erreurs d’installation, arrêt et reprise. |
+
+Les tests qui comparent les anciens et nouveaux traitements à l’intérieur de la même vue web isolent le calcul du moteur d’affichage. Les tests qui démarrent les deux applications vérifient en plus les différences entre Chromium et WebKit. Les résultats des modèles locaux et des tests de fichiers ne permettent pas de conclure à la disponibilité de services distants.
+
+## Parcours complets de l’éditeur
+
+Les commandes suivantes se lancent depuis `desktop/rust` après `cargo build --locked --features automation`. Les gestes natifs du pilote des anciens scénarios de l’éditeur utilisent AppKit sur Mac.
+
+```sh
+node tests/editor.cjs
+node tests/scenarios.cjs studio-psd studio-psd-performance studio-performance \
+  studio-tools studio-workflows studio-shortcuts brush-performance \
+  grayscale-levels hidden-export overlay-stroke style-orientation corner-join \
+  chapter-handles chapter-archives new-document tiff perspective-box \
+  lettering lettering-panel lettering-controls quick-lettering panel-edits \
+  line-punctuation rtl-editing library define-pattern pattern-overlay \
+  detection-selection paint-bucket discord-rendering wheel-gesture mouse-buttons \
+  generation-detail generation-queue gemini-parallel one-generation flux-queue
+node -r ./tests/desktop-harness.cjs ../scripts/test-script-sync.js
+node -r ./tests/desktop-harness.cjs ../scripts/test-color-mode.js
+node -r ./tests/desktop-harness.cjs ../scripts/test-fixed-font.js
+cargo build -p typer-engine --example fill
+node -r ./tests/compare-fill.cjs ../scripts/test-screentone.js
+```
+
+`tests/editor.cjs` reprend les groupes de gestes de `desktop/scripts/test-e2e.js`. Chaque groupe s’exécute dans un profil neuf. `tests/scenarios.cjs` adapte les scripts de `scripts/` et écrit un journal par scénario sous `desktop/test-output/rust/scenarios`. Les essais de typographie variable et d’installation à chaud requièrent des polices locales. `TYPER_OSWALD` peut pointer sur une copie de la police de test. Les parcours propres au site mobile restent dans le navigateur. Les tests du JPEG et du PNG utilisent un décodeur externe à WebKit afin d’éviter la prémultiplication et les conversions de couleurs de sa lecture WebCodecs.
+
+## Interopérabilité et modèles
+
+Après la préparation des [applications de mesure](benchmarks/README.md), les commandes suivantes lisent des données synthétiques dans des profils jetables. Le dernier test utilise `dwebp`.
+
+```sh
+node tests/transfer.cjs
+node tests/compare-blends.cjs
+node tests/compare-jpeg.cjs
+node tests/compare-webp.cjs
+```
+
+Les essais ci-dessous sont volontaires. Prévoir le réseau et plusieurs gigaoctets d’espace libre pour les poids et les moteurs. Ils sont séparés de la CI et n’appellent pas de génération payante.
+
+```sh
+node tests/onnx.cjs
+node tests/torch.cjs
+node tests/flux.cjs flux2-klein-4b
+node tests/flux.cjs flux3-klein
+TYPER_TEST_UPSCALE_DIR=/chemin/TypeR-MangaJaNai node --test tests/upscale.test.cjs
+```
+
+Le test PyTorch fabrique deux petits réseaux de référence avec des poids résiduels nuls. Il contrôle le moteur, le format et les valeurs des pixels. L’évaluation qualitative d’un modèle entraîné est une autre opération. Les deux tests FLUX lancent réellement les modèles sélectionnés. Les classes de GPU, les versions de système, les accès aux comptes, les pilotes de tablette et les fichiers métier non exercés restent à vérifier sur leurs configurations respectives.

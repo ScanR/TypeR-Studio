@@ -1,0 +1,78 @@
+# TypeR Studio pour ordinateur, édition Rust
+
+Cette édition remplace Electron, Node et le navigateur embarqué par un exécutable Rust. L’éditeur utilise WKWebView sur Mac, WebView2 sur Windows et WebKitGTK sur Linux. L’application fonctionne hors ligne dès la première ouverture. Les modèles et les services en ligne gardent leurs propres exigences de connexion.
+
+Le code du bureau et une partie du traitement d’image sont écrits en Rust. L’interface, le panneau Photoshop, les commandes, les formats de document et les outils encore partagés avec le site contiennent du JavaScript. Le site et l’édition Electron continuent de fonctionner indépendamment.
+
+## Lancer depuis les sources
+
+Installer Rust stable avec `rustup` (1.94 au minimum pour les dépendances), Git et Node 24 ou plus récent. La compilation utilise Node pour préparer les fichiers du site. L’exécutable distribué n’en a pas besoin. Les tests, la migration depuis Electron et la présentation du DMG utilisent les dépendances de `desktop`.
+
+```sh
+cd desktop
+rustup target add wasm32-unknown-unknown
+npm ci
+npm run start:rust
+```
+
+Pour une compilation rapide avec symboles de développement, utiliser `cd desktop/rust && cargo run --locked` depuis la racine du dépôt. La version optimisée destinée à la distribution est compilée avec `npm run dist:rust` depuis `desktop`. Les résultats se trouvent dans `desktop/rust/dist`. Le script ne publie rien.
+
+| Système | Prérequis et résultat |
+| --- | --- |
+| macOS 13 et plus récent | Installer les outils de ligne de commande Xcode. Le script crée une application, un ZIP de mise à jour et un DMG. Pour Intel depuis Apple Silicon, ajouter la cible `x86_64-apple-darwin` avec rustup puis lancer `npm run dist:rust -- --arch x64`. |
+| Windows x64 | Utiliser Visual Studio Build Tools pour C++, le SDK Windows et NSIS dans le PATH. L’installateur par utilisateur détecte le [runtime WebView2](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution). Lorsqu’il manque, il télécharge le programme d’installation Microsoft et vérifie sa signature. |
+| Linux Debian et Ubuntu | Installer les paquets ci-dessous. Le script crée un `.deb`, une archive `.tar.gz` portable, un binaire et une [AppImage de type 2](https://docs.appimage.org/reference/architecture.html). Les trois formats utilisent les bibliothèques WebKitGTK du système. La commande `dpkg-deb -I` donne les versions minimales du paquet. |
+
+```sh
+sudo apt-get install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
+  libssl-dev libxdo-dev libayatana-appindicator3-dev xdg-utils ca-certificates \
+  desktop-file-utils squashfs-tools curl fonts-liberation fontconfig
+# Pour les tests sans écran
+sudo apt-get install xvfb xauth dbus-x11 libgl1-mesa-dri
+```
+
+Sur Linux, `--no-appimage` évite le téléchargement du [lanceur AppImage](https://github.com/AppImage/type2-runtime). Sa version et son empreinte sont fixées dans `scripts/appimage.cjs`. Un cache local est accepté via `TYPER_RUNTIME_DIR`. Sur Mac, `--plain` génère un DMG classique sans la dépendance de mise en page. Sans `TYPER_CODESIGN_IDENTITY`, la signature Mac est locale. La notarisation et la publication sont des opérations distinctes.
+
+## Reprendre un espace Electron
+
+Les profils « TypeR Studio » et « TypeR Studio Rust » sont séparés. Pour tester l’édition Rust sans modifier le profil Electron, ouvrir l’application Rust normalement. Pour importer les données Electron, fermer les deux éditions et lancer la commande suivante **avant le premier lancement de Rust**. Une destination déjà remplie est refusée.
+
+```sh
+cd desktop/rust
+node scripts/migrate.cjs --app "dist/arm64/TypeR Studio Rust.app"
+```
+
+Sur une autre plateforme, passer le chemin de l’exécutable Rust installé au lieu du chemin de l’application Mac. `--from` et `--to` acceptent deux dossiers distincts. L’importateur travaille sur une copie temporaire des bases Electron. Il reprend les préférences locales, les polices, les bibliothèques et les documents conservés avec leur historique. Les documents restaurés sont marqués modifiés et détachés de leur emplacement d’origine pour permettre « Enregistrer sous ». Il faut sélectionner à nouveau les fichiers liés et reconnecter les comptes. Les permissions de fichiers, les clés des services, les cookies, les téléchargements de modèles et les sessions de connexion ne sont pas transférés.
+
+Les deux éditions comprennent le même lien `typer-studio:` et le même protocole du panneau. L’édition lancée peut actualiser le chemin de l’application dans `TypeR/Studio/app.json`. Pour isoler un test, définir les deux variables `TYPER_USER_DATA` et `TYPER_EXCHANGE_DIR` avec des chemins absolus distincts des profils habituels. Le pilote de test intégré réalise cette isolation automatiquement.
+
+## Organisation
+
+| Partie | Rôle |
+| --- | --- |
+| `src/main.rs`, `window.rs`, `menu.rs`, `scroll.rs`, `clipboard.rs` | Fenêtre, clavier, menus, défilement, presse-papiers, glisser-déposer et fermeture avec sauvegarde. |
+| `src/assets.rs`, `src/protocol.rs`, `bridge/` | Fichiers embarqués, requêtes locales authentifiées, autorisations, échanges binaires et adaptation aux interfaces de l’éditeur. Aucun serveur local n’est nécessaire pour ouvrir Studio. |
+| `src/files.rs`, `src/archive/`, `src/flow.rs`, `src/psd/`, `src/tiff/`, `src/export.rs` | Fichiers, sauvegardes atomiques, ZIP, aperçus et analyses partielles de PSD et PSB, TIFF, PNG, JPEG, WebP. |
+| `engine/` | Calculs natifs sur CPU avec Rayon. Filtres, alignement, trames, sélection rapide, correcteur, reconstruction du fond, correspondance des tons, détail et compression PSD. |
+| `raster/` | Rust compilé en WebAssembly pour les opérations synchrones en plein tracé ou dans un worker. Pinceaux, retouche, effets, couleurs, lettrage, déformations, bulles, perspective, masques de texte, pixels PSD et matériaux Clip Studio. |
+| `src/fonts.rs`, `src/photoshop.rs`, `src/presence.rs` | Polices système et variables, installation, communication avec le panneau et présence Discord. |
+| `src/accounts.rs`, `src/local_ai.rs`, `src/accelerator.rs`, `src/upscale.rs` | Connexions isolées, FLUX, UpscaleR et moteurs locaux. Les poids sont téléchargés à la demande. Sur macOS 13 les connexions aux services utilisent un stockage temporaire. |
+| `src/updates.rs`, `src/release.rs` | Mises à jour du site et de l’exécutable, validation de signature, reprise et retour à la dernière version de contenu confirmée. |
+
+Le chargement des assets suit la liste de `desktop/scripts/site-files.js`. Le build vérifie la version commune dans `package.json` et `Cargo.toml`, compresse les ressources avec Brotli et compile la bibliothèque WebAssembly avec le verrou Cargo du projet. Les options de la version de production activent l’optimisation entre modules, une seule unité de génération de code et le retrait des symboles.
+
+L’éditeur envoie le minimum de données nécessaire à chaque opération. Les traitements longs s’exécutent sur des fils de calcul séparés. Pour les gestes synchrones, les modules WebAssembly utilisent des tuiles et des buffers réutilisables. Le site conserve ses implémentations de référence pour les formats et les tailles non pris en charge par une accélération. Le fichier du fournisseur ag-psd reste intact. L’adaptation de son écriture au contenu comprimé par Rust est limitée à une empreinte connue. Un changement de version désactive cette optimisation jusqu’à sa revalidation.
+
+### Options de fonctionnement
+
+* `TYPER_NO_UPDATE=1` suspend les vérifications automatiques. `TYPER_UPDATE_SITE` permet de choisir un miroir HTTPS du contenu signé ou une origine HTTP de boucle locale. La clé publique reste celle de Studio.
+* `TYPER_SYSTEM_REFRESH=1` garde la cadence de WebKit sur Mac. Par défaut, l’éditeur cherche une préférence privée de WebKit pour utiliser les écrans rapides. Les sélecteurs sont vérifiés avant utilisation et le réglage reste limité à la fenêtre d’édition. Pour exclure ce code de la compilation, passer `--no-default-features` à Cargo. La présence d’une API privée doit être prise en compte avant toute distribution par un store.
+* `TYPER_LOCAL_AI_DIR` déplace le stockage du moteur local. `TYPER_PHOTOSHOP_DIRS` limite la recherche des réglages du panneau à des répertoires absolus et `TYPER_DISCORD_ID` change l’identifiant public de l’application Discord.
+
+### Mises à jour
+
+L’édition Rust lit le manifeste signé du site et ne garde sur disque que les fichiers absents ou différents du contenu intégré. Une révision plus ancienne que le binaire ne doit pas remplacer l’éditeur embarqué. Lors d’une mise à jour de l’exécutable, le client cherche uniquement les paquets `TypeR-Studio-Rust-<plateforme>-<architecture>` et leur manifeste signé. La signature est créée séparément par `scripts/manifest.cjs`. Le build local et la CI ne possèdent aucune clé privée.
+
+Le remplacement automatique du binaire concerne le paquet Mac, l’installation NSIS par utilisateur et l’archive portable Linux extraite. Pour le `.deb`, utiliser le gestionnaire de paquets. Pour l’AppImage, remplacer manuellement l’image. Une mise à jour depuis une version publiée suppose qu’un paquet Rust compatible et son manifeste aient effectivement été publiés.
+
+Les contrôles à exécuter sont décrits dans [TESTS.md](TESTS.md). Le [protocole des mesures](benchmarks/README.md) permet de reproduire la comparaison avec Electron.

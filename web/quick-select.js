@@ -61,7 +61,7 @@
   const startWorker = () => {
     if (worker || broken) return Boolean(worker);
     try {
-      worker = new Worker("quick-select-worker.js");
+      worker = window.TypeRDesktop?.createSelectionWorker?.() || new Worker("quick-select-worker.js");
     } catch (error) {
       console.warn("TypeR web: the Quick Selection Tool's worker didn't start", error);
       broken = true;

@@ -159,16 +159,27 @@ async function main() {
       const { ops, app } = TypeRPhotoshop;
       const doc = app.doc, count = doc.state.layers.length;
       const post = Worker.prototype.postMessage;
+      const native = window.TypeRDesktop?.matchTones;
       const results = [];
       try {
         for (const action of ["cancel", "close"]) {
           const ctrl = new AbortController();
           let fired = false;
-          Worker.prototype.postMessage = function (...args) {
-            post.apply(this, args);
-            if (fired || !(args[0]?.[0] instanceof ImageData)) return;
+          const interrupt = () => {
+            if (fired) return;
             fired = true;
             setTimeout(() => action === "cancel" ? ctrl.abort() : ops.closeDoc(doc), 0);
+          };
+          // The desktop engine processes a whole tile in Rust in one call.
+          // Interrupt it after submission at the same point as the web worker.
+          if (native) window.TypeRDesktop.matchTones = function (...args) {
+            const result = native.apply(this, args);
+            interrupt();
+            return result;
+          };
+          else Worker.prototype.postMessage = function (...args) {
+            post.apply(this, args);
+            if (args[0]?.[0] instanceof ImageData) interrupt();
           };
           ops.rectangle(100, 100, 1300, 1300, "new");
           try {
@@ -183,6 +194,7 @@ async function main() {
         }
       } finally {
         Worker.prototype.postMessage = post;
+        if (native) window.TypeRDesktop.matchTones = native;
       }
       return results;
     });

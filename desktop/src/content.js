@@ -103,9 +103,17 @@ const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 
 const inParallel = async (items, work) => {
   const queue = items.slice();
+  // A rejected download used to remove .part while siblings were still
+  // writing there. Wait for in-flight writes before the next check can run.
+  let failure;
   await Promise.all(Array.from({ length: Math.min(PARALLEL, queue.length) }, async () => {
-    while (queue.length) await work(queue.shift());
+    try {
+      while (queue.length && !failure) await work(queue.shift());
+    } catch (error) {
+      failure ||= error || new Error("Content download failed");
+    }
   }));
+  if (failure) throw failure;
 };
 
 const inside = (root, file) => {

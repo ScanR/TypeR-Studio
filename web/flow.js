@@ -214,8 +214,7 @@
           }
           if (slot.margins !== undefined || !slot.page || byKey.get(slot.key) !== slot) continue;
           try {
-            const file = await host.fileOf(slot.page);
-            slot.margins = (await ask("margins", file)).margins || null;
+            slot.margins = (await preview("margins", slot.page)).margins || null;
           } catch (error) {
             slot.margins = null;
           }
@@ -388,6 +387,18 @@
     let noWorker = false;
     let asked = 0;
     const jobs = new Map();
+    const preview = async (what, page, longest, snapshot) => {
+      try {
+        const result = await window.TypeRDesktop?.pagePreview?.(what, page?.handle, snapshot, longest);
+        if (result) {
+          if (result.tiff) return await ask(what, result.tiff, longest);
+          if (!(result instanceof ArrayBuffer)) return result;
+          return await ask("composite", result, longest);
+        }
+      } catch { /* use the same decoder as the web app, including layered-only PSDs */ }
+      const file = snapshot || (what === "size" && !page.file.metadataOnly ? page.file : await host.fileOf(page));
+      return ask(what, file, longest);
+    };
     const ask = (what, file, longest) => new Promise((resolve, reject) => {
       if (noWorker) {
         reject(new Error("No worker"));
@@ -418,7 +429,7 @@
       const id = ++asked;
       jobs.set(id, { resolve, reject });
       try {
-        worker.postMessage({ id, ask: what, file, longest }, what === "tones" ? [file] : []);
+        worker.postMessage({ id, ask: what, file, longest }, what === "tones" || what === "composite" ? [file] : file instanceof ImageData ? [file.data.buffer] : []);
       } catch (error) {
         jobs.delete(id);
         reject(error);
@@ -429,7 +440,7 @@
     const measure = (slot) => {
       if (slot.measured || !slot.page) return;
       slot.measured = true;
-      ask("size", slot.page.file).then(({ size }) => {
+      preview("size", slot.page).then(({ size }) => {
         if (!size || slot.sized || byKey.get(slot.key) !== slot) return;
         slot.w = size[0];
         slot.h = size[1];
@@ -501,14 +512,13 @@
         shoot(slot, slot.doc, null, longest);
         return;
       }
-      const file = await host.fileOf(slot.page);
       let made = null;
       try {
-        made = await ask("picture", file, longest);
+        made = await preview("picture", slot.page, longest);
       } catch (error) {
         made = { whole: true };
       }
-      if (made.whole) made = await readWhole(file, longest);
+      if (made.whole) made = await readWhole(await host.fileOf(slot.page), longest);
       // Opened, closed or gone meanwhile
       if (byKey.get(slot.key) !== slot || slot.doc) {
         if (made.bitmap.close) made.bitmap.close();
@@ -1469,7 +1479,7 @@
         stale = true;
         host.schedule();
       },
-      readPage: file => ask("reading", file, 1500),
+      readPage: file => preview("reading", null, 1500, file),
       // For tests and the demos: what Flow holds
       state: () => ({ pending, centre, picked: Array.from(picked), pairs: pairsOn() ? { shift: shiftNow(), found: pairing.found, chosen: pairing.chosen, reading: pairing.reading } : null, pages: slots.map((slot) => ({ key: slot.key, name: slot.name, open: Boolean(slot.doc), front: slot.doc === app.doc, x: slot.x, y: slot.y, width: slot.w, height: slot.h, shown: slot.shown, placed: Boolean(slot.place), title: slot.title, picture: slot.picture ? [slot.picture.width, slot.picture.height] : null, margins: slot.margins || null })) }),
     };

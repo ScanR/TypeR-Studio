@@ -273,7 +273,7 @@ test("failed Pro discovery never uploads, the next edit asks again and reports a
   const mod = { exports: {} };
   vm.runInNewContext(fs.readFileSync(require.resolve("../src/gemini-web"), "utf8"), {
     module: mod, Buffer, URL, Uint8Array, AbortController, AbortSignal, setTimeout, clearTimeout, setInterval, clearInterval,
-    require: name => name === "electron" ? { BrowserWindow: FakeWindow, session } : name === "./gemini-protocol" ? protocol : require(name),
+    require: name => name === "electron" ? { BrowserWindow: FakeWindow, session } : name === "./gemini-protocol" ? protocol : require("node:module").createRequire(require.resolve("../src/gemini-web"))(name),
   });
   const api = mod.exports.createGeminiWeb();
   t.after(() => api.close());
@@ -288,4 +288,21 @@ test("failed Pro discovery never uploads, the next edit asks again and reports a
   assert.equal(answer.reduced, true);
   assert.deepEqual(calls, ["upload", "thinking-id"]);
   assert.deepEqual(downloads, ["s0-rp", "s0", "s2048-rj"].map(size => url.replace("s512-rj", size)));
+});
+test("cancelling an active upload or request also stops the page fetch", async () => {
+  const context = require("node:vm").createContext({
+    location: { origin: "https://gemini.google.com" },
+    window: { WIZ_global_data: { SNlM0e: "session" } },
+    AbortSignal, URLSearchParams, Uint8Array, FormData, Blob, atob,
+    fetch: (_url, { signal }) => new Promise((resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }),
+  });
+  const call = require("node:vm").runInContext(PAGE_CALL, context);
+  for (const kind of ["upload", "request"]) {
+    const controller = new AbortController();
+    const sending = call({ kind, url: "https://example.invalid", data: "QQ==", name: "test.png", mime: "image/png" }, controller.signal);
+    controller.abort();
+    await assert.rejects(sending, { name: "AbortError" });
+  }
 });

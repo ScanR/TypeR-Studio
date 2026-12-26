@@ -57,6 +57,10 @@
     return opening;
   };
 
+  // Open the database while the native application is loading the panel.
+  // Read records only when restoring, after any setup/import has finished.
+  if (window.TypeRDesktop?.preloadWorkspace) openDb().catch(() => {});
+
   // `name`: one store, handed to `act`, or several, `act` getting the transaction
   const inStore = async (name, mode, act) => {
     const db = await openDb();
@@ -631,7 +635,20 @@
   const restoreAll = async ({ progress, failed, elsewhere }) => {
     let records = [];
     try {
-      records = await inStore("documents", "readonly", (store) => store.getAll());
+      if (window.TypeRDesktop?.preloadWorkspace) {
+        // An empty workspace often has no pixel or package data either.
+        // Check for orphans in the same snapshot, without enumerating every
+        // key on the UI thread or opening additional write transactions.
+        let pixels, packages;
+        records = await inStore(["documents", "pixels", "packages"], "readonly", (tx) => {
+          pixels = tx.objectStore("pixels").openKeyCursor();
+          packages = tx.objectStore("packages").openKeyCursor();
+          return tx.objectStore("documents").getAll();
+        });
+        if (!records.length && !pixels.result && !packages.result) return;
+      } else {
+        records = await inStore("documents", "readonly", (store) => store.getAll());
+      }
     } catch (error) {
       console.warn("TypeR web: no kept documents", error);
       return;

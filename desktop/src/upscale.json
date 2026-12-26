@@ -1,0 +1,92 @@
+{
+  "files": {
+    "1200": {
+      "name": "2x_MangaJaNai_1200p_V1_ESRGAN_70k.onnx",
+      "size": 33838648,
+      "sha256": "4dd1d4a17a7c91414b3c9ac3b1dc724c5d7fbaf413b457ca6fcdf3aa18a3241e"
+    },
+    "1300": {
+      "name": "2x_MangaJaNai_1300p_V1_ESRGAN_75k.onnx",
+      "size": 33838648,
+      "sha256": "fcb1e5a0b85796f412f55f17b2168f0217e6f8d2e62534b418fab8fdf31c240a"
+    },
+    "1400": {
+      "name": "2x_MangaJaNai_1400p_V1_ESRGAN_70k.onnx",
+      "size": 33838648,
+      "sha256": "22a72d1afde7005cafa36bbc7e337075ec4182385b1b51ffb0ddabcd51b2354a"
+    },
+    "1500": {
+      "name": "2x_MangaJaNai_1500p_V1_ESRGAN_90k.onnx",
+      "size": 33838648,
+      "sha256": "f9e153c5d485174870d6190a346bf8cfa2a3130d4fb2e71214879097f737d9df"
+    },
+    "1600": {
+      "name": "2x_MangaJaNai_1600p_V1_ESRGAN_90k.onnx",
+      "size": 33838648,
+      "sha256": "f06bb093a7c69517baf0b60c90a5fa7fbf2c93183e56d3829716e82534ccd78b"
+    },
+    "1920": {
+      "name": "2x_MangaJaNai_1920p_V1_ESRGAN_70k.onnx",
+      "size": 33838648,
+      "sha256": "3f9ef3c21c9bf0c44e6521a1f911d8b7ff7b47a72af0ab1012ef3ccc3042bcff"
+    },
+    "2048": {
+      "name": "2x_MangaJaNai_2048p_V1_ESRGAN_95k.onnx",
+      "size": 33838648,
+      "sha256": "fe45cce48c2d5d9538a5801ed4566b75cc8eaf9f6ce7fdfd10f9ba2cc5388a49"
+    },
+    "runtime": {
+      "name": "ort.webgpu.bundle.min.mjs",
+      "size": 117732,
+      "sha256": "0730816731ce2cdfb06f273da065d4a1c7091eb9d1756a83b2916c8a89d015e2"
+    },
+    "wasm": {
+      "name": "ort-wasm-simd-threaded.asyncify.wasm",
+      "size": 26781914,
+      "sha256": "39f9f0894d478800487ed9f7dbe92618498db320cf55c8e3d89adff8dce658da"
+    },
+    "color": {
+      "name": "2x_IllustrationJaNai_V3denoise_SPAN_S_30k_fp16_1x3xHxW_dyn-HW_strong_fp16_op23.onnx",
+      "size": 851846,
+      "sha256": "cd0344ebae36281206827954b730e0f944ce961dbbe059a41a083014f3e7c03a"
+    }
+  },
+  "packs": [
+    {
+      "name": "mono.7z",
+      "url": "https://github.com/the-database/MangaJaNai/releases/download/1.0.0/MangaJaNai_V1_ONNX.7z",
+      "size": 421712273,
+      "sha256": "2b94e2bcd7b51c097530ec68c48d04edf2bf03ddfc55c0fbf8a1c6fd0b85e616",
+      "models": [
+        "1200",
+        "1300",
+        "1400",
+        "1500",
+        "1600",
+        "1920",
+        "2048"
+      ]
+    },
+    {
+      "name": "color.zip",
+      "url": "https://github.com/the-database/MangaJaNai/releases/download/3.0.0/IllustrationJaNai_V3denoise_onnx.zip",
+      "size": 72377257,
+      "sha256": "86d393d5c55a7ac0df986cd42e79a0351ecf89b370752f79d4fd0a9cf3f2aa58",
+      "models": [
+        "color"
+      ]
+    },
+    {
+      "name": "ort.webgpu.bundle.min.mjs",
+      "size": 117732,
+      "sha256": "0730816731ce2cdfb06f273da065d4a1c7091eb9d1756a83b2916c8a89d015e2",
+      "url": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/ort.webgpu.bundle.min.mjs"
+    },
+    {
+      "name": "ort-wasm-simd-threaded.asyncify.wasm",
+      "size": 26781914,
+      "sha256": "39f9f0894d478800487ed9f7dbe92618498db320cf55c8e3d89adff8dce658da",
+      "url": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/ort-wasm-simd-threaded.asyncify.wasm"
+    }
+  ]
+}

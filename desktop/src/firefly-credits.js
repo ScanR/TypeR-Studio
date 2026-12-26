@@ -1,3 +1,4 @@
+const bytesOf = require("./provider-bytes");
 const CREDITS_URL = "https://firefly.adobe.io/v1/credits/balance";
 
 // Use Adobe's aggregate quota, including an explicit zero balance. Unknown
@@ -27,10 +28,10 @@ const fetchCredits = async (requestFetch, token, signal) => {
       if (done) break;
       size += value.length;
       if (size > 1024 * 1024) throw Error("Adobe credits unavailable.");
-      chunks.push(Buffer.from(value));
+      chunks.push(value);
     }
   } finally { await reader.cancel().catch(() => {}); }
-  return parseCredits(JSON.parse(Buffer.concat(chunks, size).toString("utf8")));
+  return parseCredits(JSON.parse(bytesOf.decode(bytesOf.join(chunks,size))));
 };
 
 module.exports = { fetchCredits, parseCredits };

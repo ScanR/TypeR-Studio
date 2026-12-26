@@ -64,7 +64,8 @@ window.TypeRStudioTools = function (host) {
         working(fill(T("Opening {name}…"), { name: item.name }));
         if (!item.doc && !/\.ps[db]$/i.test(item.name)) continue;
         if (!item.doc) await new Promise(resolve => setTimeout(resolve,0));
-        const doc = item.doc || await ops.readDetached(await inputFile(item), item.name, true);
+        const scan = !item.doc && !item.file && window.TypeRDesktop?.psdMetadata?.(item.page?.handle || item.handle);
+        const doc = item.doc || await ops.readDetached(await (scan || inputFile(item)), item.name, true);
         try { await visit(doc, item); } finally { if (doc !== item.doc) ops.dropDetached(doc); }
       }
     } finally { working(null); }
@@ -433,6 +434,7 @@ window.TypeRStudioTools = function (host) {
     if (issues.length) await report(issues);
   }
 
+  const filterWorker = () => window.TypeRDesktop?.createFilterWorker?.() || new Worker("studio-worker.js");
   async function fromImage(subject) {
     const doc = app.doc, state = doc.state;
     const title = subject ? "Select Subject…" : "Load Channel…";
@@ -441,7 +443,7 @@ window.TypeRStudioTools = function (host) {
       check("all","Sample all layers",true)]);
     if (!v || doc !== app.doc || doc.state !== state) return;
     const box = state.selection?.bounds || {left:0,top:0,width:doc.width,height:doc.height};
-    const worker = new Worker("studio-worker.js");
+    const worker = filterWorker();
     working(named(title));
     try {
       const composed = PS.paintAlone(doc,v.all ? state.layers : [{...activeLayer(),visible:true,blend:"normal"}]);
@@ -1152,7 +1154,7 @@ window.TypeRStudioTools = function (host) {
           const halo = haloOf(mode,values), l = Math.max(0,x-halo), t = Math.max(0,y-halo);
           const width = Math.min(pic.canvas.width,x+W+halo)-l, height = Math.min(pic.canvas.height,y+H+halo)-t;
           timer = setTimeout(async () => {
-            const job = worker = new Worker("studio-worker.js");
+            const job = worker = filterWorker();
             try {
               const mask = selection && PS.selectionCanvas(selection).getContext("2d").getImageData(l+pic.x-selection.bounds.left,t+pic.y-selection.bounds.top,width,height);
               const result = await runWorker(job,mode,values,c.getImageData(l,t,width,height),mask);
@@ -1208,7 +1210,7 @@ window.TypeRStudioTools = function (host) {
   }
   async function applyFilter(doc,layer,{canvas,x,y,mask:targetMask},left,top,w,h,mode,v,title) {
     const state = doc.state, s = state.selection, box = s?.bounds;
-    const worker = new Worker("studio-worker.js");
+    const worker = filterWorker();
     working(named(title));
     try {
       const out = newCanvas(canvas.width,canvas.height);

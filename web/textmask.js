@@ -345,6 +345,7 @@
   const ellipses = (mask, rgba, w, h) => {
     const size = w * h;
     if (!rgba || rgba.length < size * 4 || mask.length !== size) return mask;
+    if (globalThis.TypeRDesktop?.textMask?.process(3, mask, w, h, rgba)) return mask;
     // A dot's size goes with the page's: its long side, but not a webtoon's strip, many screens
     // long with letters no larger
     const side = Math.min(Math.max(w, h), Math.min(w, h) * 1.5);
@@ -480,6 +481,8 @@
       return pageMask({ width: w, height: h }, clip(dilate(local, width, height, r), scope), scope);
     }
     if (r <= 0) return mask.slice();
+    const native = globalThis.TypeRDesktop?.textMask?.process(0, mask, w, h, null, r);
+    if (native) return native;
     const across = new Uint8Array(w * h);
     for (let y = 0; y < h; y++) {
       const row = y * w;
@@ -507,6 +510,8 @@
   // Keep fine punctuation on plain bubble backgrounds.
   const letterMask = ({ data, width }, { left, top, right, bottom, type, mask: model }) => {
     const w = right - left, h = bottom - top;
+    const native = globalThis.TypeRDesktop?.textMask?.block(data, width, left, top, w, h, model, type);
+    if (native) return native;
     let ink = 0;
     if (model?.length === w * h) {
       for (const pixel of model) ink += pixel;
@@ -569,6 +574,8 @@
   // not grow the whole selection, and extensions cannot seed other runs.
   const outlineReach = 7;
   const includeOutlines = (page, inner, x, y, w, h, scope) => {
+    const native = globalThis.TypeRDesktop?.textMask?.block(page.data, page.width, x, y, w, h, inner, -1, scope);
+    if (native) return native;
     const extended = inner.slice();
     const white = (p) => page.data[p] >= 230 && page.data[p + 1] >= 230 && page.data[p + 2] >= 230;
     const follow = (i, p, step, pixels, room) => {
@@ -653,6 +660,8 @@
   // `data` one byte a pixel over its bounds, from `mask` only. Parts of fewer than `least`
   // pixels are left out: nothing a person would call text.
   const split = (mask, w, h, link, least = 12) => {
+    const native = globalThis.TypeRDesktop?.textMask?.process(1, mask, w, h, null, link, least);
+    if (native) return native;
     const grouped = link > 0 ? dilate(mask, w, h, link) : mask;
     const labels = new Int32Array(w * h);
     const stack = new Int32Array(w * h);
@@ -715,6 +724,11 @@
   const lightRegions = (rgba, cores, w, h) => {
     const kept = regionsKept.get(rgba);
     if (kept && kept.cores === cores && kept.region.length === w * h) return kept.region;
+    const native = globalThis.TypeRDesktop?.textMask?.process(2, cores, w, h, rgba);
+    if (native) {
+      regionsKept.set(rgba, { cores, region: native });
+      return native;
+    }
     const size = w * h;
     const light = new Uint8Array(size);
     for (let i = 0; i < size; i++) light[i] = !cores[i] && rgba[i * 4] * 0.299 + rgba[i * 4 + 1] * 0.587 + rgba[i * 4 + 2] * 0.114 >= LIGHT ? 1 : 0;
