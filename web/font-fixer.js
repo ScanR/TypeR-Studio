@@ -511,7 +511,7 @@
         }
         const buffer = opened.has(ps) ? opened.get(ps).buffer.slice(0) : await Fonts.editingBuffer(ps);
         if (!buffer) throw Error();
-        worker = new Worker("font-fixer-worker.js");
+        worker = window.TypeRDesktop?.createFontFixerWorker?.() || new Worker("font-fixer-worker.js");
         const data = await exchange(worker, { buffer });
         picker.value = ps;
         refreshFonts();

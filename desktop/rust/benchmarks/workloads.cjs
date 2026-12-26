@@ -157,6 +157,7 @@ module.exports={
   paint:"("+require("./paint.cjs")+")("+require("../tests/retouch-fixture.cjs")+")",
   bubbles:"("+require("./bubbles.cjs")+")("+require("../tests/bubble-fixture.cjs")+")",
   perspective:"("+require("./perspective.cjs")+")("+require("../tests/perspective-fixture.cjs")+")",
+  fixer:"("+require("./fixer.cjs")+")()",
   filters:"("+filters+")()",export:"("+exporting+")()",fonts:"("+fonts+")()",
   detail:"("+detail+")("+JSON.stringify(extract("web/photoshop.js","  const matchTones =","  const restoreSolidBackgrounds ="))+","+require("../tests/detail-fixture.cjs")+")",
   tones:"("+tones+")("+JSON.stringify(toneSource)+")",

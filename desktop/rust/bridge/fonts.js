@@ -26,6 +26,75 @@ window.queryLocalFonts = async ({postscriptNames}={}) => {
   // Keep the objects mutable like the old API, isolated between callers.
   return (names?faces.filter(f=>names.has(f.postscriptName)):faces).map(f=>({...f}));
 };
+// Font FixeR keeps a single immutable copy of the input. Regular
+// TrueType outlines use a compact binary packet, including shared glyphs.
+// A face with another outline format uses the existing codec worker.
+desktop.createFontFixerWorker=()=>{
+  let original,fallback,closed=false;
+  const controller=new AbortController();
+  const read=(bytes,writing)=>{
+    const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    let at=0;
+    const u16=()=>{at+=2;return view.getUint16(at-2,true);};
+    const i16=()=>{at+=2;return view.getInt16(at-2,true);};
+    const u32=()=>{at+=4;return view.getUint32(at-4,true);};
+    const n=u32();
+    const meta=JSON.parse(new TextDecoder().decode(bytes.subarray(at,at+n)));
+    at+=n;
+    if(writing)return {...meta,buffer:bytes.slice(at).buffer};
+    const glyphs=new Map();
+    while(at<bytes.length){
+      const width=u16(),loops=u16(),aliases=u32(),first=at;
+      at+=aliases*4;
+      const contours=[];
+      for(let j=0;j<loops;j++){
+        const count=u16(),ring=[];
+        for(let i=0;i<count;i++)ring.push({x:i16(),y:i16(),onCurve:!!bytes[at++]});
+        contours.push(ring);
+      }
+      for(let i=0;i<aliases;i++)glyphs.set(view.getUint32(first+4*i,true),{width,contours});
+    }
+    return {...meta,glyphs};
+  };
+  const proxy={
+    backend:"rust",
+    async postMessage(data){
+      if(closed)return;
+      if(fallback){fallback.postMessage(data);return;}
+      try{
+        const writing=!data.buffer;
+        if(!writing)original=data.buffer;
+        let bytes;
+        if(writing){
+          const edits=new TextEncoder().encode(JSON.stringify({name:data.name,edits:[...data.edits]}));
+          const body=new Uint8Array(4+edits.length+original.byteLength);
+          new DataView(body.buffer).setUint32(0,edits.length);
+          body.set(edits,4);body.set(new Uint8Array(original),4+edits.length);
+          bytes=await call("fonts/fixer/write",{},body,controller.signal);
+        }else{
+          bytes=await call("fonts/fixer/read",{},original,controller.signal);
+        }
+        if(!closed)proxy.onmessage?.({data:read(bytes,writing)});
+      }catch(error){
+        if(closed)return;
+        try{
+          proxy.backend="worker";
+          fallback=new Worker("font-fixer-worker.js");
+          let replay=!data.buffer;
+          fallback.onerror=e=>proxy.onerror?.(e);
+          fallback.onmessage=e=>{
+            if(replay&&!e.data.error){replay=false;fallback.postMessage(data);}
+            else proxy.onmessage?.(e);
+          };
+          fallback.postMessage({buffer:original},[original]);
+          original=null;
+        }catch(e){proxy.onerror?.(e);}
+      }
+    },
+    terminate(){closed=true;controller.abort();original=null;fallback?.terminate();}
+  };
+  return proxy;
+};
 Object.assign(desktop,{
   // Canvas in WebKit ignores a FontFace's variationSettings. Bake just
   // the named instance the document needs, including its metrics.

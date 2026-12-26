@@ -55,6 +55,7 @@ ureq = { version = "3.6", default-features = false, features = ["native-tls-no-d
 url = "2"
 wry = { version = "0.58.2", features = ["linux-body"] }
 typer-engine = { path = "engine" }
+wuff = { version = "0.2.10", default-features = false, features = ["brotli"] }
 
 [build-dependencies]
 cc = "1.2"

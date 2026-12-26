@@ -188,6 +188,9 @@ impl Studio {
             "updates/get" => json!(self.updates.automatic()),
             "updates/set" => json!(self.updates.set(self, args["on"] == true)?),
             "updates/check" => json!(self.updates.check(self)),
+            name if name.starts_with("fonts/fixer/") => {
+                return Ok(Output::Bytes(crate::fonts::fixer::run(&name[12..], body)?));
+            }
             "fonts/list" | "fonts/windows" | "fonts/recent" => self.fonts.list(&method[6..]),
             "fonts/read" => {
                 return Ok(match self.fonts.read(args) {

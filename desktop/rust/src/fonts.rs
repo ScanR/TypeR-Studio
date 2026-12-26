@@ -1,5 +1,6 @@
 // Enumerate names without mapping or loading thousands of whole font files.
 // A Blob is materialized only for a face the editor actually uses.
+pub(crate) mod fixer;
 use crate::{Message, util::*};
 use anyhow::{Context, Result, bail, ensure};
 use notify::{RecursiveMode, Watcher};
