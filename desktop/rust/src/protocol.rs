@@ -284,14 +284,31 @@ impl Studio {
             name if name.starts_with("zip/") => {
                 self.uploads.handle(&self.files, &name[4..], args, body)?
             }
+            "engine/ground" => {
+                let sizes = serde_json::from_value(args["sizes"].clone())?;
+                match typer_engine::align::ground::fit(body, sizes) {
+                    Some(transform) => json!({"transform": transform}),
+                    None => bail!("DataError"),
+                }
+            }
             "engine/tones" => {
                 let (w, h) = (
                     args["width"].as_u64().unwrap_or_default() as usize,
                     args["height"].as_u64().unwrap_or_default() as usize,
                 );
-                let len = body.len() / 3;
-                let (picture, rest) = body.split_at(len);
-                let (page, mask) = rest.split_at(len);
+                let adjust = args["histogram"] == true;
+                let stride = if adjust { 4 } else { 3 };
+                if !bytes.len().is_multiple_of(stride) {
+                    bail!("DataError");
+                }
+                let len = bytes.len() / stride;
+                let mut input = bytes;
+                let (picture, rest) = input.split_at_mut(len);
+                let (page, tail) = rest.split_at(len);
+                let (mask, hole) = tail.split_at(len);
+                if adjust && !typer_engine::histogram::correct(picture, page, hole) {
+                    bail!("DataError");
+                }
                 return Ok(
                     match typer_engine::tones::apply(
                         picture,

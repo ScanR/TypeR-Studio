@@ -44,13 +44,33 @@ desktop.optimizePng=async(blob,signal)=>{
   const bytes=await call("encode/png",{},await blob.arrayBuffer(),signal);
   return bytes?.byteLength && bytes.byteLength<blob.size ? new Blob([bytes],{type:blob.type}):blob;
 };
-desktop.matchTones=async(part,page,mask,tones,gray,signal,detail=false)=>{
+// Fit a generated crop without blocking the editor. Two grey previews
+// and their validity masks are enough to test all relative positions.
+desktop.fitGround=async(coarse,fine,signal)=>{
+  const sizes=[coarse.w,coarse.h,fine.w,fine.h];
+  if(sizes.some((s,i)=>s<8||s>(i<2?96:320)||!Number.isInteger(s)))return;
+  const bytes=new Uint8Array(9*(coarse.w*coarse.h+fine.w*fine.h));
+  let i=0;
+  for(const image of [coarse,fine]){
+    for(const src of [image.ref,image.pic,image.valid]){
+      bytes.set(new Uint8Array(src.buffer,src.byteOffset,src.byteLength),i);
+      i+=src.byteLength;
+    }
+  }
+  try{
+    const reply=await call("engine/ground",{sizes},bytes,signal);
+    return reply?.transform;
+  }catch{signal?.throwIfAborted();}
+};
+desktop.matchTones=async(part,page,mask,tones,gray,signal,detail=false,histogram=null)=>{
   const {width,height,data}=part;
   if(width*height>4194304 || detail&&Math.max(width,height)>131072 || page?.length!==data.length || mask?.length!==data.length)return false;
   // A Blob can arrive as an unreadable HTTPBodyStream on WebKit.
-  const bytes=new Uint8Array(3*data.length);
+  if(histogram&&histogram.length!==data.length)return false;
+  const bytes=new Uint8Array((histogram?4:3)*data.length);
   bytes.set(data);bytes.set(page,data.length);bytes.set(mask,data.length*2);
-  const result=await call("engine/tones",{width,height,tones,gray,detail},bytes,signal).catch(()=>{signal?.throwIfAborted();return null;});
+  if(histogram)bytes.set(histogram,data.length*3);
+  const result=await call("engine/tones",{width,height,tones,gray,detail,histogram:!!histogram},bytes,signal).catch(()=>{signal?.throwIfAborted();return null;});
   if(!result || result.byteLength!==data.byteLength)return false;
   data.set(result);
   return true;

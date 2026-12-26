@@ -14080,6 +14080,11 @@
         const h = smallOf(fine, m);
         return h ? errorAt(fine, h) : Infinity;
       },
+      async searchAsync(signal) {
+        const transform = await window.TypeRDesktop?.fitGround?.(coarse, fine, signal);
+        if (transform === undefined) return this.search();
+        return transform && pageOf(fine, transform);
+      },
       // Coarse first, every size from 90 to 110 % and every move up to 8 %, then finer, one
       // number at a time
       search: () => {
@@ -19014,8 +19019,8 @@
       // (enough for the drift of such models), or as Auto-Align Layers' engine finds it.
       const judge = inPlace ? null : fitGround(area, made, hole, x0, y0);
       const candidates = [{ how: "as is", m: null, error: inPlace ? 0 : judge.error(null) }];
-      const searched = inPlace ? null : judge.search();
-      if (searched) candidates.push({ how: "search", m: searched, error: judge.error(searched) });
+      const searching = inPlace ? null : judge.searchAsync(signal).then((value) => ({ value }), (error) => ({ error }));
+      let details = null;
       progress(0.2);
       const reference = inPlace ? null : holed(area);
       const moving = inPlace ? null : holed(made);
@@ -19032,10 +19037,21 @@
         const move = found.moves.find((one) => one.id === "picture");
         if (move && !found.failed.includes("picture")) {
           const m = move.shift ? [1, 0, move.shift[0], 0, 1, move.shift[1], 0, 0, 1] : move.matrix;
-          candidates.push({ how: "details", m, error: judge.error(m) });
+          details = { how: "details", m, error: judge.error(m) };
         }
       } catch (error) {
         console.warn("TypeR web: Auto-Align Layers' engine couldn't place the generated picture", error);
+      }
+      if (searching) {
+        const { value: searched, error } = await searching;
+        if (error || signal?.aborted) {
+          aligner?.stop();
+          drawn.width = 0;
+          signal?.throwIfAborted();
+          throw error;
+        }
+        if (searched) candidates.push({ how: "search", m: searched, error: judge.error(searched) });
+        if (details) candidates.push(details);
       }
       const best = candidates.reduce((one, other) => (other.error < one.error - 0.05 ? other : one));
       const aligned = Number.isFinite(best.error);
@@ -19076,10 +19092,11 @@
       if (!finishPage && (tones || !fixed)) {
         const laidData = lctx.getImageData(0, 0, width, height);
         const pageData = actx.getImageData(0, 0, width, height).data;
-        if (tuned && tuned.histogram && !fixed) matchLevels(laidData.data, pageData, holeData);
+        const histogram = tuned && tuned.histogram && !fixed ? holeData : null;
         const detail = !fixed && !(tuned && tuned.detail === false);
-        const matched = await window.TypeRDesktop?.matchTones?.(laidData, pageData, selData, tones, !fixed, signal, detail);
+        const matched = await window.TypeRDesktop?.matchTones?.(laidData, pageData, selData, tones, !fixed, signal, detail, histogram);
         if (!matched) {
+          if (histogram) matchLevels(laidData.data, pageData, holeData);
           if (tones) matchTones(laidData.data, pageData, selData, width, height);
           if (!fixed) keepGrayscale(laidData.data, pageData, selData, width, height);
         }

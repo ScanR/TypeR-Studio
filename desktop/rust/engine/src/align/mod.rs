@@ -2,6 +2,7 @@
 //! All coordinates use pixel centres, including at the edges of a crop.
 mod ecc;
 mod features;
+pub mod ground;
 mod image;
 mod math;
 mod ransac;

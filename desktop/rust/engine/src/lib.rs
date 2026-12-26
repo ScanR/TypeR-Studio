@@ -6,6 +6,7 @@ mod blur;
 mod deform;
 pub mod detail;
 mod geometry;
+pub mod histogram;
 pub mod inpaint;
 mod median;
 pub mod packbits;

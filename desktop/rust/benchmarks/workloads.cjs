@@ -144,6 +144,7 @@ module.exports={
   detection:"("+require("./detection.cjs")+")("+require("../tests/textmask-fixture.cjs")+")",
   clean:"("+require("./clean.cjs")+")("+require("../tests/clean-fixture.cjs")+")",
   rooms:"("+require("./rooms.cjs")+")()",
+  ground:"("+require("./ground.cjs")+")("+JSON.stringify(extract("web/photoshop.js","  const mul3 =","  const matchLevels ="))+")",
   stencil:"("+require("./stencil.cjs")+")("+require("../tests/rings-fixture.cjs")+")",
   rings:"("+require("./rings.cjs")+")("+require("../tests/rings-fixture.cjs")+")",
   range:"("+require("./range.cjs")+")("+require("../tests/range-fixture.cjs")+")",
