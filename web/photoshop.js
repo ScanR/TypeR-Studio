@@ -9852,6 +9852,8 @@
     const atEdge = left <= 0 || top <= 0 || left + w >= doc.width || top + h >= doc.height;
     if (atEdge && area > page * BUBBLE_AT_EDGE) return false;
     const data = sampleData(doc);
+    const native = window.TypeRDesktop?.rooms?.island?.(data, doc.width, selection.mask);
+    if (native !== undefined) return native;
     const white = new Uint8Array(w * h);
     for (let i = 0; i < white.length; i++) {
       if (mask[i]) continue;
@@ -9969,6 +9971,13 @@
   const findLeakedBubble = (doc, selection, x, y) => {
     const m = selection.mask;
     if (!m || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const accept = (joined, left, top, width, height) => {
+      const bubble = fromBoxMask(joined, left, top, width, height, "wand");
+      if (!bubble || bubble.bounds.width < 24 || bubble.bounds.height < 24 || leaksIntoPage(doc, bubble.bounds) || !looksLikeBubble(doc, bubble)) return null;
+      return bubble;
+    };
+    const native = window.TypeRDesktop?.rooms?.closeGap?.(m, doc.width, doc.height, x, y, accept);
+    if (native !== undefined) return native;
     const W = doc.width;
     const H = doc.height;
     const stride = Math.max(1, Math.ceil(Math.max(W, H) / 1200));
@@ -10208,9 +10217,8 @@
         if (i >= bw && cut[i - bw] && !joined[i - bw]) { joined[i - bw] = 1; stack.push(i - bw); }
         if (i + bw < bw * bh && cut[i + bw] && !joined[i + bw]) { joined[i + bw] = 1; stack.push(i + bw); }
       }
-      const bubble = fromBoxMask(joined, bx, by, bw, bh, "wand");
-      if (!bubble || bubble.bounds.width < 24 || bubble.bounds.height < 24 || leaksIntoPage(doc, bubble.bounds) || !looksLikeBubble(doc, bubble)) continue;
-      return bubble;
+      const bubble = accept(joined, bx, by, bw, bh);
+      if (bubble) return bubble;
     }
     return null;
   };
@@ -10421,6 +10429,11 @@
     const sx = Math.max(0, Math.min(w - 1, Math.round(x)));
     const sy = Math.max(0, Math.min(h - 1, Math.round(y)));
     const start = (sy * w + sx) * 4;
+    const probe = window.TypeRDesktop?.rooms?.probe?.(data, w, h, sx, sy, BUBBLE_TOLERANCE);
+    if (probe) {
+      const { seen, left, top, right, bottom } = probe;
+      return { seen, w: right - left, compact: true, bounds: rectFrom(left, top, right, bottom) };
+    }
     const [r0, g0, b0] = [data[start], data[start + 1], data[start + 2]];
     const similar = (p) => {
       const i = p * 4;
@@ -10459,6 +10472,7 @@
     const { seen, w, bounds } = region;
     const boxW = bounds.right - bounds.left;
     const boxH = bounds.bottom - bounds.top;
+    if (region.compact) return makeSelection({ source: "wand", mask: seen, boxW, boxH, left: bounds.left, top: bounds.top });
     const mask = new Uint8Array(boxW * boxH);
     for (let y = 0; y < boxH; y++) {
       for (let x = 0; x < boxW; x++) mask[y * boxW + x] = seen[(bounds.top + y) * w + bounds.left + x];
@@ -10488,6 +10502,10 @@
       const y1 = Math.min(m.height - 1, Math.floor(hole.bottom - m.top - 0.5));
       for (let y = y0; y <= y1; y++) data.fill(1, y * m.width + x0, y * m.width + x1 + 1);
     });
+    if (m.width === b.width && m.height === b.height && m.left === b.left && m.top === b.top) {
+      const opened = window.TypeRDesktop?.rooms?.open?.(data, m.width, m.height, radius, MIN_BUBBLE_AREA);
+      if (opened) return rectFrom(m.left + opened[0], m.top + opened[1], m.left + opened[2], m.top + opened[3]);
+    }
     // The selected runs of each row, in page pixels
     const rows = [];
     for (let y = 0; y < m.height; y++) {
@@ -10592,7 +10610,7 @@
     let right = -Infinity;
     let bottom = -Infinity;
     for (let y = y0; y < y1; y++) {
-      const row = y * region.w;
+      const row = region.compact ? (y - region.bounds.top) * region.w - region.bounds.left : y * region.w;
       for (let x = x0; x < x1; x++) {
         if (!region.seen[row + x]) continue;
         if (x < left) left = x;
@@ -10669,15 +10687,21 @@
   // it. Kept until the page's pixels change: a drag asks for it again at every step.
   const ROOM_MOST = 0.3;
   const ROOM_OWN = 0.5;
+  const inRegion = (region, x, y) => {
+    if (!region || !Number.isInteger(x) || !Number.isInteger(y)) return false;
+    const b = region.bounds;
+    if (x < b.left || x >= b.right || y < b.top || y >= b.bottom) return false;
+    return region.seen[region.compact ? (y - b.top) * region.w + x - b.left : y * region.w + x] === 1;
+  };
   let roomKept = null;
   let othersKept = null;
   const bubbleBodyAt = (doc, x, y) => {
     const data = sampleData(doc, true);
     const px = Math.max(0, Math.min(doc.width - 1, Math.floor(x)));
     const py = Math.max(0, Math.min(doc.height - 1, Math.floor(y)));
-    if (roomKept && roomKept.data === data && roomKept.seen[py * doc.width + px]) return roomKept.bubble;
+    if (roomKept && roomKept.data === data && inRegion(roomKept.region, px, py)) return roomKept.bubble;
     const region = bubbleAt(doc, px, py);
-    roomKept = { data, seen: region ? region.seen : new Uint8Array(0), bubble: null };
+    roomKept = { data, region, bubble: null };
     if (!region) return null;
     const b = region.bounds;
     if (b.width * b.height < MIN_BUBBLE_AREA || b.width * b.height > doc.width * doc.height * ROOM_MOST) return null;
@@ -10685,12 +10709,23 @@
     const h = b.height + 2;
     const left = b.left - 1;
     const top = b.top - 1;
+    const shortest = Math.min(b.width, b.height);
+    const most = Math.floor(shortest / 2 - 1);
+    let radius = most > 0 ? Math.min(most, Math.max(MIN_OPEN_RADIUS, Math.round(shortest * OPEN_RATIO))) : 0;
+    if (region.compact) {
+      const native = window.TypeRDesktop?.rooms?.body?.(region.seen, b.width, b.height, radius);
+      if (native === null) return null;
+      if (native) {
+        roomKept.bubble = { ...native, left, top, width: w, height: h, peaks: new Int32Array(w * h), apart: new Map() };
+        return roomKept.bubble;
+      }
+    }
     // What can be reached from the box's sides without crossing the bubble is outside it
     const outside = new Uint8Array(w * h);
     const inside = (i) => {
       const ix = i % w;
       const iy = (i - ix) / w;
-      return ix > 0 && iy > 0 && ix < w - 1 && iy < h - 1 && region.seen[(top + iy) * region.w + left + ix] === 1;
+      return ix > 0 && iy > 0 && ix < w - 1 && iy < h - 1 && inRegion(region, left + ix, top + iy);
     };
     const stack = [0];
     outside[0] = 1;
@@ -10719,9 +10754,6 @@
     // Mostly holes: the lines of a drawing, with what they go around, not a bubble
     if (own < area * ROOM_OWN) return null;
     const depth = squaredDistances(outside, w, h);
-    const shortest = Math.min(b.width, b.height);
-    const most = Math.floor(shortest / 2 - 1);
-    let radius = most > 0 ? Math.min(most, Math.max(MIN_OPEN_RADIUS, Math.round(shortest * OPEN_RATIO))) : 0;
     let body = filled;
     for (; radius >= 1; radius = Math.floor(radius / 2)) {
       const core = new Uint8Array(w * h);
@@ -11539,6 +11571,8 @@
         }
         if (inside < 16) return { error: "nothing" };
       }
+      const native = window.TypeRDesktop?.cleanBubble?.(data, pageW, win, tolerance, margin, fence);
+      if (native) return native;
       // The background is the box's most common colour, and every pixel near it
       const bins = new Map();
       for (let y = 0; y < h; y++) {
@@ -11578,6 +11612,8 @@
       win = { left: 0, top: 0, right: pageW, bottom: pageH };
       const x = Math.max(0, Math.min(pageW - 1, Math.round(options.x)));
       const y = Math.max(0, Math.min(pageH - 1, Math.round(options.y)));
+      const native = window.TypeRDesktop?.cleanBubble?.(data, pageW, win, tolerance, margin, null, x, y);
+      if (native) return native;
       const THICK = 6;
       const leaks = (r) => {
         const edges = (r.box.left <= 0 ? 1 : 0) + (r.box.top <= 0 ? 1 : 0) + (r.box.right >= pageW ? 1 : 0) + (r.box.bottom >= pageH ? 1 : 0);

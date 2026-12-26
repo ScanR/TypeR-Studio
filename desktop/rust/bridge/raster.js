@@ -626,18 +626,133 @@
       if(ret)return bytes(api,ret,size).slice();
     }
   };
+  // Page samples stay immutable until the editor changes the composite.
+  // Keep one upload across the five probes per box and release it on idle.
+  let sampled,probeApi,probeWidth,probeTimer,probeTime;
+  function collectPage(){
+    const remaining=probeTime+1700-performance.now();
+    if(remaining>0){probeTimer=setTimeout(collectPage,remaining);return;}
+    sampled=probeApi=probeTimer=null;
+  }
+  desktop.rooms={
+    island(data,pageWidth,mask){
+      const {data:bits,width:w,height:h,left,top}=mask;
+      if(left<0||top<0||left+w>pageWidth||(top+h)*pageWidth*4>data.length||
+          !Number.isInteger(left)||!Number.isInteger(top)||w*h>6*1024*1024)return;
+      return bubbleMask(bits,w,h,api=>{
+        const src=api.plane(0,w*h);
+        const dst=bytes(api,src,w*h*4);
+        for(let y=0;y<h;y++){
+          const start=((y+top)*pageWidth+left)*4;
+          dst.set(data.subarray(start,start+w*4),y*w*4);
+        }
+        const ok=api.bubble_island(w,h,data.length/4);
+        if(ok>=0)return !!ok;
+      });
+    },
+    closeGap(m,w,h,x,y,accept){
+      if(!raster||m.width*m.height!==m.data.length||!Number.isInteger(m.left)||
+          !Number.isInteger(m.top)||!Number.isInteger(m.width)||!Number.isInteger(m.height)||
+          m.data.length>32*1024*1024||!m.data.length)return;
+      // The callback also uses the shared instance for contours and
+      // exclusion tests. Keep the iterator in its own short-lived instance.
+      const api=new WebAssembly.Instance(raster,{math:Math}).exports;
+      const source=api.plane(5,m.data.length);
+      if(!source)return;
+      bytes(api,source,m.data.length).set(m.data);
+      const ready=api.leak_prepare(w,h,m.left,m.top,m.width,m.height,x,y);
+      if(ready<0)return;
+      if(!ready)return null;
+      for(let ptr=api.leak_next();ptr;ptr=api.leak_next()){
+        const [left,top,bw,bh]=new Uint32Array(api.memory.buffer,api.plane(7,0),4);
+        const result=accept(bytes(api,ptr,bw*bh).slice(),left,top,bw,bh);
+        if(result)return result;
+      }
+      return null;
+    },
+    probe(data,w,h,x,y,tolerance){
+      const n=w*h;
+      if(!raster||data.length!==n*4||n>16*1024*1024||!n||w>300000||h>300000||
+          !Number.isInteger(x)||!Number.isInteger(y)||typeof WeakRef!=="function")return;
+      probeTime=performance.now();
+      if(!probeTimer)probeTimer=setTimeout(collectPage,1700);
+      if(!probeApi||sampled?.deref()!==data||probeWidth!==w){
+        const api=new WebAssembly.Instance(raster,{math:Math}).exports;
+        const ptr=api.plane(0,n);
+        if(!ptr||!api.plane(5,n))return;
+        bytes(api,ptr,n*4).set(data);
+        probeApi=api;
+        probeWidth=w;
+        sampled=new WeakRef(data);
+      }
+      const api=probeApi,ptr=api.room_probe(w,h,x,y,tolerance);
+      if(!ptr)return;
+      const [left,top,right,bottom]=new Uint32Array(api.memory.buffer,api.plane(7,0),4);
+      const seen=bytes(api,ptr,(right-left)*(bottom-top)).slice();
+      return {seen,left,top,right,bottom};
+    },
+    body(mask,w,h,radius){
+      if((w+2)*(h+2)>8*1024*1024)return;
+      return bubbleMask(mask,w,h,api=>{
+        const value=api.room_body(w,h,radius);
+        if(value<0)return;
+        if(!value)return null;
+        const n=(w+2)*(h+2);
+        return {filled:bytes(api,api.room_field(0),n).slice(),body:bytes(api,api.room_field(1),n).slice(),
+          depth:new Float32Array(api.memory.buffer,api.room_field(2),n).slice(),radius:value-1};
+      });
+    },
+    open(mask,w,h,radius,min){
+      if(Math.min(w,h)>8000)return;
+      return bubbleMask(mask,w,h,api=>{
+        if(api.room_open(w,h,radius,min))return Array.from(new Uint32Array(api.memory.buffer,api.plane(7,0),4));
+      });
+    }
+  };
+  function bubbleRays(api){
+    const dirs=new Float64Array(api.memory.buffer,api.bubble_rays(),32);
+    for(let i=0;i<16;i++){
+      const angle=i*Math.PI/8;
+      dirs[2*i]=Math.cos(angle);
+      dirs[2*i+1]=Math.sin(angle);
+    }
+  }
+  desktop.cleanBubble=(data,stride,box,tolerance,margin,fence,x,y)=>{
+    const {left,top,right,bottom}=box,w=right-left,h=bottom-top,n=w*h;
+    const click=x!==undefined;
+    if(!Number.isFinite(tolerance)||!Number.isInteger(margin)||margin<0||margin>20||
+        n>(click?16:4)*1024*1024||left<0||top<0||right>stride||bottom*stride*4>data.length||
+        (fence&&fence.length!==n))return;
+    const api=planes(n);
+    if(!api)return;
+    const src=api.plane(0,n),mask=api.plane(5,n);
+    if(!src||!mask)return;
+    const target=bytes(api,src,n*4);
+    if(w===stride)target.set(data.subarray(top*stride*4,bottom*stride*4));
+    else for(let j=0;j<h;j++){
+      const i=((top+j)*stride+left)*4;
+      target.set(data.subarray(i,i+w*4),j*w*4);
+    }
+    if(click)bubbleRays(api);
+    else if(fence)bytes(api,mask,n).set(fence);
+    else bytes(api,mask,n).fill(0);
+    const result=api.clean_bubble(w,h,+click,x||0,y||0,Math.floor(tolerance),margin);
+    if(result<0){
+      const error=["","nothing","plain","open","background"][-result];
+      return error?{error}:undefined;
+    }
+    const [dx,dy,width,height]=new Uint32Array(api.memory.buffer,api.plane(7,0),4);
+    const [painted,flat,r,g,b]=new Uint32Array(api.memory.buffer,api.clean_info(),5);
+    const pixels=new Uint8ClampedArray(api.memory.buffer,api.clean_patch(),width*height*4).slice();
+    return {left:left+dx,top:top+dy,width,height,pixels,painted,flat:!!flat,colour:[r,g,b]};
+  };
   desktop.bubbles={
     pick(data,w,h,x,y,tolerance){
       const n=w*h,api=planes(n);
       if(!api||n*4!==data.length||w>500000||h>500000||!(tolerance>=0&&tolerance<=255))return;
-      const src=api.plane(0,n),mask=api.plane(5,n),ray=api.bubble_rays();
+      const src=api.plane(0,n),mask=api.plane(5,n);
       bytes(api,src,n*4).set(data);
-      const dirs=new Float64Array(api.memory.buffer,ray,32);
-      for(let i=0;i<16;i++){
-        const angle=i*Math.PI/8;
-        dirs[2*i]=Math.cos(angle);
-        dirs[2*i+1]=Math.sin(angle);
-      }
+      bubbleRays(api);
       const result=api.bubble_region(w,h,x,y,tolerance);
       if(!result)return;
       const [id,left,top,right,bottom]=new Uint32Array(api.memory.buffer,result,5);

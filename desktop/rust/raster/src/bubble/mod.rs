@@ -1,9 +1,12 @@
 //! Selection and redraw of speech balloons. All component ids are assigned
 //! in raster order and a tied vote goes to the first ray that hit the region.
+mod clean;
 mod distance;
+mod leak;
 mod pyramid;
 mod redraw;
 mod regions;
+mod room;
 use crate::pixels;
 use std::cell::RefCell;
 
@@ -16,6 +19,10 @@ struct Workspace {
     rays: [[f64; 2]; 16],
     picked: [usize; 5],
     redraw: redraw::Redraw,
+    compact: Vec<u8>,
+    body: Vec<u8>,
+    depth: Vec<f32>,
+    last_box: Option<[usize; 4]>,
     paper: Vec<[f32; 3]>,
 }
 thread_local! {static WORK:RefCell<Workspace>=RefCell::default();}

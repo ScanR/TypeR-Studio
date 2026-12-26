@@ -13,6 +13,17 @@ struct Parabola {
 }
 impl Transform {
     pub fn run(&mut self, w: usize, h: usize, seed: impl Fn(usize) -> bool) -> &[f32] {
+        self.transform::<false>(w, h, seed)
+    }
+    pub fn squared(&mut self, w: usize, h: usize, seed: impl Fn(usize) -> bool) -> &[f32] {
+        self.transform::<true>(w, h, seed)
+    }
+    fn transform<const SQUARED: bool>(
+        &mut self,
+        w: usize,
+        h: usize,
+        seed: impl Fn(usize) -> bool,
+    ) -> &[f32] {
         let d = &mut self.dist;
         let n = w * h;
         d.resize(n, 0.);
@@ -33,7 +44,11 @@ impl Transform {
                     continue;
                 }
                 let (x, dy) = (x as f64, dy as f64);
-                let height = dy * dy;
+                let height = if SQUARED {
+                    f64::from((dy * dy) as f32)
+                } else {
+                    dy * dy
+                };
                 let mut start = f64::NEG_INFINITY;
                 while let Some(prev) = stack.last() {
                     start =
@@ -46,7 +61,7 @@ impl Transform {
                 stack.push(Parabola { x, height, start });
             }
             if stack.is_empty() {
-                row.fill(1e10);
+                row.fill(if SQUARED { 1e20 } else { 1e10 });
                 continue;
             }
             let mut k = 0;
@@ -56,7 +71,8 @@ impl Transform {
                     k += 1;
                 }
                 let dx = x - stack[k].x;
-                *v = (dx * dx + stack[k].height).sqrt() as f32;
+                let d = dx * dx + stack[k].height;
+                *v = if SQUARED { d } else { d.sqrt() } as f32;
             }
         }
         d

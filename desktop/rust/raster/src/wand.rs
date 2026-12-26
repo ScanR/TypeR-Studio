@@ -124,7 +124,7 @@ pub extern "C" fn wand(w: usize, h: usize, x: usize, y: usize, tolerance: u32, f
 
 // A two pass 3-4 chamfer transform. For the erosion pass the canvas boundary
 // is a zero neighbour. The dilation pass instead treats it as unbounded.
-fn relax(dist: &mut [u16], w: usize, h: usize, edge: bool, backward: bool) {
+pub(super) fn relax(dist: &mut [u16], w: usize, h: usize, edge: bool, backward: bool) {
     let n = dist.len();
     let at = |i: usize| if backward { n - i - 1 } else { i };
     for y in 0..h {

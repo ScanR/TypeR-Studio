@@ -10,7 +10,7 @@ use std::{cell::RefCell, ptr};
 pub(super) fn luminance(p: &Pixel) -> f64 {
     f64::from(p[0]) * 0.299 + f64::from(p[1]) * 0.587 + f64::from(p[2]) * 0.114
 }
-fn grow(mask: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
+pub(super) fn grow(mask: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
     if r == 0 {
         return mask.to_vec();
     }
