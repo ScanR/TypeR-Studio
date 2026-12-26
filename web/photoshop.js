@@ -7926,6 +7926,12 @@
   const softSelection = (picture) => {
     const { width, height } = picture.canvas;
     const px = picture.canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, width, height).data;
+    const native = window.TypeRDesktop?.selectionAlpha?.(px, width, height, picture.x, picture.y, 0);
+    if (native !== undefined) {
+      const selection = maskResult(native, "mask");
+      if (native?.alpha) selection.mask.alpha = native.alpha;
+      return selection;
+    }
     let left = width;
     let top = -1;
     let right = -1;
@@ -8114,6 +8120,8 @@
     if (!picture.canvas) return null;
     const { width, height } = picture.canvas;
     const data = picture.canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, width, height).data;
+    const native = window.TypeRDesktop?.selectionAlpha?.(data, width, height, picture.x, picture.y, defaultColor ? 2 : 1);
+    if (native !== undefined) return native;
     const around = defaultColor ? 255 : 0;
     let x0 = width;
     let y0 = height;
@@ -11070,7 +11078,7 @@
     return rings;
   };
 
-  const makeSelection = ({ source, mask, boxW, boxH, left, top, polygon, rect, trigger }) => {
+  const makeSelection = ({ source, mask, boxW, boxH, left, top, polygon, rect, trigger, edges }) => {
     if (rect) {
       return {
         source: "rectangle",
@@ -11080,7 +11088,7 @@
         trigger,
       };
     }
-    const rings = window.TypeRDesktop?.selectionRings?.(mask, boxW, boxH, left, top) || selectionRings(mask, boxW, boxH, left, top);
+    const rings = edges || window.TypeRDesktop?.selectionRings?.(mask, boxW, boxH, left, top) || selectionRings(mask, boxW, boxH, left, top);
     return {
       source,
       bounds: rectFrom(left, top, left + boxW, top + boxH),
@@ -11090,6 +11098,15 @@
       trigger,
     };
   };
+
+  const alphaSelection = (px, w, h) => {
+    const native = window.TypeRDesktop?.selectionMask?.("alpha", w, h, 0, 0, px);
+    if (native) return native;
+    const mask = new Uint8Array(w * h);
+    for (let i = 0; i < mask.length; i++) mask[i] = px[i * 4 + 3] > 127 ? 1 : 0;
+    return mask;
+  };
+  const maskResult = (result, source) => result && makeSelection({ ...result, source: source || "mixed" });
 
   const polygonSelection = (doc, points, trigger) => {
     const xs = points.map((p) => p[0]);
@@ -11111,8 +11128,7 @@
     ctx.closePath();
     ctx.fill();
     const px = ctx.getImageData(0, 0, boxW, boxH).data;
-    const mask = new Uint8Array(boxW * boxH);
-    for (let i = 0; i < mask.length; i++) mask[i] = px[i * 4 + 3] > 127 ? 1 : 0;
+    const mask = alphaSelection(px, boxW, boxH);
     return makeSelection({ source: "lasso", mask, boxW, boxH, left, top, polygon: points, trigger });
   };
 
@@ -11130,8 +11146,7 @@
     ctx.ellipse((left + right) / 2 - x0, (top + bottom) / 2 - y0, (right - left) / 2, (bottom - top) / 2, 0, 0, Math.PI * 2);
     ctx.fill();
     const px = ctx.getImageData(0, 0, boxW, boxH).data;
-    const mask = new Uint8Array(boxW * boxH);
-    for (let i = 0; i < mask.length; i++) mask[i] = px[i * 4 + 3] > 127 ? 1 : 0;
+    const mask = alphaSelection(px, boxW, boxH);
     const selection = makeSelection({ source: "ellipse", mask, boxW, boxH, left: x0, top: y0, trigger });
     selection.ellipse = { left: x0, top: y0, right: x1, bottom: y1 };
     return selection;
@@ -11140,6 +11155,8 @@
   // A selection from the pixels marked in `buf`, a `bw` × `bh` box of the page from (`x0`,
   // `y0`): cut down to what is marked (the box itself when it is all used)
   const fromBoxMask = (buf, x0, y0, bw, bh, source) => {
+    const native = window.TypeRDesktop?.selectionMask?.("crop", bw, bh, x0, y0, buf);
+    if (native !== undefined) return maskResult(native, source);
     let left = bw;
     let top = -1;
     let right = -1;
@@ -11207,6 +11224,8 @@
   };
 
   const fullMaskOf = (doc, selection) => {
+    const native = selection.mask && window.TypeRDesktop?.selectionMask?.("full", doc.width, doc.height, 0, 0, selection);
+    if (native) return native;
     const full = new Uint8Array(doc.width * doc.height);
     paintSelection(doc, selection, full, 0, 0, doc.width, 1);
     return full;
@@ -11224,6 +11243,8 @@
     const bw = box.right - box.left;
     const bh = box.bottom - box.top;
     if (bw <= 0 || bh <= 0) return null;
+    const native = window.TypeRDesktop?.selectionMask?.(mode, bw, bh, box.left, box.top, current, incoming);
+    if (native !== undefined) return maskResult(native);
     const out = boxMaskOf(doc, current, box);
     if (mode === "add") paintSelection(doc, incoming, out, box.left, box.top, bw, 1);
     else if (mode === "subtract") paintSelection(doc, incoming, out, box.left, box.top, bw, 0);
@@ -11235,6 +11256,8 @@
   };
 
   const invertSelection = (doc, selection) => {
+    const native = window.TypeRDesktop?.selectionMask?.("invert", doc.width, doc.height, 0, 0, selection);
+    if (native !== undefined) return maskResult(native);
     const full = new Uint8Array(doc.width * doc.height).fill(1);
     paintSelection(doc, selection, full, 0, 0, doc.width, 0);
     return fromFullMask(doc, full);
@@ -11263,6 +11286,8 @@
     if (radius < 0) ctx.globalCompositeOperation = "destination-out";
     ctx.stroke(path);
     const px = ctx.getImageData(0, 0, bw, bh).data;
+    const native = window.TypeRDesktop?.selectionMask?.("grow", bw, bh, x0, y0, px);
+    if (native !== undefined) return maskResult(native);
     const full = new Uint8Array(bw * bh);
     for (let i = 0; i < full.length; i++) full[i] = px[i * 4 + 3] > 127 ? 1 : 0;
     return fromBoxMask(full, x0, y0, bw, bh);
@@ -11304,6 +11329,8 @@
 
   const selectionHistograms = (doc, selection) => {
     const data = sampleData(doc);
+    const native = window.TypeRDesktop?.selectionHistograms?.(data, doc.width, selectionBox(doc, selection), selection.mask);
+    if (native) return native;
     const hist = [new Array(256).fill(0), new Array(256).fill(0), new Array(256).fill(0)];
     rectMaskIterate(selection, (x, y) => {
       if (x >= doc.width || y >= doc.height) return;
@@ -16345,10 +16372,15 @@
       const doc = app.doc;
       if (!doc) return false;
       const cover = rangeCoverage(source?.data || sampleData(doc, true), doc.width, doc.height, settings);
-      const inside = doc.state.selection ? fullMaskOf(doc, doc.state.selection) : null;
-      const full = new Uint8Array(cover.length);
-      for (let i = 0; i < full.length; i++) full[i] = cover[i] >= 128 && (!inside || inside[i]) ? 1 : 0;
-      const selection = fromFullMask(doc, full, "colorRange");
+      const native = window.TypeRDesktop?.selectionMask?.("threshold", doc.width, doc.height, 0, 0, cover, doc.state.selection);
+      let selection;
+      if (native !== undefined) selection = maskResult(native, "colorRange");
+      else {
+        const inside = doc.state.selection ? fullMaskOf(doc, doc.state.selection) : null;
+        const full = new Uint8Array(cover.length);
+        for (let i = 0; i < full.length; i++) full[i] = cover[i] >= 128 && (!inside || inside[i]) ? 1 : 0;
+        selection = fromFullMask(doc, full, "colorRange");
+      }
       if (!selection) return false;
       ops.quietSelection(selection, "Colour Range");
       return true;
@@ -16937,6 +16969,11 @@
       const pixels = visual.canvas.getContext("2d").getImageData(left - visual.x, top - visual.y, right - left, bottom - top).data;
       const width = right - left;
       const height = bottom - top;
+      const native = window.TypeRDesktop?.selectionMask?.("grow", width, height, left, top, pixels);
+      if (native !== undefined) {
+        const selection = maskResult(native, "layer");
+        return selection && (mode ? ops.userSelection(selection, "Load Selection", mode) : ops.quietSelection(selection, "Load Selection"));
+      }
       let x0 = width;
       let y0 = height;
       let x1 = -1;
@@ -17560,6 +17597,12 @@
       if (bw <= 0 || bh <= 0) return full;
       const alpha = maskOverPage(picture, left, top, bw, bh);
       const data = alpha.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, bw, bh).data;
+      const native = window.TypeRDesktop?.selectionMask?.("alpha", bw, bh, 0, 0, data);
+      if (native) {
+        if (bw === doc.width && bh === doc.height) return native;
+        for (let y = 0; y < bh; y++) full.set(native.subarray(y * bw, (y + 1) * bw), (top + y) * doc.width + left);
+        return full;
+      }
       for (let y = 0; y < bh; y++) {
         const row = (top + y) * doc.width + left;
         const at = y * bw * 4 + 3;

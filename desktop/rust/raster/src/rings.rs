@@ -52,11 +52,26 @@ impl Workspace {
             let mut x = 0;
             while x < w {
                 if mask[row + x] == 0 {
-                    x += 1;
+                    x += if x + 8 <= w && mask[row + x..row + x + 8] == [0; 8] {
+                        8
+                    } else {
+                        1
+                    };
                     continue;
                 }
                 edges[at + s + x] |= 8;
                 while x < w && mask[row + x] != 0 {
+                    let i = row + x;
+                    if y > 0
+                        && y + 1 < h
+                        && x + 8 <= w
+                        && mask[i..i + 8] == [1; 8]
+                        && mask[i - w..i - w + 8] == [1; 8]
+                        && mask[i + w..i + w + 8] == [1; 8]
+                    {
+                        x += 8;
+                        continue;
+                    }
                     if y == 0 || mask[row + x - w] == 0 {
                         edges[at + x] |= 1;
                     }
@@ -179,7 +194,12 @@ impl Workspace {
         let mut heap: BinaryHeap<Ring> = BinaryHeap::new();
         let mut order = 0;
         let mut total = 0;
-        for i in 0..self.edges.len() {
+        let mut i = 0;
+        while i < self.edges.len() {
+            if i + 8 <= self.edges.len() && self.edges[i..i + 8] == [0; 8] {
+                i += 8;
+                continue;
+            }
             while self.edges[i] != 0 {
                 if !self.trace(i, w + 1) {
                     return false;
@@ -209,6 +229,7 @@ impl Workspace {
                     vertices: self.vertices.clone(),
                 });
             }
+            i += 1;
         }
         let mut rings = heap.into_sorted_vec();
         if order <= RINGS {

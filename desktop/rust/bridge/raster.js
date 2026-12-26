@@ -1056,13 +1056,7 @@
     data.set(input);
     return data;
   };
-  desktop.selectionRings=(mask,w,h,left,top)=>{
-    const n=w*h,api=planes(n);
-    if(!api||mask.length!==n||!Number.isSafeInteger(left)||!Number.isSafeInteger(top)||
-       Math.max(Math.abs(left),Math.abs(top))>300000)return;
-    const source=api.plane(5,n);
-    if(!source)return;
-    bytes(api,source,n).set(mask);
+  function maskRings(api,w,h,left,top){
     const ptr=api.selection_rings(w,h);
     if(!ptr)return;
     const data=new Uint32Array(api.memory.buffer,ptr);
@@ -1072,6 +1066,114 @@
       for(let j=0;j<ring.length;j++)ring[j]=[data[k++]+left,data[k++]+top];
     }
     return rings;
+  }
+  desktop.selectionRings=(mask,w,h,left,top)=>{
+    const n=w*h,api=planes(n);
+    if(!api||mask.length!==n||!Number.isSafeInteger(left)||!Number.isSafeInteger(top)||
+       Math.max(Math.abs(left),Math.abs(top))>300000)return;
+    const source=api.plane(5,n);
+    if(!source)return;
+    bytes(api,source,n).set(mask);
+    return maskRings(api,w,h,left,top);
+  };
+  desktop.selectionAlpha=(pixels,w,h,x0,y0,mode)=>{
+    const n=w*h,api=planes(n);
+    if(!api||n*4!==pixels.length||![w,h,x0,y0].every(Number.isSafeInteger)||w<1||h<1)return;
+    const rgba=api.plane(0,n),slot=api.plane(5,n);
+    if(!slot||!rgba)return;
+    bytes(api,rgba,4*n).set(pixels);
+    const ptr=api.stencil_soft(w,h,mode);
+    if(!ptr)return;
+    const [dx,dy,boxW,boxH]=new Uint32Array(api.memory.buffer,ptr,4);
+    if(!boxW)return null;
+    const count=boxW*boxH,left=x0+dx,top=y0+dy;
+    if(mode){
+      const canvas=TypeRPhotoshop.newCanvas(boxW,boxH);
+      const ctx=canvas.getContext("2d");
+      const data=new Uint8ClampedArray(api.memory.buffer,rgba,4*count);
+      ctx.putImageData(new ImageData(data,boxW,boxH),0,0);
+      return {canvas,left,top};
+    }
+    const edges=maskRings(api,boxW,boxH,left,top);
+    if(!edges)return;
+    const a=api.stencil_soft_alpha();
+    const alpha=a?bytes(api,a,count).slice():undefined;
+    return {boxW,boxH,left,top,edges,alpha,mask:bytes(api,slot,count).slice()};
+  };
+  desktop.selectionHistograms=(pixels,stride,box,m)=>{
+    const {left,top,right,bottom}=box,w=right-left,h=bottom-top,n=w*h;
+    if(n<4096||w<=0||h<=0||![left,top,w,h].every(Number.isSafeInteger)||
+       m&&(!Number.isInteger(m.left)||!Number.isInteger(m.top)||m.data.length!==m.width*m.height))return;
+    const api=planes(n);
+    if(!api)return;
+    const rgb=api.plane(0,n),slot=m?api.plane(5,n):0;
+    if(!rgb||m&&!slot)return;
+    function windowOf(data,step,x,y,width,dst){
+      if(step===width)dst.set(data.subarray(y*step,(y+h)*step));
+      else for(let j=0,at=y*step+x;j<h;j++,at+=step)dst.set(data.subarray(at,at+width),j*width);
+    }
+    windowOf(pixels,4*stride,left*4,top,w*4,bytes(api,rgb,n*4));
+    if(m)windowOf(m.data,m.width,left-m.left,top-m.top,w,bytes(api,slot,n));
+    const at=api.stencil_histograms(+!!m);
+    if(at)return [0,1,2].map(i=>Array.from(new Uint32Array(api.memory.buffer,at+1024*i,256)));
+  };
+  desktop.selectionMask=(operation,w,h,x0,y0,first,second)=>{
+    const n=w*h,api=planes(n);
+    if(!api||![w,h,x0,y0].every(Number.isSafeInteger)||w<1||h<1||Math.max(w,h,Math.abs(x0),Math.abs(y0))>300000)return;
+    const slot=api.plane(5,n);
+    if(!slot)return;
+    function apply(selection,mode){
+      const m=selection?.mask,b=selection?.bounds;
+      if(!b)return false;
+      const left=m?m.left:Math.floor(b.left),right=m?m.left+m.width:Math.ceil(b.right);
+      const top=m?m.top:Math.floor(b.top),bottom=m?m.top+m.height:Math.ceil(b.bottom);
+      if(![left,right,top,bottom].every(Number.isSafeInteger))return false;
+      const u=Math.max(x0,left),v=Math.max(y0,top);
+      const rw=Math.min(x0+w,right)-u,rh=Math.min(y0+h,bottom)-v;
+      if(rw<=0||rh<=0)return mode!==2;
+      if(mode===2&&(rw!==w||rh!==h))return false;
+      if(m){
+        const ptr=api.stencil_input(rw*rh);
+        if(!ptr||m.data.length!==m.width*m.height)return false;
+        const dst=bytes(api,ptr,rw*rh);
+        let at=(v-top)*m.width+u-left;
+        if(rw===m.width)dst.set(m.data.subarray(at,at+rw*rh));
+        else for(let j=0;j<rh;j++,at+=m.width)dst.set(m.data.subarray(at,at+rw),j*rw);
+      }
+      return !!api.stencil_stamp(w,h,u-x0,v-y0,rw,rh,+!m,mode);
+    }
+    if(operation==="crop"){
+      if(first.length!==n)return;
+      bytes(api,slot,n).set(first);
+    }else if(operation==="alpha"||operation==="grow"){
+      if(first.length!==n*4)return;
+      const rgba=api.plane(0,n);
+      if(!rgba)return;
+      bytes(api,rgba,4*n).set(first);
+      if(!api.stencil_alpha())return;
+      if(operation==="alpha")return bytes(api,slot,n).slice();
+    }else if(operation==="threshold"){
+      if(first.length!==n)return;
+      bytes(api,slot,n).fill(second?0:1);
+      if(second&&!apply(second,3))return;
+      const src=api.stencil_input(n);
+      bytes(api,src,n).set(first);
+      if(!api.stencil_stamp(w,h,0,0,w,h,0,4))return;
+    }else{
+      const inv=operation==="invert";
+      bytes(api,slot,n).fill(+inv);
+      if(!apply(first,inv?1:3))return;
+      if(operation==="full")return bytes(api,slot,n).slice();
+      if(!inv&&!apply(second,operation==="add"?0:operation==="subtract"?1:2))return;
+    }
+    const box=api.stencil_crop(w,h);
+    if(!box)return;
+    const [dx,dy,boxW,boxH]=new Uint32Array(api.memory.buffer,box,4);
+    if(!boxW)return null;
+    const left=x0+dx,top=y0+dy;
+    const edges=maskRings(api,boxW,boxH,left,top);
+    if(!edges)return;
+    return {boxW,boxH,left,top,edges,mask:bytes(api,slot,boxW*boxH).slice()};
   };
   const rangeModes=["sampled","reds","yellows","greens","cyans","blues","magentas","shadows","midtones","highlights","skin"];
   desktop.rangeCoverage=(pixels,w,h,settings,scale)=>{

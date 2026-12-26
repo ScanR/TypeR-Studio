@@ -20,6 +20,7 @@ mod rings;
 mod sample;
 mod scale;
 mod sfx;
+mod stencil;
 mod styles;
 mod textmask;
 mod wand;
