@@ -103,6 +103,9 @@ impl Studio {
                     .recv_timeout(std::time::Duration::from_secs(30))
                     .context("NotReadableError")?;
             }
+            name if name.starts_with("preset/") => {
+                return crate::presets::request(&self.files, &name[7..], args, body);
+            }
             name if name.starts_with("recovery/") => {
                 return self.recovery.request(&name[9..], args, body);
             }

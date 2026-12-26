@@ -24,6 +24,7 @@ mod net;
 mod photoshop;
 mod picture;
 mod presence;
+mod presets;
 mod protocol;
 mod psd;
 mod recovery;

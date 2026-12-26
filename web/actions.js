@@ -1897,8 +1897,8 @@
     });
     return added;
   };
-  const loadBytes = (bytes, name) => {
-    const file = ATN.parse(bytes);
+  const loadBytes = (bytes, name) => loadParsed(ATN.parse(bytes));
+  const loadParsed = (file) => {
     const added = addFile(file);
     if (added[0]) selection = { set: added[0], action: null, step: null };
     changed();
@@ -1906,7 +1906,8 @@
   };
   const loadFile = async (file) => {
     try {
-      const added = loadBytes(new Uint8Array(await file.arrayBuffer()), file.name);
+      const parsed = await window.TypeRDesktop?.readPreset?.("atn", file).catch(() => null);
+      const added = parsed ? loadParsed(parsed) : loadBytes(new Uint8Array(await file.arrayBuffer()), file.name);
       const count = added.reduce((total, set) => total + set.actions.length, 0);
       A.toast(fill(T("Loaded {name}: {count} actions."), { name: added.map((set) => ATN.displayName(set.name)).join(", "), count }));
       if (window.TypeRWorkspace && !window.TypeRWorkspace.isVisible("actions")) window.TypeRWorkspace.setVisible("actions", true);
@@ -1930,7 +1931,8 @@
   const saveSet = async (set) => {
     if (!set) return;
     const name = `${ATN.displayName(set.name).replace(/[\\/:*?"<>|]+/g, "-") || "Actions"}.atn`;
-    const blob = new Blob([atnBytes(set)], { type: "application/octet-stream" });
+    const encoded = await window.TypeRDesktop?.writePreset?.("atn", fileOfSet(set)).catch(() => null);
+    const blob = new Blob([encoded || atnBytes(set)], { type: "application/octet-stream" });
     try {
       if (window.showSaveFilePicker) {
         const handle = await window.showSaveFilePicker({ suggestedName: name, types: [{ description: T("Photoshop Actions"), accept: { "application/octet-stream": [".atn"] } }] });

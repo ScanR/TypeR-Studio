@@ -297,9 +297,13 @@
   // Reads an .aco or an .ase into the panel, after the swatches there, or in their place
   const loadFile = async (file, replace = false) => {
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const isAse = /\.ase$/i.test(file.name) || String.fromCharCode(...bytes.subarray(0, 4)) === "ASEF";
-      const read = isAse ? fromAse(bytes) : fromAco(bytes);
+      const exchange = /\.ase$/i.test(file.name);
+      let read = await window.TypeRDesktop?.readPreset?.(exchange ? "ase" : "aco", file).catch(() => null);
+      if (!read) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const isAse = exchange || String.fromCharCode(...bytes.subarray(0, 4)) === "ASEF";
+        read = isAse ? fromAse(bytes) : fromAco(bytes);
+      }
       const before = replace ? [] : swatches;
       const seen = new Set(before.map((swatch) => `${swatch.hex} ${swatch.name}`));
       const fresh = read.swatches.filter((swatch) => {
@@ -337,7 +341,9 @@
   };
   const exportSwatches = async () => {
     if (!swatches.length) return;
-    const blob = new Blob([acoOf(swatches)], { type: "application/octet-stream" });
+    const snapshot = swatches.slice();
+    const encoded = await window.TypeRDesktop?.writePreset?.("aco", { swatches: snapshot }).catch(() => null);
+    const blob = new Blob([encoded || acoOf(snapshot)], { type: "application/octet-stream" });
     const name = `${T("TypeR Swatches").replace(/[\\/:*?"<>|]+/g, "-")}.aco`;
     try {
       const file = new File([blob], name, { type: blob.type });

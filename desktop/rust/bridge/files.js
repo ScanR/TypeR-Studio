@@ -20,11 +20,14 @@ desktop.fileInfo = (handle, listed) => {
 // of MiB. Keep a strong disk stamp, and materialise the full File only for
 // non-page archives, an explicit download, or the compatibility reader.
 desktop.openSource=async handle=>{
-  if(handle?.typerRustHandle!==1||!/\.(?:zip|tiff?|ps[db]|png|jpe?g|webp)$/i.test(handle.name))return handle.getFile();
+  if(handle?.typerRustHandle!==1||!/\.(?:zip|tiff?|ps[db]|png|jpe?g|webp|atn|asl|aco|ase)$/i.test(handle.name))return handle.getFile();
   const meta=await call("fs/stat",{key:handle.key});
   const result={metadataOnly:true,name:meta.name,lastModified:meta.modified,size:meta.size,type:meta.type};
   const grant={key:handle.key,stamp:meta.stamp};
   fileKeys.set(result,grant);
+  if(/\.(atn|asl|aco|ase)$/i.test(handle.name)){
+    Object.defineProperty(result,"arrayBuffer",{value:async()=>(await desktop.sourceBlob(result)).arrayBuffer()});
+  }
   if(/\.ps[db]$/i.test(handle.name))return desktop.psdSource?.(result,grant)||handle.getFile();
   if(/\.(?:png|jpe?g|webp)$/i.test(handle.name)&&(!desktop.readPicture||meta.size>64*1024*1024))return handle.getFile();
   return result;
@@ -96,6 +99,38 @@ desktop.sourceBlob=async file=>{
 };
 // File grants are stamped snapshots. If the file changed on disk the
 // native read is refused and the caller decodes the original File.
+// Native preset import keeps a large ASL's pattern block on disk. A rare
+// non-finite double is represented by its original bits, as in the web codec.
+function restoredNumbers(value){
+  if(!value||typeof value!=="object")return;
+  if(value.bits){
+    const unhex=s=>{
+      const bytes=Uint8Array.from(s.match(/../g),v=>parseInt(v,16));
+      return new DataView(bytes.buffer).getFloat64(0);
+    };
+    if(Array.isArray(value.bits)){
+      value.bits.forEach((s,i)=>{if(s)value.values[i]=unhex(s);});
+    }else value.value=unhex(value.bits);
+    return;
+  }
+  if(Array.isArray(value)){
+    for(const entry of value)restoredNumbers(entry);
+  }else if(value.type!=="UnFl"){
+    for(const field in value)restoredNumbers(value[field]);
+  }
+}
+desktop.readPreset=async(format,file)=>{
+  const grant=fileKeys.get(file);
+  if(!grant&&file.size>64*1024*1024)return;
+  const raw=grant?null:new Uint8Array(await file.arrayBuffer());
+  const record=await call("preset/read",{format,...grant},raw);
+  if(format!=="aco"&&format!=="ase")restoredNumbers(record);
+  return record;
+};
+desktop.writePreset=async(format,record)=>{
+  const bytes=new TextEncoder().encode(JSON.stringify(record));
+  if(bytes.length<=64*1024*1024)return call("preset/write",{format},bytes);
+};
 desktop.readPicture=async file=>{
   if(!file?.size||file.size>64*1024*1024||!/\.(?:png|jpe?g|webp)$/i.test(file.name))return;
   try{

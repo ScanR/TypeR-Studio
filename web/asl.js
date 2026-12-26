@@ -97,10 +97,7 @@
       };
       const identity = versioned(at);
       const style = versioned(identity.end);
-      const name = get(identity.descriptor, "Nm  ");
-      const id = get(identity.descriptor, "Idnt");
-      const rawName = name && name.type === "TEXT" ? name.value : "";
-      styles.push({ name: displayName(rawName), rawName, id: id && id.type === "TEXT" ? id.value : "", style: style.descriptor });
+      styles.push(namedStyle(identity.descriptor, style.descriptor));
       // The padding is in the length; a file whose length leaves it out still lines up
       at = Math.min(bytes.length, end + ((4 - (length % 4)) % 4));
     }
@@ -109,6 +106,18 @@
 
   // The groups after the styles, as a list of { group: name }, { style: index }, { end: true }
   // (each group closed), or null when the file has none or they can't be read
+  const namedStyle = (identity, style) => {
+    const name = get(identity, "Nm  ");
+    const id = get(identity, "Idnt");
+    const rawName = name && name.type === "TEXT" ? name.value : "";
+    return { name: displayName(rawName), rawName, id: id && id.type === "TEXT" ? id.value : "", style };
+  };
+
+  const fromDescriptors = ({ styles, tree }) => ({
+    styles: styles.map(({ identity, style }) => namedStyle(identity, style)),
+    hierarchy: hierarchyOf(tree && get(tree, "hierarchy"), styles.length),
+  });
+
   const hierarchyIn = (bytes, view, at, count) => {
     if (at + 16 > bytes.length || String.fromCharCode(...bytes.subarray(at, at + 8)) !== "8BIMphry") return null;
     const length = view.getUint32(at + 8);
@@ -119,6 +128,9 @@
     } catch (error) {
       return null;
     }
+    return hierarchyOf(list, count);
+  };
+  const hierarchyOf = (list, count) => {
     if (!list || list.type !== "VlLs") return null;
     const out = [];
     let open = 0;
@@ -141,14 +153,17 @@
     return out.some((item) => item.group !== undefined) ? out : null;
   };
   // The groups' block for write(): `hierarchy` as hierarchyIn gives it
-  const hierarchyOut = (hierarchy) => {
+  const hierarchyDescriptor = (hierarchy) => {
     const items = [];
     hierarchy.forEach((item) => {
       if (item.group !== undefined) items.push(ATN.obj("Grup", [["Nm  ", ATN.text(String(item.group))]]));
       else if (item.end) items.push(ATN.obj("groupEnd", []));
       else items.push(ATN.obj("preset", []));
     });
-    const descriptor = ATN.writeDescriptor(ATN.desc("null", [["hierarchy", ATN.list(items)]]));
+    return ATN.desc("null", [["hierarchy", ATN.list(items)]]);
+  };
+  const hierarchyOut = (hierarchy) => {
+    const descriptor = ATN.writeDescriptor(hierarchyDescriptor(hierarchy));
     const block = new Uint8Array(16 + descriptor.length);
     const view = new DataView(block.buffer);
     for (let i = 0; i < 8; i++) block[i] = "8BIMphry".charCodeAt(i);
@@ -158,6 +173,11 @@
     return block;
   };
 
+  const identityOf = (one) => ATN.desc("null", [["Nm  ", ATN.text(one.name || "")], ["Idnt", ATN.text(one.id || newId())]]);
+  const descriptors = (styles, hierarchy) => ({
+    styles: styles.map((one) => ({ identity: identityOf(one), style: one.style })),
+    tree: hierarchy?.some((item) => item.group !== undefined) ? hierarchyDescriptor(hierarchy) : null,
+  });
   const write = (styles, hierarchy = null) => {
     const parts = [];
     let total = 0;
@@ -179,7 +199,7 @@
     push(head);
     push(u32(styles.length));
     styles.forEach((one) => {
-      const identity = ATN.writeDescriptor(ATN.desc("null", [["Nm  ", ATN.text(one.name || "")], ["Idnt", ATN.text(one.id || newId())]]));
+      const identity = ATN.writeDescriptor(identityOf(one));
       const style = ATN.writeDescriptor(one.style);
       const length = 8 + identity.length + style.length;
       const padded = Math.ceil(length / 4) * 4;
@@ -585,7 +605,7 @@
     return ATN.desc("Styl", items);
   };
 
-  const api = { AslError, parse, write, fromStyle, toStyle, displayName, newId, BLENDS };
+  const api = { AslError, parse, write, descriptors, fromDescriptors, fromStyle, toStyle, displayName, newId, BLENDS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TypeRASL = api;
 })(typeof window !== "undefined" ? window : globalThis);
