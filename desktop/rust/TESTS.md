@@ -28,6 +28,7 @@ La compilation `--features automation` accepte des commandes de test dans deux t
 | `scale` | Taille de l’image, transparence, position du masque, annulation et trames dans les aperçus. La comparaison interapplications contrôle le RVB prémultiplié et l’alpha séparément. |
 | `fixer` | Comparaison des courbes et des largeurs de tous les caractères avec le lecteur web, puis ajout d’une lettre hors du plan multilingue de base, export TTF et relecture indépendante. Comprend les polices du dépôt et plusieurs polices système quand elles sont présentes. |
 | `presets`, `swatches` | Actions Photoshop 12 et 16, palettes, hiérarchie des styles, nuanciers ACO et ASE. Comparaison des descripteurs et des octets réexportés. Si Photoshop 2026 est présent sur Mac, les préréglages livrés sont aussi lus depuis des copies temporaires. |
+| `groups`, `textmask` | Détection, ponctuation, masques reliés, attribution des pixels par proximité et regroupement des textes à l’intérieur des bulles, jusqu’à 928 voisines. |
 | `paper` | Nettoyage des bulles et des cartouches sur papier uni ou dégradé. Vérification des hachures, des trames, des bordures et des traits qui traversent la zone. |
 | `ground` | Placement des images générées avec déplacement et zoom, ordre des candidats ex æquo, correction par histogramme, application et annulation hors ligne. |
 | `coverage`, `stencil` | Sélections combinées et déplacées hors page, tracés de travail avec contour progressif, transparence, masque rapide, échantillonnage de Smart Paste et marges des masques PSD. |

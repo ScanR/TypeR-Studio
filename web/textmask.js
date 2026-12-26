@@ -762,6 +762,8 @@
   // pixel over the page), which tells the texts apart; `rgba`, the page. Without them, the areas
   // of split.
   const textAreas = (full, rgba, w, h, link, cores) => {
+    const native = cores && rgba && globalThis.TypeRDesktop?.textMask?.process(4, full, w, h, rgba, link, 12, cores);
+    if (native) return native;
     const areas = split(full, w, h, link);
     if (!cores || !rgba || cores.length !== w * h) return areas;
     let region = null;

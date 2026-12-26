@@ -2,6 +2,7 @@
 //! boxes stay in page coordinates. No model or account data crosses the ABI.
 mod blocks;
 mod dots;
+mod groups;
 mod paper;
 use crate::{
     area,
@@ -214,6 +215,7 @@ pub extern "C" fn text_mask(op: u32, w: usize, h: usize, r: usize, least: usize)
                     s.out.as_ptr()
                 }
                 1 if s.split(&p.mask, w, h, r, least) => s.areas.as_ptr().cast(),
+                4 if s.groups(&p.mask, &p.src, w, h, r).is_some() => s.areas.as_ptr().cast(),
                 2 if p.src.len() == p.mask.len() => {
                     s.labels = light(&p.src, &p.mask, w);
                     s.labels.as_ptr().cast()

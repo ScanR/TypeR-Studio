@@ -681,7 +681,7 @@
       if(code&1)result.pixels=new Uint8ClampedArray(bytes(api,api.paper_paint(),data.length*4));
       return result;
     },
-    process(op,mask,w,h,rgba,r=0,least=0){
+    process(op,mask,w,h,rgba,r=0,least=0,cores=null){
       const size=w*h;
       if(!Number.isInteger(r)||r<0||r>500000||least<0||!Number.isInteger(least)||mask.length!==size ||
         (op>1&&rgba?.length!==4*size)||w>500000||h>500000)return;
@@ -690,6 +690,10 @@
       const input=api.plane(5,size);
       bytes(api,input,size).set(mask);
       if(op>1)bytes(api,api.plane(0,size),size*4).set(rgba);
+      if(op===4){
+        if(!cores||cores.length!==size||size>16*1024*1024)return;
+        bytes(api,api.text_scope(size),size).set(cores);
+      }
       const ret=api.text_mask(op,w,h,r,least);
       if(!ret)return;
       if(op===0)return bytes(api,ret,size).slice();

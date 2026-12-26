@@ -13,7 +13,7 @@ test("Local detection postprocessing",async t=>{
   await app.evaluate(src=>{
     const make=eval("("+src+")");
     const real=TypeRDesktop.textMask;
-    const counts=[0,0,0,0,0,0];
+    const counts=[0,0,0,0,0,0,0];
     const verify=(a,b,path)=>{
       if(Object.is(a,b))return;
       if(ArrayBuffer.isView(a)){
@@ -36,7 +36,7 @@ test("Local detection postprocessing",async t=>{
       block(...args){
         const result=real.block(...args);
         if(!result)throw Error("Skipped block");
-        counts[args[7]===-1?5:4]++;
+        counts[args[7]===-1?6:5]++;
         return result;
       }
     };
