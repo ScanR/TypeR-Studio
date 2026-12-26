@@ -357,6 +357,79 @@
     const view=()=>new Float64Array(api.memory.buffer,ptr,length);
     return {api,view};
   }
+  // Geometry is evaluated separately from pixel storage. Only one map
+  // is active in Wasm at a time. Each JS closure carries its own immutable
+  // control net, so nested layouts may freely alternate between maps.
+  let geometryAPI,activeMap;
+  const geometry=()=>raster&&(geometryAPI ||= new WebAssembly.Instance(raster,{math:Math}).exports);
+  function controls(style,bend,h,v,vertical,k){
+    const api=geometry();
+    if(!api)return;
+    const ptr=api.warp_controls(style,bend,h,v,+vertical,k);
+    if(ptr)return new Float64Array(api.memory.buffer,ptr,32);
+  }
+  function geometryMap(box,spin,mode,data){
+    const api=geometry();
+    if(!api||!data||data.length>128)return;
+    const input=new Float64Array(8+data.length);
+    input.set([box.left,box.top,box.width,box.height]);
+    input.set(spin||[1,0,0,1],4);
+    input.set(data,8);
+    const ptr=api.warp_input();
+    function select(){
+      if(activeMap===input)return true;
+      activeMap=null;
+      new Float64Array(api.memory.buffer,ptr,input.length).set(input);
+      if(!api.warp_begin(mode))return false;
+      activeMap=input;
+      return true;
+    }
+    if(!select())return;
+    let answer;
+    const at=(x,y,flat=0)=>{
+      select();
+      const p=api.warp_point(x,y,flat);
+      if(!answer?.length)answer=new Float64Array(api.memory.buffer,p,2);
+      return [answer[0],answer[1]];
+    };
+    at.grid=(x,y,w,h,cols,rows,onlyBounds=false)=>{
+      select();
+      const p=api.warp_grid(x,y,w,h,cols,rows,+(!onlyBounds&&mode!==1));
+      if(!p)return;
+      const stats=new Float64Array(api.memory.buffer,p,5);
+      const mesh=onlyBounds?null:new Float64Array(api.memory.buffer,p+40,2*(cols+1)*(rows+1)).slice();
+      return {left:stats[0],top:stats[1],right:stats[2],bottom:stats[3],stretch:stats[4],mesh};
+    };
+    return at;
+  }
+  desktop.textWarp={
+    controls(...args){
+      const net=controls(...args);
+      if(net)return Array.from({length:16},(_,i)=>[net[2*i],net[2*i+1]]);
+    },
+    envelope(warp,styles,box,spin){
+      const k=(box.width||1)/(box.height||1);
+      const net=controls(styles.indexOf(warp.style),warp.bend/100,warp.horizontal/100,warp.vertical/100,warp.rotate==="vertical",k);
+      return geometryMap(box,spin,0,net);
+    },
+    mesh(mesh,box,spin){
+      if(!mesh||!geometry())return;
+      const points=new Float64Array(mesh.n*mesh.n*2);
+      let i=0;
+      for(const [x,y]of mesh.p){points[i++]=x;points[i++]=y;}
+      return geometryMap(box,spin,mesh.n,points);
+    },
+    surface(warp){
+      if(!geometry()||!warp.bendTop||!warp.bendBottom||warp.corners?.length!==4)return;
+      const points=new Float64Array(14);
+      let i=0;
+      for(const [x,y]of [...warp.corners,warp.bendTop,warp.bendBottom]){points[i++]=x;points[i++]=y;}
+      points[i]=warp.wrap||0;
+      const at=geometryMap(warp.source||{left:0,top:0,width:1,height:1},null,1,points);
+      if(at)return {at,flat:(x,y)=>at(x,y,1)};
+    }
+  };
+
   desktop.sfx={
     relink(old,chars){
       if(old.length>60||chars.length>60||!chars.length)return;

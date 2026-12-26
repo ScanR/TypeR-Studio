@@ -22,6 +22,7 @@ mod sfx;
 mod styles;
 mod textmask;
 mod wand;
+mod warp;
 
 use brush::{Box2, Brush, Point};
 use sample::{Level, Paper};

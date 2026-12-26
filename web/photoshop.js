@@ -1741,6 +1741,8 @@
   // into curves. `wrap` is the angle the text covers on a cylinder: the letters get
   // narrower towards its sides. At 0 the formulas below are a plain curve on a flat plane.
   const surfaceOf = (warp) => {
+    const native = window.TypeRDesktop?.textWarp?.surface(warp);
+    if (native) return native;
     const [a, b, c, d] = warp.corners;
     const dx1 = b[0] - c[0];
     const dx2 = d[0] - c[0];
@@ -2041,8 +2043,11 @@
   // From the text's own frame (around its anchor) to where it lands, anchor aside: reshaped,
   // then turned as the text is
   const meshMapOf = (layer, box) => {
-    const shift = meshOk(layer.mesh) ? meshShift(layer.mesh) : () => [0, 0];
+    const mesh = meshOk(layer.mesh) && layer.mesh;
     const spin = (layer.rotated && layer.spin) || [1, 0, 0, 1];
+    const native = window.TypeRDesktop?.textWarp?.mesh(mesh, box, spin);
+    if (native) return native;
+    const shift = mesh ? meshShift(mesh) : () => [0, 0];
     const w = box.width || 1;
     const h = box.height || 1;
     return (x, y) => {
@@ -2095,6 +2100,8 @@
     const b = relativeLayout(layer.params.layerText, doc.resolution).box;
     const map = meshMapOf(layer, b);
     const [ax, ay] = anchorOf(layer.params.layerText, doc);
+    const sampled = map.grid?.(b.left, b.top, b.width, b.height, 8, 8, true);
+    if (sampled) return rectFrom(ax + sampled.left, ay + sampled.top, ax + sampled.right, ay + sampled.bottom);
     const points = [];
     for (let j = 0; j <= 8; j++) for (let i = 0; i <= 8; i++) {
       const [x, y] = map(b.left + (b.width * i) / 8, b.top + (b.height * j) / 8);
@@ -2217,18 +2224,16 @@
   // From the text's own frame (around its anchor) to where it lands, anchor aside: warped, then
   // turned as the text is
   const envelopeMapOf = (layer, doc) => {
-    const warped = window.TypeRTextWarp.mapOf(layer.envelope, warpBoundsOf(layer, doc));
     const spin = (layer.rotated && layer.spin) || [1, 0, 0, 1];
-    return (x, y) => {
-      const [X, Y] = warped(x, y);
-      return [spin[0] * X + spin[2] * Y, spin[1] * X + spin[3] * Y];
-    };
+    return window.TypeRTextWarp.mapOf(layer.envelope, warpBoundsOf(layer, doc), spin);
   };
   // What shows of it on the page: where the box of its ink lands
   const envelopeBounds = (layer, doc) => {
     const b = relativeLayout(layer.params.layerText, doc.resolution).box;
     const map = envelopeMapOf(layer, doc);
     const [ax, ay] = anchorOf(layer.params.layerText, doc);
+    const sampled = map.grid?.(b.left, b.top, b.width, b.height, 24, 12, true);
+    if (sampled) return rectFrom(ax + sampled.left, ay + sampled.top, ax + sampled.right, ay + sampled.bottom);
     const points = [];
     for (let j = 0; j <= 12; j++) for (let i = 0; i <= 24; i++) {
       const [x, y] = map(b.left + (b.width * i) / 24, b.top + (b.height * j) / 12);
@@ -5895,26 +5900,31 @@
 
     const cols = Math.max(8, Math.min(120, Math.ceil(across / 8)));
     const rows = Math.max(4, Math.min(60, Math.ceil(down / 8)));
-    const mesh = new Float64Array((cols + 1) * (rows + 1) * 2);
-    let at_ = 0;
-    for (let r = 0; r <= rows; r++) {
-      for (let c = 0; c <= cols; c++) {
-        const x = b.left - pad + (sourceW * c) / cols;
-        const y = b.top - pad + (sourceH * r) / rows;
-        const point = at((x - warp.source.left) / warp.source.width, (y - warp.source.top) / warp.source.height);
-        mesh[at_++] = point[0];
-        mesh[at_++] = point[1];
+    const sampled = at.grid?.(b.left - pad, b.top - pad, sourceW, sourceH, cols, rows);
+    let mesh, left, top, right, bottom;
+    if (sampled) ({ mesh, left, top, right, bottom } = sampled);
+    else {
+      mesh = new Float64Array((cols + 1) * (rows + 1) * 2);
+      let at_ = 0;
+      for (let r = 0; r <= rows; r++) {
+        for (let c = 0; c <= cols; c++) {
+          const x = b.left - pad + (sourceW * c) / cols;
+          const y = b.top - pad + (sourceH * r) / rows;
+          const point = at((x - warp.source.left) / warp.source.width, (y - warp.source.top) / warp.source.height);
+          mesh[at_++] = point[0];
+          mesh[at_++] = point[1];
+        }
       }
-    }
-    let left = Infinity;
-    let top = Infinity;
-    let right = -Infinity;
-    let bottom = -Infinity;
-    for (let i = 0; i < mesh.length; i += 2) {
-      left = Math.min(left, mesh[i]);
-      right = Math.max(right, mesh[i]);
-      top = Math.min(top, mesh[i + 1]);
-      bottom = Math.max(bottom, mesh[i + 1]);
+      left = Infinity;
+      top = Infinity;
+      right = -Infinity;
+      bottom = -Infinity;
+      for (let i = 0; i < mesh.length; i += 2) {
+        left = Math.min(left, mesh[i]);
+        right = Math.max(right, mesh[i]);
+        top = Math.min(top, mesh[i + 1]);
+        bottom = Math.max(bottom, mesh[i + 1]);
+      }
     }
     // Only what can show on the page
     left = Math.floor(Math.max(left, -64)) - 1;
@@ -6022,37 +6032,42 @@
     const sourceH = b.height + pad * 2;
     const cols = Math.max(8, Math.min(96, Math.ceil(sourceW / 5)));
     const rows = Math.max(8, Math.min(96, Math.ceil(sourceH / 5)));
-    const mesh = new Float64Array((cols + 1) * (rows + 1) * 2);
-    let at = 0;
-    for (let r = 0; r <= rows; r++) {
-      for (let c = 0; c <= cols; c++) {
-        const point = map(b.left - pad + (sourceW * c) / cols, b.top - pad + (sourceH * r) / rows);
-        mesh[at++] = point[0];
-        mesh[at++] = point[1];
+    const sampled = map.grid?.(b.left - pad, b.top - pad, sourceW, sourceH, cols, rows);
+    let mesh, left, top, right, bottom, stretch;
+    if (sampled) ({ mesh, left, top, right, bottom, stretch } = sampled);
+    else {
+      mesh = new Float64Array((cols + 1) * (rows + 1) * 2);
+      let at = 0;
+      for (let r = 0; r <= rows; r++) {
+        for (let c = 0; c <= cols; c++) {
+          const point = map(b.left - pad + (sourceW * c) / cols, b.top - pad + (sourceH * r) / rows);
+          mesh[at++] = point[0];
+          mesh[at++] = point[1];
+        }
       }
-    }
-    // Drawn as large as the most the shape stretches it, twice over, so that it stays sharp
-    let stretch = 1;
-    const cellW = sourceW / cols;
-    const cellH = sourceH / rows;
-    for (let r = 0; r <= rows; r++) {
-      for (let c = 0; c <= cols; c++) {
-        const i = (r * (cols + 1) + c) * 2;
-        if (c < cols) stretch = Math.max(stretch, Math.hypot(mesh[i + 2] - mesh[i], mesh[i + 3] - mesh[i + 1]) / cellW);
-        if (r < rows) stretch = Math.max(stretch, Math.hypot(mesh[i + (cols + 1) * 2] - mesh[i], mesh[i + (cols + 1) * 2 + 1] - mesh[i + 1]) / cellH);
+      // Drawn as large as the most the shape stretches it, twice over, so that it stays sharp
+      stretch = 1;
+      const cellW = sourceW / cols;
+      const cellH = sourceH / rows;
+      for (let r = 0; r <= rows; r++) {
+        for (let c = 0; c <= cols; c++) {
+          const i = (r * (cols + 1) + c) * 2;
+          if (c < cols) stretch = Math.max(stretch, Math.hypot(mesh[i + 2] - mesh[i], mesh[i + 3] - mesh[i + 1]) / cellW);
+          if (r < rows) stretch = Math.max(stretch, Math.hypot(mesh[i + (cols + 1) * 2] - mesh[i], mesh[i + (cols + 1) * 2 + 1] - mesh[i + 1]) / cellH);
+        }
+      }
+      left = Infinity;
+      top = Infinity;
+      right = -Infinity;
+      bottom = -Infinity;
+      for (let i = 0; i < mesh.length; i += 2) {
+        left = Math.min(left, mesh[i]);
+        right = Math.max(right, mesh[i]);
+        top = Math.min(top, mesh[i + 1]);
+        bottom = Math.max(bottom, mesh[i + 1]);
       }
     }
     const scale = Math.min(4096 / sourceW, 4096 / sourceH, 2 * Math.min(stretch, 6));
-    let left = Infinity;
-    let top = Infinity;
-    let right = -Infinity;
-    let bottom = -Infinity;
-    for (let i = 0; i < mesh.length; i += 2) {
-      left = Math.min(left, mesh[i]);
-      right = Math.max(right, mesh[i]);
-      top = Math.min(top, mesh[i + 1]);
-      bottom = Math.max(bottom, mesh[i + 1]);
-    }
     const reach = Math.ceil(strokeReach(stroke) + 2);
     left = Math.floor(left) - reach;
     top = Math.floor(top) - reach;

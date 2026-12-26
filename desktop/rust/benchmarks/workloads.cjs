@@ -152,6 +152,7 @@ module.exports={
   typography:"("+require("./typography.cjs")+")()",
   lettering:"("+require("./lettering.cjs")+")("+require("../tests/lettering-fixture.cjs")+")",
   styles:"("+require("./styles.cjs")+")("+require("../tests/styles-fixture.cjs")+")",
+  warp:"("+require("./warp.cjs")+")()",
   healing:"("+require("./healing.cjs")+")("+require("../tests/healing-fixture.cjs")+")",
   paint:"("+require("./paint.cjs")+")("+require("../tests/retouch-fixture.cjs")+")",
   bubbles:"("+require("./bubbles.cjs")+")("+require("../tests/bubble-fixture.cjs")+")",
