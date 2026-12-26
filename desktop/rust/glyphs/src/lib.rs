@@ -23,12 +23,14 @@ struct Workspace {
     ink: Mask,
     edge: Mask,
     backing: Mask,
+    interior: Mask,
     pixels: Vec<u8>,
     width: usize,
     height: usize,
     drawn: usize,
     edged: bool,
     outlined: bool,
+    swept: bool,
 }
 thread_local! {static GLYPHS:RefCell<Workspace>=RefCell::default();}
 
@@ -70,6 +72,7 @@ pub extern "C" fn begin_text(w: usize, h: usize) -> u32 {
         s.drawn = 0;
         s.edged = false;
         s.outlined = false;
+        s.swept = false;
         s.ink.reset(w, h);
     });
     1
@@ -181,12 +184,22 @@ pub extern "C" fn add_text(
                     return None;
                 }
                 s.ink.paint(p, dx, dy, k)?;
-                for band in [false, true] {
+                let dots = stroke > 0. && text.contains(['.', '…', ':', ';', '!', '?', '·', '。']);
+                let steps = if dots {
+                    (((stroke * 2. + edge) / (size * 0.075)).ceil() as usize).clamp(1, 20)
+                } else {
+                    1
+                };
+                // At a radius larger than a complete dot a stroker can
+                // fold the inner contour back over the outside. Sweep
+                // through the same intermediate radii as the editor.
+                for step in 0..=steps {
+                    let band = step != 0;
                     let width = if band {
                         if stroke == 0. {
                             continue;
                         }
-                        stroke * 2. + edge
+                        (stroke * 2. + edge) * step as f64 / steps as f64
                     } else {
                         edge
                     };
@@ -204,7 +217,9 @@ pub extern "C" fn add_text(
                         }
                         slot.insert(path);
                     }
-                    let (mask, initialized) = if band {
+                    let (mask, initialized) = if band && step < steps {
+                        (&mut s.interior, &mut s.swept)
+                    } else if band {
                         (&mut s.backing, &mut s.outlined)
                     } else {
                         (&mut s.edge, &mut s.edged)
@@ -240,7 +255,8 @@ pub extern "C" fn finish_text(pad: f64, fill: u32, outline: u32) -> *const u8 {
             fill,
             outline,
             s.edged.then_some(&s.edge),
-            s.outlined.then_some(&s.backing),
+            s.outlined
+                .then_some((&s.backing, s.swept.then_some(&s.interior))),
         );
         s.pixels.as_ptr()
     })

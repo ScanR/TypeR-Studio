@@ -42,6 +42,45 @@ test("Font programs, Unicode layout and final type coverage in the system WebVie
       });
     }
   }
+  await t.test("Thick strokes have no unpainted rings inside punctuation",async()=>{
+    const result=await app.evaluate(async()=>{
+      const PS=TypeRPhotoshop,{ops}=PS;
+      const doc=ops.newDocument({name:"Outline",width:800,height:600,resolution:72});
+      let tested=0;
+      const faults=[];
+      try{
+        for(const name of ["WildjessItalic","WildjessNormal","CourierNewPSMT","AvenirNext-UltraLight"]){
+          if(!await TypeRFonts.ensure(name))continue;
+          for(const text of ["Ah... I","…","Iil oOo?"]){
+            const layer=ops.newText(300,240,text);
+            ops.setTextStyle([layer.id],{size:40,fontPostScriptName:name});
+            const run=doc.state.layers.find(l=>l.id===layer.id);
+            const plain=PS.visualOf(run,doc);
+            const stroke={enabled:true,position:"outer",size:8,color:{r:255,g:255,b:255}};
+            const bold=PS.visualOf({...run,stroke},doc);
+            const {width:w,height:h}=bold.canvas;
+            const ctx=PS.newCanvas(w,h).getContext("2d");
+            ctx.drawImage(plain.canvas,plain.x-bold.x,plain.y-bold.y);
+            const ref=ctx.getImageData(0,0,w,h).data;
+            const pixels=bold.canvas.getContext("2d").getImageData(0,0,w,h).data;
+            let holes=0,ink=0;
+            for(let i=3;i<ref.length;i+=4){
+              if(ref[i]<145)continue;
+              ink++;
+              for(let y=-7;y<=7;y++)for(let x=-7;x<=7;x++){
+                if(x*x+y*y<=49&&pixels[i+4*(y*w+x)]<120)holes++;
+              }
+            }
+            if(holes)faults.push({name,text,holes});
+            if(ink)tested++;
+          }
+        }
+        return {faults,tested};
+      }finally{ops.closeDoc(doc);}
+    });
+    assert.ok(result.tested>=5);
+    assert.deepEqual(result.faults,[]);
+  });
   await t.test("Complex scripts or a missing glyph keep the complete canvas path",async()=>{
     for(const text of ["مرحبا بالعالم","漫画","A\u0301, c'est fait !","Salut ☕"]){
       const params={text,size:31,mode:"Smooth",font:fonts[0]};

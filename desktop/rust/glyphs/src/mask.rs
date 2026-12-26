@@ -150,7 +150,7 @@ impl Mask {
         fill: u32,
         outline: u32,
         edge: Option<&Self>,
-        backing: Option<&Self>,
+        backing: Option<(&Self, Option<&Self>)>,
     ) {
         let front = fill.to_le_bytes();
         let back = outline.to_le_bytes();
@@ -166,7 +166,7 @@ impl Mask {
         };
         let stride = self.w + 1;
         for (row, line) in out.chunks_exact_mut(self.w * 4).enumerate() {
-            let (mut center, mut extra, mut ring) = (0f32, 0f32, 0f32);
+            let (mut center, mut extra, mut ring, mut inside) = (0f32, 0f32, 0f32, 0f32);
             for (col, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let at = row * stride + col;
                 center += self.deltas[at];
@@ -178,11 +178,16 @@ impl Mask {
                 let a = coverage(ink);
                 pixel[..3].copy_from_slice(&front[..3]);
                 pixel[3] = a;
-                let Some(mask) = backing else {
+                let Some((mask, swept)) = backing else {
                     continue;
                 };
                 ring += mask.deltas[at];
-                let under = coverage(ring);
+                if let Some(bridge) = swept {
+                    inside += bridge.deltas[at];
+                }
+                // The rings overlap. Take their union instead of summing
+                // fractional edge coverages, which would thicken the type.
+                let under = coverage(ring.abs().max(inside.abs()));
                 if under == 0 || a == 255 {
                     continue;
                 }
