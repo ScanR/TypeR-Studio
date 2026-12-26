@@ -409,7 +409,10 @@
     return font.src || null;
   };
   const twinOf = (font, suffix, source, features) => {
-    const css = `${font.css}--${suffix}`;
+    // Built-in faces share a CSS family, but each features variant only
+    // loads one file. Keep its weight and slant tied to that face.
+    const family = font.source === "builtin" ? font.file : font.css;
+    const css = `${family}--${suffix}`;
     if (twins.has(css)) return twins.get(css) ? css : null;
     if (typeof source === "function") source = source();
     if (!source) {

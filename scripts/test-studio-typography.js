@@ -9,6 +9,31 @@ async function main() {
   const bytes = fs.readFileSync(process.argv[2]).toString("base64");
   const { browser, server, page } = await boot({ temporary: true });
   try {
+    const variants = await page.evaluate(async () => {
+      const fonts = TypeRFonts;
+      await fonts.builtinsLoaded();
+      const names = [];
+      const ctx = document.createElement("canvas").getContext("2d");
+      for (const face of fonts.BUILTIN.filter(font => font.family === "Wildjess")) {
+        const font = fonts.resolve({ fontPostScriptName: face.postScriptName, fontName: face.family, fontStyleName: face.style });
+        const twin = () => fonts.variantOf(font, false, true, false);
+        let css = twin();
+        for (let i = 0; i < 100 && !css; i++) {
+          await new Promise(resolve => setTimeout(resolve, 15));
+          css = twin();
+        }
+        if (!css) throw Error("No no-ligature variant for " + face.style);
+        const box = family => {
+          ctx.font = (font.italic ? "italic " : "") + font.weight + ' 96px "' + family + '"';
+          const glyph = ctx.measureText("W");
+          return [glyph.width, glyph.actualBoundingBoxLeft, glyph.actualBoundingBoxRight, glyph.actualBoundingBoxAscent];
+        };
+        names.push([face.style, css, box(font.css), box(css)]);
+      }
+      return names;
+    });
+    assert.equal(new Set(variants.map(row => row[1])).size, 3);
+    for (const [style, , regular, noLigatures] of variants) assert.deepEqual(noLigatures, regular, style);
     const result = await page.evaluate(async data => {
       const F = TypeRFonts;
       const { ops } = TypeRPhotoshop;
