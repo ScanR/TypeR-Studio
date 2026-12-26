@@ -346,6 +346,122 @@
     ]);
     return points;
   }
+  // Geometry is batched per word. Grapheme boundaries, joining and
+  // typeface resolution belong to the same code as the text editor.
+  function sfxBuffer(length){
+    const api=planes(Math.max(1,length));
+    if(!api)return;
+    const ptr=api.sfx_buffer(length);
+    if(!ptr)return;
+    // The Rust call can grow its heap. Resolve the view again afterwards.
+    const view=()=>new Float64Array(api.memory.buffer,ptr,length);
+    return {api,view};
+  }
+  desktop.sfx={
+    relink(old,chars){
+      if(old.length>60||chars.length>60||!chars.length)return;
+      const buf=sfxBuffer(old.length+chars.length);
+      if(!buf)return;
+      const ids=new Map(),values=buf.view();
+      const code=ch=>{
+        if(!ids.has(ch))ids.set(ch,ids.size);
+        return ids.get(ch);
+      };
+      for(let i=0;i<old.length;i++)values[i]=code(old[i].ch);
+      for(let i=0;i<chars.length;i++)values[old.length+i]=code(chars[i]);
+      if(buf.api.sfx_relink(old.length,chars.length))return buf.view().slice(0,chars.length);
+    },
+    settle(r,pairs,refont){
+      if(!pairs.length||pairs.length>60)return;
+      const buf=sfxBuffer(6+pairs.length*13);
+      if(!buf)return;
+      const data=buf.view();
+      data.set([r.origin[0],r.origin[1],r.angle,r.scale,r.source?.at?.[0]??0,r.source?.at?.[1]??0]);
+      for(let k=0;k<pairs.length;k++){
+        const pair=pairs[k],{a,e}=pair;
+        data.set([e.center[0],e.center[1],e.rot,e.skew,e.size,e.sx,
+          a.center[0],a.center[1],a.rot,a.skew,a.size,a.sx,+!!refont(pair)],6+k*13);
+      }
+      const result=buf.api.sfx_settle(pairs.length);
+      const values=buf.view();
+      if(result===1)return {same:true};
+      if(result===2)return {origin:[values[0],values[1]],angle:values[2],scale:values[3],source:[values[4],values[5]]};
+      if(result!==3)return;
+      const changed=[];
+      for(let k=0;k<pairs.length;k++){
+        const i=6+k*13;
+        if(!values[i])continue;
+        changed.push({...pairs[k],delta:{
+          actual:[values[i+1],values[i+2]],expected:[values[i+3],values[i+4]],
+          angle:values[i+5],scale:values[i+6],stretch:values[i+7]
+        }});
+      }
+      return {changed};
+    },
+    layout(r,resolution,shown,rtl,pathKind,curveKind){
+      const path=r.path,curve=r.curve,j=r.jitter,source=r.source;
+      const points=path.kind==="free"&&Array.isArray(path.points)?path.points:[];
+      const n=shown.length;
+      if(n>60||points.length>262144||pathKind<0||curveKind<0)return;
+      // Word header, 18 values per measured letter and any hand-drawn path.
+      // Result reuses that space for 33 guide points and 29 values per letter.
+      const buf=sfxBuffer(Math.max(36+n*18+points.length*2,69+n*29));
+      if(!buf)return;
+      const v=buf.view();
+      v.set([resolution,r.size,r.seed>>>0,r.chaos,r.perspective,r.bulge,r.zigzag,r.slant,Number(r.turn)||0,
+        r.spacing,+!!r.follow,+!!rtl,r.origin[0],r.origin[1],r.angle,r.scale,
+        pathKind,path.bend,path.amp,path.waves,path.step,path.length,
+        curveKind,curve.amount,curve.peak,j.size,j.stretch,j.rotate,j.shift,j.skew,Number(j.warp)||0,
+        +!!source,source?.at?.[0]??0,source?.at?.[1]??0,source?.amount??0,source?.radial??0]);
+      let i=36;
+      for(const {letter,m,spaceAfter,joinsNext} of shown){
+        const {lock,o,key}=letter;
+        v.set([key>>>0,m.w,m.h,+!!joinsNext,spaceAfter||0,o?.dx||0,o?.dy||0,o?.rot||0,o?.scale||1,o?.sx||1,
+          +!!lock,lock?.x,lock?.y,lock?.rot,lock?.skew,lock?.size,lock?.sx,lock?.sy],i);
+        i+=18;
+      }
+      for(const pt of points){v[i++]=pt[0];v[i++]=pt[1];}
+      if(!buf.api.sfx_place(n,points.length))return;
+      const a=buf.view(),guide=[],items=[];
+      for(i=3;i<69;i+=2)guide.push([a[i],a[i+1]]);
+      for(let k=0;k<n;k++,i+=29){
+        const local={x:a[i],y:a[i+1],rot:a[i+2],skew:a[i+3],size:a[i+4],sx:a[i+5],sy:a[i+6]};
+        let mesh=null;
+        if(!shown[k].letter.lock&&!shown[k].letter.outline&&+j.warp>0&&r.chaos>0){
+          const p=[];
+          for(let t=i+11;t<i+29;t+=2)p.push([a[t],a[t+1]]);
+          mesh={n:3,p};
+        }
+        items.push({local,center:[a[i+7],a[i+8]],rot:a[i+9],size:a[i+10],mesh});
+      }
+      return {total:a[0],fit:a[1],unit:a[2],items,guide};
+    },
+    axis(rings){
+      const count=rings.reduce((n,part)=>n+part.length,0);
+      if(count<3||count>262144)return;
+      const buf=sfxBuffer(2*count);
+      if(!buf)return;
+      const v=buf.view();let i=0;
+      for(const ring of rings)for(const pt of ring){v[i++]=pt[0];v[i++]=pt[1];}
+      if(!buf.api.sfx_axis())return;
+      const a=buf.view();
+      return {angle:a[0],length:a[1],across:a[2],center:[a[3],a[4]]};
+    },
+    simplify(points,tolerance){
+      if(points.length<3||points.length>262144)return;
+      const buf=sfxBuffer(points.length*2);
+      if(!buf)return;
+      const v=buf.view();let i=0;
+      for(const pt of points){v[i++]=pt[0];v[i++]=pt[1];}
+      const count=buf.api.sfx_simplify(tolerance);
+      if(!count)return;
+      const a=buf.view(),out=[points[0]];
+      for(i=1;i<count-1;i++)out.push([a[i*2],a[i*2+1]]);
+      out.push(points[points.length-1]);
+      return out;
+    }
+  };
+
   desktop.outline={
     trace(alpha,w,h,{iso,speck,tolerance=.6,angle=.8,reach=4,forced},raw=false){
       if(forced?.length || w*h!==alpha.length || !(alpha instanceof Uint8Array||alpha instanceof Uint8ClampedArray))return;

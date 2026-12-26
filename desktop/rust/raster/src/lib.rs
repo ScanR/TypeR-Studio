@@ -16,6 +16,7 @@ mod psd;
 mod retouch;
 mod sample;
 mod scale;
+mod sfx;
 mod styles;
 mod textmask;
 mod wand;

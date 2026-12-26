@@ -47,6 +47,12 @@ async function measure(name,task,index) {
     }
   }
   if(totals.some(o=>o.errors?.length))throw Error("Page errors recorded in "+report);
+  const effects=totals.filter(o=>o.task==="sfx"&&o.result).map(o=>o.result);
+  for(const out of effects.slice(1))for(const [k,ref]of Object.entries(effects[0])){
+    const run=out[k];
+    if(ref.points!==run.points||ref.count!==run.count||Math.abs(ref.checksum-run.checksum)>0.001)
+      throw Error("Letter placement changed for "+k);
+  }
   const sizes=totals.filter(o=>o.task==="scale"&&o.result).map(o=>o.result);
   for(const out of sizes.slice(1))for(const [k,ref]of Object.entries(sizes[0])){
     const img=out[k];

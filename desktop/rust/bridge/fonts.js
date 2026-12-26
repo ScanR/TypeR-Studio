@@ -139,6 +139,19 @@ if(platform==="mac"||platform==="linux"){
     return (style.autoKern==="manual"?1:0)|(style.ligature===false||spacing?10:0)|(style.contextualLigatures===false?4:0);
   }
   const contextual=/[\u0300-\u036f\u0590-\u1dff\u2060-\uffff]/;
+  // A canvas resolves the font size to hundredths of a CSS pixel. Match
+  // its float precision before fitting the outline. Tiny differences are
+  // amplified on circular SFX when negative tracking closes the entire path.
+  const fp=Math.fround;
+  const pixels=size=>fp(Math.floor(fp(fp(size)*100))/100);
+  const extent=new Float32Array(1),bits=new Uint32Array(extent.buffer);
+  function farEdge(start,end){
+    extent[0]=end-start;
+    // The box is stored as an origin and a nonnegative extent. Increase a
+    // non-reversible subtraction by one float step to keep the far edge.
+    if(extent[0]>0 && fp(start+extent[0])!==end)bits[0]++;
+    return fp(start+extent[0]);
+  }
   let layouts=new WeakMap(),measured=0;
   desktop.measureGlyphs=(font,style,shown,size,tracking)=>{
     if(!module||!shown||style.syntheticItalic||style.fontCaps==="smallCaps"||contextual.test(shown))return;
@@ -161,10 +174,16 @@ if(platform==="mac"||platform==="linux"){
       }catch{clearTimeout(expires);release();return;}
     }
     if(!row)return;
+    const px=pixels(size);
+    const left=fp(fp(row[1])*px),top=fp(fp(row[3])*px);
+    const extra=tracking?(size-px)*tracking:0;
     return {
-      width:row[0]*size,actualBoundingBoxLeft:row[1]*size,actualBoundingBoxRight:row[2]*size,
-      actualBoundingBoxAscent:row[3]*size,actualBoundingBoxDescent:row[4]*size,
-      fontBoundingBoxAscent:row[5]*size,fontBoundingBoxDescent:row[6]*size
+      width:row[0]*px+extra*shown.length,
+      actualBoundingBoxLeft:left,
+      actualBoundingBoxRight:farEdge(-left,fp(fp(row[2])*px))+extra*(shown.length-1),
+      actualBoundingBoxAscent:top,
+      actualBoundingBoxDescent:farEdge(-top,fp(fp(row[4])*px)),
+      fontBoundingBoxAscent:row[5]*px,fontBoundingBoxDescent:row[6]*px
     };
   };
   // The host's layout is authoritative. Shaping any unsupported run, a
@@ -191,7 +210,7 @@ if(platform==="mac"||platform==="linux"){
           const spacing=spacingOf(style)*item.size;
           const flags=features(style,spacing);
           const expected=line.m.placed.length===1?line.m.advance:0;
-          if(!api.add_text(x0+line.x+item.x,y0+line.baseline-item.shift,item.size,zoom,expected,spacing,
+          if(!api.add_text(x0+line.x+item.x,y0+line.baseline-item.shift,pixels(item.size),zoom,expected,spacing,
               weight.page,stroke?.size||0,flags))return false;
         }
       }

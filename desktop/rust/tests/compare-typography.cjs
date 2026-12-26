@@ -26,7 +26,7 @@ async function measure(){
   const base=ops.newText(200,640,"A");
   for(const [fontName,fontPostScriptName,fontStyleName]of fonts)for(const text of texts){
     const sample={pos:[fontName,fontPostScriptName,text],metrics:[]};
-    for(const size of [13,24,31,38,49,89]){
+    for(const size of [13,24,31,38,49,89,6.501,13.21,17.355,24.5,31.76,38.125,49.12,89.999,249.63,294.4444]){
       const layer=structuredClone(base);
       const lt=layer.params.layerText;
       lt.textKey=text;lt.textStyleRange[0].to=text.length+1;lt.paragraphStyleRange[0].to=text.length+1;

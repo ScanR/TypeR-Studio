@@ -250,6 +250,16 @@
     const chars = lettersIn(String(text).replace(ZWJS, "").replace(/[\r\n\t]+/g, " ")).slice(0, MAX_LETTERS);
     const n = old.length;
     const m = chars.length;
+    const mapped = window.TypeRDesktop?.sfx?.relink(old, chars);
+    if (mapped) {
+      recipe.letters = chars.map((ch, index) => {
+        const letter = old[mapped[index]];
+        if (!letter) return { key: recipe.next++, ch, o: null, lock: null };
+        return letter.ch === ch ? letter : Object.assign({}, letter, { ch });
+      });
+      recipe.text = chars.join("");
+      return recipe;
+    }
     const table = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
     for (let i = n - 1; i >= 0; i--) {
       for (let j = m - 1; j >= 0; j--) table[i][j] = old[i].ch === chars[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
@@ -511,6 +521,22 @@
       item.joinsNext = Boolean(after);
       item.glyph = (before ? ZWJ : "") + ch + (after ? ZWJ + RLM : "");
     });
+    const engine = window.TypeRDesktop?.sfx;
+    if (engine) {
+      for (const item of shown) item.m = measure(doc, r.font, item.glyph);
+      const placed = engine.layout(r, doc.resolution, shown, rtl, PATHS.indexOf(r.path.kind), CURVES.indexOf(r.curve.kind));
+      if (placed) {
+        const letters = placed.items.map(({ local, center, rot, size, mesh }, k) => {
+          const { letter, glyph: ch } = shown[k];
+          const { key, lock, o, shape, outline } = letter;
+          if (lock) Object.assign(local, lock);
+          const font = lock?.font || o?.font || r.font;
+          const color = lock?.color || o?.color || r.color;
+          return { key, ch, k, local, font, color, center, rot, skew: local.skew, size, sx: local.sx, sy: local.sy, mesh: shape ? plus(shape, mesh) : mesh, outline: outline || null };
+        });
+        return { letters, guide: placed.guide, total: placed.total, fit: placed.fit, unit };
+      }
+    }
     // Readability first: chance moves letters within limits that keep the word legible
     shown.forEach((item) => {
       const { letter, k } = item;
@@ -527,7 +553,7 @@
       item.turn = clamp(clamp(J.rotate, 0, 35) * chaos * chance(r.seed, key, 3) + clamp(r.zigzag, -25, 25) * (k % 2 ? 1 : -1), -40, 40);
       item.shift = clamp((clamp(J.shift, 0, 40) / 100) * chaos * chance(r.seed, key, 4), -0.5, 0.5);
       item.skew = clamp(clamp(r.slant, -25, 25) + clamp(J.skew, 0, 15) * chaos * chance(r.seed, key, 5), -25, 25);
-      item.m = measure(doc, r.font, item.glyph);
+      item.m ||= measure(doc, r.font, item.glyph);
     });
     const along = (item, fit) => (vertical ? item.m.h * (item.size / 100) * item.sy : item.m.w * (item.size / 100) * item.sx) * fit;
     const gapOf = (fit) => (clamp(r.spacing, -80, 200) / 100) * unit * fit;
@@ -815,10 +841,19 @@
     const turned = (pair) => Math.abs(deg(wrapAngle(rad(pair.a.rot - pair.e.rot)))) > 0.2 || Math.abs(pair.a.skew - pair.e.skew) > 0.3;
     const resized = (pair) => Math.abs(pair.a.size / pair.e.size - 1) > 0.006 || Math.abs(pair.a.sx / pair.e.sx - 1) > 0.006;
     const refont = (pair) => pair.a.font.ps !== pair.e.font.ps || !sameColor(pair.a.color, pair.e.color);
-    const changed = pairs.filter((pair) => moved(pair) || turned(pair) || resized(pair) || refont(pair));
+    const placement = window.TypeRDesktop?.sfx?.settle(recipe, pairs, refont);
+    if (placement?.same) return { recipe, byKey };
+    if (placement?.origin) {
+      recipe.origin = placement.origin;
+      recipe.angle = round(placement.angle, 10000);
+      recipe.scale = placement.scale;
+      if (recipe.source) recipe.source.at = placement.source;
+      return { recipe, byKey };
+    }
+    const changed = placement?.changed || pairs.filter((pair) => moved(pair) || turned(pair) || resized(pair) || refont(pair));
     if (!changed.length) return { recipe, byKey };
     // All of it, the same way
-    if (changed.length === pairs.length && !pairs.some(refont)) {
+    if (!placement && changed.length === pairs.length && !pairs.some(refont)) {
       const n = pairs.length;
       const ec = [0, 0];
       const ac = [0, 0];
@@ -876,11 +911,11 @@
       recipe.letters.forEach((letter) => { if (letter.o) delete letter.o.color; });
     }
     // Some letters, by hand: each keeps what was done to it
-    changed.forEach(({ e, a }) => {
+    changed.forEach(({ e, a, delta }) => {
       const letter = recipe.letters.find((item) => item.key === e.key);
       if (!letter) return;
-      const [lx, ly] = toLocal(recipe, a.center[0], a.center[1]);
-      const [ex, ey] = toLocal(recipe, e.center[0], e.center[1]);
+      const [lx, ly] = delta?.actual || toLocal(recipe, a.center[0], a.center[1]);
+      const [ex, ey] = delta?.expected || toLocal(recipe, e.center[0], e.center[1]);
       if (letter.lock) {
         letter.lock = Object.assign({}, letter.lock, { x: lx, y: ly, rot: a.rot - recipe.angle, skew: a.skew, size: a.size / recipe.scale, sx: a.sx, sy: a.sy });
         if (a.font.ps !== recipe.font.ps) letter.lock.font = a.font;
@@ -890,9 +925,9 @@
       const o = Object.assign({ dx: 0, dy: 0, rot: 0, scale: 1, sx: 1 }, letter.o);
       o.dx += lx - ex;
       o.dy += ly - ey;
-      o.rot += deg(wrapAngle(rad(a.rot - e.rot)));
-      o.scale *= a.size / e.size;
-      o.sx *= a.sx / e.sx;
+      o.rot += delta?.angle ?? deg(wrapAngle(rad(a.rot - e.rot)));
+      o.scale *= delta?.scale ?? a.size / e.size;
+      o.sx *= delta?.stretch ?? a.sx / e.sx;
       if (a.font.ps !== recipe.font.ps) o.font = a.font;
       else delete o.font;
       if (!sameColor(a.color, recipe.color)) o.color = a.color;
@@ -1073,6 +1108,8 @@
   // A path drawn by hand, without its jitter
   const simplify = (points, tolerance) => {
     if (points.length < 3) return points.slice();
+    const simplified = window.TypeRDesktop?.sfx?.simplify(points, tolerance);
+    if (simplified) return simplified;
     const keep = [points[0]];
     let last = points[0];
     for (let i = 1; i < points.length - 1; i++) {
@@ -1283,6 +1320,8 @@
   // The selection's long side and its angle, read from its outline: a Japanese SFX drawn
   // on a slant gets its translation on the same slant
   const axisOf = (chosen) => {
+    const axis = window.TypeRDesktop?.sfx?.axis(chosen.rings);
+    if (axis) return axis;
     const points = [];
     chosen.rings.forEach((ring) => ring.forEach((p) => points.push(p)));
     if (points.length < 3) return { angle: 0, length: chosen.bounds.width, center: [chosen.bounds.xMid, chosen.bounds.yMid], across: chosen.bounds.height };
