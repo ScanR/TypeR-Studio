@@ -175,6 +175,7 @@ module.exports={
   revisions:require("./revisions.cjs"),
   links:require("./links.cjs"),
   metadata:require("./metadata.cjs"),
+  packets:require("./packets.cjs"),
   contours:require("./contours.cjs"),
   script:require("./script.cjs"),
   manual:require("./manual.cjs"),

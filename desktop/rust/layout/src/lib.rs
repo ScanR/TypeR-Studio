@@ -16,6 +16,7 @@ mod row;
 mod runs;
 mod script;
 mod tree;
+mod xmp;
 use std::cell::RefCell;
 #[cfg(target_arch = "wasm32")]
 mod host {

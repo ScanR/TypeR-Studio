@@ -221,6 +221,70 @@
       slot.current=slot.cuts=null;
     }
   }
+  // TypeR owns only these eight fields in a Photoshop XMP packet.
+  // Leave unsupported input to the editor's per-property reader.
+  const xmlFields=["sfx","warps","surfaces","offsurface","across","letters","strokes","studio"];
+  const xmlLimit=32*1024*1024;
+  const encodeXml=new TextEncoder(),readXml=new TextDecoder("utf-8",{ignoreBOM:true});
+  desktop.psdProperties=xmp=>{
+    if(!module||typeof xmp!=="string"||!xmp||xmp.length>xmlLimit)return;
+    const values={};
+    if(!xmp.includes("typer:")){
+      for(const field of xmlFields)values[field]=[];
+      return values;
+    }
+    try{
+      return engine(null,api=>{
+        const packet=encodeXml.encode(xmp);
+        const ptr=api.xmp_input(packet.length);
+        if(!ptr)return;
+        new Uint8Array(api.memory.buffer,ptr,packet.length).set(packet);
+        const out=api.xmp_values();
+        if(!out)return;
+        const ends=new Uint32Array(api.memory.buffer,api.xmp_offsets(),9);
+        const utf8=new TextDecoder();
+        for(let i=0;i<8;i++){
+          const length=ends[i+1]-ends[i];
+          const data=length?JSON.parse(utf8.decode(new Uint8Array(api.memory.buffer,out+ends[i],length))):[];
+          values[xmlFields[i]]=Array.isArray(data)?data:[];
+        }
+        return values;
+      });
+    }catch{return;}
+  };
+  desktop.psdPacket=(xmp,settings)=>{
+    if(!module||xmp!=null&&typeof xmp!=="string"||xmp?.length>xmlLimit)return;
+    // TextEncoder replaces lone surrogates. Never change a foreign field
+    // just because a third-party document contains an ill-formed string.
+    if(xmp&&(xmp.isWellFormed?!xmp.isWellFormed():/[\ud800-\udfff]/u.test(xmp)))return;
+    if(!xmp&&xmlFields.every(k=>!settings[k].length))return;
+    try{
+      return engine(null,api=>{
+        const parts=[encodeXml.encode(xmp||"")];
+        let n=parts[0].length;
+        for(const key of xmlFields){
+          const list=settings[key];
+          const value=list.length?encodeXml.encode(JSON.stringify(list)):null;
+          if(value&&(n+=value.length)>xmlLimit)return;
+          parts.push(value);
+        }
+        const ptr=api.xmp_input(n);
+        if(!ptr)return;
+        const ends=new Uint32Array(api.memory.buffer,api.xmp_offsets(),9);
+        const buf=new Uint8Array(api.memory.buffer,ptr,n);
+        let at=0;
+        for(let i=0;i<9;i++){
+          const data=parts[i];
+          if(data){buf.set(data,at);at+=data.length;}
+          ends[i]=at;
+        }
+        const out=api.xmp_replace();
+        if(!out)return;
+        const length=new Uint32Array(api.memory.buffer,api.xmp_offsets(),1)[0];
+        if(length)return readXml.decode(new Uint8Array(api.memory.buffer,out,length));
+      });
+    }catch{return;}
+  };
   // Match Photoshop's surviving layers to the settings in their XMP.
   // Keep the original text/style objects and any unknown fields in place.
   desktop.psdAssignments=(layers,entries,kind,optional)=>{

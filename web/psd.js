@@ -771,6 +771,7 @@
   // One entry of the file's metadata, `typer:<key>`: a list, as base64 JSON
   const propertyPattern = (key) => new RegExp(`\\s*typer:${key}="[^"]*"|\\s*<typer:${key}>[^<]*<\\/typer:${key}>`, "g");
   const listOfXmp = (xmp, key) => {
+    if (xmp && typeof xmp === "object" && Array.isArray(xmp[key])) return xmp[key];
     const found = new RegExp(`typer:${key}(?:="([^"]*)"|>([^<]*)<)`).exec(xmp || "");
     if (!found) return [];
     try {
@@ -792,6 +793,12 @@
       const ns = /xmlns:typer=/.test(attributes) ? "" : ` xmlns:typer="${XMP_NS}"`;
       return `<rdf:Description${attributes}${ns} typer:${key}="${value}"${closed}>`;
     });
+  };
+  const xmpWithSettings = (xmp, settings) => {
+    const packet = window.TypeRDesktop?.psdPacket?.(xmp, settings);
+    if (packet !== undefined) return packet;
+    for (const [key, list] of Object.entries(settings)) xmp = xmpWithList(xmp, key, list);
+    return xmp;
   };
   const sfxOfXmp = (xmp) => listOfXmp(xmp, "sfx");
   const xmpWithSfx = (xmp, list) => xmpWithList(xmp, "sfx", list);
@@ -1461,11 +1468,13 @@
     walk(psd.children, null);
     // For the texts the document's text block doesn't speak for: those TypeR wrote without
     // an entry there (see blockModel)
-    attachLetters(layers, psd.imageResources && psd.imageResources.xmpMetadata);
-    attachStrokes(layers, psd.imageResources && psd.imageResources.xmpMetadata);
-    attachWarps(layers, psd.imageResources && psd.imageResources.xmpMetadata);
-    attachOffSurface(layers, psd.imageResources && psd.imageResources.xmpMetadata);
-    attachAcross(layers, psd.imageResources && psd.imageResources.xmpMetadata);
+    const packet = psd.imageResources?.xmpMetadata;
+    const settings = window.TypeRDesktop?.psdProperties?.(packet) || packet;
+    attachLetters(layers, settings);
+    attachStrokes(layers, settings);
+    attachWarps(layers, settings);
+    attachOffSurface(layers, settings);
+    attachAcross(layers, settings);
     // Photoshop's linked layers share a number; one shared by every layer is no link at all
     const shared = new Map();
     layers.forEach((layer) => {
@@ -1476,7 +1485,7 @@
       const link = layer.raw && layer.raw.linkGroup;
       if (link && shared.get(link) > 1 && shared.get(link) < layers.length) layer.link = link;
     });
-    attachSfx(groupsRead, layers, psd.imageResources && psd.imageResources.xmpMetadata);
+    attachSfx(groupsRead, layers, settings);
 
     if (!layers.length && psd.canvas) {
       layers.push(engine.newRaster("Background", { bitmap: psd.canvas, isBackground: true }));
@@ -1504,7 +1513,7 @@
     delete source.canvas;
     delete source.imageData;
     const resources = [];
-    for (const entry of listOfXmp(psd.imageResources?.xmpMetadata, "studio")) {
+    for (const entry of listOfXmp(settings, "studio")) {
       if (!entry || typeof entry.name !== "string" || !entry.data) continue;
       const { name, kind, data } = entry;
       if (kind === "grid" && Number.isInteger(data.step) && data.step >= 0 && data.step <= 10000) {
@@ -1547,7 +1556,7 @@
         })});
       }
     }
-    return { width: psd.width, height: psd.height, resolution, layers, resources, psd: { source }, missingFonts: missing, notes, surfaces: surfacesOfXmp(psd.imageResources && psd.imageResources.xmpMetadata), workPath: workPathOf(psd.imageResources) };
+    return { width: psd.width, height: psd.height, resolution, layers, resources, psd: { source }, missingFonts: missing, notes, surfaces: surfacesOfXmp(settings), workPath: workPathOf(psd.imageResources) };
   };
 
   // A chapter scan owns the buffer it just read. It can transfer it and
@@ -2792,7 +2801,6 @@
     if (doc.state.workPath) imageResources.workPath = { paths: doc.state.workPath.paths };
     else delete imageResources.workPath;
     const sfx = window.TypeRSFX ? window.TypeRSFX.recipesForSave(doc) : [];
-    const baseXmp = xmpWithList(xmpWithList(xmpWithList(xmpWithList(xmpWithList(xmpWithList(xmpWithSfx(imageResources.xmpMetadata, sfx), "warps", warpsForSave(doc)), "surfaces", surfacesForSave(doc)), "offsurface", offSurfaceForSave(doc)), "across", acrossForSave(doc)), "letters", lettersForSave(doc)), "strokes", strokesForSave(doc));
     const positions = new Map(doc.state.layers.map((l,i) => [l.id, i]));
     const resources = (doc.state.resources || []).map((entry) => entry.kind !== "comps" ? entry : {
       ...entry, data: entry.data.filter((m) => positions.has(m.id)).map(({ id, ...m }) => {
@@ -2807,7 +2815,10 @@
       if (flow) resources.push({name:layer.name,kind:"areaText",data:{index,flow}});
       if (layer.kind === "text" && layer.scriptLine) resources.push({kind:"scriptLine",name:layer.name,data:{...layer.scriptLine,index}});
     });
-    const xmp = xmpWithList(baseXmp, "studio", resources);
+    const xmp = xmpWithSettings(imageResources.xmpMetadata, {
+      sfx, warps: warpsForSave(doc), surfaces: surfacesForSave(doc), offsurface: offSurfaceForSave(doc),
+      across: acrossForSave(doc), letters: lettersForSave(doc), strokes: strokesForSave(doc), studio: resources,
+    });
     if (xmp === undefined) delete imageResources.xmpMetadata;
     else imageResources.xmpMetadata = xmp;
     const colorMode = engine.colorModeOf(doc) || engine.RGB;
