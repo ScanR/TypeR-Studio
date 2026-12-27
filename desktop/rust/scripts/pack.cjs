@@ -17,10 +17,8 @@ for(const [i,bytes] of kernels.entries()){
   if(!WebAssembly.validate(bytes))throw Error("Invalid WebAssembly raster engine");
   sizes.writeUInt32LE(bytes.length,i*4);
 }
-const raster=z.brotliCompressSync(Buffer.concat(kernels),{params:{
-  [z.constants.BROTLI_PARAM_QUALITY]:process.env.PROFILE==="release"?11:7,
-}});
-fs.writeFileSync(path.join(out,"kernels.br"),Buffer.concat([sizes,raster]));
+const previous = require("./pack-cache.cjs");
+previous.store(out, "kernels.br", process.env.PROFILE === "release" ? 11 : 7, Buffer.concat(kernels), sizes);
 const { id, files } = describe();
 // Locale files repeat the same keys in seventeen languages. Compress nearby
 // languages together, with a one-MiB cap so opening any language still needs
@@ -46,17 +44,20 @@ async function bundleAssets() {
   }
   const brotli = require("node:util").promisify(z.brotliCompress);
   const quality = process.env.PROFILE === "release" ? 11 : 9;
+  const cache = previous(out, "assets.brpack", quality);
   const pieces = await Promise.all(jobs.map(async job => {
     const raw = Buffer.concat(job.entries.map(e => e.bytes));
     if (!job.compress) return raw;
-    const packed = await brotli(raw, {params:{[z.constants.BROTLI_PARAM_QUALITY]:quality}});
+    const packed = cache.lookup(raw) || await brotli(raw, {params:{[z.constants.BROTLI_PARAM_QUALITY]:quality}});
     if (packed.length >= raw.length * 0.96) return raw;
     job.compressed = true;
+    job.raw = raw;
     return packed;
   }));
   let offset = 0;
   jobs.forEach((job,i)=>{
     const stored = pieces[i].length;
+    if (job.compressed) cache.record(job.raw, pieces[i], offset);
     for (const {info,skip} of job.entries) {
       if (job.compressed) Object.assign(info,{offset,stored,skip});
       else Object.assign(info,{offset:offset+skip,stored:info.size});
@@ -65,6 +66,7 @@ async function bundleAssets() {
   });
   const builtAt = process.env.SOURCE_DATE_EPOCH ? Number(process.env.SOURCE_DATE_EPOCH) * 1000 : Date.now();
   fs.writeFileSync(path.join(out, "assets.brpack"), Buffer.concat(pieces));
+  cache.finish();
   fs.writeFileSync(path.join(out, "assets.json"), JSON.stringify({ id, builtAt, files, minShell: pkg.minContentShell }));
 }
 bundleAssets().catch(error=>{console.error(error);process.exitCode=1;});

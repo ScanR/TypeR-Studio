@@ -25,9 +25,6 @@ async function run(){
     // The WOFF2 decoder reuses its output buffer on the very next call.
     append(name,Buffer.from(font));
   }
-  const zlib=require("node:zlib");
-  fs.writeFileSync(path.join(output,"glyphs.br"),zlib.brotliCompressSync(Buffer.concat(parts),{
-    params:{[zlib.constants.BROTLI_PARAM_QUALITY]:process.env.PROFILE==="release"?11:6}
-  }));
+  require("./pack-cache.cjs").store(output,"glyphs.br",process.env.PROFILE==="release"?11:6,Buffer.concat(parts));
 }
 run().catch(error=>{console.error(error);process.exitCode=1;});

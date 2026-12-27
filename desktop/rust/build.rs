@@ -56,6 +56,7 @@ fn main() {
         "scripts/notices.cjs",
         "resources/licenses",
         "scripts/pack.cjs",
+        "scripts/pack-cache.cjs",
         "../src/upscale-cuda.json",
         "../src/upscale-trt.json",
         "../src/provider-bytes.js",
@@ -108,8 +109,10 @@ fn main() {
     // Build the synchronous raster library for the renderer with the same
     // locked workspace. A distinct output directory avoids the parent cargo
     // build lock. Never pass the native linker's flags to the wasm compiler.
-    let target = out.join("wasm");
     for (name, simd) in [("raster-scalar.wasm", false), ("raster.wasm", true)] {
+        // cdylib files have a stable name. Alternating RUSTFLAGS in a
+        // single target directory rebuilt both kernels on every UI edit.
+        let target = out.join(if simd { "wasm-simd" } else { "wasm" });
         let mut cargo = Command::new(env::var_os("CARGO").unwrap());
         cargo.args(["build", "--lib", "--locked", "--package", "typer-raster"]);
         if !simd {
