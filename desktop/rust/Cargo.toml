@@ -39,6 +39,7 @@ zip = { version = "8.6", default-features = false, features = ["deflate-flate2"]
 hmac = "0.12"
 libc = "0.2"
 libdeflater = "1.27"
+simd-adler32 = "0.3"
 lzma-rust2 = { version = "0.16", default-features = false, features = ["std", "optimization"] }
 rar-reader = "0.1.0"
 rayon = "1.11"

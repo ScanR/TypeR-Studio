@@ -2,7 +2,7 @@
 //! source samples, never a second canvas: even RGB under alpha zero survives.
 //! Unknown metadata, corruption and unsupported formats keep the original file.
 use libdeflater::{CompressionLvl, Compressor, Decompressor, crc32};
-use std::collections::BTreeMap;
+mod stream;
 
 const LIMIT: usize = 128 * 1024 * 1024;
 const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
@@ -55,11 +55,90 @@ fn reconstruct(data: &mut [u8], step: usize, channels: usize) -> Option<()> {
     Some(())
 }
 
+// Read a whole group before storing it. For Sub the two byte ranges
+// overlap by up to 31 bytes; reverse traversal keeps every sample intact.
+// LLVM can lower the fixed-width byte math to SSE2 or NEON.
+fn delta(row: &mut [u8], distance: usize, start: usize) {
+    let mut i = row.len();
+    while i >= start + 32 {
+        i -= 32;
+        let (a, b) = (&row[i..i + 32], &row[i - distance..i - distance + 32]);
+        let mut block = [0u8; 32];
+        for k in 0..32 {
+            block[k] = a[k].wrapping_sub(b[k]);
+        }
+        row[i..i + 32].copy_from_slice(&block);
+    }
+    for k in (start..i).rev() {
+        row[k] = row[k].wrapping_sub(row[k - distance]);
+    }
+}
+// Process the interior of a Paeth scanline in independent groups.
+// The loop bound permits vectorization, with no CPU feature requirement.
+fn paeth_row(row: &mut [u8], upper: &[u8], channels: usize) {
+    let mut i = row.len();
+    while i >= channels + 16 {
+        i -= 16;
+        let left = &row[i - channels..i - channels + 16];
+        let up = &upper[i..i + 16];
+        let corner = &upper[i - channels..i - channels + 16];
+        let current = &row[i..i + 16];
+        let mut block = [0u8; 16];
+        for k in 0..16 {
+            let a = left[k];
+            let b = up[k];
+            let c = corner[k];
+            let da = a.abs_diff(c);
+            let db = b.abs_diff(c);
+            let dc = (i16::from(a) + i16::from(b) - 2 * i16::from(c)).unsigned_abs();
+            let nearest = if db <= da { a } else { b };
+            let pick = if dc < u16::from(da.min(db)) {
+                c
+            } else {
+                nearest
+            };
+            block[k] = current[k].wrapping_sub(pick);
+        }
+        row[i..i + 16].copy_from_slice(&block);
+    }
+    for k in (channels..i).rev() {
+        row[k] = row[k].wrapping_sub(paeth(row[k - channels], upper[k], upper[k - channels]));
+    }
+    for k in 0..channels {
+        row[k] = row[k].wrapping_sub(upper[k]);
+    }
+}
 fn filter_rows(raw: &mut [u8], step: usize, channels: usize, filter: u8) {
     if filter == 0 {
         return;
     }
-    // Reverse traversal keeps the original left and up samples available.
+    if filter == 1 {
+        for row in raw.chunks_exact_mut(step) {
+            delta(row, channels, channels + 1);
+            row[0] = 1;
+        }
+        return;
+    }
+    if filter == 2 {
+        // The extra byte at the start of every row is still zero here.
+        // Set the filter flags after subtracting the previous scanline.
+        delta(raw, step, step);
+        for slot in raw.iter_mut().step_by(step) {
+            *slot = 2;
+        }
+        return;
+    }
+    if filter == 4 {
+        for y in (1..raw.len() / step).rev() {
+            let (before, tail) = raw.split_at_mut(y * step);
+            let up = &before[(y - 1) * step + 1..];
+            paeth_row(&mut tail[1..step], up, channels);
+            tail[0] = 4;
+        }
+        delta(&mut raw[..step], channels, channels + 1);
+        raw[0] = 4;
+        return;
+    }
     for row in (0..raw.len()).step_by(step).rev() {
         for i in (row + 1..row + step).rev() {
             let left = i > row + channels;
@@ -116,11 +195,51 @@ fn chunk(out: &mut Vec<u8>, name: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc32(&out[start..]).to_be_bytes());
 }
 
+// PNG palette indices are assigned in scanline order. A direct table
+// handles repeated colours; a second odd step resolves hash collisions.
+// The table stays at most 1/8 full even for all 256 palette entries.
+#[derive(Default)]
+struct Palette {
+    entries: Vec<[u8; 4]>,
+    slots: Vec<u64>,
+}
+impl Palette {
+    const MASK: usize = 2047;
+    #[inline]
+    fn index(&self, rgba: [u8; 4]) -> Result<u8, usize> {
+        let color = u32::from_le_bytes(rgba);
+        let hash = color.wrapping_mul(0x9e3779b9);
+        let mut slot = (hash >> 21) as usize;
+        let delta = 1 | ((hash >> 10) as usize);
+        loop {
+            let entry = self.slots[slot];
+            if (entry >> 8) == u64::from(color) {
+                return Ok(entry as u8);
+            }
+            if entry == u64::MAX {
+                return Err(slot);
+            }
+            slot = (slot + delta) & Self::MASK;
+        }
+    }
+    fn insert(&mut self, color: [u8; 4]) -> bool {
+        if let Err(slot) = self.index(color) {
+            let next = self.entries.len();
+            if next == 256 {
+                return false;
+            }
+            self.entries.push(color);
+            self.slots[slot] = (u64::from(u32::from_le_bytes(color)) << 8) | next as u64;
+        }
+        true
+    }
+}
+
 struct Format {
     kind: u8,
     depth: u8,
     channels: usize,
-    palette: BTreeMap<[u8; 4], u8>,
+    palette: Palette,
 }
 
 fn rgba(pixel: &[u8]) -> [u8; 4] {
@@ -132,33 +251,83 @@ fn rgba(pixel: &[u8]) -> [u8; 4] {
     ]
 }
 
+// A 1, 2 or 4 bit grayscale sample occupies a repeated bit pattern when
+// expanded to a byte. A rotation tests every repetition without division.
+fn facts<const N: usize>(data: &[u8], stride: usize) -> (bool, bool, u8) {
+    let (mut color, mut opacity, mut one, mut two, mut four) = (0u8, 255u8, 0u8, 0u8, 0u8);
+    for row in data.chunks_exact(stride) {
+        for p in row[1..].as_chunks::<N>().0 {
+            let r = p[0];
+            color |= (r ^ p[1]) | (r ^ p[2]);
+            if N == 4 {
+                opacity &= p[3];
+            }
+            one |= r ^ r.rotate_left(1);
+            two |= r ^ r.rotate_left(2);
+            four |= r ^ r.rotate_left(4);
+        }
+    }
+    let depth = if one == 0 {
+        1
+    } else if two == 0 {
+        2
+    } else if four == 0 {
+        4
+    } else {
+        8
+    };
+    (color == 0, opacity == 255, depth)
+}
+
+fn compact<const FROM: usize, const TO: usize>(data: &mut Vec<u8>, stride: usize) {
+    let mut pos = 0;
+    for start in (0..data.len()).step_by(stride) {
+        data[pos] = 0;
+        pos += 1;
+        let mut at = start + 1;
+        let stop = start + stride;
+        while at + 16 * FROM <= stop {
+            let mut selected = [[0u8; TO]; 16];
+            let source = &data[at..at + 16 * FROM];
+            for (dst, current) in selected.iter_mut().zip(source.as_chunks::<FROM>().0) {
+                if TO == 2 {
+                    dst[0] = current[0];
+                    dst[1] = current[3];
+                } else {
+                    dst.copy_from_slice(&current[..TO]);
+                }
+            }
+            data[pos..pos + 16 * TO].copy_from_slice(selected.as_flattened());
+            at += 16 * FROM;
+            pos += 16 * TO;
+        }
+        while at < stop {
+            if TO == 2 {
+                data[pos] = data[at];
+                data[pos + 1] = data[at + 3];
+            } else {
+                data.copy_within(at..at + TO, pos);
+            }
+            at += FROM;
+            pos += TO;
+        }
+    }
+    data.truncate(pos);
+}
+
 impl Format {
     fn select(raw: &[u8], stride: usize, channels: usize, gray_allowed: bool) -> Self {
-        let mut gray = gray_allowed;
-        let mut opaque = true;
-        let mut depth = 1;
+        let (is_gray, opaque, depth) = if channels == 4 {
+            facts::<4>(raw, stride)
+        } else {
+            facts::<3>(raw, stride)
+        };
+        let gray = gray_allowed && is_gray;
         let pixels = || {
             raw.chunks_exact(stride)
                 .flat_map(|row| row[1..].chunks_exact(channels))
         };
-        for p in pixels() {
-            let [r, g, b, a] = rgba(p);
-            opaque &= a == 255;
-            gray &= r == g && g == b;
-            if !gray && !opaque {
-                break;
-            }
-            if gray && depth < 8 && r != 0 && r != 255 {
-                depth = if r % 17 != 0 {
-                    8
-                } else if r % 85 != 0 {
-                    4
-                } else {
-                    depth.max(2)
-                };
-            }
-        }
-        let mut palette = BTreeMap::new();
+        let mut palette = Palette::default();
         if gray && opaque {
             return Self {
                 kind: 0,
@@ -167,28 +336,25 @@ impl Format {
                 palette,
             };
         }
+        palette.slots.resize(Palette::MASK + 1, u64::MAX);
         for p in pixels() {
-            let n = palette.len();
-            if let std::collections::btree_map::Entry::Vacant(slot) = palette.entry(rgba(p)) {
-                if n == 256 {
-                    let (kind, channels) = if gray {
-                        (4, 2)
-                    } else if opaque {
-                        (2, 3)
-                    } else {
-                        (6, 4)
-                    };
-                    return Self {
-                        kind,
-                        depth: 8,
-                        channels,
-                        palette: BTreeMap::new(),
-                    };
-                }
-                slot.insert(n as u8);
+            if !palette.insert(rgba(p)) {
+                let (kind, channels) = if gray {
+                    (4, 2)
+                } else if opaque {
+                    (2, 3)
+                } else {
+                    (6, 4)
+                };
+                return Self {
+                    kind,
+                    depth: 8,
+                    channels,
+                    palette: Palette::default(),
+                };
             }
         }
-        let depth = match palette.len() {
+        let depth = match palette.entries.len() {
             0..=2 => 1,
             3..=4 => 2,
             5..=16 => 4,
@@ -206,10 +372,9 @@ impl Format {
         if self.kind != 3 {
             return;
         }
-        let mut rgb = vec![0; self.palette.len() * 3];
-        let mut alpha = vec![255; self.palette.len()];
-        for (color, &index) in &self.palette {
-            let i = index as usize;
+        let mut rgb = vec![0; self.palette.entries.len() * 3];
+        let mut alpha = vec![255; self.palette.entries.len()];
+        for (i, color) in self.palette.entries.iter().enumerate() {
             rgb[3 * i..3 * i + 3].copy_from_slice(&color[..3]);
             alpha[i] = color[3];
         }
@@ -223,6 +388,13 @@ impl Format {
         if self.depth == 8 && self.channels == channels {
             return;
         }
+        match (channels, self.depth, self.kind) {
+            (4, 8, 2) => return compact::<4, 3>(data, stride),
+            (4, 8, 0) => return compact::<4, 1>(data, stride),
+            (4, 8, 4) => return compact::<4, 2>(data, stride),
+            (3, 8, 0) => return compact::<3, 1>(data, stride),
+            _ => {}
+        }
         let mut pos = 0;
         for row in (0..data.len()).step_by(stride) {
             data[pos] = 0;
@@ -230,27 +402,18 @@ impl Format {
             let (mut bits, mut packed) = (0, 0u16);
             for i in (row + 1..row + stride).step_by(channels) {
                 let color = rgba(&data[i..i + channels]);
-                if self.kind == 3 || self.depth < 8 {
-                    let value = if self.kind == 3 {
-                        self.palette[&color]
-                    } else {
-                        color[0] >> (8 - self.depth)
-                    };
-                    packed = (packed << self.depth) | u16::from(value);
-                    bits += self.depth;
-                    if bits == 8 {
-                        data[pos] = packed as u8;
-                        pos += 1;
-                        packed = 0;
-                        bits = 0;
-                    }
-                } else if self.kind == 4 {
-                    data[pos] = color[0];
-                    data[pos + 1] = color[3];
-                    pos += 2;
+                let value = if self.kind == 3 {
+                    self.palette.index(color).expect("known palette colour")
                 } else {
-                    data[pos..pos + self.channels].copy_from_slice(&color[..self.channels]);
-                    pos += self.channels;
+                    color[0] >> (8 - self.depth)
+                };
+                packed = (packed << self.depth) | u16::from(value);
+                bits += self.depth;
+                if bits == 8 {
+                    data[pos] = packed as u8;
+                    pos += 1;
+                    packed = 0;
+                    bits = 0;
                 }
             }
             if bits != 0 {
@@ -420,8 +583,7 @@ fn write_png(
         let f = choose_filter(&data, step, format.channels);
         filter_rows(&mut data, step, format.channels, f);
     }
-    let encoded = deflate(&data, if data.len() > 32 * 1024 * 1024 { 5 } else { 9 })?;
-    let mut out = Vec::with_capacity(encoded.len() + extra.len() + 64);
+    let mut out = Vec::with_capacity(extra.len() + 128);
     out.extend_from_slice(SIGNATURE);
     let mut header = [0u8; 13];
     header[..4].copy_from_slice(&(width as u32).to_be_bytes());
@@ -431,7 +593,12 @@ fn write_png(
     chunk(&mut out, b"IHDR", &header);
     out.extend(extra);
     format.header(&mut out);
-    chunk(&mut out, b"IDAT", &encoded);
+    let count = out.len();
+    out.extend_from_slice(b"\0\0\0\0IDAT");
+    stream::write(&data, &mut out)?;
+    let size = (out.len() - count - 8) as u32;
+    out[count..count + 4].copy_from_slice(&size.to_be_bytes());
+    out.extend_from_slice(&crc32(&out[count + 4..]).to_be_bytes());
     chunk(&mut out, b"IEND", &[]);
     Some(out)
 }
@@ -503,6 +670,130 @@ mod tests {
         }
         chunk(&mut data, b"IEND", &[]);
         data
+    }
+
+    #[test]
+    fn indices_survive_collisions_white_and_all_alpha_values() {
+        let mut colors = vec![[255u8; 4], [0u8; 4]];
+        let mut next = 0u32;
+        // Put the rest of the colours in the same initial slot.
+        while colors.len() < 256 {
+            next = next.wrapping_add(1);
+            if next.wrapping_mul(0x9e3779b9) >> 21 == 0 {
+                colors.push(next.to_le_bytes());
+            }
+        }
+        let mut image = colors.clone();
+        image.extend(colors.iter().copied().rev());
+        let png = from_canvas(image.as_flattened().to_vec(), 256, 2, false, 100).unwrap();
+        assert_eq!(&png[24..26], &[8, 3]);
+        assert_eq!(read(&png), image.as_flattened());
+        image.push([77, 253, 130, 221]);
+        let png = from_canvas(image.as_flattened().to_vec(), image.len(), 1, false, 100).unwrap();
+        assert_eq!(&png[24..26], &[8, 6]);
+        assert_eq!(read(&png), image.as_flattened());
+    }
+
+    #[test]
+    fn png_decompresses_after_parallel_strips() {
+        let (w, h) = (811, 1397);
+        let mut random = 33u32;
+        for kind in [0, 2, 3, 4, 6] {
+            let pixels = (0..w * h)
+                .map(|i| {
+                    random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let [r, g, b, a] = random.to_le_bytes();
+                    match kind {
+                        0 => [r, r, r, 255],
+                        2 => [r, g, b, 255],
+                        3 => {
+                            let i = i as u8;
+                            [i, i ^ 71, 255 - i, i ^ 255]
+                        }
+                        4 => [b, b, b, a],
+                        _ => [r, g, b, a],
+                    }
+                })
+                .collect::<Vec<_>>();
+            let bytes = from_canvas(pixels.as_flattened().to_vec(), w, h, false, 100).unwrap();
+            assert_eq!(bytes[25], kind);
+            assert_eq!(read(&bytes), pixels.as_flattened());
+        }
+    }
+
+    #[test]
+    fn exact_sub_up_and_paeth_at_group_boundaries() {
+        let mut seed = 327u32;
+        for channels in 1..=4 {
+            for w in 1..=145 {
+                let step = 1 + channels * w;
+                let mut original = vec![0u8; step * 7];
+                for row in original.chunks_exact_mut(step) {
+                    for sample in &mut row[1..] {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        *sample = (seed >> 24) as u8;
+                    }
+                }
+                for filter in 1..=4 {
+                    let mut stream = original.clone();
+                    filter_rows(&mut stream, step, channels, filter);
+                    assert!(stream.chunks_exact(step).all(|row| row[0] == filter));
+                    reconstruct(&mut stream, step, channels).unwrap();
+                    assert_eq!(
+                        stream, original,
+                        "filter {filter}, {channels} channels, w={w}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_exact_depths_and_odd_width_strides() {
+        for value in 0..=u8::MAX {
+            let depth = if value == 0 || value == 255 {
+                1
+            } else if value % 85 == 0 {
+                2
+            } else if value % 17 == 0 {
+                4
+            } else {
+                8
+            };
+            let row = [0, value, value, value, 255];
+            let f = Format::select(&row, 5, 4, true);
+            assert_eq!((f.kind, f.depth), (0, depth));
+            assert_ne!(Format::select(&row, 5, 4, false).kind, 0);
+        }
+        let mut seed = 37u32;
+        for alpha in [true, false] {
+            for w in [1, 2, 15, 16, 17, 31, 32, 33, 81, 170, 171] {
+                for kind in [0, 2, 4, 6] {
+                    let pixels = (0..w * 547)
+                        .map(|i| {
+                            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                            let mut p = seed.to_le_bytes();
+                            if kind == 0 || kind == 4 {
+                                p[1] = p[0];
+                                p[2] = p[0];
+                            }
+                            if kind == 2 || kind == 0 || !alpha {
+                                p[3] = 255;
+                            }
+                            if i == 0 {
+                                p[0] = 1;
+                                p[1] = 1;
+                                p[2] = 1;
+                            }
+                            p
+                        })
+                        .collect::<Vec<_>>();
+                    let got =
+                        from_canvas(pixels.as_flattened().to_vec(), w, 547, false, 92).unwrap();
+                    assert_eq!(read(&got), pixels.as_flattened());
+                }
+            }
+        }
     }
 
     #[test]
