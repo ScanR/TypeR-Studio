@@ -49,6 +49,51 @@ test("Image Size and screentone display",async t=>{
       return [...t.getContext("2d").getImageData(0,0,4,1).data.filter((_,i)=>!(i%4))];
     }),[0,0,0,0]);
   });
+  await t.test("Half-size sampling, all 1,021 four-pixel sums and one-pixel tails",async()=>{
+    assert.deepEqual(await app.evaluate(()=>{
+      const sample=(n,i)=>Math.max(0,Math.min(255,n-255*i));
+      const sums=(x,k)=>k===0?x:k===1?1020-x:(x*3+12)%1021;
+      const s=TypeRPhotoshop.newCanvas(2042,2),t=TypeRPhotoshop.newCanvas(1021,1);
+      const c=s.getContext("2d");
+      const data=c.createImageData(2042,2);
+      for(let x=0;x<1021;++x)for(let i=0;i<4;i++){
+        const at=((i>>1)*2042+x*2+i%2)*4;
+        for(let k=0;k<3;k++)data.data[at+k]=sample(sums(x,k),i);
+        data.data[at+3]=255;
+      }
+      c.putImageData(data,0,0);
+      if(!TypeRDesktop.scalePicture(s,t,0,0,1021,1))throw Error("No sample");
+      const out=t.getContext("2d").getImageData(0,0,1021,1).data;
+      const errors=[];
+      for(let x=0;x<1021;++x)for(let k=0;k<3;k++){
+        const sum=sums(x,k);
+        const expected=Math.floor((sum+(sum<511?2:1))/4);
+        if(out[x*4+k]!==expected)errors.push([x,k,expected,out[x*4+k]]);
+      }
+      return errors.slice(0,10);
+    }),[]);
+  });
+  await t.test("One non-grey or translucent pixel keeps its colour and alpha at every position",async()=>{
+    const result=await app.evaluate(()=>{
+      for(const [w,h]of [[4,7],[9,9],[8,6],[11,7]]){
+        const s=TypeRPhotoshop.newCanvas(w,h),c=s.getContext("2d");
+        for(const [ww,hh]of [[w+2,h+3],[w-1,h],[w,h-1]]){
+          const t=TypeRPhotoshop.newCanvas(ww,hh),d=t.getContext("2d");
+          for(const alpha of [false,true])for(let i=0;i<w*h;++i){
+            const x=i%w,y=i/w|0;
+            c.fillStyle="black";c.fillRect(0,0,w,h);
+            if(alpha)c.clearRect(x,y,1,1);
+            else{c.fillStyle="#00ff00";c.fillRect(x,y,1,1);}
+            if(!TypeRDesktop.scalePicture(s,t,0,0,ww,hh))throw Error("No pixels");
+            const v=d.getImageData(0,0,ww,hh).data;
+            if(!v.some((a,n)=>alpha?n%4===3&&a<250:n%4===1&&a>5))return [w,h,ww,hh,i,alpha];
+          }
+        }
+      }
+      return [];
+    });
+    assert.deepEqual(result,[]);
+  });
   for(const [w,h]of [[28,12],[13,256],[28,19],[72,79],[113,291],[533,487],[1369,1057]]){
     await t.test("Manual screen, dots, gradients and borders at "+w+" × "+h,async()=>{
       const result=await app.evaluate(({w,h})=>{

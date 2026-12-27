@@ -334,7 +334,10 @@
       bytes(api,src,n*4).set(data);
       if(!api.scale_pixels(sw,sh,w,h,dx,dy,dw,dh))return false;
       const out=new Uint8ClampedArray(api.memory.buffer,dst,m*4);
-      target.getContext("2d").putImageData(new ImageData(out,w,h),0,0);
+      // A resized layer is often read again for the next resize, an
+      // adjustment or an export. Keep the pixels near the sampler on Mac.
+      const opts=platform==="mac"&&m>=1024*1024?{willReadFrequently:true}:undefined;
+      target.getContext("2d",opts).putImageData(new ImageData(out,w,h),0,0);
       return true;
     }catch{return false;}
   };

@@ -129,6 +129,11 @@ fn average(p: Pixel, q: Pixel, r: Pixel, s: Pixel) -> Pixel {
 fn quarter(src: &[Pixel], out: &mut [Pixel], w: usize) {
     for (lines, dest) in src.chunks_exact(4 * w).zip(out.chunks_exact_mut(w)) {
         let (a, b) = lines.split_at(2 * w);
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        let (a, b, dest) = {
+            let done = vector::quarter(a, b, dest);
+            (&a[2 * done..], &b[2 * done..], &mut dest[done..])
+        };
         for ((ab, cd), pixel) in a
             .as_chunks::<2>()
             .0
@@ -137,6 +142,22 @@ fn quarter(src: &[Pixel], out: &mut [Pixel], w: usize) {
             .zip(dest)
         {
             *pixel = average(ab[0], ab[1], cd[0], cd[1]);
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+fn gray_linear(src: &[Pixel], out: &mut [Pixel], x: &Axis, y: &Axis, w: usize) {
+    let axis: Vec<_> = (0..w).map(|i| x.linear(i)).collect();
+    for (j, line) in out.chunks_exact_mut(w).enumerate() {
+        let v = y.linear(j);
+        let ab = &src[v.a * x.input..(v.a + 1) * x.input];
+        let cd = &src[v.b * x.input..(v.b + 1) * x.input];
+        for (u, pixel) in axis.iter().zip(line) {
+            let p = mix(ab[u.a][0], ab[u.b][0], u.t);
+            let q = mix(cd[u.a][0], cd[u.b][0], u.t);
+            let value = linear_byte((256 - v.t) * p + v.t * q);
+            *pixel = [value, value, value, 255];
         }
     }
 }
@@ -256,6 +277,15 @@ pub extern "C" fn scale_pixels(
         }
         let x = Axis::new(sw, dx, dw);
         let y = Axis::new(sh, dy, dh);
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if dx == 0. && dy == 0. && dw == w as f32 && dh == h as f32 && vector::gray_sheet(&p.src) {
+            if dw > sw as f32 && dh > sh as f32 {
+                vector::gray_cubic(&p.src, &mut p.dst, &x, &y, w);
+            } else {
+                gray_linear(&p.src, &mut p.dst, &x, &y, w);
+            }
+            return 1;
+        }
         for block in p.src.chunks_mut(32) {
             if !block.iter().all(|px| px[3] == 255) {
                 for px in block {
