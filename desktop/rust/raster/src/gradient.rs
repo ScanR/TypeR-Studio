@@ -3,6 +3,33 @@
 use crate::pixels::{byte, with};
 use std::f64::consts::TAU;
 
+// The radius only selects a colour stop. Ordinary page coordinates fit
+// comfortably in a double. Use the same hypot as the renderer for ties
+// between adjacent samples, including ties in the reversed ramp.
+#[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "math")]
+unsafe extern "C" {
+    safe fn hypot(x: f64, y: f64) -> f64;
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn hypot(x: f64, y: f64) -> f64 {
+    x.hypot(y)
+}
+#[inline]
+fn radial(x: f64, y: f64, length: f64) -> f64 {
+    let distance2 = x * x + y * y;
+    let radius = distance2.sqrt() / length;
+    if radius >= 1. {
+        return 1.;
+    }
+    let pos = radius * 1024.;
+    if (pos - pos.floor() - 0.5).abs() < 1e-9 || distance2 < f64::MIN_POSITIVE {
+        hypot(x, y) / length
+    } else {
+        radius
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn gradient(
     width: usize,
@@ -47,7 +74,7 @@ pub extern "C" fn gradient(
             for (x, p) in row.iter_mut().enumerate() {
                 let px = left + (x as f64 + 0.5) / scale - sx;
                 let t = match style {
-                    1 => px.hypot(py) / length,
+                    1 => radial(px, py, length),
                     2 => (px * dx + py * dy).abs() / length2,
                     3 => ((px * dx + py * dy).abs() + (py * dx - px * dy).abs()) / length2,
                     4 => {

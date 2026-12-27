@@ -106,5 +106,31 @@ test("Synchronous layer kernels against the shared renderer",async t=>{
     for(const alpha of [false,true])for(const contiguous of [false,true])
       for(const tolerance of (w*h<100?[200]:[0,6,37,176,229,255]))await check("wandPixels",{w,h,alpha,contiguous,tolerance});
   }
+
+  await t.test("Radial gradients choose the correct stop on both sides of each half step",async()=>{
+    const result=await app.evaluate(()=>{
+      const ramp=Float32Array.from({length:4100},(_,i)=>i%4===3?1:(i>>2)&255);
+      let samples=0;
+      const image=new ImageData(1024,1);
+      const box={left:0,top:0};
+      for(const reverse of [false,true])for(const y of [0,.5,13,71.5,119,256.75]){
+        for(const target of [.5,9.5,127.5,373.5,1023.5]){
+          for(const d of [0,-1e-12,1e-12]){
+            const length=Math.hypot(731.5,y)*1024/(target+d);
+            const spec={start:[0,.5-y],end:[length,.5-y],type:"radial",dither:false,reverse};
+            if(!TypeRDesktop.gradientPixels(spec,box,1,ramp,image,null))throw Error("Missing kernel");
+            for(let x=0;x<1024;x++){
+              const t=Math.min(1,Math.hypot(x+.5,y)/Math.sqrt(length*length));
+              const n=Math.round((reverse?1-t:t)*1024);
+              if((n&255)!==image.data[x*4])throw Error(JSON.stringify({x,y,target,d,n,reverse,found:image.data[x*4]}));
+              samples++;
+            }
+          }
+        }
+      }
+      return samples;
+    });
+    assert.equal(result,184320);
+  });
   assert.deepEqual(app.problems,[]);
 });

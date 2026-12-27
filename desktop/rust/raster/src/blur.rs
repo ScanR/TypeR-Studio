@@ -1,6 +1,8 @@
 //! The coefficients are shared with the web renderer. Preserve the order
 //! of the double precision sums, including the two ends of each scanline.
 //! A plane rounds to f32 between the horizontal and vertical passes.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod vector;
 use crate::pixels::{self, byte};
 use std::cell::RefCell;
 
@@ -77,6 +79,11 @@ impl Gaussian<'_> {
         }
     }
     fn filter(&mut self, data: &mut [f32], w: usize, h: usize) {
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if w >= 4 && h >= 4 && w.max(h) <= 65536 {
+            vector::filter(self, data, w, h);
+            return;
+        }
         for row in data.chunks_exact_mut(w) {
             self.line(row);
         }
