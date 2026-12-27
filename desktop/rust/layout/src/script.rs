@@ -1,5 +1,6 @@
 //! Status of the active line in a TypeR script. All offsets are UTF-16
 //! so even a script in the middle of an IME edit can be indexed losslessly.
+mod links;
 use super::runs::white;
 use std::cell::RefCell;
 const MAX: usize = 4 * 1024 * 1024;

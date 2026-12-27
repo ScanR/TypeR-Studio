@@ -248,6 +248,90 @@
     for(let i=0;i<units.length;i+=8192)out+=String.fromCharCode(...units.subarray(i,i+8192));
     return out;
   }
+  // A new array is published whenever the panel reparses its script.
+  // Cache one tab, independently of the narrower status line parser.
+  let links,retireLinks;
+  function linkApi(){
+    clearTimeout(retireLinks);
+    retireLinks=setTimeout(()=>{links=null;},30000);
+    links||={api:instance({})};
+    return links.api;
+  }
+  desktop.exactRows=lines=>{
+    if(!module||!Array.isArray(lines)||lines.length>131072)return;
+    const api=linkApi();
+    if(!api.link_input(0,lines.length,true))return;
+    const input=new Uint32Array(api.memory.buffer,api.link_edges(),lines.length);
+    const names=new Map();
+    for(let i=0;i<lines.length;i++){
+      const row=lines[i];
+      if(!row||row.ignore||row.isPage||!row.text?.trim()){input[i]=0;continue;}
+      let id=names.get(row.rawText);
+      if(id===undefined)names.set(row.rawText,id=names.size+1);
+      input[i]=id;
+    }
+    const ptr=api.link_unique(lines.length);
+    if(!ptr)return;
+    const rows=new Int32Array(api.memory.buffer,ptr,names.size).slice();
+    return {get:raw=>rows[names.get(raw)-1],has:raw=>names.has(raw)};
+  };
+  function linkTable(lines){
+    if(!module||!Array.isArray(lines)||lines.length>131072)return;
+    const api=linkApi();
+    if(links.rows?.deref()===lines)return api;
+    let length=0;
+    for(const row of lines){
+      if(typeof row?.rawText!=="string"||(row.text!=null&&typeof row.text!=="string"))return;
+      length+=row.text?.length||0;
+      if(length>4194304)return;
+    }
+    links.rows=null;
+    const ptr=api.link_input(length,lines.length,false);
+    if(!ptr)return;
+    const chars=new Uint16Array(api.memory.buffer,ptr,length);
+    const edges=new Uint32Array(api.memory.buffer,api.link_edges(),lines.length);
+    let at=0;
+    for(let i=0;i<lines.length;i++){
+      const row=lines[i];
+      at=putText(chars,at,row.text||"");
+      edges[i]=at|(row.ignore||row.isPage?0x80000000:0);
+    }
+    if(!api.link_build())return;
+    links.rows=new WeakRef(lines);
+    return api;
+  }
+  desktop.scriptMatch=(lines,text,kind)=>{
+    if(typeof text!=="string"||text.length>4194304)return;
+    const api=linkTable(lines);
+    if(!api)return;
+    const ptr=api.link_input(text.length,0,true);
+    if(!ptr)return;
+    putText(new Uint16Array(api.memory.buffer,ptr,text.length),0,text);
+    return api.link_find(kind-1);
+  };
+  desktop.linkPastes=(lines,cursor,source,positions)=>{
+    if(!source.length||source.length>131072||!Number.isInteger(cursor)||Math.abs(cursor)>0x7fffffff)return;
+    let length=0;
+    for(let i=0;i<source.length;i++){
+      if(typeof source[i]!=="string"||Number.isInteger(positions?.[i])&&Math.abs(positions[i])>0x7fffffff)return;
+      length+=source[i].length;
+      if(length>4194304)return;
+    }
+    const api=linkTable(lines);
+    if(!api)return;
+    const ptr=api.link_input(length,source.length,true);
+    if(!ptr)return;
+    const chars=new Uint16Array(api.memory.buffer,ptr,length);
+    const edges=new Int32Array(api.memory.buffer,api.link_edges(),2*source.length);
+    let at=0;
+    for(let i=0;i<source.length;i++){
+      edges[2*i]=at=putText(chars,at,source[i]);
+      edges[2*i+1]=Number.isInteger(positions?.[i])?positions[i]:-2147483648;
+    }
+    const result=api.link_paste(cursor);
+    if(!result)return;
+    return new Int32Array(api.memory.buffer,result,source.length).slice();
+  };
   // Number only the lines the lettering panel can paste. Keep a single
   // tab warm between status changes. Release the script after inactivity.
   let scriptView,scriptTimer;
