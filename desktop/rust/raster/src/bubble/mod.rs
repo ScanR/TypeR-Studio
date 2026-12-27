@@ -1,5 +1,6 @@
 //! Selection and redraw of speech balloons. All component ids are assigned
 //! in raster order and a tied vote goes to the first ray that hit the region.
+mod analyze;
 mod clean;
 mod distance;
 mod leak;

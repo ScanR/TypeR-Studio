@@ -428,8 +428,9 @@
     const tolerance = options.tolerance === undefined ? 32 : options.tolerance;
     const x = clamp(Math.round(cx), 0, W - 1);
     const y = clamp(Math.round(cy), 0, H - 1);
-    const selection = root.TypeRDesktop?.bubbles?.pick(data, W, H, x, y, tolerance) || findRegion(data, W, H, x, y, tolerance);
+    const selection = root.TypeRDesktop?.bubbles?.pick(data, W, H, x, y, tolerance, true) || findRegion(data, W, H, x, y, tolerance);
     if (selection.error) return selection;
+    if (selection.model) return selection.model;
     const { labels, region } = selection;
     return inspect(page, labels, region, options);
   };
@@ -1201,6 +1202,14 @@
 
   // The new outline: { x, y, src, n }. Each point knows the old point whose line it takes.
   const shapeOf = (model, params) => {
+    const native = root.TypeRDesktop?.bubbles?.shape?.(model, params);
+    if (native) {
+      native.tip = params.tip || null;
+      native.spin = spinOf(params);
+      native.turned = Boolean(params.angle);
+      if (!model.tail && model.spike) native.tipAt = spikePlace(model, native).tipNew;
+      return native;
+    }
     const kind = params.kind || model.kind;
     const { points, count: N, weight, tail } = model;
     // Turned about the box's middle, after its shape is made

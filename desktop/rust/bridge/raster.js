@@ -833,8 +833,40 @@
     const pixels=new Uint8ClampedArray(api.memory.buffer,api.clean_patch(),width*height*4).slice();
     return {left:left+dx,top:top+dy,width,height,pixels,painted,flat:!!flat,colour:[r,g,b]};
   };
+  function bubbleModel(api,w,h){
+    const addr=api.bubble_inspect(w,h);
+    if(!addr)return;
+    try{
+      if(addr===1)return {error:"small"};
+      const b=api.memory.buffer;
+      const [x,y,width,height,src,cover,back,count,pts,dir,mix,endsAt,r,g,blue,ir,ig,ib,
+        stroke,line,two,halo,edge,or,og,ob,plain,fillLuma,left,top,right,bottom,corner,
+        baseAt,angleAt,valleysAt,n,amplitude,hollow,strong,kind,start,length,ax,ay,tipIndex,
+        maskAt,rx,ry,anchorIndex,tx,ty,flat]=new Float64Array(b,addr,53);
+      const points=new Float64Array(b,pts,2*count).slice();
+      const at=i=>[points[2*i],points[2*i+1]];
+      const area=width*height;
+      const tail=length?{start,length,anchor:[ax,ay],a:at((start+count-1)%count),
+        b:at((start+length)%count),tip:at(tipIndex),tipIndex}:null;
+      const spike=maskAt?{mask:new Float32Array(b,maskAt,area).slice(),root:[rx,ry],
+        anchorIndex,tip:[tx,ty]}:null;
+      const pattern={base:new Float64Array(b,baseAt,2*count).slice(),
+        baseAngle:new Float64Array(b,angleAt,count).slice(),valleys:Array.from(new Uint32Array(b,valleysAt,n)),
+        amplitude,hollow,strong:!!strong};
+      return {
+        page:{width:w,height:h},points,angle:new Float64Array(b,dir,count).slice(),count,
+        weight:new Float32Array(b,mix,count).slice(),tail,box:{left,top,right,bottom},
+        fill:[r,g,blue],flat:!!flat,ink:[ir,ig,ib],stroke,line,double:!!two,halo,edge,inner:3,
+        outside:[or,og,ob],plainOutside:!!plain,
+        source:{left:x,top:y,width,height,rgba:new Uint8ClampedArray(b,src,area*4).slice()},
+        footprint:new Uint8Array(b,cover,area).slice(),ends:new Float32Array(b,endsAt,count).slice(),
+        spike,fillLuma,under:back?new Uint8ClampedArray(b,back,area*3).slice():null,
+        corner,pattern,kind:["smooth","corners","pattern"][kind],
+      };
+    }finally{api.bubble_release();}
+  }
   desktop.bubbles={
-    pick(data,w,h,x,y,tolerance){
+    pick(data,w,h,x,y,tolerance,analyze=false){
       const n=w*h,api=planes(n);
       if(!api||n*4!==data.length||w>500000||h>500000||!(tolerance>=0&&tolerance<=255))return;
       const src=api.plane(0,n),mask=api.plane(5,n);
@@ -844,7 +876,46 @@
       if(!result)return;
       const [id,left,top,right,bottom]=new Uint32Array(api.memory.buffer,result,5);
       if(id===0||id===256)return {error:id?"small":"background"};
+      if(analyze&&api.bubble_inspect){
+        const model=bubbleModel(api,w,h);
+        if(model)return {model};
+      }
       return {labels:bytes(api,mask,n).slice(),region:{id,box:{left,top,right,bottom}}};
+    },
+    shape(model,params){
+      const {count:n,box:a,tail:t,pattern}=model,kind=params.kind||model.kind;
+      const {box:b,angle,tip,pulls=[]}=params,marks=kind==="pattern"?pattern?.valleys||[]:[];
+      const api=planes(n);
+      if(!api?.bubble_shape_data||n<8||n>65536||!pattern)return;
+      const at=api.bubble_shape_data(n,marks.length,pulls.length);
+      if(!at)return;
+      const input=new Float64Array(api.memory.buffer,at,26+n*6+marks.length+pulls.length*5);
+      input.set([a.left,a.top,a.right,a.bottom,b.left,b.top,b.right,b.bottom,
+        model.corner,angle||0,kind==="corners"?1:kind==="pattern"?2:0,
+        +!!tip,tip?.[0]||0,tip?.[1]||0,+!!t]);
+      if(t)input.set([t.start,t.length,...t.anchor,...t.tip,...t.a||[0,0],...t.b||[0,0],+!!t.a],15);
+      else input.fill(0,15,26);
+      input.set(model.points,26);
+      input.set(model.weight,26+2*n);
+      if(marks.length>=4){
+        input.set(pattern.base,26+3*n);
+        input.set(pattern.baseAngle,26+5*n);
+        input.set(marks,26+6*n);
+      }else input.fill(0,26+3*n,26+6*n+marks.length);
+      for(let i=0;i<pulls.length;i++){
+        const {u,v,dx,dy,r}=pulls[i];
+        if(!(r>0))return;
+        input.set([u,v,dx,dy,r],26+6*n+marks.length+i*5);
+      }
+      const ptr=api.bubble_shape_map();
+      if(!ptr)return;
+      const [m,inverted,tx,ty]=new Float64Array(api.memory.buffer,ptr,4);
+      const all=new Float64Array(api.memory.buffer,ptr+32,m*4).slice();
+      const out={x:all.subarray(0,m),y:all.subarray(m,2*m),src:all.subarray(2*m,3*m),
+        angle:all.subarray(3*m),n:m};
+      if(inverted)out.inverted=true;
+      if(t)out.tipAt=[tx,ty];
+      return out;
     },
     complete(rgb,known,w,h){
       const n=w*h;

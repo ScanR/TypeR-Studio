@@ -12,6 +12,43 @@ test("Bubble Reshaper: region, thickness, body, tail, outline and filled gaps",a
   t.after(async()=>{try{await app.close();}finally{work.remove();}});
   await app.waitForFunction(()=>TypeRDesktop.bubbles?.distance(new Uint8Array(1),1,1));
   await app.evaluate("window.bubbleFixture=("+picture+");true");
+  for(const kind of ["round","tail","cloud","shout","point","double"]){
+    await t.test("Contour handles and pull gestures on "+kind,async()=>{
+      const error=await app.evaluate(kind=>{
+        const R=TypeRReshape,D=TypeRDesktop,native=D.bubbles;
+        const page=bubbleFixture({kind,w:498,h:453});
+        const m=R.analyze(page,page.x,page.y);
+        if(m.error)throw Error(m.error);
+        const point=(v,i)=>[v[2*i],v[2*i+1]];
+        // Pattern mode is selectable and can be forced on a tailed bubble.
+        m.pattern.valleys=Array.from({length:18},(_,i)=>Math.floor(m.count*i/18));
+        for(let i=0;i<36;i++){
+          const p=R.startParams(m);
+          p.kind=["smooth","corners","pattern"][i%3];
+          p.angle=(i%4)*Math.PI/7;
+          p.box.right+=i%5*61-144;
+          p.box.bottom+=i%4*81-102;
+          p.box.left-=i%4*12.2;
+          p.box.top-=i%6*16.58;
+          if(i%4)p.pulls=[{u:.4,v:.1,dx:73,dy:-12,r:4+i},{u:.93,v:.53,dx:-43,dy:6,r:35}];
+          if(i%2===1)p.tip=[130+i,315-i];
+          if(i===18&&m.tail){m.tail.a=point(m.points,m.tail.tipIndex);m.tail.b=m.tail.a;}
+          let expected;
+          try{D.bubbles=null;expected=R.shapeOf(m,p);}
+          finally{D.bubbles=native;}
+          const actual=native.shape(m,p);
+          if(!actual||actual.n!==expected.n||!!actual.inverted!==!!expected.inverted)return {i,n:[expected.n,actual?.n]};
+          for(const k of ["x","y","src","angle",...(m.tail?["tipAt"]:[])]){
+            const a=actual[k],b=expected[k];
+            const j=a.findIndex((v,j)=>v!==b[j]);
+            if(j>=0)return {i,k,j,values:[a[j],b[j]]};
+          }
+        }
+        return null;
+      },kind);
+      assert.equal(error,null,JSON.stringify(error));
+    });
+  }
   for (const [w,h] of [[1,1],[1,523],[455,1],[100,91],[641,529]]){
     await t.test("Exact distance transforms and components "+w+"×"+h,async()=>{
       const error=await app.evaluate(([w,h])=>{
@@ -56,6 +93,7 @@ test("Bubble Reshaper: region, thickness, body, tail, outline and filled gaps",a
             const r=R.render(m,shape,{quick:k===2,cleared:k===3});
             r.elapsed=performance.now()-first;
             if(r.quick){r.rgba=r.rgba.slice();r.gap=r.gap.slice();r.covered=r.covered.slice();}
+            r.shape={...shape,spin:null};
             images.push(r);
           }
           return {m,images,analyzed};
@@ -63,14 +101,28 @@ test("Bubble Reshaper: region, thickness, body, tail, outline and filled gaps",a
         let js;
         try{D.bubbles=null;js=inspect();}finally{D.bubbles=native;}
         let calls=0;
-        const render=native.render;
+        const render=native.render,pick=native.pick,shape=native.shape;
+        let mapped=0;
+        D.bubbles.shape=(...args)=>{
+          const result=shape(...args);
+          if(result)mapped++;
+          return result;
+        };
+        let analyzed=false;
+        D.bubbles.pick=(...args)=>{
+          const result=pick(...args);
+          analyzed=!!(result?.model||result?.error);
+          return result;
+        };
         D.bubbles.render=(...args)=>{
           const result=render(...args);
           if(result)calls++;
           return result;
         };
         let rust;
-        try{rust=inspect();}finally{D.bubbles.render=render;}
+        try{rust=inspect();}finally{D.bubbles.render=render;D.bubbles.pick=pick;D.bubbles.shape=shape;}
+        if(mapped!==js.images.length)throw Error("Expected Rust to resize "+js.images.length+" outlines, got "+mapped);
+        if(!analyzed)throw Error("Expected Rust to inspect the clicked balloon");
         if(calls!==js.images.length)throw Error("Expected Rust to render "+js.images.length+" pictures, got "+calls);
         const diff=(a,b,name)=>{
           if(Object.is(a,b))return;
