@@ -16384,7 +16384,7 @@
       worker.terminate();
     }
   };
-  const nativePicture = async (file) => {
+  const nativePicture = async (file, preview = false) => {
     const decoded = await window.TypeRDesktop?.readPicture?.(file, { layer: true });
     if (!decoded) return;
     const { width, height, image, resolution, draw } = decoded;
@@ -16392,7 +16392,7 @@
     // A CPU layer can double as the size check before its first pixels.
     refuseIfTooLarge(width, height, readOften.has(bitmap) ? bitmap : null);
     if (draw) {
-      if (!draw(bitmap)) {
+      if (!draw(bitmap, preview ? window.TypeRApp?.thumbPixels?.() : 0)) {
         bitmap.width = 0;
         return;
       }
@@ -21106,7 +21106,7 @@
       }
       if (isTiff(file, name)) return ops.addDoc({ ...await tiffPage(file), name, path: key, handle, stamp });
       if (window.TypeRDesktop?.readPicture) {
-        const page = await nativePicture(file);
+        const page = await nativePicture(file, true);
         if (page) {
           const doc = ops.addDoc({ ...page, name, path: key, handle, stamp });
           const practice = window.TypeRGuide?.pageNumberOf?.(file);

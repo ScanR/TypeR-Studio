@@ -149,8 +149,23 @@ test("Large scan bands reproduce the full decoded PNG without an RGBA staging co
       const put=ctx.putImageData.bind(ctx);
       ctx.putImageData=(p,x,y)=>{writes.push([x,y,p.width,p.height]);put(p,x,y);};
       if(decoded.draw){
-        if(!decoded.draw(canvas))throw Error("Direct copy failed");
+        if(!decoded.draw(canvas,28))throw Error("Direct copy failed");
       }else ctx.putImageData(decoded.image,0,0);
+      if(n!==4&&D.platform==="mac"){
+        const long=Math.max(width,height),side=28;
+        const tw=Math.max(1,Math.round(side*width/long)),th=Math.max(1,Math.round(side*height/long));
+        const get=ctx.getImageData.bind(ctx);let reads=0;
+        ctx.getImageData=(...args)=>{reads++;return get(...args);};
+        const thumb=()=>{
+          const target=PS.newCanvas(tw,th);
+          if(!D.layerThumb(target,canvas,0,0,long,side))throw Error("Thumbnail rejected");
+          return target.getContext("2d").getImageData(0,0,tw,th).data;
+        };
+        const before=thumb(),first=reads,after=thumb();
+        if((n===2?first===0:first!==0)||reads<=first)throw Error("Unexpected readback "+[n,first,reads]);
+        if(!before.every((x,i)=>x===after[i]))throw Error("Thumbnail changed "+n);
+        ctx.getImageData=get;
+      }
       const output=ctx.getImageData(0,0,width,height).data;
       put(new ImageData(pixels,width,height),0,0);
       const reference=ctx.getImageData(0,0,width,height).data;

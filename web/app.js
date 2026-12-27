@@ -28121,6 +28121,7 @@
   };
 
   window.TypeRApp = {
+    thumbPixels,
     lettering:studio.lettering,
     beginPlace,
     pictureOfFile,

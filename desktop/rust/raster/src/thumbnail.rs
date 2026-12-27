@@ -79,9 +79,33 @@ impl Axis {
 struct Cell([u64; 4]);
 impl Cell {
     #[inline]
-    fn sample([r, g, b, a]: Pixel) -> [u32; 4] {
-        let a = u32::from(a);
-        [u32::from(r) * a, u32::from(g) * a, u32::from(b) * a, a]
+    fn sample<const N: usize>(pixel: [u8; N]) -> [u32; 4] {
+        let a = if N == 4 { u32::from(pixel[3]) } else { 255 };
+        let [r, g, b] = if N == 1 {
+            [u32::from(pixel[0]); 3]
+        } else {
+            [
+                u32::from(pixel[0]),
+                u32::from(pixel[1]),
+                u32::from(pixel[2]),
+            ]
+        };
+        [r * a, g * a, b * a, a]
+    }
+    // A row of 60k opaque white pixels still fits a u32 accumulator.
+    #[inline]
+    fn sum<const N: usize>(pixels: &[[u8; N]]) -> [u32; 4] {
+        if N == 1 {
+            let v = pixels.iter().map(|p| u32::from(p[0])).sum::<u32>() * 255;
+            return [v, v, v, pixels.len() as u32 * 255];
+        }
+        let mut sum = [0_u32; 4];
+        for &px in pixels {
+            for (v, c) in sum.iter_mut().zip(Cell::sample(px)) {
+                *v += c;
+            }
+        }
+        sum
     }
     #[inline]
     fn add(&mut self, values: [u32; 4], weight: u32) {
@@ -137,14 +161,20 @@ impl Plan {
         }
     }
     fn feed(&mut self, data: &[Pixel]) -> bool {
-        let w = self.x.length;
-        if data.is_empty() || !data.len().is_multiple_of(w) {
+        self.feed_rows(data, self.x.length)
+    }
+    fn feed_rows<const N: usize>(&mut self, data: &[[u8; N]], stride: usize) -> bool {
+        if stride < self.x.length || data.is_empty() || !data.len().is_multiple_of(stride) {
             return false;
         }
-        let end = self.cursor + data.len() / w;
-        if end > self.y.start + self.y.length {
+        let end = self.cursor + data.len() / stride;
+        let stop = self.y.start + self.y.length;
+        if N == 4 && end > stop {
             return false;
         }
+        // The small destination rounds to the nearest pixel. The final
+        // area can end midway through the original last rows or columns.
+        let end = end.min(stop);
         let side = self.side;
         for (line, band) in self
             .cells
@@ -155,8 +185,8 @@ impl Plan {
             let stop = end.min(band.stop);
             for y in start..stop {
                 let wy = band.weight(y, side);
-                let offset = (y - self.cursor) * w;
-                let input = &data[offset..offset + w];
+                let offset = (y - self.cursor) * stride;
+                let input = &data[offset..offset + self.x.length];
                 for (cell, tap) in line.iter_mut().zip(&self.x.taps) {
                     let row = &input[tap.start - self.x.start..tap.stop - self.x.start];
                     cell.add(Cell::sample(row[0]), tap.left * wy);
@@ -164,14 +194,7 @@ impl Plan {
                         continue;
                     }
                     cell.add(Cell::sample(row[row.len() - 1]), tap.right * wy);
-                    // The longest row is 60k samples, so its sum still
-                    // fits u32 even for a fully opaque white background.
-                    let mut sum = [0_u32; 4];
-                    for &px in &row[1..row.len() - 1] {
-                        for (v, c) in sum.iter_mut().zip(Cell::sample(px)) {
-                            *v += c;
-                        }
-                    }
+                    let sum = Cell::sum(&row[1..row.len() - 1]);
                     cell.add(sum, side * wy);
                 }
             }
@@ -239,6 +262,31 @@ pub extern "C" fn thumb_rows() -> u32 {
         }
     })
 }
+// Consume an opaque scan before expanding the next packet into RGBA.
+// On alpha images, round-tripping through the canvas can change samples,
+// so leave those on the standard readback path.
+#[unsafe(no_mangle)]
+pub extern "C" fn thumb_scan(count: usize, stride: usize, channels: usize) -> bool {
+    ACTIVE.with_borrow_mut(|current| {
+        let Some(plan) = current else {
+            return false;
+        };
+        if plan.x.start != 0 || plan.y.start != 0 || !(1..=60000).contains(&stride) {
+            return false;
+        }
+        pixels::with(|p| {
+            let Some(data) = p.src.get(..count) else {
+                return false;
+            };
+            let bytes = data.as_flattened();
+            match channels {
+                1 => plan.feed_rows(bytes[..count].as_chunks::<1>().0, stride),
+                3 => plan.feed_rows(bytes[..count * 3].as_chunks::<3>().0, stride),
+                _ => false,
+            }
+        })
+    })
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn thumb_pixels() -> *const u8 {
     ACTIVE.with_borrow_mut(|current| {
@@ -291,6 +339,87 @@ mod tests {
         let cell = u64::from(long).pow(2);
         out[3] = ((area + cell / 2) / cell) as u8;
         out
+    }
+    #[test]
+    fn drawing_a_packed_scan_feeds_identical_thumbnail_areas_without_readback() {
+        for (w, h, side) in [
+            (240, 350, 28usize),
+            (351, 152, 132),
+            (33, 29, 44),
+            (15, 1490, 20),
+            (1343, 752, 56),
+        ] {
+            let long = w.max(h);
+            let out = |n: usize| (n * side + long / 2).checked_div(long).unwrap().max(1);
+            let start = || {
+                thumb_start(
+                    long as u32,
+                    side as u32,
+                    w,
+                    h,
+                    0,
+                    0,
+                    out(w),
+                    out(h),
+                    0,
+                    0,
+                    w,
+                    h,
+                )
+            };
+            assert!(!start().is_null());
+            for n in [1, 3] {
+                let img: Vec<_> = (0..w * h)
+                    .map(|p| {
+                        let red = (p * 197) as u8;
+                        if n == 1 {
+                            [red, red, red, 255]
+                        } else {
+                            [red, (p * 37 / 5) as u8, (p * 19 + 3) as u8, 255]
+                        }
+                    })
+                    .collect();
+                for band in [1, 37, 500] {
+                    assert!(!start().is_null());
+                    for stripe in img.chunks(w * band) {
+                        pixels::with(|p| {
+                            p.src.resize(stripe.len(), [0; 4]);
+                            let dst = p.src.as_flattened_mut();
+                            for (i, pixel) in stripe.iter().enumerate() {
+                                dst[i * n..(i + 1) * n].copy_from_slice(&pixel[..n]);
+                            }
+                        });
+                        assert!(thumb_scan(stripe.len(), w, n));
+                    }
+                    assert!(!thumb_pixels().is_null());
+                    let actual = pixels::with(|p| p.dst.clone());
+                    let mut full = Plan::new(
+                        Axis::new(long as i64, side as i64, w, 0, out(w), 0, w).unwrap(),
+                        Axis::new(long as i64, side as i64, h, 0, out(h), 0, h).unwrap(),
+                        long as u32,
+                        side as u32,
+                    );
+                    let source = img
+                        .chunks_exact(w)
+                        .take(full.y.length)
+                        .flat_map(|row| &row[..full.x.length])
+                        .copied()
+                        .collect::<Vec<_>>();
+                    assert!(full.feed(&source));
+                    let expected = full
+                        .cells
+                        .iter()
+                        .map(|c| c.finish(full.area))
+                        .collect::<Vec<_>>();
+                    assert_eq!(actual, expected);
+                }
+            }
+            assert!(!start().is_null());
+            assert!(!thumb_scan(w, w, 2));
+            assert!(!thumb_scan(w, 0, 1));
+            assert!(!thumb_scan(usize::MAX, w, 3));
+            assert!(thumb_pixels().is_null());
+        }
     }
     #[test]
     fn page_coordinates_define_the_same_sample_for_every_crop_and_stripe() {

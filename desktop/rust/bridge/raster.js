@@ -776,7 +776,8 @@
   };
   // A full RGBA staging buffer would hold another 32 MiB for an 8 MP
   // scan. Put about 2 MiB at a time straight from Wasm onto the page.
-  expandPicture=(data,count,canvas)=>{
+  const firstThumbs=new WeakMap();
+  expandPicture=(data,count,canvas,side=0)=>{
     const channels=data.length/count;
     if(!raster||!Number.isInteger(channels)||channels<1||channels>3||count>32*1024*1024)return;
     const w=canvas?.width;
@@ -787,16 +788,33 @@
     if(!src||!dst)return;
     const ctx=canvas?.getContext("2d");
     if(canvas&&!ctx)return;
-    const input=bytes(api,src,block*4);
     const rgba=canvas?null:new Uint8ClampedArray(count*4);
+    // Gather the initial preview while the scan is already in memory.
+    // Once the layer is edited the ordinary partial repaint takes over.
+    let thumb;
+    if(canvas&&side>0&&side<=160&&(channels===1||channels===3)&&api.thumb_scan){
+      const h=canvas.height,long=Math.max(w,h);
+      const tw=Math.max(1,Math.round(side*w/long)),th=Math.max(1,Math.round(side*h/long));
+      if(api.thumb_start(long,side,w,h,0,0,tw,th,0,0,w,h))thumb={long,side,tw,th};
+    }
+    const input=bytes(api,src,block*4);
     for(let i=0;i<count;i+=block){
       const size=Math.min(block,count-i);
       input.set(data.subarray(i*channels,(i+size)*channels));
+      if(thumb&&!api.thumb_scan(size,w,channels))thumb=null;
       if(!api.transfer_unpack(size,channels))return;
       if(canvas){
         const pixels=new Uint8ClampedArray(api.memory.buffer,dst,size*4);
         ctx.putImageData(new ImageData(pixels,w,size/w),0,i/w);
       }else rgba.set(bytes(api,dst,size*4),i*4);
+    }
+    if(thumb){
+      const ptr=api.thumb_pixels();
+      if(ptr){
+        const {tw,th}=thumb;
+        const copy=new Uint8ClampedArray(api.memory.buffer,ptr,tw*th*4).slice();
+        firstThumbs.set(canvas,{...thumb,image:new ImageData(copy,tw,th)});
+      }
     }
     return canvas||rgba;
   };
@@ -856,6 +874,15 @@
   // thumbnail patch. Every band reads at most two MiB from the layer.
   desktop.layerThumb=(target,canvas,vx,vy,long,pixels,dirty)=>{
     if(!canvas||!desktop.pixelUndo||!Number.isInteger(vx)||!Number.isInteger(vy))return false;
+    const initial=firstThumbs.get(canvas);
+    if(initial){
+      firstThumbs.delete(canvas);
+      if(!dirty&&!vx&&!vy&&pixels===initial.side&&long===initial.long&&
+          target.width===initial.tw&&target.height===initial.th){
+        target.getContext("2d",{willReadFrequently:true}).putImageData(initial.image,0,0);
+        return true;
+      }
+    }
     const source=canvas.getContext("2d");
     if(!source.getContextAttributes?.().willReadFrequently)return false;
     const api=planes(512*1024);

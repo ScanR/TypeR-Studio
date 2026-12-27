@@ -264,8 +264,8 @@ desktop.readPicture=async(file,{layer=false}={})=>{
     const rgba=bytes.length===16+width*height*4;
     const resolution=view.getFloat64(8,true)||null;
     if(!rgba&&layer&&platform==="mac"&&width*height>=1024*1024){
-      return {width,height,resolution,draw:canvas=>{
-        try{return !!expandPicture?.(bytes.subarray(16),width*height,canvas);}
+      return {width,height,resolution,draw:(canvas,side)=>{
+        try{return !!expandPicture?.(bytes.subarray(16),width*height,canvas,side);}
         catch{return false;}
       }};
     }
