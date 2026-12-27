@@ -90,8 +90,12 @@
   const isLoaded = (language) => !language || hyphenators.has(language);
   const load = async (language) => {
     if (isLoaded(language)) return;
-    const [engine, patterns] = await Promise.all([import("./vendor/hyphen/hyphenEngine.js"), import(`./vendor/hyphen/${PATTERNS[language]}Patterns.js`)]);
-    hyphenators.set(language, engine.default(patterns.default, { minWordLength: 4 }));
+    const native = await window.TypeRDesktop?.layout?.dictionary?.(language);
+    if (native) hyphenators.set(language, { native });
+    else {
+      const [engine, patterns] = await Promise.all([import("./vendor/hyphen/hyphenEngine.js"), import(`./vendor/hyphen/${PATTERNS[language]}Patterns.js`)]);
+      hyphenators.set(language, engine.default(patterns.default, { minWordLength: 4 }));
+    }
     // The cuts found without these patterns are no longer right
     known.clear();
   };
@@ -108,6 +112,11 @@
   const patternPoints = (language, word) => {
     const hyphenator = hyphenators.get(language);
     if (!hyphenator) return [];
+    if (hyphenator.native) {
+      // The dictionaries use lower case, without changing UTF-16 offsets.
+      const small = (language === "tr" ? word.replace(/I/g, "ı") : word).replace(/İ/g, "i").toLowerCase();
+      return hyphenator.native(small);
+    }
     const sections = hyphenator(smallLetters(word, language)).split("­");
     const points = [];
     let offset = 0;
@@ -171,6 +180,8 @@
   // The cuts of a word, 2 letters at least on each side
   const syllablePoints = (word, every) => {
     const lower = word.toLowerCase();
+    const cut = hyphenators.get("fr")?.native;
+    if (cut && /^[\p{L}]+$/u.test(lower)) return cut(lower, every ? 2 : 1);
     const points = [];
     for (let index = 2; index <= lower.length - 2; index++) {
       if (isSyllableCut(lower, index, every)) points.push(index);

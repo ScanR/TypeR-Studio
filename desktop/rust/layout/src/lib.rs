@@ -2,6 +2,7 @@
 //! functions below can be called back while a paragraph is being laid out.
 mod balance;
 mod bidi;
+mod hyphens;
 mod paragraph;
 use std::cell::RefCell;
 #[cfg(target_arch = "wasm32")]

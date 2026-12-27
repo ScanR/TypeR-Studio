@@ -24,6 +24,7 @@ La compilation `--features automation` accepte des commandes de test dans deux t
 | `engine`, `selection`, `patch`, `inpaint`, `healing`, `screentone`, `tones`, `detail`, `align` | Comparaison des pixels, des masques, des transformations et des états intermédiaires avec les workers et les algorithmes existants. Pour le bruit non déterministe, vérification des contraintes statistiques. |
 | `sfx` | Placement des lettres, tracés manuels, arcs, cercles, sens de lecture, ancrages, réédition, relecture des calques, mouvement collectif et retouches séparées. |
 | `range`, `rings` | Plages de couleurs RVB et Lab, points localisés, contours, limites des tracés Photoshop et annulation. Avec `--large`, le test passe sur les 16 777 216 couleurs et les 65 536 masques binaires 4 × 4. |
+| `hyphens` | Dix dictionnaires et leurs exceptions, césures automatiques, syllabes françaises et langues qui ont des règles de casse particulières. |
 | `spans` | Compare chaque largeur réutilisée avec une composition indépendante. Vérifie les paires crénées, les ligatures, les accents et l’invalidation à la mesure suivante. |
 | `layout` | Coupures de paragraphes sur 20 textes, tabulations, retrait de première ligne, césures, colonnes, équilibrage, ordre de lecture et cases du curseur, y compris les groupes d’émojis. |
 | `screen` | Trames copiées à six pas et trois angles, dégradés, pinceau sur papier et encre seule, pixels verrouillés et masques. |

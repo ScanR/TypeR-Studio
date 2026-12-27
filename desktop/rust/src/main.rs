@@ -15,6 +15,7 @@ mod export;
 mod files;
 mod flow;
 mod fonts;
+mod hyphens;
 mod instance;
 mod local_ai;
 #[cfg(target_os = "macos")]

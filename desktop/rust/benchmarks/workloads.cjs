@@ -162,6 +162,7 @@ module.exports={
   stylus:require("./stylus.cjs"),
   screen:require("./screen.cjs"),
   paragraph:require("./paragraph.cjs"),
+  get hyphen(){return require("./hyphen.cjs");},
   get catalog(){return require("./catalog.cjs");},
   get materials(){return require("./materials.cjs");},
   layout:"("+require("./layout.cjs")+")("+JSON.stringify(pagePng())+")",

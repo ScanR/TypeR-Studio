@@ -109,6 +109,12 @@ impl Studio {
             name if name.starts_with("recovery/") => {
                 return self.recovery.request(&name[9..], args, body);
             }
+            "dictionary" => {
+                return Ok(Output::Bytes(crate::hyphens::load(
+                    &self.assets,
+                    args["language"].as_str().unwrap_or_default(),
+                )?));
+            }
             "layout" => {
                 return Ok(Output::Bytes(
                     include_bytes!(concat!(

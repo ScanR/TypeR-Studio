@@ -54,7 +54,36 @@
     }
     return true;
   }
+  // A dictionary is immutable after loading and is shared by the Line
+  // Breaks palette, automatic lettering and paragraph hyphenation.
+  const loading=new Map();
+  async function dictionary(language){
+    if(loading.has(language))return loading.get(language);
+    const task=(async()=>{
+      if(!await desktop.layoutReady)return;
+      const bytes=await call("dictionary",{language});
+      const api=new WebAssembly.Instance(module,{measure:{width:()=>0,candidates:()=>0,margin:()=>0,cut:()=>0}}).exports;
+      const ptr=api.language_bytes(bytes.length);
+      if(!ptr)return;
+      new Uint8Array(api.memory.buffer,ptr,bytes.length).set(bytes);
+      if(!api.language_ready())return;
+      return function points(word,mode=0){
+        if(!word||word.length<4||word.length>1048576)return [];
+        const p=api.word_input(word.length);
+        const dst=new Uint16Array(api.memory.buffer,p,word.length);
+        for(let i=0;i<word.length;i++)dst[i]=word.charCodeAt(i);
+        const out=api.word_cuts(mode);
+        const n=new Uint32Array(api.memory.buffer,out,1)[0];
+        return Array.from(new Uint32Array(api.memory.buffer,out+4,n));
+      };
+    })().catch(()=>undefined);
+    loading.set(language,task);
+    const result=await task;
+    if(!result)loading.delete(language);
+    return result;
+  }
   desktop.layout={
+    dictionary,
     balance(edges,targets,width){
       return engine({width},api=>{
         const count=targets.length,ptr=api.line_targets(count);
