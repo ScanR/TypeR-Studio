@@ -1,6 +1,7 @@
 //! The document's bottom-to-top layer order, expanded once per revision.
 //! Index zero is the page. Real entries use one-based stack indices,
 //! independent of the IDs stored by Photoshop or assigned by the editor.
+mod commands;
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -60,6 +61,8 @@ struct Tree {
     first: Vec<u32>,
     next: Vec<u32>,
     slots: Vec<u32>,
+    order: Vec<u32>,
+    selected: Vec<u32>,
     result: Vec<u32>,
     ready: bool,
 }
@@ -67,6 +70,8 @@ impl Tree {
     fn build(&mut self) -> bool {
         self.ready = false;
         self.slots.clear();
+        self.order.clear();
+        self.selected.clear();
         let n = self.input.len();
         if !(2..=MAX + 1).contains(&n) {
             return false;
@@ -122,6 +127,7 @@ impl Tree {
         let mut visited = 0;
         while current != 0 {
             visited += 1;
+            self.order.push(current as u32);
             let layer = self.input[current];
             let p = layer.parent as usize;
             let parent = self.input[p];

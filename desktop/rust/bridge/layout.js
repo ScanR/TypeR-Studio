@@ -29,7 +29,7 @@
   function bindTree(input){
     if(!module)return;
     const api=documentApi||=instance({});
-    if(loaded?.deref()===input)return api;
+    if(loaded?.deref()===input)return {api};
     loaded=null;
     const ptr=api.layer_input(input.byteLength/16);
     if(!ptr)return;
@@ -43,6 +43,11 @@
     return {api,result};
   }
   desktop.layerHierarchy=byId=>indexes.get(byId);
+  desktop.singleMove=layer=>{
+    if(!module||!layer||layer.link)return;
+    const flags=(layer.locked||layer.locks?.position?64:0)|(layer.isBackground?32:0);
+    return engine(null,api=>api.layer_movable(flags)?[layer.id]:[]);
+  };
   desktop.layerTree=(layers,styled,full=false)=>{
     if(!module||!layers?.length||layers.length>262144)return;
     const ref=trees.get(layers);
@@ -61,15 +66,18 @@
       index.set(layer.id,i);
     }
     const input=new ArrayBuffer(16*n),fields=new Uint32Array(input),alpha=new Float64Array(input);
+    const links=new Map();
     for(let i=0;i<n;i++){
       const layer=layers[i],folder=layer.kind==="group";
+      if(layer.link&&!links.has(layer.link))links.set(layer.link,i+1);
       if(layer.group){
         const owner=index.get(layer.group);
         if(owner===undefined)return;
         fields[4*i]=owner+1;
       }
       fields[4*i+1]=(folder?1:0)|(layer.visible===false?2:0)|(layer.open===false?4:0)|
-        (folder&&styled(layer)?8:0)|(layer.clipping?16:0)|(layer.isBackground?32:0);
+        (folder&&styled(layer)?8:0)|(layer.clipping?16:0)|(layer.isBackground?32:0)|
+        (layer.locked||layer.locks?.position?64:0)|(layer.link?links.get(layer.link)<<8:0);
       alpha[2*i+1]=layer.opacity===undefined?1:layer.opacity;
     }
     const built=bindTree(input);
@@ -108,15 +116,58 @@
       if(i===undefined||layers[i].kind!=="group")return new Set([id]);
       const bound=bindTree(input);
       if(!bound)return;
-      const api=bound.api||bound;
+      const {api}=bound;
       const addr=api.layer_family(i+1);
       if(!addr)return;
       const items=new Uint32Array(api.memory.buffer,addr),out=new Set();
       for(let j=1;j<=items[0];j++)out.add(layers[items[j]-1].id);
       return out;
     }
+    function select(ids){
+      if(!ids.length)return;
+      const api=bindTree(input)?.api;
+      if(!api)return;
+      const ptr=api.layer_targets(ids.length);
+      if(!ptr)return;
+      const targets=new Uint32Array(api.memory.buffer,ptr,ids.length);
+      for(let j=0;j<ids.length;j++){
+        const i=index.get(ids[j]);
+        if(i===undefined)return;
+        targets[j]=i+1;
+      }
+      return api;
+    }
+    function expand(ids,move=false){
+      const api=select(ids);
+      if(!api)return;
+      const ptr=api.layer_expand(move);
+      if(!ptr)return;
+      const data=new Uint32Array(api.memory.buffer,ptr);
+      const result=new Array(data[0]);
+      for(let i=0;i<result.length;i++)result[i]=layers[data[i+1]-1].id;
+      return result;
+    }
+    function drop(ids,id,position,copy){
+      const api=select(ids),dest=index.get(id);
+      if(!api||dest===undefined)return;
+      const ptr=api.layer_drop(dest+1,position==="inside"?2:position==="above"?1:0,!!copy);
+      if(!ptr)return;
+      const data=new Uint32Array(api.memory.buffer,ptr);
+      const [at,group,selected,moved,other]=data;
+      if(!selected)return null;
+      const parent=group?layers[group-1].id:null;
+      const chosen=new Array(selected),placed=new Array(moved),rest=new Array(other);
+      let offset=5;
+      for(let i=0;i<selected;i++)chosen[i]=layers[data[offset++]-1].id;
+      for(let i=0;i<other;i++)rest[i]=layers[data[offset++]-1];
+      for(let i=0;i<moved;i++){
+        const layer=layers[data[offset++]-1],flags=data[offset++];
+        placed[i]=flags&1?Object.assign({},layer,{group:parent,isBackground:false,clipping:!!(flags&2)}):layer;
+      }
+      return [chosen,placed,rest,at];
+    }
     const tree={
-      byId,clip,anyStyled,actionSlots,family,
+      byId,clip,anyStyled,actionSlots,family,expand,drop,
       depth:i=>words[10*i],
       hidden:i=>!!(words[10*i+1]&1),
       folded:i=>!!(words[10*i+1]&2),

@@ -8521,7 +8521,7 @@
 
   // The screen, tools and panels use the same immutable stack. Keep an index
   // for the latest stack of each document, not one for every step of history.
-  const treeOf = (layers) => window.TypeRDesktop?.layerTree?.(layers, isStyledGroup);
+  const treeOf = (layers, full) => window.TypeRDesktop?.layerTree?.(layers, isStyledGroup, full);
   const hierarchy = (byId) => window.TypeRDesktop?.layerHierarchy?.(byId);
   const layerIndexes = new WeakMap();
   const layerIndex = (doc, layers = doc.state.layers) => {
@@ -13110,6 +13110,8 @@
   const lockOf = (layer, kind) => Boolean(layer && (layer.locked || (kind === "pixels" && layer.embedded) || (layer.locks && layer.locks[kind])));
   // Linked layers (Photoshop's Link Layers) move with each other
   const withLinked = (layers, ids) => {
+    const linked = treeOf(layers, true)?.expand(ids);
+    if (linked) return linked;
     const links = new Set();
     layers.forEach((layer) => { if (layer.link && ids.includes(layer.id)) links.add(layer.link); });
     return links.size ? ids.concat(layers.filter((layer) => layer.link && links.has(layer.link) && !ids.includes(layer.id)).map((layer) => layer.id)) : ids;
@@ -13117,6 +13119,8 @@
   // Where layers land when moved (or copied) beside, above, below or into another: the new
   // list and what becomes active, or null when nothing would move
   const reorderPlan = (all, ids, targetId, position, copy) => {
+    const plan = treeOf(all, true)?.drop(ids, targetId, position, copy);
+    if (plan !== undefined) return plan && orderResult(all, copy, ...plan);
     const byId = new Map(all.map((layer) => [layer.id, layer]));
     const insideChosen = (layer) => {
       for (let up = layer.group; up && byId.get(up); up = byId.get(up).group) if (ids.includes(up)) return true;
@@ -13166,6 +13170,9 @@
       belowOriginal = layer;
       return next;
     });
+    return orderResult(all, copy, chosen, placed, rest, at);
+  };
+  const orderResult = (all, copy, chosen, placed, rest, at) => {
     if (!copy) {
       const layers = rest.slice(0, at).concat(placed, rest.slice(at));
       return layers.every((layer, index) => layer === all[index]) ? null : { layers, activeIds: null };
@@ -13185,6 +13192,12 @@
   // What a move takes along: linked layers, a folder's layers, and what is clipped to a layer that
   // moves, as a gradient on a text: it is part of how the text looks, and stays on its letters
   const movableIds = (doc, ids) => {
+    if (ids.length === 1 && treeOf(doc.state.layers) === null) {
+      const single = window.TypeRDesktop.singleMove?.(layerIndex(doc).get(ids[0]));
+      if (single) return single;
+    }
+    const resolved = treeOf(doc.state.layers, true)?.expand(ids, true);
+    if (resolved) return resolved;
     const out = new Set();
     withLinked(doc.state.layers, ids).forEach((id) => familyOf(doc.state.layers, id).forEach((member) => out.add(member)));
     const clip = clippingOf(doc.state.layers);
@@ -16905,9 +16918,10 @@
       const list = movableIds(doc, ids);
       if (!list.length) return;
       const set = new Set(list);
+      const byId = layerIndex(doc);
       // A folder that moves whole takes its masks along
       ids.forEach((id) => familyOf(doc.state.layers, id).forEach((member) => {
-        const layer = doc.state.layers.find((item) => item.id === member);
+        const layer = byId.get(member);
         if (layer && layer.kind === "group" && !layer.locked && (layer.mask || layer.vectorMask)) set.add(member);
       }));
       commitState(doc, "Move", { layers: doc.state.layers.map((layer) => (set.has(layer.id) ? shifted(layer, dx, dy, doc) : layer)) }, coalesce);

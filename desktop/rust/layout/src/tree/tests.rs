@@ -98,3 +98,64 @@ fn reject_invalid_indices_cycles_and_unfinished_snapshots() {
     assert!(layer_input(0).is_null());
     assert!(layer_family(1).is_null());
 }
+#[test]
+fn clipping_follows_a_copied_sibling_block() {
+    let mut t = build(&[
+        layer(0, BACKGROUND, 1.),
+        layer(5, 0, 1.),
+        layer(5, CLIPPING, 1.),
+        layer(5, CLIPPING, 1.),
+        layer(0, FOLDER, 1.),
+        layer(0, 0, 1.),
+        layer(0, CLIPPING, 1.),
+    ]);
+    t.selected = vec![2, 3];
+    assert!(t.reorder(6, 1, false));
+    assert_eq!(t.result, [4, 0, 2, 2, 5, 2, 3, 1, 4, 5, 6, 7, 2, 3, 3, 3]);
+    assert!(t.reorder(1, 0, false));
+    assert_eq!(t.result, [1, 0, 2, 2, 5, 2, 3, 1, 4, 5, 6, 7, 2, 1, 3, 3]);
+    t.selected = vec![2, 5, 4];
+    assert!(t.reorder(3, 2, true));
+    assert_eq!(t.result, [0; 5]);
+    assert!(t.reorder(6, 0, true));
+    assert_eq!(
+        t.result,
+        [
+            5, 0, 1, 4, 7, 5, 1, 2, 3, 4, 5, 6, 7, 2, 0, 3, 0, 4, 0, 5, 1
+        ]
+    );
+    t.selected = vec![1];
+    assert!(t.reorder(5, 2, false));
+    assert_eq!(t.result, [0; 5]);
+    assert!(t.reorder(5, 2, true));
+    assert_eq!(t.result, [4, 5, 1, 1, 7, 1, 1, 2, 3, 4, 5, 6, 7, 1, 1]);
+}
+#[test]
+fn move_linked_layers_and_exclude_locks() {
+    let mut t = build(&[
+        layer(0, BACKGROUND, 1.),
+        layer(5, 0, 1.),
+        layer(5, CLIPPING, 1.),
+        layer(5, 64, 1.),
+        layer(0, FOLDER | 256, 1.),
+        layer(0, CLIPPING, 1.),
+        layer(0, 256, 1.),
+        layer(0, CLIPPING, 1.),
+    ]);
+    t.selected = vec![7, 1, 2];
+    assert!(t.expand(false));
+    assert_eq!(t.result, [4, 7, 1, 2, 5]);
+    assert!(t.expand(true));
+    assert_eq!(t.result, [5, 7, 2, 3, 6, 8]);
+    t.selected = vec![0];
+    assert!(!t.expand(true));
+    assert!(!t.reorder(4, 0, false));
+    t.selected = vec![9];
+    assert!(!t.expand(false));
+    assert!(!t.reorder(3, 2, true));
+    t.selected = vec![4];
+    assert!(!t.reorder(9, 0, true));
+    assert!(!t.reorder(1, 3, false));
+    t.input[4].flags = u32::MAX;
+    assert!(!t.expand(false));
+}

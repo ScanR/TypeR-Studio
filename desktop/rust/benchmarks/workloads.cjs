@@ -160,6 +160,7 @@ module.exports={
   detection:"("+require("./detection.cjs")+")("+require("../tests/textmask-fixture.cjs")+")",
   clean:"("+require("./clean.cjs")+")("+require("../tests/clean-fixture.cjs")+")",
   folders:"("+require("./folders.cjs")+")()",
+  drop:"("+require("./drop.cjs")+")()",
   hit:"("+require("./hit.cjs")+")()",
   rooms:"("+require("./rooms.cjs")+")()",
   stylus:require("./stylus.cjs"),
