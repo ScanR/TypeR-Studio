@@ -3,6 +3,16 @@
 // brush presets, stroke counts, 400-layer file and pair of 62-layer saves.
 const fs=require("node:fs");
 const path=require("node:path");
+function pagePng(){
+  const {PNG}=require(path.resolve(path.dirname(require.resolve("playwright-core/package.json")),"lib/utilsBundle.js"));
+  const png=new PNG({width:860,height:1290});
+  png.data.fill(255);
+  for(let y=0;y<1290;y++)for(let x=0;x<860;x++){
+    const u=x%215,v=y%322,i=(y*860+x)*4;
+    if(u<6||v<7||((x+3*y)%19===0&&v<35+u/2))png.data.fill(12,i,i+3);
+  }
+  return PNG.sync.write(png).toString("base64");
+}
 function extract(file,start,end){
   const source=fs.readFileSync(path.resolve(__dirname,"../../../"+file),"utf8");
   const a=source.indexOf(start),b=source.indexOf(end,a);
@@ -144,6 +154,7 @@ module.exports={
   detection:"("+require("./detection.cjs")+")("+require("../tests/textmask-fixture.cjs")+")",
   clean:"("+require("./clean.cjs")+")("+require("../tests/clean-fixture.cjs")+")",
   rooms:"("+require("./rooms.cjs")+")()",
+  layout:"("+require("./layout.cjs")+")("+JSON.stringify(pagePng())+")",
   paper:"("+require("./paper.cjs")+")("+require("../tests/paper-fixture.cjs")+")",
   ground:"("+require("./ground.cjs")+")("+JSON.stringify(extract("web/photoshop.js","  const mul3 =","  const matchLevels ="))+")",
   stencil:"("+require("./stencil.cjs")+")("+require("../tests/rings-fixture.cjs")+")",

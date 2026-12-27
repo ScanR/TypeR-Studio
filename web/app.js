@@ -16673,7 +16673,7 @@
         if (file.metadataOnly) entry = { file: await entry.handle.getFile(), handle: entry.handle };
         window.TypeRLibrary?.importFiles([entry]);
       } else if (/\.zip$/i.test(file.name) && book.names.some((name) => /\.(json|ttf|otf|ttc|otc|woff2?)$/i.test(name))) {
-        await importKits([file.metadataOnly ? await entry.handle.getFile() : file]);
+        await importKits([file.metadataOnly && !file.arrayBuffer ? await entry.handle.getFile() : file]);
       } else toast(T("There is no PSD, TIFF, PNG, JPEG or WebP in this folder."));
     } catch (error) {
       console.warn("TypeR Studio: archive", error);
@@ -27205,6 +27205,8 @@
   const SCRIPT_FILE = /\.(docx|txt)$/i;
   const WORD = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
   const wordText = async (file, marks) => {
+    const native = await window.TypeRDesktop?.readPackage?.(file, "word", marks);
+    if (typeof native === "string") return native;
     const zip = Kit.zipEntries(await file.arrayBuffer());
     const entry = zip.entries.find((one) => one.name === "word/document.xml");
     if (!entry) throw new Error("not a Word document");

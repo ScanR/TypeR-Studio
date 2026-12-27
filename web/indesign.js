@@ -898,18 +898,21 @@
 
   // The .idml or .indd, read: its pages to open, and the pictures it links
   const read = async (file) => {
-    const raw = new Uint8Array(await file.arrayBuffer());
-    const zipped = raw[0] === 0x50 && raw[1] === 0x4b;
-    let bytes = raw;
+    let files = /\.idml$/i.test(file.name) && await window.TypeRDesktop?.readPackage?.(file, "idml");
+    let zipped = true;
     let previews = null;
     let warnings = [];
-    if (!zipped) {
-      const converted = await convertIndd(raw);
-      bytes = converted.idml;
-      previews = converted.previews;
-      warnings = converted.warnings;
+    if (!files) {
+      let bytes = new Uint8Array(await file.arrayBuffer());
+      zipped = bytes[0] === 0x50 && bytes[1] === 0x4b;
+      if (!zipped) {
+        const converted = await convertIndd(bytes);
+        bytes = converted.idml;
+        previews = converted.previews;
+        warnings = converted.warnings;
+      }
+      files = await window.TypeRDesktop?.readPackage?.(bytes, "idml") || await readZip(bytes);
     }
-    const files = await readZip(bytes);
     const model = readModel(files);
     const links = new Set();
     let embedded = 0;

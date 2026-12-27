@@ -7,6 +7,7 @@ use libdeflater::{CompressionLvl, Compressor, Decompressor, crc32};
 use serde_json::{Value, json};
 use std::io::{Read, Seek, SeekFrom, Write};
 
+pub mod package;
 mod upload;
 pub use upload::Uploads;
 
@@ -53,7 +54,7 @@ fn safe_name(name: &str) -> bool {
         && !name.split(['/', '\\']).any(|s| s == "..")
 }
 impl Record {
-    fn payload(&self, mut file: &std::fs::File) -> Result<u64> {
+    fn payload(&self, mut file: impl Read + Seek) -> Result<u64> {
         ensure!(self.local + 30 <= self.next, "DataError");
         file.seek(SeekFrom::Start(self.local))?;
         let mut header = [0; 30];
@@ -83,34 +84,39 @@ impl Record {
         }
         Ok(offset)
     }
-    fn read(&self, mut file: &std::fs::File) -> Result<Vec<u8>> {
-        let at = self.payload(file)?;
-        // Avoid allocating an oversized input for a tiny advertised member.
+    fn read(&self, file: impl Read + Seek) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.append(file, &mut out)?;
+        Ok(out)
+    }
+    fn append(&self, mut file: impl Read + Seek, out: &mut Vec<u8>) -> Result<()> {
+        let at = self.payload(&mut file)?;
         ensure!(self.packed <= MAX_PAGE + 1024 * 1024, "NotSupportedError");
         ensure!(
             self.method == 8 || self.method == 0 && self.size == self.packed,
             "NotSupportedError"
         );
         file.seek(SeekFrom::Start(at))?;
-        let mut packed = vec![0; self.packed as usize];
-        file.read_exact(&mut packed)?;
-        let data = if self.method == 0 {
-            packed
+        let begin = out.len();
+        let size = self.size as usize;
+        out.resize(begin + size.max(1), 0);
+        if self.method == 0 {
+            file.read_exact(&mut out[begin..begin + size])?;
         } else {
-            let mut plain = vec![0; (self.size as usize).max(1)];
+            let mut packed = vec![0; self.packed as usize];
+            file.read_exact(&mut packed)?;
             let count = Decompressor::new()
-                .deflate_decompress(&packed, &mut plain)
+                .deflate_decompress(&packed, &mut out[begin..])
                 .map_err(|_| anyhow::anyhow!("DataError"))?;
-            ensure!(count == self.size as usize, "DataError");
-            plain.truncate(count);
-            plain
-        };
-        ensure!(crc32(&data) == self.crc, "DataError");
-        Ok(data)
+            ensure!(count == size, "DataError");
+        }
+        out.truncate(begin + size);
+        ensure!(crc32(&out[begin..]) == self.crc, "DataError");
+        Ok(())
     }
 }
 impl Directory {
-    fn parse(mut file: &std::fs::File, len: u64, validate: bool) -> Result<Self> {
+    fn parse(mut file: impl Read + Seek, len: u64, validate: bool) -> Result<Self> {
         ensure!((22..=MAX_BOOK).contains(&len), "DataError");
         let mut tail = vec![0; len.min(22 + 65535) as usize];
         let base = len - tail.len() as u64;
@@ -183,7 +189,7 @@ impl Directory {
             row.next = next;
             ensure!(row.local + 30 + row.packed <= next, "DataError");
             if validate {
-                row.payload(file)?;
+                row.payload(&mut file)?;
             }
             next = row.local;
         }

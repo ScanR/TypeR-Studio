@@ -20,17 +20,80 @@ desktop.fileInfo = (handle, listed) => {
 // of MiB. Keep a strong disk stamp, and materialise the full File only for
 // non-page archives, an explicit download, or the compatibility reader.
 desktop.openSource=async handle=>{
-  if(handle?.typerRustHandle!==1||!/\.(?:zip|tiff?|ps[db]|png|jpe?g|webp|atn|asl|aco|ase)$/i.test(handle.name))return handle.getFile();
+  if(handle?.typerRustHandle!==1||!/\.(?:zip|tiff?|ps[db]|png|jpe?g|webp|atn|asl|aco|ase|idml|docx)$/i.test(handle.name))return handle.getFile();
   const meta=await call("fs/stat",{key:handle.key});
   const result={metadataOnly:true,name:meta.name,lastModified:meta.modified,size:meta.size,type:meta.type};
   const grant={key:handle.key,stamp:meta.stamp};
   fileKeys.set(result,grant);
-  if(/\.(atn|asl|aco|ase)$/i.test(handle.name)){
+  if(/\.(atn|asl|aco|ase|idml|docx|zip)$/i.test(handle.name)){
     Object.defineProperty(result,"arrayBuffer",{value:async()=>(await desktop.sourceBlob(result)).arrayBuffer()});
   }
   if(/\.ps[db]$/i.test(handle.name))return desktop.psdSource?.(result,grant)||handle.getFile();
   if(/\.(?:png|jpe?g|webp)$/i.test(handle.name)&&(!desktop.readPicture||meta.size>64*1024*1024))return handle.getFile();
   return result;
+};
+// Kits, scripts and InDesign packages share the same bounded ZIP reader.
+// On disk it only reads members needed by the requested format. An IDML
+// import transfers the XML in one packet instead of many small requests.
+desktop.readPackage=async(file,format,marks=false)=>{
+  const grant=fileKeys.get(file);
+  if(!grant&&(file.size??file.byteLength)>64*1024*1024)return;
+  try{
+    const body=grant?undefined:file instanceof Uint8Array?file:new Uint8Array(await file.arrayBuffer());
+    const packet=await call("zip/package",{format,marks,...grant},body);
+    if(format==="word")return packet?.text;
+    const view=new DataView(packet.buffer,packet.byteOffset,packet.byteLength);
+    const count=view.getUint16(0,true);
+    const decoder=new TextDecoder();
+    const files=[],fonts=[],json=[];
+    let at=8;
+    for(let i=0;i<count;i++){
+      const n=view.getUint16(at,true),size=view.getUint32(at+4,true);
+      at+=8;
+      const path=decoder.decode(packet.subarray(at,at+n));
+      at+=n;
+      const data=packet.subarray(at,at+size);
+      if(data.length!==size)return;
+      if(format==="kit"){
+        const name=path.split(/[\\/]/).pop();
+        if(/\.json$/i.test(name))json.push({name,text:decoder.decode(data)});
+        else fonts.push({name,buffer:data.slice().buffer});
+      }else files.push([path,data.slice()]);
+      at+=size;
+    }
+    if(at!==packet.byteLength)return;
+    return format==="kit"?{json,fonts}:Object.fromEntries(files);
+  }catch{ /* The browser also accepts converted or unusual ZIP variants. */ }
+};
+desktop.writePackage=async(entries,comment,time,day)=>{
+  if(entries.length>5000||comment.length>65535)return;
+  const encoder=new TextEncoder(),names=[];
+  let size=8+comment.length;
+  for(const entry of entries){
+    if(entry.raw||!(entry.data instanceof Uint8Array))return;
+    const name=encoder.encode(entry.name);
+    size+=8+name.length+entry.data.length;
+    if(name.length>65535||size>64*1024*1024)return;
+    names.push(name);
+  }
+  const bytes=new Uint8Array(size),view=new DataView(bytes.buffer);
+  view.setUint16(0,entries.length,true);
+  view.setUint16(2,comment.length,true);
+  view.setUint16(4,time,true);
+  view.setUint16(6,day,true);
+  bytes.set(comment,8);
+  let at=8+comment.length;
+  for(let i=0;i<entries.length;i++){
+    const name=names[i],entry=entries[i];
+    view.setUint16(at,name.length,true);
+    view.setUint16(at+2,+!!entry.store,true);
+    view.setUint32(at+4,entry.data.length,true);
+    at+=8;
+    bytes.set(name,at);at+=name.length;
+    bytes.set(entry.data,at);at+=entry.data.length;
+  }
+  const out=await call("zip/package",{format:"write"},bytes).catch(()=>null);
+  if(out)return new Blob([out]);
 };
 desktop.chapterZip=async(file,handle)=>{
   const raw=fileKeys.get(file);
