@@ -72,3 +72,11 @@ jobs:
         run: xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- npm run test:rust
       - name: Production build without publication
         run: npm run dist:rust
+      - name: Start the Linux packages and verify their update channels
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          cd rust
+          xvfb-run -a dbus-run-session -- node tests/package-linux.cjs
+          TYPER_TEST_IMAGE_FILE="$PWD/dist/linux-x64/TypeR-Studio-Rust-linux-x64.AppImage" xvfb-run -a dbus-run-session -- node --test tests/release.test.cjs

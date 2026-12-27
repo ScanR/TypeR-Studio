@@ -6,6 +6,10 @@ const path=require("node:path");
 const crypto=require("node:crypto");
 
 function filenames(target){
+  if(/^linux-(?:arm64|x64)-appimage$/.test(target)){
+    const payload="TypeR-Studio-Rust-"+target.slice(0,-9)+".AppImage";
+    return {payload,index:payload+".json"};
+  }
   if(!/^(?:linux|mac|win)-(?:arm64|x64)$/.test(target))throw Error("Unsupported platform "+target);
   const suffix={mac:"zip",win:"exe",linux:"bin"}[target.split("-")[0]];
   return {payload:"TypeR-Studio-Rust-"+target+"."+suffix,index:"TypeR-Studio-Rust-"+target+".json"};

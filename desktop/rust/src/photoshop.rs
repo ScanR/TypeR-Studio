@@ -373,10 +373,10 @@ impl Photoshop {
             Some(bundle) if ext(bundle) == "app" => bundle.to_owned(),
             _ => return Ok(()),
         };
-        #[cfg(not(target_os = "macos"))]
-        let place = std::env::var_os("APPIMAGE")
-            .map(PathBuf::from)
-            .unwrap_or(exe);
+        #[cfg(target_os = "linux")]
+        let place = crate::release::linux::app_image(&exe).unwrap_or(exe);
+        #[cfg(windows)]
+        let place = exe;
         write_json(
             &self.exchange.join("app.json"),
             &json!({"from":"TypeR Studio","path":display_path(&place),"version":env!("CARGO_PKG_VERSION")}),

@@ -580,7 +580,7 @@ fn run() -> Result<()> {
             if !testing {
                 window::save_bounds(&window, &studio.profile);
             }
-            let executable = std::env::current_exe();
+            let executable = studio.updates.native.restart_path();
             let installer = studio
                 .updates
                 .native
@@ -595,7 +595,16 @@ fn run() -> Result<()> {
                 && !installer
                 && let Ok(exe) = executable
             {
-                let _ = std::process::Command::new(exe).spawn();
+                let mut launch = std::process::Command::new(exe);
+                #[cfg(target_os = "linux")]
+                launch
+                    .env_remove("APPIMAGE")
+                    .env_remove("APPDIR")
+                    .env_remove("ARGV0")
+                    .env_remove("OWD");
+                if let Err(error) = launch.spawn() {
+                    log(&studio.profile, format!("Restarting editor: {error:#}"));
+                }
             }
             ControlFlow::Exit
         } else if let Some(deadline) = [farewell_limit, watchdog, account_deadline]

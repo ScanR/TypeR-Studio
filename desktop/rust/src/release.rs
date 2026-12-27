@@ -15,6 +15,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(target_os = "linux")]
+pub(crate) mod linux;
+
 const FEED: &str = "https://github.com/ScanR/TypeR-Studio/releases/latest/download";
 const MAX: u64 = 128 << 20;
 const KIND: &str = "TypeR Studio Rust installer v1";
@@ -41,8 +44,10 @@ fn platform() -> String {
 fn name(extension: &str) -> String {
     format!("TypeR-Studio-Rust-{}.{extension}", platform())
 }
-fn file() -> String {
-    name(if cfg!(target_os = "macos") {
+fn file(image: bool) -> String {
+    name(if image {
+        "AppImage"
+    } else if cfg!(target_os = "macos") {
         "zip"
     } else if cfg!(windows) {
         "exe"
@@ -73,9 +78,14 @@ struct Manifest {
     sha256: String,
 }
 impl Manifest {
-    fn newer(&self) -> Result<bool> {
+    fn newer(&self, image: bool) -> Result<bool> {
+        let expected = if image {
+            format!("{}-appimage", platform())
+        } else {
+            platform()
+        };
         ensure!(
-            self.kind == KIND && self.target == platform(),
+            self.kind == KIND && self.target == expected,
             "Wrong product or platform"
         );
         ensure!(
@@ -96,6 +106,9 @@ struct Pending {
 
 pub struct Native {
     installed: Option<PathBuf>,
+    image: bool,
+    #[cfg(target_os = "linux")]
+    original: Option<fs::Metadata>,
     feed: String,
     ready: Mutex<Option<Pending>>,
     pub installer: Option<String>,
@@ -131,10 +144,25 @@ fn installed() -> Option<PathBuf> {
 
 impl Native {
     pub fn new(_profile: &Path, testing: bool) -> Result<Self> {
-        let target = if testing { None } else { installed() };
+        #[cfg(target_os = "linux")]
+        let image_path = if testing || cfg!(debug_assertions) {
+            None
+        } else {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| linux::app_image(&exe))
+        };
+        #[cfg(not(target_os = "linux"))]
+        let image_path: Option<PathBuf> = None;
+        let image = image_path.is_some();
+        let target = if testing {
+            None
+        } else {
+            image_path.or_else(installed)
+        };
         let feed = FEED.to_owned();
         #[cfg(feature = "automation")]
-        let (target, feed) = match std::env::var("TYPER_TEST_INSTALLER_SITE") {
+        let (target, feed, image) = match std::env::var("TYPER_TEST_INSTALLER_SITE") {
             Ok(url) if testing => {
                 let parsed = url::Url::parse(&url)?;
                 ensure!(
@@ -146,15 +174,18 @@ impl Native {
                     !path.try_exists()? || path.canonicalize()? == path,
                     "Expected a plain fixture"
                 );
-                (Some(path), url)
+                let mock_image = cfg!(target_os = "linux")
+                    && std::env::var_os("TYPER_TEST_APPIMAGE").as_deref()
+                        == Some(std::ffi::OsStr::new("1"));
+                (Some(path), url, mock_image)
             }
-            _ => (target, feed),
+            _ => (target, feed, image),
         };
         let installer = if target.is_some() {
-            Some(if cfg!(target_os = "linux") {
+            Some(if cfg!(target_os = "linux") && !image {
                 name("tar.gz")
             } else {
-                file()
+                file(image)
             })
         } else if cfg!(target_os = "linux") && !testing && !cfg!(debug_assertions) {
             Some(name("deb"))
@@ -162,11 +193,28 @@ impl Native {
             None
         };
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            original: target.as_ref().and_then(|p| fs::symlink_metadata(p).ok()),
             installed: target,
+            image,
             feed,
             ready: Mutex::new(None),
             installer,
         })
+    }
+
+    pub fn restart_path(&self) -> Result<PathBuf> {
+        #[cfg(target_os = "linux")]
+        if let Some(target) = &self.installed {
+            ensure!(
+                self.original
+                    .as_ref()
+                    .is_some_and(|m| linux::unchanged(target, m)),
+                "Installation changed"
+            );
+            return Ok(target.clone());
+        }
+        Ok(std::env::current_exe()?)
     }
 
     pub fn check(&self, studio: &Studio, key: &VerifyingKey) -> Result<bool> {
@@ -177,7 +225,11 @@ impl Native {
             return Ok(true);
         }
         let agent = crate::net::agent(!studio.testing, Some(Duration::from_secs(180)));
-        let index = format!("{}/{}", self.feed, name("json"));
+        let index = format!(
+            "{}/{}",
+            self.feed,
+            name(if self.image { "AppImage.json" } else { "json" })
+        );
         let mut reply = match agent.get(&index).header("Cache-Control", "no-cache").call() {
             Ok(reply) => reply,
             Err(ureq::Error::StatusCode(404)) => return Ok(false), // No native channel for this platform yet.
@@ -190,7 +242,7 @@ impl Native {
             .limit(16 * 1024)
             .read_to_vec()?;
         let manifest: Manifest = verified(key, &body)?;
-        if !manifest.newer()? {
+        if !manifest.newer(self.image)? {
             return Ok(false);
         }
         let parent = target.parent().context("Missing installation directory")?;
@@ -200,7 +252,9 @@ impl Native {
         let _ = studio
             .proxy
             .send_event(Message::Emit("update-downloading", Value::Null));
-        let reply = agent.get(format!("{}/{}", self.feed, file())).call()?;
+        let reply = agent
+            .get(format!("{}/{}", self.feed, file(self.image)))
+            .call()?;
         ensure!(reply.status() == 200, "Missing installer");
         let mut source = reply.into_body().into_reader().take(manifest.size + 1);
         let mut output = fs::File::create_new(directory.path().join("package"))?;
@@ -284,7 +338,16 @@ impl Native {
         #[cfg(target_os = "linux")]
         {
             let _ = testing;
+            ensure!(
+                self.original
+                    .as_ref()
+                    .is_some_and(|m| linux::unchanged(&ready.target, m)),
+                "Installation changed"
+            );
             fs::rename(package, &ready.target)?;
+            if let Some(parent) = ready.target.parent() {
+                fs::File::open(parent)?.sync_all()?;
+            }
             Ok(false)
         }
         #[cfg(target_os = "macos")]
@@ -327,17 +390,7 @@ impl Pending {
         {
             use std::os::unix::fs::PermissionsExt;
             let file = self.directory.path().join("package");
-            let mut hdr = [0; 20];
-            fs::File::open(&file)?.read_exact(&mut hdr)?;
-            let cpu = if cfg!(target_arch = "aarch64") {
-                183
-            } else {
-                62
-            };
-            ensure!(
-                &hdr[..6] == b"\x7fELF\x02\x01" && u16::from_le_bytes([hdr[18], hdr[19]]) == cpu,
-                "Wrong Linux executable"
-            );
+            linux::check_binary(&file, self.manifest.target.ends_with("-appimage"))?;
             fs::set_permissions(file, fs::Permissions::from_mode(0o755))?;
         }
         #[cfg(target_os = "macos")]
