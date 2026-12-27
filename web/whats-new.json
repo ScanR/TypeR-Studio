@@ -1,4 +1,6 @@
 {"notes": [
+  {"id":"6cf8844aef1e","at":"2026-12-27T18:23:49+01:00","kind":"feat","text":"Find the link to TypeR Studio's source code in About TypeR Studio","lang":{"fr":"Le lien vers le code source de TypeR Studio est dans À propos de TypeR Studio"}},
+  {"id":"6df5acfded60","at":"2026-12-27T18:21:18+01:00","kind":"fix","text":"Report a Problem opens a ticket for TypeR Studio, not the Photoshop plugin","lang":{"fr":"Signaler un problème ouvre un ticket pour TypeR Studio, et non plus pour le plugin Photoshop"}},
   {"id":"e53a10443715","at":"2026-12-27T17:31:45+01:00","kind":"feat","text":"Use waifu2x models (.onnx) in UpscaleR, at 1x, 2x and 4x","lang":{"fr":"Utilisez les modèles waifu2x (.onnx) dans UpscaleR, en ×1, ×2 et ×4"}},
   {"id":"435858d50b21","at":"2026-12-24T18:47:38+01:00","kind":"fix","text":"The mouse's side buttons run the shortcuts set in TypeR's settings","lang":{"fr":"Les boutons latéraux de la souris lancent bien les raccourcis choisis dans les paramètres de TypeR"}},
   {"id":"3e24b2e1cf1b","at":"2026-12-24T17:32:29+01:00","kind":"feat","text":"Add Rasterize Layer Style, to turn a layer's style into pixels","lang":{"fr":"Nouvelle commande Pixelliser le style de calque, pour aplatir le style d'un calque dans ses pixels"}},
@@ -146,7 +148,5 @@
   {"id":"1fc1d8d826df","at":"2026-12-08T02:01:10+01:00","kind":"fix","text":"Painting and moving layers stay smooth on very large pages","lang":{"fr":"Peindre et déplacer des calques reste fluide sur les très grandes pages"}},
   {"id":"79baaa220e3e","at":"2026-12-08T01:46:00+01:00","kind":"fix","text":"Generative Fill keeps screentones intact without tinted seams","lang":{"fr":"Le Remplissage génératif conserve mieux les trames et évite les liserés teintés sur les bords"}},
   {"id":"3bf25cf9b5e6","at":"2026-12-07T09:30:13+01:00","kind":"fix","text":"Click paste centres the text in a bubble even when its outline has a gap","lang":{"fr":"Coller au clic centre le texte dans la bulle même quand son contour est interrompu"}},
-  {"id":"a220cb08ed2d","at":"2026-12-07T09:30:13+01:00","kind":"fix","text":"Batch Save saves every page of a chapter, even the ones left unchanged","lang":{"fr":"Enregistrer par lot enregistre toutes les pages du chapitre, même celles restées sans modification"}},
-  {"id":"4dcc3a48dd47","at":"2026-12-07T06:58:37+01:00","kind":"feat","text":"Add the History Brush (Y) to paint the page back as it was when opened","lang":{"fr":"Nouvelle Forme d'historique (Y) : repeint la page telle qu'à l'ouverture, ou à l'étape choisie dans l'Historique"}},
-  {"id":"4b214b347952","at":"2026-12-07T06:52:23+01:00","kind":"fix","text":"The font list stays smooth with a thousand fonts installed","lang":{"fr":"La liste des polices reste fluide avec un millier de polices installées"}}
+  {"id":"a220cb08ed2d","at":"2026-12-07T09:30:13+01:00","kind":"fix","text":"Batch Save saves every page of a chapter, even the ones left unchanged","lang":{"fr":"Enregistrer par lot enregistre toutes les pages du chapitre, même celles restées sans modification"}}
 ]}
