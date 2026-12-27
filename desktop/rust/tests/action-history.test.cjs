@@ -71,6 +71,28 @@ test("Grouped undo for long actions",async t=>{
     t.diagnostic(JSON.stringify(report));
     assert.deepEqual(report,{played:4,before:["Original","Copy"],after:["Changed"],redo:["Changed"]});
   });
+  await t.test("the History panel displays the action name even for a single command",async()=>{
+    const report=await app.evaluate(async()=>{
+      const PS=TypeRPhotoshop,{ops}=PS,A=TypeRActions,M=TypeRATN.make,ATN=TypeRATN;
+      const doc=ops.newDocument({name:"One.psd",width:160,height:80,resolution:72,background:"#ffffff"});
+      ops.newLayer("Draft");
+      const rows=()=>({expected:doc.history[doc.historyIndex].name,shown:document.querySelector("#history li.is-on .history__name")?.textContent});
+      const names=[];
+      for(const name of ["First rename","Second rename","More"]){
+        const items=[M.renameLayer({name})];
+        if(name==="More")items.push(M.hideLayer(),M.showLayer());
+        await A.playAction(ATN.action(name,items));
+        names.push(rows());
+      }
+      ops.undo();names.push(rows());
+      ops.redo();names.push(rows());
+      ops.closeDoc(doc);
+      return names;
+    });
+    for(const {expected,shown} of report)assert.equal(shown,expected);
+    assert.deepEqual(report[1],report[3]);
+    assert.deepEqual(report[2],report[4]);
+  });
   await t.test("one history entry per step still respects the usual limit",async t=>{
     await app.evaluate(()=>localStorage.setItem("typer.web.actions",JSON.stringify({version:1,playback:{single:false}})));
     await app.evaluate(()=>TypeRSession.flush());

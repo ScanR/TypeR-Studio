@@ -15448,7 +15448,7 @@
 
   let historyKey = "";
   let historyDocId = null;
-  let historyIds = [];
+  let historyLabels = [];
   ui.history.addEventListener("click", (event) => {
     const row = event.target.closest("li");
     if (!row || row.parentNode !== ui.history) return;
@@ -15465,25 +15465,25 @@
         ui.history.textContent = "";
         historyKey = "";
         historyDocId = null;
-        historyIds = [];
+        historyLabels = [];
       }
       return;
     }
     const list = doc.history;
     const source = ops.historySource();
-    const key = doc.id + ":" + doc.historyIndex + ":" + list.length + ":" + list[0].id + ":" + list[list.length - 1].id + ":" + source;
+    const key = doc.id + ":" + doc.historyIndex + ":" + list.length + ":" + list[0].id + ":" + list[list.length - 1].id + ":" + source + ":" + list[doc.historyIndex].name;
     if (key === historyKey) return;
     historyKey = key;
     const rows = ui.history.children;
     if (historyDocId !== doc.id) {
       ui.history.textContent = "";
-      historyIds = [];
+      historyLabels = [];
       historyDocId = doc.id;
     }
     // Reuse existing <li> nodes in place, updating only changed text/classes
     while (rows.length > list.length) {
       ui.history.lastChild.remove();
-      historyIds.pop();
+      historyLabels.pop();
     }
     for (let index = 0; index < list.length; index++) {
       const entry = list[index];
@@ -15499,9 +15499,10 @@
         row.append(box, name);
         ui.history.appendChild(row);
       }
-      if (historyIds[index] !== entry.id) {
+      // Grouping a single command under its action name preserves its ID.
+      if (historyLabels[index] !== entry.name) {
         row.lastChild.textContent = T(entry.name);
-        historyIds[index] = entry.id;
+        historyLabels[index] = entry.name;
       }
       const cls = (index === doc.historyIndex ? "is-on" : index > doc.historyIndex ? "is-after" : "") + (index === source ? " is-source" : "");
       if (row.className !== cls.trim()) row.className = cls.trim();
