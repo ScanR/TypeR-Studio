@@ -21520,6 +21520,8 @@
 
   const shapeRows = (selection, samples) => {
     const b = selection.bounds;
+    const shape = selection.mask && window.TypeRDesktop?.rooms?.shape?.(selection.mask, samples);
+    if (shape) return { scan: "web", bounds: b, rows: shape, fallback: false };
     const rows = [];
     for (let i = 0; i < samples; i++) {
       const y = samples <= 1 ? 0.5 : i / (samples - 1);
@@ -21567,11 +21569,11 @@
     if (!plan) return null;
     const raw = Array.isArray(plan.cleanPolygon) && plan.cleanPolygon.length >= 3 ? plan.cleanPolygon : null;
     const polygon = raw ? raw.map((point) => (Array.isArray(point) ? point : [point.x, point.y])) : null;
-    const b = polygon
-      ? { left: Math.min(...polygon.map((p) => p[0])), top: Math.min(...polygon.map((p) => p[1])), right: Math.max(...polygon.map((p) => p[0])), bottom: Math.max(...polygon.map((p) => p[1])) }
-      : plan.selectionBounds;
+    const b = polygon ? boundsOfPoints(polygon) : plan.selectionBounds;
     if (!b || !(b.right > b.left) || !(b.bottom > b.top)) return null;
     const data = sampleData(doc);
+    const sampled = window.TypeRDesktop?.rooms?.luminance?.(data, doc.width, doc.height, b, polygon);
+    if (sampled !== undefined) return sampled;
     const CELLS = 12;
     const INSIDE = 4;
     const cw = (b.right - b.left) / CELLS;

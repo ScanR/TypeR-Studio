@@ -2,6 +2,7 @@
 //! in raster order and a tied vote goes to the first ray that hit the region.
 mod analyze;
 mod clean;
+mod contrast;
 mod distance;
 mod leak;
 pub(crate) mod pyramid;

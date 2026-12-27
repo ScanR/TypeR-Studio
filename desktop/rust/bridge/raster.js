@@ -1042,6 +1042,49 @@
     sampled=probeApi=probeTimer=null;
   }
   desktop.rooms={
+    luminance(data,w,h,b,polygon){
+      if(data.length!==4*w*h||data.byteOffset%4||!Number.isInteger(w)||!Number.isInteger(h))return;
+      const n=polygon?.length||0;
+      const api=planes(2304+n*2);
+      if(!api)return;
+      const addr=api.room_polygon(n);
+      if(n){
+        if(!addr)return;
+        const vertices=new Float64Array(api.memory.buffer,addr,n*2);
+        for(let i=0;i<n;i++){vertices[i*2]=polygon[i][0];vertices[i*2+1]=polygon[i][1];}
+      }
+      const rgba=api.plane(0,2304);
+      const offsets=api.room_sample(w,h,b.left,b.top,b.right,b.bottom);
+      if(!offsets||!rgba)return;
+      const source=new Uint32Array(data.buffer,data.byteOffset,w*h);
+      const pixel=new Uint32Array(api.memory.buffer,rgba,2304);
+      const index=new Uint32Array(api.memory.buffer,offsets,2304);
+      for(let i=0;i<2304;i++)pixel[i]=source[index[i]]||0;
+      const result=api.room_darkness();
+      return result<0?null:result;
+    },
+    shape(mask,n){
+      const {data,width:w,height:h}=mask;
+      if(data.length!==w*h||!Number.isInteger(w)||!Number.isInteger(h)||!Number.isInteger(n))return;
+      const api=planes(n*w);
+      if(!api)return;
+      const offsets=api.room_shape(w,h,n);
+      if(!offsets)return;
+      const image=api.plane(5,w*n);
+      const pixels=bytes(api,image,w*n);
+      const bounds=new Uint32Array(api.memory.buffer,offsets,n*3);
+      for(let i=0;i<n;i++){
+        const from=bounds[i*3];
+        pixels.set(data.subarray(from,from+w),i*w);
+      }
+      if(!api.room_sides(w))return;
+      const rows=[];
+      for(let i=0;i<n;i++){
+        const y=n===1 ? .5 : i/(n-1),start=bounds[i*3+1],end=bounds[i*3+2];
+        rows.push(end?{y,left:start/w,right:end/w,width:(end-start)/w}:{y,left:.5,right:.5,width:0});
+      }
+      return rows;
+    },
     island(data,pageWidth,mask){
       const {data:bits,width:w,height:h,left,top}=mask;
       if(left<0||top<0||left+w>pageWidth||(top+h)*pageWidth*4>data.length||
