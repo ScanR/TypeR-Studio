@@ -4,6 +4,8 @@
 mod directions;
 mod han;
 mod metadata;
+mod outline;
+mod overlay;
 mod programs;
 mod runs;
 mod shaping;
@@ -37,16 +39,15 @@ struct Workspace {
     copies: weight::Copies,
     oversample: usize,
     edge: Mask,
-    backing: Mask,
-    interior: Mask,
+    borders: [outline::Outline; 2],
+    border_style: outline::Style,
+    colours: overlay::Colours,
     pixels: Vec<u8>,
     runs: runs::Runs,
     width: usize,
     height: usize,
     drawn: usize,
     edged: bool,
-    outlined: bool,
-    swept: bool,
 }
 thread_local! {static GLYPHS:RefCell<Workspace>=RefCell::default();}
 
@@ -92,7 +93,7 @@ pub extern "C" fn own_ideographs() -> u32 {
     })
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn begin_text(w: usize, h: usize, thicken: bool) -> u32 {
+pub extern "C" fn begin_text(w: usize, h: usize, thicken: bool, mode: u32, alpha: u32) -> u32 {
     if w == 0 || h == 0 || w > 16384 || h > 4096 || w.saturating_mul(h) > 2 * 1024 * 1024 {
         return 0;
     }
@@ -113,8 +114,11 @@ pub extern "C" fn begin_text(w: usize, h: usize, thicken: bool) -> u32 {
         s.height = h * n;
         s.drawn = 0;
         s.edged = false;
-        s.outlined = false;
-        s.swept = false;
+        s.border_style = outline::Style::new(mode, alpha);
+        s.colours.begin(mode & 16 != 0);
+        for border in &mut s.borders {
+            border.reset(w * n, h * n);
+        }
         s.ink.reset(w * n, h * n);
         s.copies.reset(w * n, h * n);
     });
@@ -277,6 +281,7 @@ pub extern "C" fn add_text(
                 down * oversample,
                 options & (1 << 17) != 0,
             );
+            let widths = s.border_style.widths(stroke, edge);
             let origin = if spread.len() > 0 { page * 0.5 } else { 0. };
             let (x, y) = (x - origin, y - origin);
             let [kx, ky] = if turn {
@@ -347,66 +352,59 @@ pub extern "C" fn add_text(
                     }
                     s.copies
                         .body(p, dx, dy, scale, spread, cursive.then_some(&mut s.join))?;
-                    let dots =
-                        stroke > 0. && text.contains(['.', '…', ':', ';', '!', '?', '·', '。']);
-                    let steps = if dots {
-                        (((stroke * 2. + edge) / (size * 0.075)).ceil() as usize).clamp(1, 20)
-                    } else {
-                        1
-                    };
-                    // At a radius larger than a complete dot a stroker can
-                    // fold the inner contour back over the outside. Sweep
-                    // through the same intermediate radii as the editor.
-                    for step in 0..=steps {
-                        let band = step != 0;
-                        let width = if band {
-                            if stroke == 0. {
-                                continue;
-                            }
-                            (stroke * 2. + edge) * step as f64 / steps as f64
-                        } else {
-                            edge
-                        };
-                        if width <= 0. {
+                    let dots = widths != [0., 0.]
+                        && text.contains(['.', '…', ':', ';', '!', '?', '·', '。']);
+                    for (plane, radius) in [edge, widths[0], widths[1]].into_iter().enumerate() {
+                        if radius <= 0. {
                             continue;
                         }
+                        let band = plane != 0;
+                        let steps = if dots && band {
+                            ((radius / (size * 0.075)).ceil() as usize).clamp(1, 20)
+                        } else {
+                            1
+                        };
+                        // Wide punctuation outlines can fold back into rings.
+                        // Union the same intermediate radii as the editor.
                         let join = !band && options & 4096 != 0;
-                        let width = (width / k) as f32;
                         let res = (zoom * k * kx.max(ky)) as f32;
-                        let key = (key, width.to_bits(), res.to_bits(), join, band);
-                        if let std::collections::btree_map::Entry::Vacant(slot) =
-                            s.strokes.entry(key)
-                        {
-                            let path = path::expand(p, width, res, join, band)?;
-                            if path.len() > 65536 {
+                        for step in 1..=steps {
+                            let width = (radius * step as f64 / steps as f64 / k) as f32;
+                            let id = (key, width.to_bits(), res.to_bits(), join, band);
+                            if let std::collections::btree_map::Entry::Vacant(slot) =
+                                s.strokes.entry(id)
+                            {
+                                let path = path::expand(p, width, res, join, band)?;
+                                if path.len() > 65536 {
+                                    return None;
+                                }
+                                slot.insert(path);
+                            }
+                            let path = &s.strokes[&id];
+                            s.drawn += path.len();
+                            if s.drawn > 500_000 {
                                 return None;
                             }
-                            slot.insert(path);
-                        }
-                        let (mask, initialized) = if band && step < steps {
-                            (&mut s.interior, &mut s.swept)
-                        } else if band {
-                            (&mut s.backing, &mut s.outlined)
-                        } else {
-                            (&mut s.edge, &mut s.edged)
-                        };
-                        if !*initialized {
-                            mask.reset(s.width, s.height);
-                            *initialized = true;
-                        }
-                        let path = &s.strokes[&key];
-                        s.drawn += path.len();
-                        if s.drawn > 500_000 {
-                            return None;
-                        }
-                        if cursive {
-                            mask.joined(&mut s.join, path, dx, dy, scale)?;
-                        } else {
-                            mask.paint(path, dx, dy, scale)?;
-                        }
-                        if band {
-                            s.copies
-                                .outline(path, [dx, dy], scale, spread, step < steps)?;
+                            if band {
+                                s.borders[plane - 1].paint(
+                                    path,
+                                    [dx, dy],
+                                    scale,
+                                    spread,
+                                    step < steps,
+                                    cursive.then_some(&mut s.join),
+                                )?;
+                            } else {
+                                if !s.edged {
+                                    s.edge.reset(s.width, s.height);
+                                    s.edged = true;
+                                }
+                                if cursive {
+                                    s.edge.joined(&mut s.join, path, dx, dy, scale)?;
+                                } else {
+                                    s.edge.paint(path, dx, dy, scale)?;
+                                }
+                            }
                         }
                     }
                     Some(())
@@ -452,17 +450,14 @@ pub extern "C" fn finish_text(pad: f64, fill: u32, outline: u32, part: u32) -> *
             return std::ptr::null();
         }
         s.pixels.resize(area * 4, 0);
-        s.copies.merge(&mut s.ink, &mut s.backing, &mut s.interior);
+        s.copies.merge(&mut s.ink);
+        for plane in &mut s.borders {
+            plane.reduce(n);
+        }
         if n > 1 {
             s.ink.reduce(n);
             if s.edged {
                 s.edge.reduce(n);
-            }
-            if s.outlined {
-                s.backing.reduce(n);
-            }
-            if s.swept {
-                s.interior.reduce(n);
             }
         }
         s.width = 0;
@@ -472,8 +467,11 @@ pub extern "C" fn finish_text(pad: f64, fill: u32, outline: u32, part: u32) -> *
             [fill, outline],
             (part != 0).then_some((&mut s.runs, part == 3)),
             s.edged.then_some(&s.edge),
-            s.outlined
-                .then_some((&s.backing, s.swept.then_some(&s.interior))),
+            (
+                s.border_style,
+                s.borders.each_ref().map(|b| b.masks()),
+                Some(&mut s.colours),
+            ),
         );
         s.pixels.as_ptr()
     })

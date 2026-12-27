@@ -576,6 +576,7 @@ if(platform==="mac"||platform==="linux"){
     return !!module;
   }).catch(()=>false);
   function release(){
+    overlays.clear();overlayBytes=0;
     api=active=expires=null;alternate=regional=undefined;pendingShapes=null;
   }
   const encoder=new TextEncoder();
@@ -842,12 +843,46 @@ if(platform==="mac"||platform==="linux"){
   };
   // The host's layout is authoritative. Shaping any unsupported run, a
   // missing glyph or an advance difference must leave the canvas untouched.
-  desktop.drawGlyphs=(ctx,lines,x0,y0,zoom,antiAlias,ink,stroke,resolve,weightOf,spacingOf,vertical=false,languageOf,stemWidthOf,rtl=false)=>{
+  // Geometry is immutable for a given layout and stroke. During a
+  // colour drag, retain only the visible pixels from one pass per layout.
+  // Eviction also runs on the short-lived shaper's idle timer.
+  const overlays=new Map();
+  let overlayBytes=0;
+  function retainOverlay(lines,key,w,h){
+    const size=api.overlay_size();
+    if(!size)return;
+    const previous=overlays.get(lines);
+    if(previous){
+      overlayBytes-=previous.bytes.length;
+      overlays.delete(lines);
+    }
+    while(overlays.size>=256||overlayBytes+size>8*1024*1024){
+      const first=overlays.keys().next().value;
+      overlayBytes-=overlays.get(first).bytes.length;
+      overlays.delete(first);
+    }
+    const bytes=new Uint8Array(api.memory.buffer,api.overlay_pixels(),size).slice();
+    overlays.set(lines,{key,w,h,bytes});
+    overlayBytes+=size;
+  }
+  function applyOverlay(ctx,lines,key,w,h,ink){
+    const item=overlays.get(lines);
+    if(item?.key!==key||item.w!==w||item.h!==h)return false;
+    const input=api.overlay_input(item.bytes.length);
+    if(!input)return false;
+    new Uint8Array(api.memory.buffer,input,item.bytes.length).set(item.bytes);
+    const ptr=api.overlay_paint(w*h,packed(ink));
+    if(!ptr)return false;
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(api.memory.buffer,ptr,w*h*4),w,h),0,0);
+    return true;
+  }
+  desktop.drawGlyphs=(ctx,lines,x0,y0,zoom,antiAlias,ink,stroke,resolve,weightOf,spacingOf,vertical=false,languageOf,stemWidthOf,rtl=false,overlayKey)=>{
     if(!module||(ink&&!supported(ink))||(stroke&&!supported(stroke.color)))return false;
     const {width:w,height:h}=ctx.canvas;
     if(!w||!h||w*h>2097152)return false;
     try{
       engine();
+      if(overlayKey&&applyOverlay(ctx,lines,overlayKey,w,h,ink))return true;
       const thicken=lines.some(line=>line.m.placed.some(item=>item.run.style.syntheticBold&&weightOf(item.run.style,item.size,antiAlias).right>0));
       // System CJK curves frequently have overlapping components. The
       // winding number must saturate before averaging pixel coverage.
@@ -859,9 +894,12 @@ if(platform==="mac"||platform==="linux"){
         const name=substitute(font,languageOf?.(item.run.style));
         return systemSlots.has(fallbacks.get(name)?.bytes.buffer)||systemPrograms.has(name);
       }));
-      if(!api.begin_text(w,h,!!supersample))return false;
-      const pad=zoom===1?0:.75,outline=stroke?packed(stroke.color):0;
-      let current,colour=ink?packed(ink):0,parts=0;
+      const position=stroke?.position==="inner"?2:stroke?.position==="center"?1:0;
+      const mode=position|(stroke?.part==="inside"?8:stroke?.part==="outside"?4:0)|(overlayKey?16:0);
+      const alpha=stroke?.opacity==null?255:Math.round(Math.max(0,Math.min(100,stroke.opacity))*255/100);
+      if(!api.begin_text(w,h,!!supersample,mode,alpha))return false;
+      const pad=zoom===1?0:.75,base=stroke?packed(stroke.color):0;
+      let current,colour=ink?packed(ink):0,outline=base,parts=0;
       for(const line of lines){
         for(const item of line.m.placed){
           if(!item.shown)continue;
@@ -872,14 +910,16 @@ if(platform==="mac"||platform==="linux"){
           const font=styledFace(resolve(style),style),bytes=program(font);
           const own=style.color;
           const tone=ink?colour:own?packed({r:Math.round(own.red),g:Math.round(own.green),b:Math.round(own.blue)}):0;
-          // Resolve oppositely wound faces independently. Every group
-          // shares the same stroke plane behind all the colours.
-          if(current&&(current!==bytes||colour!==tone)){
+          const tint=stroke&&style[stroke.tint??"strokeTint"];
+          if(tint&&!supported(tint))return false;
+          const rim=tint?packed(tint):base;
+          // Adjacent runs can change outlines without changing the ink.
+          if(current&&(current!==bytes||colour!==tone||rim!==outline)){
             if(++parts>512||!api.finish_text(pad,colour,outline,parts===1?1:2)||
-                !api.begin_text(w,h,!!supersample))return false;
+                !api.begin_text(w,h,!!supersample,mode,alpha))return false;
           }
           if(!prepare(bytes,item.shown))return false;
-          current=bytes;colour=tone;
+          current=bytes;colour=tone;outline=rim;
           const weight=weightOf(style,item.size,antiAlias);
           const {upright:g,size,scaleX,scaleY}=item;
           const spacing=g?0:spacingOf(style)*size;
@@ -941,6 +981,7 @@ if(platform==="mac"||platform==="linux"){
       }
       const ptr=api.finish_text(pad,colour,outline,parts?3:0);
       if(!ptr)return false;
+      if(overlayKey)retainOverlay(lines,overlayKey,w,h);
       ctx.putImageData(new ImageData(new Uint8ClampedArray(api.memory.buffer,ptr,w*h*4),w,h),0,0);
       return true;
     }catch{

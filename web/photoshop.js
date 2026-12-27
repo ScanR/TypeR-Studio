@@ -5649,7 +5649,7 @@
   // A text's lines on a canvas, through `transform`, then the anti-aliasing and the blend of
   // the letters' edges: into the page, or into the stroke they stand on.
   // `bands`: the only rows to draw (see keptRows)
-  const drawText = (canvas, ctx, transform, k, lines, stroke, layer, antiAlias, opacity, bands, skipFinish, whole) => {
+  const drawText = (canvas, ctx, transform, k, lines, stroke, layer, antiAlias, opacity, bands, skipFinish, whole, overlay) => {
     const [a, b, c, d, e, f] = transform;
     const untransformed = a === 1 && b === 0 && c === 0 && d === 1;
     const straight = untransformed && !verticalOf(layer.params.layerText);
@@ -5667,9 +5667,10 @@
     // The Rust renderer computes coverage directly for complete, unrotated
     // bubbles. Keep the same renderer for every band of a cached paragraph.
     const direct = whole && untransformed && window.TypeRDesktop?.drawGlyphs && fillOf(layer) === 1 &&
-      (!stroke || (fullOuterStroke(layer, stroke) && !stroke.part && !stroke.outer && !stroke.third)) &&
-      window.TypeRDesktop.drawGlyphs(ctx, lines, e, f, k, antiAlias, oneColourOf(layer), stroke, Fonts.resolve, weightOf, spacingOf,
-        !straight, languageTagOf, stemWidthOf, directionOf(layer.params.layerText) === "rtl");
+      (!stroke || (stroke.size > 0 && !strokeIsGradient(stroke) && stroke.color && !stroke.outer && !stroke.third)) &&
+      window.TypeRDesktop.drawGlyphs(ctx, lines, e, f, k, antiAlias, overlay || oneColourOf(layer), stroke, Fonts.resolve, weightOf, spacingOf,
+        !straight, languageTagOf, stemWidthOf, directionOf(layer.params.layerText) === "rtl",
+        overlay ? strokeKeyOf(stroke) + "|" + antiAlias + "|" + Fonts.generation : null);
     if (!direct && whole === "native") return false;
     if (!direct) drawFromOutlines(canvas, ctx, transform, k, (g, x0, y0, tileW, tileH) => {
       if (lineBounds) {
@@ -6417,6 +6418,40 @@
     return { ch: layer.params.layerText.textKey, c: T.mapped(contours, (x, y) => [round((x - pad) / w), round((y - pad) / h)]) };
   };
 
+  // A solid overlay and the two edges of a stroke can share one coverage
+  // calculation. Reusing the same contours also keeps the colour boundary
+  // stable when a text has different stroke colours in a single word.
+  const paintedLettering = (layer, doc, overlay) => {
+    const stroke = layer.stroke;
+    if (!window.TypeRDesktop?.drawGlyphs || !stroke?.enabled || stroke.part || stroke.outer || stroke.third || !stroke.color ||
+        !(stroke.size > 0) || strokeOutside(stroke) >= stroke.size || strokeIsGradient(stroke) || fillOf(layer) !== 1 ||
+        layer.raster || layer.warp || meshOn(layer) || envelopeOn(layer) || spinOf(layer)) return;
+    const mode = layer.params.layerText.antiAlias || "antiAliasSmooth";
+    if (mode === "antiAliasNone") return;
+    const layout = layoutLayer(layer, doc);
+    const { lines, box } = layout.relative;
+    const key = strokeKeyOf(stroke) + "|ink|" + mode + "|" + (overlay ? [overlay.r, overlay.g, overlay.b].join(",") : "");
+    let cache = textBitmaps.get(layout.relative);
+    let visual = cache?.get(key);
+    if (!visual) {
+      let largest = 0;
+      for (const line of lines) for (const item of line.m.placed) largest = Math.max(largest, item.size);
+      const pad = Math.ceil(6 + largest * 0.2 + strokeReach(stroke) * 1.5);
+      const x = Math.floor(box.left - pad), y = Math.floor(box.top - pad);
+      const width = Math.ceil(box.right + pad) - x, height = Math.ceil(box.bottom + pad) - y;
+      if (width * height > 2097152) return;
+      const canvas = newCanvas(width, height);
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!drawText(canvas, ctx, [1, 0, 0, 1, -x, -y], outlineScale(lines, 1), lines, stroke, layer, mode, 1, null, false, "native", overlay)) {
+        releaseCanvas(canvas);
+        return;
+      }
+      visual = { canvas, x, y };
+      if (!cache) textBitmaps.set(layout.relative, cache = new Map());
+      keepText(cache, key, visual, layer);
+    }
+    return { canvas: visual.canvas, x: Math.round(layout.anchor[0]) + visual.x, y: Math.round(layout.anchor[1]) + visual.y };
+  };
   const mixedTexts = new WeakMap();
   const fadedTexts = new WeakMap();
   // `opacity`: the layer's own, for a text drawn alone, which is blended with it (see textGamma)
@@ -6450,6 +6485,8 @@
     // the anti-aliasing, which would bend a faded stroke.
     const faded = layer.stroke && layer.stroke.enabled && layer.stroke.size > 0 ? layer.stroke : null;
     if (strokeFaded(faded)) {
+      const native = paintedLettering(layer, doc);
+      if (native) return native;
       const whole = (stroke) => textVisual(Object.assign({}, layer, { stroke }), doc);
       const parts = [];
       const under = faded.part !== "inside";
@@ -7257,6 +7294,12 @@
   const styledTextVisual = (layer, doc) => {
     const effects = layer.effects;
     if (!FX_ORDER.some((name) => fxShown(effects[name]) || effects[name]?.additional?.some(fxShown))) return textVisual(layer, doc);
+    const overlay = effects.colorOverlay;
+    if (fxShown(overlay) && overlay.color && fxBlendOf(overlay) === "source-over" && fxNumber(overlay.opacity, 0, 100, 100) === 100 &&
+        !FX_ORDER.some((name) => (name !== "colorOverlay" && fxShown(effects[name])) || effects[name]?.additional?.some(fxShown))) {
+      const native = paintedLettering(layer, doc, overlay.color);
+      if (native) return native;
+    }
     // A stroke with a part inside the letters: apart, for the effects to go under it
     const stroke = layer.stroke && layer.stroke.enabled && layer.stroke.size > strokeOutside(layer.stroke) && insideShown(effects) ? layer.stroke : null;
     let base = null;

@@ -1,4 +1,9 @@
 use ttf_parser::OutlineBuilder;
+type Planes<'a> = (
+    super::outline::Style,
+    [[Option<&'a Mask>; 2]; 2],
+    Option<&'a mut super::overlay::Colours>,
+);
 #[derive(Clone, Copy, Default)]
 struct Pt(f64, f64);
 impl Pt {
@@ -250,7 +255,7 @@ impl Mask {
         [fill, outline]: [u32; 2],
         mut runs: Option<(&mut super::runs::Runs, bool)>,
         edge: Option<&Self>,
-        backing: Option<(&Self, Option<&Self>)>,
+        (style, planes, mut colours): Planes<'_>,
     ) {
         let front = fill.to_le_bytes();
         let back = outline.to_le_bytes();
@@ -265,8 +270,11 @@ impl Mask {
             }
         };
         let stride = self.w + 1;
+        let plain =
+            runs.is_none() && planes[0][0].is_none() && planes[1][0].is_none() && !style.only();
         for (row, line) in out.chunks_exact_mut(self.w * 4).enumerate() {
-            let (mut center, mut extra, mut ring, mut inside) = (0f32, 0f32, 0f32, 0f32);
+            let (mut center, mut extra) = (0f32, 0f32);
+            let mut contours = [[0f32; 2]; 2];
             for (col, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let at = row * stride + col;
                 center += self.deltas[at];
@@ -276,37 +284,33 @@ impl Mask {
                     ink = ink.max(extra.abs());
                 }
                 let a = coverage(ink);
-                let mut under = 0;
-                if let Some((mask, swept)) = backing {
-                    ring += mask.deltas[at];
-                    if let Some(bridge) = swept {
-                        inside += bridge.deltas[at];
-                    }
-                    // Union avoids thickening overlapping partial edges.
-                    under = coverage(ring.abs().max(inside.abs()));
+                if plain {
+                    *pixel = front;
+                    pixel[3] = a;
+                    continue;
                 }
-                let (front, a, under) = if let Some((runs, last)) = runs.as_mut() {
-                    let result = runs.join(row * self.w + col, front, a, under);
+                let mut layers = [0; 2];
+                for (i, [main, sweep]) in planes.iter().enumerate() {
+                    if let Some(mask) = main {
+                        contours[i][0] += mask.deltas[at];
+                        if let Some(extra) = sweep {
+                            contours[i][1] += extra.deltas[at];
+                        }
+                        layers[i] = coverage(contours[i][0].abs().max(contours[i][1].abs()));
+                    }
+                }
+                let mut ink = super::runs::Ink::new(front, back, a, layers);
+                if let Some((runs, last)) = runs.as_mut() {
+                    ink = runs.join(row * self.w + col, ink);
                     if !*last {
                         continue;
                     }
-                    result
-                } else {
-                    (front, a, under)
-                };
-                pixel[..3].copy_from_slice(&front[..3]);
-                pixel[3] = a;
-                if under == 0 || a == 255 {
-                    continue;
                 }
-                let total = (u32::from(a) + u32::from(under)).min(255);
-                for i in 0..3 {
-                    pixel[i] = ((u32::from(front[i]) * u32::from(a)
-                        + u32::from(back[i]) * (total - u32::from(a))
-                        + total / 2)
-                        / total) as u8;
+                let entry = style.shade(row * self.w + col, ink);
+                *pixel = entry.paint(ink.face);
+                if let Some(cache) = &mut colours {
+                    cache.keep(entry);
                 }
-                pixel[3] = total as u8;
             }
         }
     }
@@ -356,7 +360,14 @@ mod tests {
         mask.reset(20, 18);
         mask.paint(path, 0., 18., [1.; 2]).unwrap();
         let mut pixels = vec![0; 4 * 20 * 18];
-        mask.compose(&mut pixels, 0., [0x00aa22, 0], None, None, None);
+        mask.compose(
+            &mut pixels,
+            0.,
+            [0x00aa22, 0],
+            None,
+            None,
+            Default::default(),
+        );
         pixels.as_chunks::<4>().0.iter().map(|p| p[3]).collect()
     }
     #[test]
@@ -416,7 +427,7 @@ mod tests {
                 .unwrap();
         }
         let mut pixels = vec![0; 4 * 20 * 18];
-        m.compose(&mut pixels, 0., [0, 0], None, None, None);
+        m.compose(&mut pixels, 0., [0, 0], None, None, Default::default());
         assert_eq!(
             pixels
                 .as_chunks::<4>()

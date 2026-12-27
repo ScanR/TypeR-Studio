@@ -7,10 +7,6 @@ use tiny_skia_path::Path;
 pub(super) struct Copies {
     faces: [Mask; 5],
     used: usize,
-    rim: Mask,
-    rim_active: bool,
-    inner: Mask,
-    inner_active: bool,
     w: usize,
     h: usize,
 }
@@ -42,6 +38,9 @@ impl Spread {
         };
         Self { offsets, count }
     }
+    pub fn last(self) -> Option<(f64, f64)> {
+        self.count.checked_sub(1).map(|i| self.offsets[i])
+    }
     pub fn len(self) -> usize {
         self.count
     }
@@ -51,8 +50,6 @@ impl Copies {
         self.w = w;
         self.h = h;
         self.used = 0;
-        self.rim_active = false;
-        self.inner_active = false;
     }
     pub fn body(
         &mut self,
@@ -86,38 +83,9 @@ impl Copies {
         }
         Some(())
     }
-    pub fn outline(
-        &mut self,
-        p: &Path,
-        pos: [f64; 2],
-        k: [f64; 2],
-        spread: Spread,
-        inner: bool,
-    ) -> Option<()> {
-        if spread.count == 0 {
-            return Some(());
-        }
-        let (mask, ready) = if inner {
-            (&mut self.inner, &mut self.inner_active)
-        } else {
-            (&mut self.rim, &mut self.rim_active)
-        };
-        if !*ready {
-            mask.reset(self.w, self.h);
-            *ready = true;
-        }
-        let (dx, dy) = spread.offsets[spread.count - 1];
-        mask.paint(p, pos[0] + dx, pos[1] + dy, k)
-    }
-    pub fn merge(&self, ink: &mut Mask, rim: &mut Mask, inner: &mut Mask) {
+    pub fn merge(&self, ink: &mut Mask) {
         for extra in &self.faces[..self.used] {
             ink.union(extra);
-        }
-        if self.rim_active {
-            rim.union(&self.rim);
-        }
-        if self.inner_active {
-            inner.union(&self.inner);
         }
     }
 }

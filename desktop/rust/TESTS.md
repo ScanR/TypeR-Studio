@@ -43,6 +43,7 @@ La compilation `--features automation` accepte des commandes de test dans deux t
 | `actions` | Vérifie la lecture de fichiers ATN, la détection des étapes impossibles, les appels imbriqués, les cycles, les pauses, l’arrêt avec Échap et une série de 288 commandes sur trois pages. Le contrôle parcourt aussi 32 768 actions imbriquées. |
 | `action-values` | Compare les tailles, les unités, les recadrages, les transformations, cinq formats de couleur et les seuils des filtres. Un fichier ATN change la résolution en cours de lecture, puis modifie la taille en points et en millimètres. |
 | `action-history` | Contrôle l’annulation après 190 étapes, la conservation de l’historique sur trois pages et les actions qui annulent puis rétablissent leurs propres commandes. Vérifie aussi le mode qui conserve chaque commande séparément. |
+| `glyph-strokes` | Contours extérieurs, centrés ou intérieurs avec des couleurs par lettre, tracé horizontal et vertical, opacités et incrustations, annulation et rétablissement. Compare chaque canal après recoloration à un nouveau rendu des glyphes. |
 | `script` | Compare les lignes numérotées après changements de page, de filtre et de texte. Lance le vrai panneau, sélectionne un en-tête puis lit le dialogue sélectionné par TypeR et le libellé de la barre d’état. |
 | `line-breaks` | Conserve l’empreinte des dialogues d’Electron et vérifie 16 200 déplacements de coupure, accents, émojis, khmer, birman, honorifiques et séries de points. Vérifie le style des séparateurs après deux annulations et rétablissements. |
 | `frames` | Compare la taille des cadres, les styles conservés à chaque retour à la ligne, les espaces et les traits d’union rétablis depuis le script. Convertit un texte horizontal et un texte vertical, puis vérifie annulation et rétablissement. |
@@ -139,6 +140,7 @@ node tests/compare-layers.cjs
 node tests/compare-sfx.cjs
 node tests/compare-typography.cjs
 node tests/compare-glyphs.cjs
+node tests/compare-contours.cjs
 node tests/compare-runs.cjs
 node tests/compare-ink.cjs
 node tests/compare-print.cjs
