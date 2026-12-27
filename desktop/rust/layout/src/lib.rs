@@ -1,5 +1,6 @@
 //! Synchronous line composition. Only the ephemeral host measurement
 //! functions below can be called back while a paragraph is being laid out.
+mod actions;
 mod asian;
 pub use asian::column_pairs;
 mod balance;
@@ -20,6 +21,8 @@ mod host {
         pub safe fn width(from: usize, to: usize, mode: u32) -> f64;
         pub safe fn margin(index: usize) -> f64;
         pub safe fn surface_size(index: u32) -> f64;
+        pub safe fn action_count(id: usize) -> u32;
+        pub safe fn action_kind(id: usize, step: u32) -> i32;
         pub safe fn candidates(start: usize, end: usize) -> usize;
         pub safe fn cut(index: usize) -> usize;
     }
@@ -27,6 +30,12 @@ mod host {
 #[cfg(not(target_arch = "wasm32"))]
 mod host {
     pub fn width(_a: usize, _b: usize, _mode: u32) -> f64 {
+        unreachable!()
+    }
+    pub extern "C" fn action_count(_i: usize) -> u32 {
+        unreachable!()
+    }
+    pub extern "C" fn action_kind(_i: usize, _step: u32) -> i32 {
         unreachable!()
     }
     pub fn surface_size(_i: u32) -> f64 {

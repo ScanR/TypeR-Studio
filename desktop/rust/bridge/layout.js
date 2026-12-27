@@ -15,6 +15,8 @@
       width:(a,b,mode)=>slot.current.width(a,b,mode),
       margin:i=>slot.current.insets(i).total,
       surface_size:i=>slot.current.size(i),
+      action_count:i=>slot.current.count(i),
+      action_kind:(id,i)=>slot.current.kind(id,i),
       candidates:(from,to)=>{
         slot.cuts=slot.current.cuts(from,to);
         return slot.cuts.length;
@@ -216,6 +218,81 @@
       slot.current=slot.cuts=null;
     }
   }
+  // Preflight visits referenced actions in order. A called action may
+  // be missing, shared by several sets, or recursively call the first.
+  desktop.actionCheck=(root,from,inspect)=>{
+    if(!module||!Number.isSafeInteger(from)||from<0||from>0xffffffff)return;
+    const actions=[root],ids=new Map([[root,0]]);
+    return engine({
+      count:id=>actions[id].items.length,
+      kind:(id,i)=>{
+        const child=inspect(actions[id].items[i]);
+        if(child===false)return -1;
+        if(!child)return 0;
+        if(!ids.has(child)){
+          ids.set(child,actions.length);
+          actions.push(child);
+        }
+        return ids.get(child);
+      }
+    },api=>{
+      const addr=api.action_check(from);
+      if(!addr)return;
+      const [id,step]=new Uint32Array(api.memory.buffer,addr,2);
+      return id===0xffffffff?null:actions[id].items[step];
+    });
+  };
+  const playing=new WeakMap(),players=[];
+  desktop.actionSequence=(items,run,options,max,planOf,harmless,Stopped,Unplayable)=>{
+    if(!module)return;
+    const depth=run.depth;
+    let slot=playing.get(run.pace);
+    if(!slot){
+      if(depth!==0)return;
+      slot=players.pop()||{current:null};
+      slot.api??=instance(slot);
+      playing.set(run.pace,slot);
+    }
+    const api=slot.api;
+    if(!api.action_enter(items.length,depth,max,performance.now()))return;
+    let plan;
+    const active={
+      kind:(_,i)=>{
+        if(run.cancelled())return -4;
+        const item=items[i];
+        if(!item.enabled)return -3;
+        plan=planOf(item);
+        if(plan)return 0;
+        return harmless(item)?-2:-1;
+      }
+    };
+    return {
+      *[Symbol.iterator](){
+        for(;;){
+          const seconds=run.many||options.performance==="accelerated"?0:
+            1+(options.performance==="pause"?options.pause:0);
+          slot.current=active;
+          const addr=api.action_next(depth,seconds);
+          const [event,index,disabled,delay]=new Uint32Array(api.memory.buffer,addr,4);
+          run.summary.disabled+=disabled;
+          if(!event)return;
+          if(event===2)throw new Stopped();
+          if(event===3)throw new Unplayable(items[index]);
+          yield {item:items[index],plan,delay};
+        }
+      },
+      paint:item=>api.action_paint(performance.now(),!!item.withDialog||(!run.many&&options.performance!=="accelerated")),
+      shown:()=>api.action_shown(performance.now()),
+      dirty:()=>api.action_dirty(),
+      close(){
+        if(!depth){
+          playing.delete(run.pace);
+          slot.current=null;
+          if(players.length<2)players.push(slot);
+        }
+      }
+    };
+  };
   // Frames are immutable. Surface references are weak so the index
   // cannot keep canvases alive after dropping edits or closing a page.
   let ledger;

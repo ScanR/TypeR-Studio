@@ -162,6 +162,7 @@ module.exports={
   folders:"("+require("./folders.cjs")+")()",
   drop:"("+require("./drop.cjs")+")()",
   history:require("./history.cjs"),
+  actions:require("./actions.cjs"),
   hit:"("+require("./hit.cjs")+")()",
   rooms:"("+require("./rooms.cjs")+")()",
   stylus:require("./stylus.cjs"),

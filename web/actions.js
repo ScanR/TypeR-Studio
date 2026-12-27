@@ -1243,6 +1243,14 @@
   // left half done.
   const firstUnplayable = (action, from = 0, seen = new Set()) => {
     if (!action || seen.has(action)) return null;
+    if (!seen.size) {
+      const first = window.TypeRDesktop?.actionCheck?.(action, from, (item) => {
+        if (!item.enabled) return null;
+        if (!planOf(item)) return harmless(item) ? null : false;
+        return isStudio(item) ? null : calledBy(item)?.find();
+      });
+      if (first !== undefined) return first;
+    }
     seen.add(action);
     for (const item of action.items.slice(from)) {
       if (!item.enabled) continue;
@@ -1276,54 +1284,72 @@
 
   // Playback Options' pace: before each step but the first, a second, and the Pause's seconds.
   // Played on several pages, or by Batch Save, an action plays at once.
-  const pace = async (run) => {
-    if (run.many || playback.performance === "accelerated") return;
-    if (!run.pace.started) {
-      run.pace.started = true;
-      return;
+  const pace = async (run, delay) => {
+    if (delay === undefined) {
+      if (run.many || playback.performance === "accelerated") return;
+      if (!run.pace.started) {
+        run.pace.started = true;
+        return;
+      }
+      delay = 1000 + (playback.performance === "pause" ? playback.pause * 1000 : 0);
     }
-    const until = Date.now() + 1000 + (playback.performance === "pause" ? playback.pause * 1000 : 0);
+    const until = Date.now() + delay;
     while (Date.now() < until) {
       if (run.cancelled()) throw new Stopped();
       await new Promise((done) => setTimeout(done, Math.min(100, until - Date.now())));
     }
   };
 
-  // The steps of an action, one after the other, each a step of the page's history. Throws
-  // Stopped when the user stops it.
-  const playSteps = async (action, run) => {
-    for (const item of action.items) {
+  function* enabledSteps(items, run) {
+    for (const item of items) {
       if (run.cancelled()) throw new Stopped();
       if (!item.enabled) {
         run.summary.disabled++;
         continue;
       }
-      const label = stepTitle(item);
       const plan = planOf(item);
       if (!plan) {
         if (harmless(item)) continue;
         throw new Unplayable(item);
       }
-      await pace(run);
-      if (run.doc && app.doc !== run.doc) {
-        if (!app.docs.includes(run.doc)) throw new StepError(T("The page was closed."));
-        A.switchDoc(run.doc);
+      yield { item, plan };
+    }
+  }
+
+  // Commands can change the active document and the next step's units.
+  // Resolve each command only after its predecessor has finished.
+  const playSteps = async (action, run) => {
+    const player = window.TypeRDesktop?.actionSequence?.(action.items, run, playback, MAX_DEPTH, planOf, harmless, Stopped, Unplayable);
+    try {
+      for (const { item, plan, delay } of player || enabledSteps(action.items, run)) {
+        const label = stepTitle(item);
+        if (delay !== 0) await pace(run, delay);
+        if (run.doc && app.doc !== run.doc) {
+          if (!app.docs.includes(run.doc)) throw new StepError(T("The page was closed."));
+          A.switchDoc(run.doc);
+        }
+        try {
+          await plan(item, run);
+          run.summary.played++;
+        } catch (error) {
+          if (error instanceof Stopped || error instanceof Unplayable) throw error;
+          const why = (error && error.message) || "";
+          if (!(error instanceof StepError)) console.warn("TypeR web: an action's step failed", error);
+          const message = fill(T("The command “{step}” is not currently available."), { step: label }) + (why ? ` ${why}` : "");
+          if (run.many) throw new StepError(message);
+          // As in Photoshop: Continue goes on with the next step, Stop ends the action
+          const goOn = await ask(T("Actions"), message, T("Continue"), T("Stop"));
+          run.summary.errors.push(message);
+          if (!goOn) throw new Stopped();
+        }
+        if (!player || player.paint(item)) {
+          await host.nextPaint();
+          player?.shown();
+        }
       }
-      try {
-        await plan(item, run);
-        run.summary.played++;
-      } catch (error) {
-        if (error instanceof Stopped || error instanceof Unplayable) throw error;
-        const why = (error && error.message) || "";
-        if (!(error instanceof StepError)) console.warn("TypeR web: an action's step failed", error);
-        const message = fill(T("The command “{step}” is not currently available."), { step: label }) + (why ? ` ${why}` : "");
-        if (run.many) throw new StepError(message);
-        // As in Photoshop: Continue goes on with the next step, Stop ends the action
-        const goOn = await ask(T("Actions"), message, T("Continue"), T("Stop"));
-        run.summary.errors.push(message);
-        if (!goOn) throw new Stopped();
-      }
-      await host.nextPaint();
+      if (!run.depth && player?.dirty()) await host.nextPaint();
+    } finally {
+      player?.close();
     }
   };
 
