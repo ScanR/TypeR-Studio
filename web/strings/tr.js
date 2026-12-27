@@ -1095,6 +1095,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Got it": "Anladım",
     "Support the project": "Projeyi destekle",
     "Support the Project": "Projeyi destekle",
+    "Star on GitHub": "GitHub'da yıldız ver",
+    "Enjoying TypeR Studio? Give it a star on GitHub!": "TypeR Studio'yu beğendiniz mi? GitHub'da yıldız verin!",
     "Discord Server": "Discord sunucusu",
     "This layer is locked.": "Bu katman kilitli.",
     "The page has changed size since that step: click the left box of a later one in the History panel.": "Sayfanın boyutu bu adımdan sonra değişti: Geçmiş panelinde daha sonraki bir adımın sol kutusuna tıklayın.",

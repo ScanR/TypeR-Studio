@@ -1095,6 +1095,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Got it": "확인",
     "Support the project": "프로젝트 후원하기",
     "Support the Project": "프로젝트 후원하기",
+    "Star on GitHub": "GitHub에서 스타 주기",
+    "Enjoying TypeR Studio? Give it a star on GitHub!": "TypeR Studio가 마음에 드시나요? GitHub에서 스타를 눌러 주세요!",
     "Discord Server": "Discord 서버",
     "This layer is locked.": "이 레이어는 잠겨 있습니다.",
     "The page has changed size since that step: click the left box of a later one in the History panel.": "그 단계 이후 페이지 크기가 바뀌었습니다. 작업 내역 패널에서 더 나중 단계의 왼쪽 상자를 클릭하세요.",
