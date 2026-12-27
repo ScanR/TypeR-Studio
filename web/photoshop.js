@@ -20946,11 +20946,18 @@
       }
     },
     // A file read for Batch Save: a document that no tab shows, let go with dropDetached()
-    async readDetached(file, name, metadataOnly = false) {
+    async readDetached(file, name, metadataOnly = false, copyOnly = false) {
       if (isTiff(file, name)) return createDoc({ ...await tiffPage(file), name, path: "batch://" + newId() });
       if (/\.ps[db]$/i.test(name)) {
         const head = new DataView(await file.slice(0, 26).arrayBuffer());
         if (head.byteLength >= 26 && head.getUint32(0) === 0x38425053) refuseIfTooLarge(head.getUint32(18), head.getUint32(14));
+        if (copyOnly && window.TypeRDesktop?.psdCopyInfo) {
+          const info = await window.TypeRDesktop.psdCopyInfo(file);
+          if (info) {
+            const read = await window.TypeRPSD.read(info, name, null, true).catch(() => null);
+            if (read) return createDoc(Object.assign(read, { name, path: "batch://" + newId() }));
+          }
+        }
         const indexed = !metadataOnly && file.metadataOnly && await window.TypeRPSD.readIndexed?.(file, name);
         const read = indexed || await window.TypeRPSD.read(await file.arrayBuffer(), name, file, metadataOnly);
         return createDoc(Object.assign(read, { name, path: "batch://" + newId() }));

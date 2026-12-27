@@ -71,6 +71,15 @@
     }));
   }
 
+  // A copy-only batch still checks the original file. Unsupported or
+  // malformed channel data must take the regular document reader.
+  desktop.psdCopyInfo=async file=>{
+    const ref=fileKeys.get(file);
+    if(ref?.stamp){
+      const packet=await call("decode/psd-text",{...ref,copy:true}).catch(()=>null);
+      if(packet)return packet.buffer;
+    }
+  };
   desktop.copyPsd=async(file,handle)=>{
     const source=fileKeys.get(file);
     if(!source?.stamp||!nativePsdTarget(handle)||

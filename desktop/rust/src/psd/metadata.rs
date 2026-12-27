@@ -14,6 +14,8 @@ struct Reader<R> {
     out: Vec<u8>,
     wide: bool,
     indexed: bool,
+    check_unit: Option<usize>,
+    has_layers: bool,
 }
 impl<R: Read + Seek> Reader<R> {
     fn copy(&mut self, len: u64, end: u64) -> Result<&mut [u8]> {
@@ -55,12 +57,17 @@ impl<R: Read + Seek> Reader<R> {
         }
         let layers = i16::from_be_bytes(self.copy(2, stop)?.try_into()?).unsigned_abs();
         let indexed = self.indexed;
+        let unit = self.check_unit;
+        self.has_layers |= layers != 0;
         let mut pixels = 0u64;
         let mut ranges = Vec::new();
         let size = if self.wide { 8 } else { 4 };
         for _ in 0..layers {
             let record = self.copy(18, stop)?;
             let channels = u16::from_be_bytes([record[16], record[17]]);
+            let shape = unit
+                .map(|b| super::check::Size::from_record(record, b))
+                .transpose()?;
             ensure!(channels <= 64, "NotSupportedError");
             // Keep the channel ids, but never let a truncated entry spill into
             // the next section. A PSB can have 64-bit lengths within a layer.
@@ -72,12 +79,22 @@ impl<R: Read + Seek> Reader<R> {
                     u32::from_be_bytes(desc[2..].try_into()?) as u64
                 };
                 pixels = pixels.checked_add(len).context("DataError")?;
-                if indexed && len > 0 {
+                if let Some(size) = shape
+                    && len > 0
+                {
+                    let channel = i16::from_be_bytes(desc[..2].try_into()?);
+                    ensure!(
+                        (-1..=2).contains(&channel) && len >= 2 && ranges.len() < 131072,
+                        "NotSupportedError"
+                    );
+                    ranges.push((len, false, Some(size)));
+                    desc[2..].fill(0);
+                } else if indexed && len > 0 {
                     ensure!(len >= 2 && ranges.len() < 131072, "NotSupportedError");
                     let inline = len <= 32768;
                     let encoded = if inline { len + 16 } else { 18 };
                     desc[2..].copy_from_slice(&encoded.to_be_bytes()[8 - size as usize..]);
-                    ranges.push((len, inline));
+                    ranges.push((len, inline, None));
                 } else {
                     desc[2..].fill(0);
                 }
@@ -89,9 +106,14 @@ impl<R: Read + Seek> Reader<R> {
         let remain = stop - self.at;
         ensure!(pixels <= remain && remain - pixels < 4, "DataError");
         let before = self.out.len();
-        for (len, inline) in ranges {
+        for (len, inline, check) in ranges {
             let start = self.at + 2;
             let end = self.at + len;
+            if let Some(size) = check {
+                size.check(&mut self.src, self.wide, len)?;
+                self.at = end;
+                continue;
+            }
             let mode = self.copy(2, stop)?;
             ensure!(mode[0] == 0 && mode[1] <= 3, "NotSupportedError");
             ensure!(self.out.len() + 16 <= LIMIT, "NotSupportedError");
@@ -155,26 +177,39 @@ impl<R: Read + Seek> Reader<R> {
     }
 }
 pub(super) fn compact(src: impl Read + Seek, len: u64, indexed: bool) -> Result<(Vec<u8>, u64)> {
+    collect(src, len, indexed, false)
+}
+fn collect(src: impl Read + Seek, len: u64, indexed: bool, verify: bool) -> Result<(Vec<u8>, u64)> {
     let mut r = Reader {
         src,
         at: 0,
         out: Vec::new(),
         wide: false,
         indexed,
+        check_unit: None,
+        has_layers: false,
     };
     let header = r.copy(26, len)?;
     ensure!(&header[..4] == b"8BPS", "DataError");
-    if indexed {
+    if indexed || verify {
         ensure!(
             matches!(&header[22..26], [0, 8 | 16 | 32, 0, 1 | 3]),
             "NotSupportedError"
         );
     }
+    let merged = if verify {
+        Some(super::check::Size::from_header(header)?)
+    } else {
+        None
+    };
     r.wide = match &header[4..6] {
         [0, 1] => false,
         [0, 2] => true,
         _ => bail!("DataError"),
     };
+    if verify {
+        r.check_unit = Some(usize::from(r.out[23]) / 8);
+    }
     r.pass(false, len)?; // colour mode data
     r.pass(false, len)?; // resolutions, profiles, paths and other resources
     let at = r.out.len();
@@ -185,13 +220,24 @@ pub(super) fn compact(src: impl Read + Seek, len: u64, indexed: bool) -> Result<
         r.remaining(end)?;
         r.finish(at, r.wide);
     }
+    if !r.has_layers
+        && let Some(size) = merged
+    {
+        size.check(&mut r.src, r.wide, len - end)?;
+    }
     r.out.extend_from_slice(&[0, 0]); // merged image compression, never decoded
     Ok((r.out, end))
 }
 pub fn read(files: &Files, args: &serde_json::Value) -> Result<Vec<u8>> {
     let key: Key = serde_json::from_value(args["key"].clone())?;
-    files.inspect(&key, None, |file, len| {
-        compact(BufReader::new(file), len, false).map(|p| p.0)
+    let verify = args["copy"] == true;
+    let stamp = if verify {
+        Some(args["stamp"].as_str().context("NotReadableError")?)
+    } else {
+        None
+    };
+    files.inspect(&key, stamp, |file, len| {
+        collect(BufReader::new(file), len, false, verify).map(|p| p.0)
     })
 }
 

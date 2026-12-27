@@ -3,8 +3,14 @@ async function batch({formats={jpeg:false,png:false,webp:false,psd:true},source=
   const api=TypeRDesktop,root=window.benchDirectory;
   const before=api.copyPsd,writer=api.psdWriter;
   const prior=window.showDirectoryPicker;
-  let copied=0,encoded=0,files=0;
+  let copied=0,encoded=0,files=0,scans=0;
+  const check=api.psdCopyInfo;
   if(before&&watch){
+    api.psdCopyInfo=async file=>{
+      const info=await check(file);
+      if(info)scans++;
+      return info;
+    };
     api.copyPsd=async(...args)=>{
       const result=await before(...args);
       if(result)copied++;
@@ -52,10 +58,10 @@ async function batch({formats={jpeg:false,png:false,webp:false,psd:true},source=
     const ms=performance.now()-t0;
     const dir=await root.getDirectoryHandle("PSD");
     for await(const entry of dir.values())if(entry.kind==="file")files++;
-    return {copied,encoded,files,ms,replace};
+    return {copied,encoded,files,ms,replace,scans};
   }finally{
     window.showDirectoryPicker=prior;
-    if(before&&watch){api.copyPsd=before;api.psdWriter=writer;}
+    if(before&&watch){api.copyPsd=before;api.psdWriter=writer;api.psdCopyInfo=check;}
   }
 }
 module.exports=batch;

@@ -1,5 +1,6 @@
 //! Decode the layer and its masks directly from an already granted, stamped
 //! file. The worker keeps its original snapshot for unsupported or stale data.
+mod check;
 pub mod metadata;
 pub mod snapshot;
 pub mod text;

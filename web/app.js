@@ -20362,9 +20362,16 @@
     // turn comes; one closed before then is left out, unless it is a page of the chapter, which
     // is then read from its file as the pages no tab shows are.
     const task = background(T("Batch Save"));
+    const copyBatch = root && window.TypeRDesktop?.psdCopyInfo && !action && formats.length === 1 && formats[0].id === "psd";
+    let nextUpdate = 0;
     for (const [index, { item, outputs }] of plan.entries()) {
       task.say(fill(T("Saving {current}/{total}: {name}…"), { current: index + 1, total: plan.length, name: item.name }));
-      await nextPaint();
+      // A checked native copy already yields to the UI during file I/O.
+      // Let several small pages finish within the same display frame.
+      if (!copyBatch || item.doc || !/\.ps[db]$/i.test(item.name) || performance.now() >= nextUpdate) {
+        await nextPaint();
+        nextUpdate = performance.now() + 16;
+      }
       const paged = item.page && chapter && chapter.pages.includes(item.page) ? item.page : null;
       let doc = item.doc && app.docs.includes(item.doc) ? item.doc : (paged && app.docs.find((one) => one.path === pageKey(paged))) || null;
       if (!doc && (item.doc || item.page) && !paged) continue;
@@ -20376,7 +20383,7 @@
         if (!doc) {
           const local = root && window.TypeRDesktop?.psdWriter;
           file = paged ? await chapterFile(paged, !!local) : item.file || (local ? await openSource(item.handle) : await item.handle.getFile());
-          doc = await ops.readDetached(file, item.name);
+          doc = await ops.readDetached(file, item.name, false, !!copyBatch);
         }
         release = ops.holdForWrite(doc);
         if (action) {
