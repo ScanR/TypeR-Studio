@@ -41,6 +41,80 @@ fn locate(before: &[u16], after: &[u16], start: usize, end: usize) -> [u32; 4] {
 pub(crate) fn white(c: u16) -> bool {
     matches!(c,9..=13 |32|160|0x1680|0x2000..=0x200a|0x2028|0x2029|0x202f|0x205f|0x3000|0xfeff)
 }
+// A correction with the same word count keeps manual line breaks, even
+// when the replacement uses different spacing. Longer rewrites use the
+// unchanged prefix and suffix after the optional paragraph reflow.
+fn words(s: &[u16]) -> impl Iterator<Item = (usize, &[u16])> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while at < s.len() && white(s[at]) {
+            at += 1;
+        }
+        if at == s.len() {
+            return None;
+        }
+        let start = at;
+        while at < s.len() && !white(s[at]) {
+            at += 1;
+        }
+        Some((start, &s[start..at]))
+    })
+}
+const REFLOW: i32 = -1;
+const INVALID: i32 = -2;
+fn revise(
+    source: &[u16],
+    n: usize,
+    changes: &mut Vec<[u32; 4]>,
+    unboxed: bool,
+    wrapped: bool,
+) -> i32 {
+    changes.clear();
+    let Some((before, after)) = source.split_at_checked(n) else {
+        return INVALID;
+    };
+    if !wrapped && !after.contains(&13) {
+        if !before.windows(2).any(|s| s == [45, 13]) {
+            let mut left = words(before);
+            let mut right = words(after);
+            for count in 0..=256 {
+                match (left.next(), right.next()) {
+                    (None, None) => return changes.len() as i32,
+                    (Some((a, old)), Some((b, new))) if count < 256 => {
+                        if old != new {
+                            changes.push([
+                                a as u32,
+                                (a + old.len()) as u32,
+                                (n + b) as u32,
+                                new.len() as u32,
+                            ]);
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            changes.clear();
+        }
+        if unboxed && before.contains(&13) {
+            return REFLOW;
+        }
+    }
+    changes.push(locate(before, after, usize::MAX, usize::MAX));
+    1
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn edit_revision(unboxed: bool, wrapped: bool) -> i32 {
+    RUNS.with_borrow_mut(|s| {
+        revise(
+            &s.edit.source,
+            s.mask.len(),
+            &mut s.edit.changes,
+            unboxed,
+            wrapped,
+        )
+    })
+}
+
 impl Edit {
     fn unwrap_lines(
         &mut self,
@@ -353,6 +427,43 @@ pub extern "C" fn edit_text() -> *const u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_corrections_keep_handmade_breaks_and_gaps() {
+        let mut jobs = vec![];
+        let mut check = |a: &str, b: &str, unboxed, wrapped| {
+            let mut src = a.encode_utf16().collect::<Vec<_>>();
+            let len = src.len();
+            src.extend(b.encode_utf16());
+            (revise(&src, len, &mut jobs, unboxed, wrapped), jobs.clone())
+        };
+        assert_eq!(
+            check("Gasp!\r   A 🐱", "Gasp! A\t🐱", true, false),
+            (0, vec![])
+        );
+        assert_eq!(
+            check("Gasp!\r   A 🐱", "Stop!   A\t🐶", true, false),
+            (2, vec![[0, 5, 13, 5], [11, 13, 23, 2]])
+        );
+        assert_eq!(
+            check("bon-\rjour", "bonjour", true, false),
+            (REFLOW, vec![])
+        );
+        assert_eq!(
+            check("bon-\rjour", "bonjour", true, true),
+            (1, vec![[3, 5, 12, 0]])
+        );
+        assert_eq!(check("La\rnuit", "La nuit tombe", true, false).0, REFLOW);
+        assert_eq!(check("La\rnuit", "La nuit tombe", false, false).0, 1);
+        assert_eq!(
+            check(&"x ".repeat(256), &"y ".repeat(256), false, false).0,
+            256
+        );
+        assert_eq!(
+            check(&"x ".repeat(257), &"y ".repeat(257), false, false).0,
+            1
+        );
+        assert_eq!(revise(&[], 1, &mut jobs, true, false), INVALID);
+    }
     #[test]
     fn joining_resolves_successive_cuts_on_the_already_joined_word() {
         let mut edit = Edit {

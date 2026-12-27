@@ -166,6 +166,12 @@ window.TypeRLettering = function (host) {
   // words so an unchanged italic or bold run keeps its range.
   function revised(layer,doc,value,box) {
     const before = textOf(layer), lt = layer.params.layerText;
+    const wrap = text=>{
+      const vertical = lt.orientation === "vertical";
+      return PS.wrapWords(text,lt.textStyleRange[0].textStyle,Math.max(1,vertical ? box.height : box.width),doc.resolution,null,vertical).join("\r");
+    };
+    const native = window.TypeRDesktop?.reviseText?.(lt,value,wrap);
+    if (native !== undefined) return native ? host.withText(layer,native) : {...layer};
     const old = [...before.matchAll(/\S+/gu)], words = value.match(/\S+/gu) || [];
     if (!value.includes("\r") && old.length <= 256 && old.length === words.length && !/-\r/.test(before)) {
       const hits = [], changes = [];
@@ -178,8 +184,7 @@ window.TypeRLettering = function (host) {
       return hits.length ? host.replaced(layer,hits,changes) : {...layer};
     }
     if (before.includes("\r") && !value.includes("\r") && !lt.textShape?.[0]?.box) {
-      const vertical = lt.orientation === "vertical";
-      value = PS.wrapWords(value,lt.textStyleRange[0].textStyle,Math.max(1,vertical ? box.height : box.width),doc.resolution,null,vertical).join("\r");
+      value = wrap(value);
     }
     let start=0, tail=0;
     const n = Math.min(before.length,value.length);

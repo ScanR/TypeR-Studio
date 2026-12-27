@@ -375,6 +375,9 @@ window.TypeRStudioTools = function (host) {
       if (lt.paragraphStyleRange) lt.paragraphStyleRange = lt.paragraphStyleRange.map((r) => ({...r,from:move(r.from),to:move(r.to)}));
       lt.textKey = after;
     }
+    return withText(layer,lt);
+  }
+  function withText(layer,lt) {
     const name = lt.textKey.replace(/[\r\n]+/g," ").slice(0,60) || layer.name;
     return { ...layer, params:{ ...layer.params, layerText:lt }, name, raster:null, source:null };
   }
@@ -1241,7 +1244,7 @@ window.TypeRStudioTools = function (host) {
   }
 
   const lettering = window.TypeRLettering({ ...host, command, ask, check, number, choice, text, element, named, texts,
-    eachPage, pagesFor, pick, editPages, replaced, textOf, open, chapterPages, scopeFields });
+    eachPage, pagesFor, pick, editPages, replaced, withText, textOf, open, chapterPages, scopeFields });
   return {
     lettering, runFilter:filter, adjustment, drawGuides, layout, smartBlur, editContents, updateContents,
     isContents: (doc) => contents.has(doc),

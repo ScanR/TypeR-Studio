@@ -619,7 +619,6 @@
     if(!ptr)return;
     const chars=new Uint16Array(api.memory.buffer,ptr,units);
     const jobs=new Uint32Array(api.memory.buffer,api.edit_changes(),hits.length*4);
-    const markers=new Uint32Array(api.memory.buffer,api.edit_markers(),paragraphs.length*2);
     let at=putText(chars,0,lt.textKey);
     if(!variable)putText(chars,n,replacement);
     for(let i=0;i<hits.length;i++){
@@ -630,6 +629,29 @@
       jobs[i*4+2]=at;jobs[i*4+3]=text.length;
       if(variable)at=putText(chars,at,text);
     }
+    return finishReplacement(lt,paragraphs,api);
+  });
+  // Undefined requests the original editor path. A null result keeps
+  // the layer, including the original line breaks and its raster, intact.
+  desktop.reviseText=(lt,after,wrap)=>engine(null,api=>{
+    const before=lt.textKey;
+    if(typeof before!=="string"||typeof after!=="string")return;
+    const paragraphs=lt.paragraphStyleRange||[];
+    for(let wrapped=0;wrapped<=1;wrapped++){
+      const units=before.length+after.length;
+      const ptr=editInput(api,lt,lt.textStyleRange,units,0,paragraphs.length*2);
+      if(!ptr)return;
+      const chars=new Uint16Array(api.memory.buffer,ptr,units);
+      putText(chars,putText(chars,0,before),after);
+      const n=api.edit_revision(!lt.textShape?.[0]?.box,wrapped);
+      if(n===0)return null;
+      if(n>0)return finishReplacement(lt,paragraphs,api);
+      if(n!==-1||!wrap||wrapped)return;
+      after=wrap(after);
+    }
+  });
+  function finishReplacement(lt,paragraphs,api){
+    const markers=new Uint32Array(api.memory.buffer,api.edit_markers(),paragraphs.length*2);
     for(let i=0;i<paragraphs.length;i++){
       const {from,to}=paragraphs[i];
       if(!Number.isInteger(from)||!Number.isInteger(to)||from<0||to<0||from>0xffffffff||to>0xffffffff)return;
@@ -645,7 +667,7 @@
       out.paragraphStyleRange=paragraphs.map((p,i)=>({...p,from:edges[2*i],to:edges[2*i+1]}));
     }
     return out;
-  });
+  }
   desktop.patchStyles=(lt,range,patch)=>engine(null,api=>{
     const [a,b]=range;
     if(!Number.isInteger(a)||!Number.isInteger(b)||a<0||b<0||a>0xffffffff||b>0xffffffff||typeof lt.textKey!=="string")return;

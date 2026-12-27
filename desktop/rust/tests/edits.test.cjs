@@ -77,6 +77,27 @@ async function evaluate(total){
     if(!out.length)out.push({from:0,to:0,textStyle:ranges[0].textStyle});
     return out;
   }
+  // Use the web editor's own correction rules as the oracle. Invoke the
+  // real paragraph and style remapping code, and make the result of an
+  // optional wrap predictable even on two different font installations.
+  const source=await(await fetch("./lettering.js")).text();
+  const start=source.indexOf("  function revised("),end=source.indexOf("  function corrected(",start);
+  let wraps=0;
+  if(start<0||end<=start)throw Error("Correction helper missing");
+  const revised=Function("PS","host","textOf","window",source.slice(start,end)+"; return revised;")(
+    {wrapWords:value=>{wraps++;return value.split(" ");}},
+    {replaced:(layer,hits,values)=>({result:plain(layer.params.layerText,hits,values)})},
+    layer=>layer.params.layerText.textKey,{});
+  function corrections(lt,newText,i){
+    const value={...lt,textShape:[{box:i%3===0}],orientation:i%5?"horizontal":"vertical"};
+    const before=wraps;
+    const expect=revised({params:{layerText:value}},{resolution:72},newText,{width:45,height:23}).result??null;
+    const after=wraps;
+    const got=D.reviseText(value,newText,s=>{wraps++;return s.replace(/ /g,"\r");});
+    check("correction",expect,got,i,{before:value.textKey,newText});
+    check("reflow",after-before,wraps-after,i,{before:value.textKey,newText});
+    if(got?.paragraphStyleRange.length)got.paragraphStyleRange[0].private=-1;
+  }
   let replacements=0;
   Object.assign(D,off);
   try{
@@ -104,6 +125,8 @@ async function evaluate(total){
       const expected=plain(lt,hits,value);
       const changed=hooks.replaceText(lt,hits,value);
       check("bulk",expected,changed,i,{before,affected:hits.length});
+      corrections(lt,after,i);
+      if(i%3===0)corrections(lt,before.replace(/\s+/gu," ").replace(/[aA]/g,"cinq"),i);
       if(before.length){
         const pick=Array.from({length:1+random(18)},()=>({at:random(before.length)}));
         check("split",selected(lt,pick),hooks.copyStyles(lt,pick),i);
@@ -125,6 +148,7 @@ test("Styled text updates and replacement",async t=>{
     t.diagnostic(JSON.stringify(r));
     assert.deepEqual(r.errors,[]);
     assert.equal(r.counts.bulk,n);
+    assert.equal(r.counts.correction,n+Math.ceil(n/3));
     assert.ok(r.counts.split>n*.90);
   });
   await t.test("interactive editing and 124 simultaneous replacements",async t=>{
