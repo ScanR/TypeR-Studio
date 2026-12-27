@@ -32,6 +32,22 @@
     if(raster)attach(); else load().then(attach);
     return worker;
   }
+  // Attach code to the first inference request. An older signed worker
+  // simply ignores the extra field. Neither worker receives a file grant.
+  desktop.createVisionWorker=(engine)=>{
+    const worker=engine==="lama"?new Worker("lama-worker.js"):new Worker("textmask-worker.js",{name:engine});
+    const post=worker.postMessage.bind(worker);
+    worker.postMessage=(data,transfers)=>{
+      if(!raster||data?.task)return post(data,transfers);
+      try{post({...data,wasmKernels:raster},transfers);}
+      catch(error){
+        if(error.name!=="DataCloneError")throw error;
+        post({...data,wasmKernels:rasterBytes},transfers);
+      }
+      worker.postMessage=post;
+    };
+    return worker;
+  };
   desktop.createFlowWorker=()=>rasterWorker("flow-worker.js");
   desktop.screenDetector=(small,plain)=>{
     const w=small.width,h=small.height,n=w*h;

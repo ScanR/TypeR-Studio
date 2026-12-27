@@ -158,7 +158,7 @@
       clearTimeout(idleTimer);
       if (workerEngine !== engine) release();
       workerEngine = engine;
-      if (!worker) worker = new Worker("textmask-worker.js", { name: engine });
+      if (!worker) worker = window.TypeRDesktop?.createVisionWorker?.(engine) || new Worker("textmask-worker.js", { name: engine });
       const abort = () => fail(signal.reason);
       const finish = () => {
         if (signal) signal.removeEventListener("abort", abort);

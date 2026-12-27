@@ -28,10 +28,11 @@ const run = async ({ image, mask }) => {
   const rgba = new Uint8ClampedArray(image);
   const hole = new Uint8Array(mask);
   const plane = SIZE * SIZE;
-  const pixels = new Float32Array(plane * 3);
-  const holes = new Float32Array(plane);
-  let grayscale = true;
-  for (let i = 0; i < plane; i++) {
+  const prepared = self.TypeRVision?.rgb(rgba, hole);
+  const pixels = prepared?.rgb || new Float32Array(plane * 3);
+  const holes = prepared?.holes || new Float32Array(plane);
+  let grayscale = prepared?.grey ?? true;
+  if (!prepared) for (let i = 0; i < plane; i++) {
     if (rgba[i * 4] !== rgba[i * 4 + 1] || rgba[i * 4] !== rgba[i * 4 + 2]) grayscale = false;
     pixels[i] = rgba[i * 4] / 255;
     pixels[plane + i] = rgba[i * 4 + 1] / 255;
@@ -43,10 +44,22 @@ const run = async ({ image, mask }) => {
     mask: new ort.Tensor("float32", holes, [1, 1, SIZE, SIZE]),
   };
   const started = Date.now();
-  const results = await session.run(feeds);
-  const output = results[session.outputNames[0]];
-  const data = output.data instanceof Float32Array ? output.data : await output.getData();
-  // Outside the mask, the page as it was, to the bit
+  let results;
+  try {
+    results = await session.run(feeds);
+  } finally {
+    for (const tensor of Object.values(feeds)) tensor.dispose?.();
+  }
+  try {
+    const output = results[session.outputNames[0]];
+    const data = output.data instanceof Float32Array ? output.data : await output.getData();
+    const out = self.TypeRVision?.restore(rgba, hole, data, grayscale) || restore(rgba, hole, data, grayscale, plane);
+    return { image: out.buffer, device, ms: Date.now() - started };
+  } finally {
+    for (const tensor of Object.values(results)) tensor.dispose?.();
+  }
+};
+const restore = (rgba, hole, data, grayscale, plane) => {
   const out = new Uint8ClampedArray(plane * 4);
   for (let i = 0; i < plane; i++) {
     if (hole[i]) {
@@ -65,8 +78,7 @@ const run = async ({ image, mask }) => {
     }
     out[i * 4 + 3] = 255;
   }
-  if (output.dispose) output.dispose();
-  return { image: out.buffer, device, ms: Date.now() - started };
+  return out;
 };
 
 self.onmessage = (event) => {
@@ -80,6 +92,7 @@ self.onmessage = (event) => {
         self.postMessage({ id, done: true });
         return;
       }
+      self.initVision?.(event.data.wasmKernels);
       const done = await run({ image, mask });
       self.postMessage({ id, image: done.image, device: done.device, ms: done.ms }, [done.image]);
     } catch (error) {

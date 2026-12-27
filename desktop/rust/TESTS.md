@@ -44,6 +44,7 @@ La compilation `--features automation` accepte des commandes de test dans deux t
 | `paper` | Nettoyage des bulles et des cartouches sur papier uni ou dégradé. Vérification des hachures, des trames, des bordures et des traits qui traversent la zone. |
 | `ground` | Placement des images générées avec déplacement et zoom, ordre des candidats ex æquo, correction par histogramme, application et annulation hors ligne. |
 | `coverage`, `stencil` | Sélections combinées et déplacées hors page, tracés de travail avec contour progressif, transparence, masque rapide, échantillonnage de Smart Paste et marges des masques PSD. |
+| `vision` | Moji et SafInk sur sorties de modèles déterministes, traitement des doublons, recadrage des zones, conversion des canaux et restauration LaMa, seconde lecture des trames dans le worker. |
 | `pen` | Plume sur 8 niveaux de zoom, déplacement et sélection de points, tracés ouverts, fermés, contours SVG, peinture, annulation et réouverture au format PSD. |
 | `layers` | Composition de 18 modes, décalages et opacités, zones partielles, sélection du fond, invalidation des textures et comparaison GPU avec le calcul Rust. |
 | `levels`, `blur`, `styles`, `mesh`, `warp`, `pixels` | Niveaux, histogrammes de la zone sélectionnée, luminosité et contraste, conversion en gris, flous de calques, styles, modes de fusion, transparence, déformation de texte, sélections et dégradés. Les contrôles portent sur le résultat en mémoire et sur la présence effective du chemin Rust. |

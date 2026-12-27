@@ -722,7 +722,7 @@
     clearTimeout(idleTimer);
     if (worker) return worker;
     try {
-      worker = new Worker("lama-worker.js");
+      worker = window.TypeRDesktop?.createVisionWorker?.("lama") || new Worker("lama-worker.js");
     } catch (error) {
       throw new GenerativeError("local", "This browser can't run the model in the background.");
     }

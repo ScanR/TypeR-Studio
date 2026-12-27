@@ -259,12 +259,19 @@ function* inputs(data, width, height, moji, referenceSize) {
       const inputW = Math.max(minimum, Math.ceil(w / 32) * 32), inputH = Math.max(minimum, Math.ceil(h / 32) * 32);
       const padX = Math.floor((inputW - w) / 2), padY = Math.floor((inputH - h) / 2);
       const ctx = new OffscreenCanvas(inputW, inputH).getContext("2d");
-      if (detail && !("filter" in ctx)) continue;
-      ctx.fillStyle = referenceSize ? "#fff" : "#727272";
-      ctx.fillRect(0, 0, inputW, inputH);
-      if (detail) ctx.filter = "blur(1px)";
-      ctx.drawImage(source, padX, padY, w, h);
-      if (detail) localContrast(ctx, inputW, inputH);
+      if (detail && !("filter" in ctx)) {
+        // Some desktop engines expose OffscreenCanvas without filters.
+        // Keep the second contrast pass for tiny letters on screentones.
+        if (!self.TypeRVision) continue;
+        ctx.drawImage(source, padX, padY, w, h);
+        if (!self.TypeRVision.contrast(ctx, inputW, inputH, referenceSize ? 255 : 114)) continue;
+      } else {
+        ctx.fillStyle = referenceSize ? "#fff" : "#727272";
+        ctx.fillRect(0, 0, inputW, inputH);
+        if (detail) ctx.filter = "blur(1px)";
+        ctx.drawImage(source, padX, padY, w, h);
+        if (detail) localContrast(ctx, inputW, inputH);
+      }
       const tile = { ...region, detail, inputW, inputH, padX, padY, sx: w / region.width, sy: h / region.height };
       yield { tile, ctx };
     }
@@ -289,13 +296,14 @@ const run = async ({ data, width, height, confidence, api, install, referenceSiz
         if (tile.detail && (error.kind === "network" || error.kind === "quota")) continue;
         throw error;
       }
-      count += paint(null, width, tile, found, blocks);
+      count += self.TypeRVision?.paint(tile, found, blocks) ?? paint(null, width, tile, found, blocks);
       continue;
     }
     const rgba = ctx.getImageData(0, 0, inputW, inputH).data;
     const plane = inputW * inputH;
-    const rgb = new Float32Array(3 * plane);
-    for (let c = 0; c < 3; c++) {
+    const planes = self.TypeRVision?.rgb(rgba);
+    const rgb = planes?.rgb || new Float32Array(3 * plane);
+    if (!planes) for (let c = 0; c < 3; c++) {
       for (let i = 0; i < plane; i++) rgb[c * plane + i] = rgba[i * 4 + c] / 255;
     }
     const input = new ort.Tensor("float32", rgb, [1, 3, inputH, inputW]);
@@ -312,14 +320,16 @@ const run = async ({ data, width, height, confidence, api, install, referenceSiz
       input.dispose();
     }
     try {
-      count += paint(mask, width, tile, blocksOf(outputs.output0, outputs.output1, confidence, blocks ? 4 : 1, inputW, inputH), blocks);
+      const classes = blocks ? 4 : 1;
+      count += self.TypeRVision?.detect(mask, width, tile, outputs.output0, outputs.output1, confidence, classes, blocks)
+        ?? paint(mask, width, tile, blocksOf(outputs.output0, outputs.output1, confidence, classes, inputW, inputH), blocks);
     } finally {
       for (const output of Object.values(outputs)) output.dispose();
     }
   }
   const seconds = (performance.now() - started) / 1000;
   if (blocks) {
-    const merged = mergeBlocks(blocks);
+    const merged = self.TypeRVision?.merge(blocks) ?? mergeBlocks(blocks);
     return { blocks: merged, count: merged.length, seconds, device };
   }
   return { mask, count, seconds, device };
@@ -328,6 +338,7 @@ const run = async ({ data, width, height, confidence, api, install, referenceSiz
 self.onmessage = async ({ data }) => {
   progressOf = (progress) => self.postMessage({ progress });
   try {
+    self.initVision?.(data.wasmKernels);
     const result = await run(data);
     self.postMessage(result, result.mask ? [result.mask.buffer] : result.blocks.map((b) => b.mask.buffer));
   } catch (error) {

@@ -12,6 +12,7 @@ mod lettering;
 mod levels;
 mod material;
 mod mesh;
+mod model;
 mod outline;
 mod pen;
 mod perspective;
