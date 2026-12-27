@@ -4,7 +4,7 @@
 const fs=require("node:fs");
 const path=require("node:path");
 const os=require("node:os");
-const {execFileSync}=require("node:child_process");
+const {execFileSync,spawnSync}=require("node:child_process");
 const root=path.resolve(__dirname,"..");
 const pkg=require("../../package.json");
 const run=(cmd,args,options)=>execFileSync(cmd,args,{cwd:root,stdio:"inherit",...options});
@@ -46,6 +46,11 @@ try{
   fs.copyFileSync(path.join(target,"typer-studio"),executable);
   fs.chmodSync(executable,0o755);
   if(!bench && fs.readFileSync(executable).includes(Buffer.from("TYPER_RUST_AUTOMATION"))) throw Error("Test driver in a release build");
+  // Some ld versions retain the entire local symbol table even when
+  // Cargo requests stripping. Only change the private staging copy.
+  if(spawnSync("codesign",["-d",executable],{stdio:"ignore"}).status===0)
+    run("codesign",["--remove-signature",executable]);
+  run("strip",["-S","-x",executable]);
   const info={
     CFBundleExecutable:"typer-studio",CFBundleName:product,CFBundleDisplayName:product,
     CFBundleIdentifier:pkg.build.appId+(bench?".benchmark":".rust"),

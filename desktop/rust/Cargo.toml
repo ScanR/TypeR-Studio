@@ -99,6 +99,29 @@ panic = "abort"
 inherits = "release"
 lto = "fat"
 
+# Keep full vectorization and unrolling in the native engines, image
+# codecs and Wasm modules. Favor smaller code in the GUI, downloads,
+# installer and variable font instancing. With fat LTO, applying "s" to
+# the executable itself also slows down alignment and PNG processing.
+[profile.production.package]
+typer-studio = { opt-level = 2 }
+crossbeam-channel = { opt-level = "s" }
+http = { opt-level = "s" }
+lzma-rust2 = { opt-level = "s" }
+muda = { opt-level = "s" }
+notify = { opt-level = "s" }
+open = { opt-level = "s" }
+rfd = { opt-level = "s" }
+sevenz-rust2 = { opt-level = "s" }
+sigilbuzz = { opt-level = "s" }
+sigilbuzz-subset = { opt-level = "s" }
+tao = { opt-level = "s" }
+ureq = { opt-level = "s" }
+ureq-proto = { opt-level = "s" }
+webview2-com = { opt-level = "s" }
+wry = { opt-level = "s" }
+zip = { opt-level = "s" }
+
 [profile.dev.package.webp-turbo]
 opt-level = 3
 
