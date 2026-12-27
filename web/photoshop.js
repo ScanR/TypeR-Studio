@@ -451,6 +451,7 @@
   // found by pairsOf in cjk.js); else one upright character.
   const columnPieces = (run) => {
     const { text, style } = run;
+    if (!text) return [];
     if (style.baselineDirection === "cross" && !/[\t]/.test(text)) return [{ text, pair: true }];
     const rotated = style.baselineDirection === "rotated";
     const pairs = rotated ? null : CJK.pairsOf(text);
@@ -516,7 +517,19 @@
   // `ascent` and `descent` how far its ink goes to its right and to its left on the page
   // `stops`: filled with how far along the line the caret is after each character of its
   // text (inside characters set side by side, where they start)
+  let rowMetrics;
+  const composedRow = (runs, resolution, column, stops) => window.TypeRDesktop?.layout?.row?.(
+    runs, resolution, column, stops, rowMetrics ||= {
+      tab: TAB_STOP, sizePxOf, shownText, sameLetters, spacingOf, lettersOf, runMetrics,
+      columnMetrics, columnPieces, uprightBaseOf, uprightGlyph,
+      set(style, size) {
+        setRunFont(measureCtx, style, size);
+        measureCtx.textAlign = "left";
+      },
+    });
   const measureColumn = (runs, resolution, stops) => {
+    const row = composedRow(runs, resolution, true, stops);
+    if (row) return row;
     let index = 0;
     if (stops) stops[0] = 0;
     const stopAt = (from, to, inside, end) => {
@@ -598,6 +611,8 @@
 
   const measureRuns = (runs, resolution) => {
     if (runs.length && runs[0].vertical) return measureColumn(runs, resolution);
+    const row = composedRow(runs, resolution, false);
+    if (row) return row;
     let advance = 0;
     let ascent = 0;
     let descent = 0;

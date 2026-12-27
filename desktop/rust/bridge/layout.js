@@ -2,14 +2,17 @@
 // fonts the editor uses for drawing. Keep callbacks local to one operation,
 // including when a font resolver re-enters the paragraph engine.
 (()=>{
-  let module,idle;
+  let module;
+  // Wrapping calls back to measure candidate lines, and a measurement
+  // can in turn ask for a different font. Retain one instance per active
+  // depth so a chapter does not instantiate a module for each paragraph.
+  const idle=[];
   desktop.layoutReady=call("layout").then(bytes=>WebAssembly.compile(bytes)).then(m=>{
     module=m;return true;
   }).catch(()=>false);
   function engine(callbacks,work){
     if(!module)return;
-    const slot=idle||{current:null};
-    idle=null;
+    const slot=idle.pop()||{current:null};
     try{
       slot.api??=new WebAssembly.Instance(module,{measure:{
         width:(a,b,mode)=>slot.current.width(a,b,mode),
@@ -22,7 +25,7 @@
       }}).exports;
       slot.current=callbacks;
       const result=work(slot.api);
-      if(slot.api.memory.buffer.byteLength<=4*1024*1024)idle=slot;
+      if(idle.length<4&&slot.api.memory.buffer.byteLength<=4*1024*1024)idle.push(slot);
       return result;
     }finally{
       slot.current=slot.cuts=null;
@@ -111,6 +114,81 @@
   }
   desktop.layout={
     dictionary,asian,
+    // Each run supplies shaping and style information directly from the
+    // renderer. The placement arrays refer to the current Wasm call only.
+    row(runs,resolution,column,stops,lib){
+      return engine(null,api=>{
+        const position=new Float64Array(api.memory.buffer,api.row_start(+column,lib.tab),5);
+        const placed=[];
+        let cursor=0;
+        if(stops)stops[0]=0;
+        const mark=(from,to,inside,next)=>{
+          for(let k=from+1;k<to;k++)stops[k]=inside;
+          stops[to]=next;
+        };
+        for(let i=0;i<runs.length;i++){
+          const run=runs[i],style=run.style,size=lib.sizePxOf(style,resolution);
+          const shift=((style.impliedBaselineShift??style.baselineShift)||0)*(resolution/72);
+          const spacing=column?lib.spacingOf(style):0;
+          let pair=0;
+          if(!column){
+            lib.set(style,size);
+            const before=runs[i-1];
+            if(before?.style.kerning&&!style.kerning&&style.autoKern!=="manual"&&before.text&&run.text&&lib.sameLetters(before.style,style,resolution)){
+              const l=lib.shownText({text:before.text.slice(-1),style});
+              const r=lib.shownText({text:run.text[0],style});
+              pair=lib.runMetrics(l+r,style,size).width-lib.runMetrics(l,style,size).width-lib.runMetrics(r,style,size).width;
+            }
+          }
+          api.row_style(size,style.horizontalScale||100,style.verticalScale||100,shift,style.kerning||0,spacing,pair);
+          if(!column){
+            const parts=style.kerning&&size?lib.lettersOf(run.text):run.text.includes("\t")?run.text.split(/(\t)/).filter(Boolean):[run.text];
+            for(const text of parts){
+              if(text==="\t"){api.row_tab();continue;}
+              const shown=lib.shownText({text,style}),m=lib.runMetrics(shown,style,size);
+              const a=m.actualBoundingBoxAscent,d=m.actualBoundingBoxDescent;
+              api.row_text(m.width,m.actualBoundingBoxLeft,m.actualBoundingBoxRight,a,d,m.fontBoundingBoxAscent||a,m.fontBoundingBoxDescent||d,0,0);
+              placed.push({run,shown,text,x:position[0],size,scaleX:position[2],scaleY:position[3],shift});
+            }
+            continue;
+          }
+          for(const piece of lib.columnPieces(run)){
+            const {text}=piece,from=cursor;
+            cursor+=text.length;
+            if(text==="\t"){
+              const next=api.row_tab();
+              if(stops)mark(from,cursor,next,next);
+              continue;
+            }
+            const shown=lib.shownText({text,style});
+            if(piece.side){
+              lib.set(style,size);
+              const m=lib.columnMetrics(shown,style,size,spacing);
+              const base=lib.uprightBaseOf(style,false).base;
+              api.row_text(m.width,m.actualBoundingBoxLeft,m.actualBoundingBoxRight,m.actualBoundingBoxAscent,m.actualBoundingBoxDescent,0,0,piece.lift||0,base);
+              const x=position[0],scaleX=position[2];
+              placed.push({run,shown,x,size,scaleX,scaleY:position[3],shift:position[4]});
+              if(stops){
+                let at=0;
+                for(const letter of lib.lettersOf(text)){
+                  at+=letter.length;
+                  const prefix=at===text.length?m:lib.columnMetrics(lib.shownText({text:text.slice(0,at),style}),style,size,spacing);
+                  mark(from+at-letter.length,from+at,x,x+prefix.width*scaleX);
+                }
+              }
+              continue;
+            }
+            const g=lib.uprightGlyph(style,shown);
+            const next=api.row_glyph(g.w,g.left,g.right,g.rise,g.fall,g.base,g.dx,g.dy);
+            placed.push({run,shown,x:position[0],size,scaleX:position[2],scaleY:position[3],shift,upright:g});
+            if(stops)mark(from,cursor,position[0],next);
+          }
+        }
+        const ptr=api.row_finish(+!runs.length);
+        const [advance,ascent,descent,inkLeft,inkRight,fontAscent,fontDescent]=new Float64Array(api.memory.buffer,ptr,7);
+        return {advance,ascent,descent,inkLeft,inkRight,fontAscent,fontDescent,placed};
+      });
+    },
     place(lines,frame,resolution,paragraph,firstOffset,capitals,axis,defaultSize,vertical,rtl,antiAlias,lib){
       return engine(null,api=>{
         const {measureRuns,sliceRuns,hangsOf,trailingTracking,showInOrder,sizePxOf,weightOf,rectFrom}=lib;

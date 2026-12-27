@@ -3,6 +3,7 @@
 //! when the editor stops lettering or when the last font is released.
 use rustybuzz::Face;
 mod han;
+mod programs;
 mod shaping;
 mod spans;
 use std::cell::RefCell;
@@ -16,9 +17,8 @@ use mask::Mask;
 struct Workspace {
     shape: shaping::Plans,
     spans: spans::Spans,
-    font: Vec<u8>,
+    programs: programs::Programs,
     alternate: Vec<u8>,
-    regional: Vec<u8>,
     regional_shape: shaping::Plans,
     data: Vec<u8>,
     metrics: [f64; 8],
@@ -41,10 +41,7 @@ struct Workspace {
 thread_local! {static GLYPHS:RefCell<Workspace>=RefCell::default();}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn font_bytes(n: usize) -> *mut u8 {
-    if !(1..=24 * 1024 * 1024).contains(&n) {
-        return std::ptr::null_mut();
-    }
+pub extern "C" fn font_bytes(id: u32, n: usize) -> usize {
     GLYPHS.with_borrow_mut(|s| {
         s.paths.clear();
         s.strokes.clear();
@@ -52,8 +49,7 @@ pub extern "C" fn font_bytes(n: usize) -> *mut u8 {
         s.regional_shape.invalidate();
         s.spans.reset();
         s.shape.invalidate();
-        s.font.resize(n, 0);
-        s.font.as_mut_ptr()
+        s.programs.activate(id, n, false)
     })
 }
 #[unsafe(no_mangle)]
@@ -71,7 +67,7 @@ pub extern "C" fn text_bytes(n: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn own_ideographs() -> u32 {
     GLYPHS.with_borrow(|s| {
-        let Some(face) = Face::from_slice(&s.font, 0) else {
+        let Some(face) = Face::from_slice(s.programs.primary(), 0) else {
             return 0;
         };
         let Ok(text) = std::str::from_utf8(&s.data) else {
@@ -124,16 +120,12 @@ pub extern "C" fn fallback_bytes(n: usize) -> *mut u8 {
 // A fallback CJK face can represent several MiB. Keep a separate slot so
 // adjacent Latin and kana letters do not copy it back and forth every time.
 #[unsafe(no_mangle)]
-pub extern "C" fn regional_bytes(n: usize) -> *mut u8 {
-    if !(1..=24 * 1024 * 1024).contains(&n) {
-        return std::ptr::null_mut();
-    }
+pub extern "C" fn regional_bytes(id: u32, n: usize) -> usize {
     GLYPHS.with_borrow_mut(|s| {
         s.paths.retain(|key, _| *key & 0x4_0000 == 0);
         s.strokes.retain(|key, _| key.0 & 0x4_0000 == 0);
-        s.regional.resize(n, 0);
         s.regional_shape.invalidate();
-        s.regional.as_mut_ptr()
+        s.programs.activate(id, n, true)
     })
 }
 
@@ -147,7 +139,7 @@ pub extern "C" fn measure_text(tracking: f64, options: u32) -> *const f64 {
             if !(-1.0..=4.0).contains(&tracking) {
                 return None;
             }
-            let font = Face::from_slice(&s.font, 0)?;
+            let font = Face::from_slice(s.programs.primary(), 0)?;
             let text = std::str::from_utf8(&s.data).ok()?;
             let em = f64::from(font.units_per_em());
             let mut left = f64::INFINITY;
@@ -155,9 +147,9 @@ pub extern "C" fn measure_text(tracking: f64, options: u32) -> *const f64 {
             let mut top = f64::NEG_INFINITY;
             let mut bottom = f64::INFINITY;
             let (shape, secondary) = if options & 512 != 0 {
-                (&mut s.regional_shape, &s.regional)
+                (&mut s.regional_shape, s.programs.fallback())
             } else {
-                (&mut s.shape, &s.alternate)
+                (&mut s.shape, s.alternate.as_slice())
             };
             let advance = shaping::walk(shape, &font, text, options, secondary, tracking, |g| {
                 if let Some(b) = g.face.glyph_bounding_box(g.id) {
@@ -218,14 +210,14 @@ pub extern "C" fn add_text(
             {
                 return None;
             }
-            let font = Face::from_slice(&s.font, 0)?;
+            let font = Face::from_slice(s.programs.primary(), 0)?;
             let text = std::str::from_utf8(&s.data).ok()?;
             let regional = options & 512 != 0;
             let turn = options & 2048 != 0;
             let (shape, secondary) = if regional {
-                (&mut s.regional_shape, &s.regional)
+                (&mut s.regional_shape, s.programs.fallback())
             } else {
-                (&mut s.shape, &s.alternate)
+                (&mut s.shape, s.alternate.as_slice())
             };
             let advance = shaping::walk(
                 shape,

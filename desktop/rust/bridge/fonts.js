@@ -9,17 +9,24 @@ if (permissions) {
 // The native watch invalidates this snapshot as soon as the catalogue
 // changes. Keep the opaque revisions in the closures, out of the web API.
 let catalogue;
+const faceReaders=new WeakMap();
+desktop.installedFontBytes=entry=>faceReaders.get(entry.blob)?.();
 const invalidateFaces=()=>{catalogue=undefined;};
 listen("fonts-changed",invalidateFaces);
 window.queryLocalFonts = async ({postscriptNames}={}) => {
   const names = postscriptNames && new Set(postscriptNames);
-  const pending=catalogue ||= call("fonts/list").then(list=>list.map(({id,revision,index,...meta})=>({
-    ...meta,blob:async()=>{
+  const pending=catalogue ||= call("fonts/list").then(list=>list.map(({id,revision,index,...meta})=>{
+    const read=async()=>{
       const bytes=await call("fonts/read",{id,revision,index});
-      if (!bytes) throw new DOMException(meta.fullName,"NotReadableError");
-      return new Blob([bytes]);
-    }
-  })));
+      if(!bytes)throw new DOMException(meta.fullName,"NotReadableError");
+      return bytes.buffer;
+    };
+    // Preserve Blob snapshot semantics for the public font API. The
+    // renderer needs the bytes directly and already has a per-face cache.
+    const blob=async()=>new Blob([await read()]);
+    faceReaders.set(blob,read);
+    return {...meta,blob};
+  }));
   let faces;
   try{faces=await pending;}
   catch(error){if(catalogue===pending)invalidateFaces();throw error;}
@@ -170,19 +177,10 @@ if(platform==="mac"||platform==="linux"){
     return bold?"PingFangSC-Semibold":"PingFangSC-Regular";
   };
   if(platform==="mac"){
-    desktop.preferFontFile=bytes=>{
-      if(!bytes||bytes.byteLength<12||bytes.byteLength>24*1024*1024)return false;
-      const v=new DataView(bytes);
-      const n=v.getUint16(4);
-      if(12+16*n>v.byteLength)return false;
-      for(let i=12;i<12+16*n;i+=16){
-        if(v.getUint32(i)!==0x4f532f32)continue; // OS/2
-        const at=v.getUint32(i+8);
-        if(v.getUint32(i+12)<50||at+50>v.byteLength)return false;
-        return !!(v.getUint32(at+46)&((1<<17)|(1<<18)|(1<<24)|(1<<27)));
-      }
-      return false;
-    };
+    // WebKit can resolve local("PingFangSC-Regular") to a distinct UI
+    // font with blank kana. Other system faces, including large Hiragino
+    // collections, can stay mapped directly from the OS for both variants.
+    desktop.preferFontFile=(ps,bytes)=>/^PingFang(?:SC|HK|TC)-/.test(ps)&&bytes?.byteLength<=24*1024*1024;
     desktop.ideographAxis=(font,lang)=>axes.get(substitute(font,lang));
     desktop.ideographFamily=(font,lang)=>{
       const name=substitute(font,lang);
@@ -265,7 +263,7 @@ if(platform==="mac"||platform==="linux"){
     const existing=fallbacks.get(name);
     if(existing?.bytes!==bytes){
       const family="TypeR-CJK-"+name;
-      const face=new FontFace(family,bytes,{
+      const face=new FontFace(family,found.src||bytes,{
         unicodeRange:"U+2E80-312F, U+3190-9FFF, U+AC00-D7AF, U+F900-FAFF, U+FE30-FE6F, U+FF01-FFEF, U+20000-3FFFF",
         weight:String(found.weight||400)
       });
@@ -276,12 +274,18 @@ if(platform==="mac"||platform==="linux"){
     }
     return bytes;
   }
-  let alternate,regional;
+  let alternate,regional,nextProgram=0;
+  const identifiers=new WeakMap();
+  function identifier(bytes){
+    let id=identifiers.get(bytes);
+    if(!id)identifiers.set(bytes,id=++nextProgram);
+    return id;
+  }
   function setRegional(bytes){
     if(regional===bytes)return true;
-    const p=api.regional_bytes(bytes.length);
+    const p=api.regional_bytes(identifier(bytes),bytes.length);
     if(!p)return false;
-    new Uint8Array(api.memory.buffer,p,bytes.length).set(bytes);
+    if(p!==1)new Uint8Array(api.memory.buffer,p,bytes.length).set(bytes);
     regional=bytes;
     return true;
   }
@@ -335,10 +339,10 @@ if(platform==="mac"||platform==="linux"){
     if(!bytes||!text||text.length>16384)return false;
     if(active!==bytes){
       spanning++;
-      const dst=api.font_bytes(bytes.length);
+      const dst=api.font_bytes(identifier(bytes),bytes.length);
       if(!dst)return false;
-      new Uint8Array(api.memory.buffer,dst,bytes.length).set(bytes);
-      alternate=undefined;
+      if(dst!==1)new Uint8Array(api.memory.buffer,dst,bytes.length).set(bytes);
+      alternate=regional=undefined;
       active=bytes;
     }
     if(!setAlternate(accents.get(bytes)))return false;

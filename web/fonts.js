@@ -198,7 +198,7 @@
         const exact = instanceSettings(ps, known?.style || style, bytes);
         const pinned = await instance(bytes, exact);
         inkBytes = pinned || bytes;
-        if (!pinned && window.TypeRDesktop?.preferFontFile?.(bytes)) {
+        if (!pinned && window.TypeRDesktop?.preferFontFile?.(ps, bytes)) {
           try {
             face = await new FontFace(css, bytes, descriptors).load();
             src = bytes;
@@ -985,7 +985,7 @@
       if (entry?.windowsFile) return entry.windowsFile;
       if (!entry?.blob) throw new Error("No installed font data for " + ps);
     }
-    const buffer = await (await entry.blob()).arrayBuffer();
+    const buffer = await (window.TypeRDesktop?.installedFontBytes?.(entry) || (await entry.blob()).arrayBuffer());
     if (fingerprint) rememberBytes(ps, buffer).catch(() => {});
     return buffer;
   };

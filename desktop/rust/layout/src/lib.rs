@@ -7,6 +7,7 @@ mod frame;
 mod hyphens;
 mod paragraph;
 mod recover;
+mod row;
 mod runs;
 use std::cell::RefCell;
 #[cfg(target_arch = "wasm32")]

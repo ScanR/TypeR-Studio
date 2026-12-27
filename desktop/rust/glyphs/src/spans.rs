@@ -86,7 +86,7 @@ impl Spans {
 pub extern "C" fn prepare_spans(tracking: f64, flags: u32) -> u32 {
     GLYPHS
         .with_borrow_mut(|s| {
-            let font = Face::from_slice(&s.font, 0)?;
+            let font = Face::from_slice(s.programs.primary(), 0)?;
             let text = std::str::from_utf8(&s.data).ok()?;
             s.spans
                 .prepare(&mut s.shape, &font, text, tracking, flags)?;
