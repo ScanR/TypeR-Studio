@@ -209,10 +209,14 @@ impl Studio {
             #[cfg(target_os = "macos")]
             "fonts/preview" => {
                 use base64::{Engine as _, engine::general_purpose::STANDARD};
-                let bytes = crate::fonts::fixer::preview::make(
-                    args["name"].as_str().context("Missing fallback")?,
-                    args["text"].as_str().context("Missing characters")?,
-                )?;
+                let name = args["name"].as_str().context("Missing fallback")?;
+                let bytes = match args.get("text") {
+                    Some(text) => crate::fonts::fixer::preview::make(
+                        name,
+                        text.as_str().context("Missing characters")?,
+                    )?,
+                    None => crate::fonts::substitute(name)?,
+                };
                 Value::String(STANDARD.encode(&bytes))
             }
             "fonts/list" | "fonts/windows" | "fonts/recent" => self.fonts.list(&method[6..]),

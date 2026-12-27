@@ -310,7 +310,7 @@ mod tests {
         let text = notices().unwrap();
         for name in [
             "rar-reader ",
-            "rustybuzz ",
+            "harfrust ",
             "mozjpeg-sys ",
             "wry ",
             "libdeflate-sys ",

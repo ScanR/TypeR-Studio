@@ -54,7 +54,15 @@ impl Copies {
         self.rim_active = false;
         self.inner_active = false;
     }
-    pub fn body(&mut self, p: &Path, x: f64, y: f64, k: [f64; 2], spread: Spread) -> Option<()> {
+    pub fn body(
+        &mut self,
+        p: &Path,
+        x: f64,
+        y: f64,
+        k: [f64; 2],
+        spread: Spread,
+        mut joins: Option<&mut Mask>,
+    ) -> Option<()> {
         if spread.count == 0 {
             return Some(());
         }
@@ -70,7 +78,11 @@ impl Copies {
         }
         self.used = self.used.max(spread.count);
         for (face, &(dx, dy)) in self.faces.iter_mut().zip(&spread.offsets[..spread.count]) {
-            face.paint(p, x + dx, y + dy, k)?;
+            if let Some(local) = joins.as_deref_mut() {
+                face.joined(local, p, x + dx, y + dy, k)?;
+            } else {
+                face.paint(p, x + dx, y + dy, k)?;
+            }
         }
         Some(())
     }

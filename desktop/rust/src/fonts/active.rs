@@ -57,19 +57,44 @@ impl Active {
     fn preferred(&self) -> Option<PathBuf> {
         // Resolve duplicates such as the system's separate PingFang UI
         // collection and a user's corrected copy of an existing typeface.
-        unsafe {
-            let font = CTFont::with_name(&CFString::from_str(&self.name), 12., std::ptr::null());
-            if font.post_script_name().to_string() != self.name {
-                return None;
-            }
-            font.attribute(kCTFontURLAttribute)?
-                .downcast::<CFURL>()
-                .ok()?
-                .to_file_path()?
-                .canonicalize()
-                .ok()
-        }
+        preferred(&self.name)
     }
+}
+fn preferred(name: &str) -> Option<PathBuf> {
+    unsafe {
+        let font = CTFont::with_name(&CFString::from_str(name), 12., std::ptr::null());
+        if font.post_script_name().to_string() != name {
+            return None;
+        }
+        font.attribute(kCTFontURLAttribute)?
+            .downcast::<CFURL>()
+            .ok()?
+            .to_file_path()?
+            .canonicalize()
+            .ok()
+    }
+}
+pub(super) fn fallback(name: &str) -> Option<PathBuf> {
+    if !matches!(
+        name,
+        "LucidaGrande"
+            | "LucidaGrande-Bold"
+            | "GeezaPro"
+            | "GeezaPro-Bold"
+            | "Thonburi"
+            | "Thonburi-Bold"
+            | "KohinoorDevanagari-Regular"
+            | "KohinoorDevanagari-Bold"
+            | "Helvetica"
+            | "Helvetica-Bold"
+            | "Helvetica-Oblique"
+            | "Helvetica-BoldOblique"
+    ) {
+        return None;
+    }
+    let path = preferred(name)?;
+    (path.starts_with("/System/Library/Fonts") || path.starts_with("/System/Library/AssetsV2"))
+        .then_some(path)
 }
 pub(super) fn available(files: &mut Inventory) -> Vec<Active> {
     // The collection returns an immutable array of CTFontDescriptor.

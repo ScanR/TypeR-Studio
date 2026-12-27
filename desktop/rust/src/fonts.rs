@@ -755,6 +755,30 @@ pub fn append_accents(output: &mut Vec<u8>) {
         }
     }
 }
+// Resolve the same Latin sans-serif substitutes that Core Text uses for
+// these scripts. Load only the requested system family. A custom typeface
+// with its own outlines never enters this path.
+#[cfg(target_os = "macos")]
+pub(crate) fn substitute(name: &str) -> Result<Vec<u8>> {
+    let path = active::fallback(name).context("NotFoundError")?;
+    let face = enumerate(&path, "", "")?
+        .into_iter()
+        .find(|f| f.postscript_name == name)
+        .context("NotFoundError")?;
+    let mut f = File::open(&path)?;
+    let size = f.metadata()?.len() as usize;
+    ensure!(size <= 32 * 1024 * 1024, "Unexpected collection");
+    let bytes = if read_at(&mut f, 0, 4)? == b"ttcf" {
+        from_collection(&mut f, size, face.index as usize)?
+    } else {
+        read_at(&mut f, 0, size)?
+    };
+    ensure!(
+        bytes.len() <= 3 * 1024 * 1024 && ttf_parser::Face::parse(&bytes, 0).is_ok(),
+        "Unsupported fallback"
+    );
+    Ok(bytes)
+}
 #[cfg(test)]
 mod collection_tests {
     use super::*;
@@ -797,5 +821,23 @@ mod collection_tests {
         let first = from_collection(&mut file, size, 0).unwrap();
         let raw = ttf_parser::RawFace::parse(&first, 0).unwrap();
         assert!(raw.table(ttf_parser::Tag::from_bytes(b"sbix")).is_some());
+    }
+}
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn fallback_by_supported_family_only() {
+    assert!(substitute("Other").is_err());
+    assert!(substitute("../../Private").is_err());
+    for name in [
+        "GeezaPro",
+        "LucidaGrande",
+        "Thonburi",
+        "KohinoorDevanagari-Regular",
+        "Helvetica",
+    ] {
+        if active::fallback(name).is_some() {
+            let bytes = substitute(name).unwrap();
+            ttf_parser::Face::parse(&bytes, 0).unwrap();
+        }
     }
 }

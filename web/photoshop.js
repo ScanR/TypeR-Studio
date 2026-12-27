@@ -5609,7 +5609,7 @@
     const direct = whole && untransformed && window.TypeRDesktop?.drawGlyphs && fillOf(layer) === 1 &&
       (!stroke || (fullOuterStroke(layer, stroke) && !stroke.part && !stroke.outer && !stroke.third)) &&
       window.TypeRDesktop.drawGlyphs(ctx, lines, e, f, k, antiAlias, oneColourOf(layer), stroke, Fonts.resolve, weightOf, spacingOf,
-        !straight, languageTagOf, stemWidthOf);
+        !straight, languageTagOf, stemWidthOf, directionOf(layer.params.layerText) === "rtl");
     if (!direct && whole === "native") return false;
     if (!direct) drawFromOutlines(canvas, ctx, transform, k, (g, x0, y0, tileW, tileH) => {
       if (lineBounds) {

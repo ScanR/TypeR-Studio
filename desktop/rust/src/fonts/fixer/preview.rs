@@ -45,7 +45,9 @@ unsafe extern "C-unwind" fn point(info: *mut c_void, p: NonNull<CGPathElement>) 
 }
 pub(crate) fn make(name: &str, text: &str) -> Result<Vec<u8>> {
     ensure!(
-        super::super::active::SUBSTITUTES.contains(&name) && text.len() <= 1024,
+        (super::super::active::SUBSTITUTES.contains(&name)
+            || matches!(name, "ArialUnicodeMS" | "AppleSymbols"))
+            && text.len() <= 1024,
         "Unsupported fallback"
     );
     let requested = CFString::from_str(name);
@@ -63,7 +65,7 @@ pub(crate) fn make(name: &str, text: &str) -> Result<Vec<u8>> {
     let mut budget = 48_000usize;
     for ch in text.chars() {
         let code = u32::from(ch);
-        if !matches!(code,0x2e80..=0x9fff|0xac00..=0xd7af|0xf900..=0xfaff|0xfe30..=0xfe6f|0xff01..=0xffef|0x20000..=0x3ffff)
+        if !matches!(code,0x2000..=0x9fff|0xac00..=0xd7af|0xf900..=0xfaff|0xfe30..=0xfe6f|0xff01..=0xffef|0x20000..=0x3ffff)
             || codes.contains_key(&code)
         {
             continue;

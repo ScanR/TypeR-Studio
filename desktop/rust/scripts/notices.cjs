@@ -8,9 +8,13 @@ const {execFileSync}=require("node:child_process");
 const z=require("node:zlib");
 function notices(triple){
   const cargo=process.env.CARGO||"cargo";
+  // Node does not inherit Cargo's jobserver descriptors.
+  const env={...process.env};
+  delete env.CARGO_MAKEFLAGS;
+  delete env.MAKEFLAGS;
   const metadata=JSON.parse(execFileSync(cargo,
     ["metadata","--format-version","1","--filter-platform",triple,"--offline","--locked"],
-    {encoding:"utf8",maxBuffer:24*1024*1024}));
+    {env,encoding:"utf8",maxBuffer:24*1024*1024}));
   const crates=metadata.packages.filter(p=>p.source);
   const documents=new Map();
   const names=[];

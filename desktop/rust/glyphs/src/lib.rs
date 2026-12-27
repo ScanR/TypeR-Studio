@@ -1,7 +1,7 @@
 //! Text shaping and direct coverage of font contours at page resolution.
 //! This is an independent Wasm module. Its entire state can be discarded
 //! when the editor stops lettering or when the last font is released.
-use rustybuzz::Face;
+mod directions;
 mod han;
 mod metadata;
 mod programs;
@@ -21,7 +21,7 @@ struct Workspace {
     shape: shaping::Plans,
     spans: spans::Spans,
     programs: programs::Programs,
-    alternate: Vec<u8>,
+    alternate: programs::Program,
     regional_shape: shaping::Plans,
     data: Vec<u8>,
     metrics: [f64; 10],
@@ -32,6 +32,7 @@ struct Workspace {
     paths: BTreeMap<u32, Path>,
     strokes: BTreeMap<(u32, u32, u32, bool, bool), Path>,
     ink: Mask,
+    join: Mask,
     copies: weight::Copies,
     oversample: usize,
     edge: Mask,
@@ -53,7 +54,7 @@ pub extern "C" fn font_bytes(id: u32, n: usize) -> usize {
     GLYPHS.with_borrow_mut(|s| {
         s.paths.clear();
         s.strokes.clear();
-        s.alternate.clear();
+        s.alternate.allocate(0);
         s.regional_shape.invalidate();
         s.spans.reset();
         s.shape.invalidate();
@@ -75,7 +76,7 @@ pub extern "C" fn text_bytes(n: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn own_ideographs() -> u32 {
     GLYPHS.with_borrow(|s| {
-        let Some(face) = Face::from_slice(s.programs.primary(), 0) else {
+        let Some(face) = s.programs.primary().face() else {
             return 0;
         };
         let Ok(text) = std::str::from_utf8(&s.data) else {
@@ -128,9 +129,9 @@ pub extern "C" fn fallback_bytes(n: usize) -> *mut u8 {
         // The same glyph index in different fallback faces is unrelated.
         s.paths.retain(|key, _| *key < 0x1_0000);
         s.strokes.clear();
-        s.alternate.resize(n, 0);
+
         s.shape.invalidate();
-        s.alternate.as_mut_ptr()
+        s.alternate.allocate(n)
     })
 }
 
@@ -156,7 +157,7 @@ pub extern "C" fn measure_text(tracking: f64, options: u32, small: f64) -> *cons
             if !(-1.0..=4.0).contains(&tracking) {
                 return None;
             }
-            let font = Face::from_slice(s.programs.primary(), 0)?;
+            let font = s.programs.primary().face()?;
             let text = std::str::from_utf8(&s.data).ok()?;
             let em = f64::from(font.units_per_em());
             let mut left = f64::INFINITY;
@@ -168,7 +169,7 @@ pub extern "C" fn measure_text(tracking: f64, options: u32, small: f64) -> *cons
             let (shape, secondary) = if options & 512 != 0 {
                 (&mut s.regional_shape, s.programs.fallback())
             } else {
-                (&mut s.shape, s.alternate.as_slice())
+                (&mut s.shape, &s.alternate)
             };
             let advance = shaping::walk(
                 shape,
@@ -259,9 +260,11 @@ pub extern "C" fn add_text(
             {
                 return None;
             }
-            let font = Face::from_slice(s.programs.primary(), 0)?;
+            let font = s.programs.primary().face()?;
             let text = std::str::from_utf8(&s.data).ok()?;
             let regional = options & 512 != 0;
+            let cursive = options & directions::MIXED != 0
+                && text.chars().any(|c| matches!(c as u32, 0x600..=0x8ff));
             let turn = options & 2048 != 0;
             let oversample = s.oversample as f64;
             let spread = weight::Spread::new(
@@ -280,7 +283,7 @@ pub extern "C" fn add_text(
             let (shape, secondary) = if regional {
                 (&mut s.regional_shape, s.programs.fallback())
             } else {
-                (&mut s.shape, s.alternate.as_slice())
+                (&mut s.shape, &s.alternate)
             };
             let advance = shaping::walk(
                 shape,
@@ -336,8 +339,13 @@ pub extern "C" fn add_text(
                     if s.drawn > 500_000 {
                         return None;
                     }
-                    s.ink.paint(p, dx, dy, scale)?;
-                    s.copies.body(p, dx, dy, scale, spread)?;
+                    if cursive {
+                        s.ink.joined(&mut s.join, p, dx, dy, scale)?;
+                    } else {
+                        s.ink.paint(p, dx, dy, scale)?;
+                    }
+                    s.copies
+                        .body(p, dx, dy, scale, spread, cursive.then_some(&mut s.join))?;
                     let dots =
                         stroke > 0. && text.contains(['.', '…', ':', ';', '!', '?', '·', '。']);
                     let steps = if dots {
@@ -390,7 +398,11 @@ pub extern "C" fn add_text(
                         if s.drawn > 500_000 {
                             return None;
                         }
-                        mask.paint(path, dx, dy, scale)?;
+                        if cursive {
+                            mask.joined(&mut s.join, path, dx, dy, scale)?;
+                        } else {
+                            mask.paint(path, dx, dy, scale)?;
+                        }
                         if band {
                             s.copies
                                 .outline(path, [dx, dy], scale, spread, step < steps)?;
@@ -400,7 +412,25 @@ pub extern "C" fn add_text(
                 },
             )?;
             if expected > 0.0 && (advance * size - expected).abs() > 0.03 {
-                return None;
+                if options & directions::RTL == 0 {
+                    return None;
+                }
+                // The measurement canvas is LTR. A right-to-left paint
+                // can move trailing punctuation into a joined run, losing
+                // a letter spacing, or mirror a bracket. Still require the
+                // exact original layout advance before using these pixels.
+                let layout = shaping::walk(
+                    shape,
+                    &font,
+                    text,
+                    options & !directions::RTL,
+                    secondary,
+                    [spacing / size, small],
+                    |_| Some(()),
+                )?;
+                if (layout * size - expected).abs() > 0.03 {
+                    return None;
+                }
             }
             Some(1)
         })

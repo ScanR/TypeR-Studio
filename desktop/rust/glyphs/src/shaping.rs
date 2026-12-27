@@ -1,9 +1,40 @@
-use rustybuzz::{Direction, Face, Feature, Script, ShapePlan, UnicodeBuffer, ttf_parser::GlyphId};
+use super::directions;
+use super::programs::{Face, Program};
+use harfrust::{Buffer, Direction, Feature, Script, ShapeOptions, ShapePlan, ShaperFont, Tag};
+use ttf_parser::GlyphId;
 
+// Some faces have no positioning table for combining marks. HarfRust
+// centres them using the glyph's ink extents. Measure these after
+// applying the same oblique transform as the renderer.
+struct Slanted<'a, 'b>(&'a Face<'b>);
+impl harfrust::FontFuncs for Slanted<'_, '_> {
+    fn glyph_extents(
+        &self,
+        font: &ShaperFont<'_, '_>,
+        id: harfrust::GlyphId,
+    ) -> Option<harfrust::GlyphExtents> {
+        let mut b = font.default_glyph_extents(id)?;
+        if let Some((lo, hi)) =
+            super::path::slanted(self.0, GlyphId(u16::try_from(id.to_u32()).ok()?))
+        {
+            b.x_bearing = lo.round() as i32;
+            b.width = (hi - lo).round() as i32;
+        }
+        Some(b)
+    }
+}
+struct Plan {
+    options: u32,
+    alternate: bool,
+    direction: Direction,
+    script: Option<Script>,
+    plan: ShapePlan,
+    features: Vec<Feature>,
+}
 #[derive(Default)]
 pub(super) struct Plans {
-    items: Vec<(u32, bool, Direction, Script, ShapePlan)>,
-    scratch: Option<UnicodeBuffer>,
+    items: Vec<Plan>,
+    scratch: Option<Buffer>,
 }
 impl Plans {
     // Plans contain resolved OpenType lookups and are only valid for the
@@ -11,8 +42,9 @@ impl Plans {
     pub fn invalidate(&mut self) {
         self.items.clear();
     }
-    pub(super) fn recycle(&mut self, buffer: rustybuzz::GlyphBuffer) {
-        self.scratch = Some(buffer.clear());
+    pub(super) fn recycle(&mut self, mut buffer: Buffer) {
+        buffer.clear();
+        self.scratch = Some(buffer);
     }
     pub(super) fn shape(
         &mut self,
@@ -20,7 +52,7 @@ impl Plans {
         text: &str,
         options: u32,
         alternate: bool,
-    ) -> rustybuzz::GlyphBuffer {
+    ) -> Option<Buffer> {
         let mut input = self.scratch.take().unwrap_or_default();
         input.push_str(text);
         if options & 0xe0 != 0 {
@@ -31,16 +63,42 @@ impl Plans {
                 _ => "ko",
             };
             if let Ok(tag) = language.parse() {
-                input.set_language(tag);
+                input.set_language(Some(tag));
             }
         }
+        if options & directions::SCRIPT != 0 {
+            input.set_direction(if options & directions::REVERSE != 0 {
+                Direction::RightToLeft
+            } else {
+                Direction::LeftToRight
+            });
+        }
+        let options = super::han::local(font, text, options);
         input.guess_segment_properties();
         let direction = input.direction();
+        let options = if options & directions::SCRIPT != 0
+            && options & directions::RETAIN != 0
+            && input
+                .script()
+                .is_some_and(|s| s != Script::LATIN && s != Script::GREEK && s != Script::CYRILLIC)
+        {
+            options & !10
+        } else {
+            options
+        };
+        let mut shaper = ShaperFont::new(font.font);
+        let oblique = Slanted(font);
+        if options & directions::MIXED != 0
+            && ((options & OBLIQUE != 0 && !font.is_italic()) || alternate && options & 1024 != 0)
+        {
+            shaper.set_font_funcs(Some(&oblique));
+        }
         let script = input.script();
         let mut ranges = if options & 256 != 0 {
             super::han::options(
+                font,
                 text,
-                options & 16 != 0,
+                options,
                 options & 1 == 0 && !(alternate && options & 8192 != 0),
             )
         } else {
@@ -56,20 +114,24 @@ impl Plans {
                 table
                     .features
                     .into_iter()
-                    .any(|f| f.tag == rustybuzz::ttf_parser::Tag::from_bytes(b"kern"))
+                    .any(|f| f.tag == ttf_parser::Tag::from_bytes(b"kern"))
             })
         {
             for (at, _) in text.match_indices(' ') {
                 ranges.push(Feature {
-                    tag: rustybuzz::ttf_parser::Tag::from_bytes(b"kern"),
+                    tag: Tag::new(b"kern"),
                     value: 0,
                     start: at as u32,
                     end: at as u32 + 1,
                 });
             }
         }
-        let pos = self.items.iter().position(|&(o, a, d, s, _)| {
-            ranges.is_empty() && o == options && a == alternate && d == direction && s == script
+        let pos = self.items.iter().position(|p| {
+            ranges.is_empty()
+                && p.options == options
+                && p.alternate == alternate
+                && p.direction == direction
+                && p.script == script
         });
         let index = if let Some(i) = pos {
             i
@@ -77,51 +139,53 @@ impl Plans {
             let mut features = Vec::new();
             for (i, key) in [b"kern", b"liga", b"calt", b"clig"].into_iter().enumerate() {
                 if options & (1 << i) != 0 {
-                    features.push(Feature::new(
-                        rustybuzz::ttf_parser::Tag::from_bytes(key),
-                        0,
-                        ..,
-                    ));
+                    features.push(Feature::new(Tag::new(key), 0, ..));
                 }
             }
             // TypeR's column is laid out in em squares. Substitute the
             // vertical outlines, keeping the horizontal advance used to
             // center the glyph and to set short numeral pairs.
             if options & 16 != 0 {
-                features.push(Feature::new(
-                    rustybuzz::ttf_parser::Tag::from_bytes(b"vert"),
-                    1,
-                    ..,
-                ));
+                features.push(Feature::new(Tag::new(b"vert"), 1, ..));
             }
             if options & CAPS != 0 {
-                features.push(Feature::new(
-                    rustybuzz::ttf_parser::Tag::from_bytes(b"smcp"),
-                    1,
-                    ..,
-                ));
+                features.push(Feature::new(Tag::new(b"smcp"), 1, ..));
             }
             let transient = !ranges.is_empty();
             features.append(&mut ranges);
-            let plan = ShapePlan::new(
-                font,
-                direction,
-                (script != rustybuzz::script::UNKNOWN).then_some(script),
-                input.language().as_ref(),
-                &features,
-            );
+            let plan = ShapePlan::new(font.font, direction, script, input.language(), &features);
             if transient {
-                return rustybuzz::shape_with_plan(font, &plan, input);
+                harfrust::shape(
+                    &shaper,
+                    &mut input,
+                    ShapeOptions::new().plan(Some(&plan)).features(&features),
+                )
+                .ok()?;
+                return Some(input);
             }
             if self.items.len() >= 12 {
                 self.items.remove(0);
             }
             let index = self.items.len();
-            self.items
-                .push((options, alternate, direction, script, plan));
+            self.items.push(Plan {
+                options,
+                alternate,
+                direction,
+                script,
+                plan,
+                features,
+            });
             index
         };
-        rustybuzz::shape_with_plan(font, &self.items[index].4, input)
+        harfrust::shape(
+            &shaper,
+            &mut input,
+            ShapeOptions::new()
+                .plan(Some(&self.items[index].plan))
+                .features(&self.items[index].features),
+        )
+        .ok()?;
+        Some(input)
     }
 }
 
@@ -161,17 +225,36 @@ pub(super) fn walk(
     font: &Face<'_>,
     text: &str,
     options: u32,
-    alternate: &[u8],
+    alternate: &Program,
     geometry: [f64; 2],
     mut emit: impl FnMut(Glyph<'_, '_>) -> Option<()>,
 ) -> Option<f64> {
     let [tracking, small] = geometry;
+    if options & directions::MIXED != 0 {
+        if options & CAPS != 0 {
+            return None;
+        }
+        let mut advance = 0.;
+        directions::segments(text, options, |part, features| {
+            advance = run(
+                cache,
+                font,
+                part,
+                features,
+                alternate,
+                [tracking, 1., advance],
+                &mut emit,
+            )?;
+            Some(())
+        })?;
+        return Some(advance);
+    }
     if options & CAPS == 0
         || font.tables().gsub.is_some_and(|table| {
             table
                 .features
                 .into_iter()
-                .any(|f| f.tag == rustybuzz::ttf_parser::Tag::from_bytes(b"smcp"))
+                .any(|f| f.tag == ttf_parser::Tag::from_bytes(b"smcp"))
         })
     {
         return run(
@@ -228,18 +311,33 @@ fn run(
     font: &Face<'_>,
     text: &str,
     options: u32,
-    alternate: &[u8],
+    alternate: &Program,
     geometry: [f64; 3],
     mut emit: impl FnMut(Glyph<'_, '_>) -> Option<()>,
 ) -> Option<f64> {
     let [tracking, scale, mut advance] = geometry;
-    let mut visit = |face: &Face<'_>, shaped: rustybuzz::GlyphBuffer, alt: bool, part: &str| {
+    let mut visit = |face: &Face<'_>, mut shaped: Buffer, alt: bool, part: &str| {
         let em = f64::from(face.units_per_em()) / scale;
-        for (glyph, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+        let glyphs = shaped.glyph_infos();
+        for (i, (glyph, pos)) in glyphs.iter().zip(shaped.glyph_positions()).enumerate() {
             if glyph.glyph_id == 0 {
                 return None;
             }
-            let step = tracking == 0. || adds_tracking(part, glyph.cluster);
+            let step = if tracking != 0. && options & directions::MIXED != 0 {
+                glyphs
+                    .get(i + 1)
+                    .is_none_or(|next| next.cluster != glyph.cluster)
+                    && directions::track(
+                        part.get(glyph.cluster as usize..)?.chars().next()?,
+                        options,
+                    )
+            } else {
+                tracking == 0.
+                    || (glyphs
+                        .get(i + 1)
+                        .is_none_or(|next| next.cluster != glyph.cluster)
+                        && adds_tracking(part, glyph.cluster))
+            };
             emit(Glyph {
                 step,
                 face,
@@ -251,49 +349,68 @@ fn run(
             })?;
             advance += f64::from(pos.x_advance) / em + if step { tracking } else { 0. };
         }
-        Some(shaped.clear())
+        shaped.clear();
+        Some(shaped)
     };
-    let whole = cache.shape(font, text, options, false);
+    let whole = cache.shape(font, text, options, false)?;
     if whole.glyph_infos().iter().all(|v| v.glyph_id != 0) {
         cache.scratch = Some(visit(font, whole, false, text)?);
     } else {
-        cache.scratch = Some(whole.clear());
-        let alt = Face::from_slice(alternate, 0)?;
-        let mut start = 0;
-        let mut missing = false;
-        for (at, ch) in text.char_indices() {
-            let other = font.glyph_index(ch).is_none();
-            if missing != other {
-                if start < at {
-                    let face = if missing { &alt } else { font };
-                    cache.scratch = Some(visit(
-                        face,
-                        cache.shape(
-                            face,
-                            &text[start..at],
-                            if missing { options & !16 } else { options },
-                            missing,
-                        ),
-                        missing,
-                        &text[start..at],
-                    )?);
-                }
-                start = at;
-                missing = other;
+        // HarfBuzz can compose or decompose a letter from outlines in a
+        // face that lacks its nominal codepoint. Split only where shaping
+        // actually produced .notdef and keep each such cluster intact.
+        let alt = alternate.face()?;
+        let mut cuts: Vec<(usize, bool)> = Vec::new();
+        for glyph in whole.glyph_infos() {
+            let at = glyph.cluster as usize;
+            if let Some((start, missing)) = cuts.last_mut()
+                && *start == at
+            {
+                *missing |= glyph.glyph_id == 0;
+            } else {
+                cuts.push((at, glyph.glyph_id == 0));
             }
         }
-        let face = if missing { &alt } else { font };
-        cache.scratch = Some(visit(
-            face,
-            cache.shape(
+        cache.recycle(whole);
+        let reverse = options & directions::REVERSE != 0;
+        if reverse {
+            cuts.reverse();
+        }
+        if cuts.first()?.0 != 0 {
+            return None;
+        }
+        cuts.dedup_by_key(|v| v.1);
+        let mut part = |index: usize| -> Option<()> {
+            let (start, missing) = cuts[index];
+            let end = cuts.get(index + 1).map_or(text.len(), |x| x.0);
+            let section = text.get(start..end)?;
+            let face = if missing { &alt } else { font };
+            let flags = if missing && options & directions::SCRIPT == 0 {
+                options & !16
+            } else {
+                options
+            };
+            let flags = super::han::edge(
                 face,
-                &text[start..],
-                if missing { options & !16 } else { options },
-                missing,
-            ),
-            missing,
-            &text[start..],
-        )?);
+                if missing { font } else { &alt },
+                text,
+                start,
+                end,
+                flags,
+            )?;
+            let shape = cache.shape(face, section, flags, missing)?;
+            cache.scratch = Some(visit(face, shape, missing, section)?);
+            Some(())
+        };
+        if reverse {
+            for i in (0..cuts.len()).rev() {
+                part(i)?;
+            }
+        } else {
+            for i in 0..cuts.len() {
+                part(i)?;
+            }
+        }
     }
     Some(advance)
 }

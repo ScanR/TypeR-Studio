@@ -13,11 +13,15 @@ async function measure(only){
  const texts=["SI JE","I JUST","I","BAM","VOICI","LI","ICI","IL","IL FAIT","lire","fifififi","fluff","fi","ffi","fl","ffl","of fice","fixe","I AM I","Il le dit !","AVOIR","Où ?","Azerty","Été","Saku.","B. ZAP","Ah... I", "C'EST ÇA","A W A Y","VRAIMENT ?"];
  const styles=[{}, {ligature:false}, {contextualLigatures:false}, {tracking:30}, {tracking:-40,ligature:false}, {tracking:110,contextualLigatures:false}, {tracking:-90,contextualLigatures:false,ligature:false}, {syntheticItalic:true}, {syntheticBold:true},{fontCaps:"smallCaps"},{horizontalScale:85,verticalScale:135,tracking:84}];
  await TypeRFonts.ready(fonts.map(f=>f[1]));
- for(let i=0;i<4;i++){
+ for(let i=0;i<60;i++){
+   let pending=false;
    for(const [,name]of fonts)for(const opt of styles){
-     TypeRFonts.variantOf(TypeRFonts.get(name),opt.ligature!==false,opt.contextualLigatures!==false,!!(opt.tracking||opt.syntheticBold));
+     const variant=TypeRFonts.variantOf(TypeRFonts.get(name),opt.ligature!==false,opt.contextualLigatures!==false,!!(opt.tracking||opt.syntheticBold));
+     if((name==="AvenirNext-Regular"||name==="HiraMinProN-W3")&&opt.tracking===30&&!variant?.endsWith("-liga"))pending=true;
    }
    await document.fonts.ready;await new Promise(r=>setTimeout(r,70));
+   if(!pending&&i>=3)break;
+   if(i===59)throw Error("Alternate face didn't finish loading");
  }
  const doc=ops.newDocument({name:"Dialogues",width:1600,height:2100,resolution:72,background:"#ffffff"});
  const results=[];

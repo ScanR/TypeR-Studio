@@ -4,30 +4,77 @@
 //! to one immutable renderer allocation and never depends on the name.
 use std::collections::VecDeque;
 
+use std::{cell::OnceCell, ops::Deref, sync::Arc};
+
+// Both parsers see the same immutable bytes. The browser only gets the
+// output address on allocation, before either parser takes a reference.
+// The much more numerous table-inspection queries do not create shapers.
+#[derive(Default)]
+pub(super) struct Program {
+    bytes: Arc<Vec<u8>>,
+    font: OnceCell<Option<harfrust::Font>>,
+}
+impl Program {
+    pub fn allocate(&mut self, len: usize) -> *mut u8 {
+        self.font.take();
+        let data = Arc::make_mut(&mut self.bytes);
+        data.resize(len, 0);
+        data.as_mut_ptr()
+    }
+    pub fn face(&self) -> Option<Face<'_>> {
+        let parsed = ttf_parser::Face::parse(&self.bytes, 0).ok()?;
+        let font = self
+            .font
+            .get_or_init(|| {
+                let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = self.bytes.clone();
+                harfrust::Font::new(blob, 0)
+            })
+            .as_ref()?;
+        Some(Face { parsed, font })
+    }
+}
+impl Deref for Program {
+    type Target = [u8];
+    fn deref(&self) -> &Self::Target {
+        &self.bytes
+    }
+}
+pub(super) struct Face<'a> {
+    parsed: ttf_parser::Face<'a>,
+    pub font: &'a harfrust::Font,
+}
+impl<'a> Deref for Face<'a> {
+    type Target = ttf_parser::Face<'a>;
+    fn deref(&self) -> &Self::Target {
+        &self.parsed
+    }
+}
+
 const MAX_FILE: usize = 24 * 1024 * 1024;
 const BUDGET: usize = 32 * 1024 * 1024;
 const SLOTS: usize = 8;
 pub(super) const PRESENT: usize = 1;
 #[derive(Default)]
 pub(super) struct Programs {
-    entries: VecDeque<(u32, Vec<u8>)>,
+    entries: VecDeque<(u32, Program)>,
+    empty: Program,
     primary: u32,
     substitute: u32,
     occupied: usize,
 }
 
 impl Programs {
-    fn get(&self, key: u32) -> &[u8] {
+    fn get(&self, key: u32) -> &Program {
         self.entries
             .iter()
             .rev()
-            .find_map(|(id, data)| (*id == key).then_some(data.as_slice()))
-            .unwrap_or_default()
+            .find_map(|(id, data)| (*id == key).then_some(data))
+            .unwrap_or(&self.empty)
     }
-    pub fn primary(&self) -> &[u8] {
+    pub fn primary(&self) -> &Program {
         self.get(self.primary)
     }
-    pub fn fallback(&self) -> &[u8] {
+    pub fn fallback(&self) -> &Program {
         self.get(self.substitute)
     }
 
@@ -72,8 +119,8 @@ impl Programs {
                     self.occupied -= data.len();
                 }
             }
-            let mut data = vec![0; len];
-            let dst = data.as_mut_ptr() as usize;
+            let mut data = Program::default();
+            let dst = data.allocate(len) as usize;
             self.occupied += len;
             self.entries.push_back((key, data));
             dst
@@ -97,9 +144,9 @@ mod tests {
         assert_eq!(p.activate(0, 15, false), 0);
         assert_eq!(p.activate(2, 15, true), 0);
         assert!(p.activate(1, 20, false) > 1);
-        p.entries[0].1[1] = 7;
+        Arc::get_mut(&mut p.entries[0].1.bytes).unwrap()[1] = 7;
         assert!(p.activate(2, 40, true) > 1);
-        p.entries[1].1[2] = 9;
+        Arc::get_mut(&mut p.entries[1].1.bytes).unwrap()[2] = 9;
         assert_eq!(p.primary()[1], 7);
         assert_eq!(p.fallback()[2], 9);
         assert_eq!(p.activate(2, 40, false), PRESENT);

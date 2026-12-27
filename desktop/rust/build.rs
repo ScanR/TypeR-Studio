@@ -101,12 +101,6 @@ fn main() {
     println!("cargo:rerun-if-changed=raster/src");
     println!("cargo:rerun-if-changed=raster/Cargo.toml");
     let out = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let licenses = Command::new("node")
-        .arg("scripts/notices.cjs")
-        .arg(&out)
-        .status()
-        .expect("Gathering dependency notices");
-    assert!(licenses.success(), "Could not package dependency notices");
     println!("cargo:rerun-if-changed=Cargo.lock");
     println!("cargo:rerun-if-changed=Cargo.toml");
     // Build the synchronous raster library for the renderer with the same
@@ -150,6 +144,14 @@ fn main() {
         )
         .expect("Embedding the renderer kernels");
     }
+    // A clean native build has not yet fetched the dependencies
+    // exclusive to the renderer. Resolve offline after both builds.
+    let licenses = Command::new("node")
+        .arg("scripts/notices.cjs")
+        .arg(&out)
+        .status()
+        .expect("Gathering dependency notices");
+    assert!(licenses.success(), "Could not package dependency notices");
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
     let status = Command::new("node")
         .args([

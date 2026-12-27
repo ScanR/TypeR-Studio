@@ -1,4 +1,4 @@
-use rustybuzz::ttf_parser::OutlineBuilder;
+use ttf_parser::OutlineBuilder;
 #[derive(Clone, Copy, Default)]
 struct Pt(f64, f64);
 impl Pt {
@@ -171,6 +171,53 @@ impl Mask {
                 previous = coverage;
             }
         }
+    }
+    // Joining forms of cursive letters share a short, horizontal stem.
+    // Summing their winding integrals doubles the partially covered top
+    // and bottom pixels. Resolve each letter first, then take the union
+    // just over its bounds. Preserve the running sum beyond this glyph.
+    pub fn joined(
+        &mut self,
+        local: &mut Self,
+        path: &tiny_skia_path::Path,
+        x: f64,
+        y: f64,
+        k: [f64; 2],
+    ) -> Option<()> {
+        let bounds = path.bounds();
+        let x0 = ((x + f64::from(bounds.left()) * k[0]).floor() as usize).min(self.w);
+        let x1 = ((x + f64::from(bounds.right()) * k[0]).ceil() as usize).min(self.w);
+        let y0 = ((y - f64::from(bounds.bottom()) * k[1]).floor() as usize).min(self.h);
+        let y1 = ((y - f64::from(bounds.top()) * k[1]).ceil() as usize).min(self.h);
+        if x1 <= x0 || y1 <= y0 {
+            return Some(());
+        }
+        let cost = (x1 + 1) * (y1 - y0);
+        self.budget = self.budget.checked_sub(cost)?;
+        local.reset(x1 - x0, y1 - y0);
+        local.budget = self.budget;
+        local.paint(path, x - x0 as f64, y - y0 as f64, k)?;
+        self.budget = local.budget;
+        for (dy, src) in local.deltas.chunks_exact(local.w + 1).enumerate() {
+            let at = (y0 + dy) * (self.w + 1);
+            let dst = &mut self.deltas[at..=at + x1];
+            let mut original: f32 = dst[..x0].iter().sum();
+            let mut previous = original;
+            let mut ink = 0f32;
+            for (out, &v) in dst[x0..x1].iter_mut().zip(src) {
+                original += *out;
+                ink += v;
+                let next = if ink.abs() > original.abs() {
+                    ink
+                } else {
+                    original
+                };
+                *out = next - previous;
+                previous = next;
+            }
+            dst[x1] += original - previous;
+        }
+        Some(())
     }
     pub fn paint(
         &mut self,
@@ -352,6 +399,33 @@ mod tests {
                 assert_eq!(wide[y * 20 + x], to);
             }
         }
+    }
+    #[test]
+    fn adjacent_joins_do_not_thicken_shared_edges() {
+        let mut a = PathBuilder::new();
+        rectangle(2., 2.25, 8., 3.125, true, &mut a);
+        let mut b = PathBuilder::new();
+        rectangle(7., 2.25, 9., 3.125, true, &mut b);
+        let mut full = PathBuilder::new();
+        rectangle(2., 2.25, 14., 3.125, true, &mut full);
+        let mut m = Mask::default();
+        m.reset(20, 18);
+        let mut local = Mask::default();
+        for p in [a, b] {
+            m.joined(&mut local, &p.finish().unwrap(), 0., 18., [1., 1.])
+                .unwrap();
+        }
+        let mut pixels = vec![0; 4 * 20 * 18];
+        m.compose(&mut pixels, 0., [0, 0], None, None, None);
+        assert_eq!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[3])
+                .collect::<Vec<_>>(),
+            alpha(&full.finish().unwrap())
+        );
     }
     #[test]
     fn straight_diagonal_splits_are_complementary() {

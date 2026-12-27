@@ -22,7 +22,7 @@ test("Font programs, Unicode layout and final type coverage in the system WebVie
         const contextual=metrics("العربية",18);
         const expected=line.length*.03*24;
         return {small:a.width,big:b.width,baseline,track:tracked.width-baseline.width,expected,
-          fallback:!missing&&!contextual};
+          missing:!missing,arabic:contextual?.width||0};
       },font);
       // Bundled fonts have 1,000 units per em. FreeType stores its
       // scale as a fixed-point integer with 16 fractional bits.
@@ -30,7 +30,9 @@ test("Font programs, Unicode layout and final type coverage in the system WebVie
       assert.ok(Math.abs(rows.small/size(13)-rows.big/size(89))<1e-10);
       assert.ok(Math.abs(rows.track-rows.expected)<1e-6);
       assert.ok(rows.baseline.width>100&&rows.baseline.actualBoundingBoxAscent>10);
-      assert.ok(rows.fallback);
+      assert.ok(rows.missing);
+      if(process.platform==="darwin")assert.ok(rows.arabic>30);
+      else assert.equal(rows.arabic,0);
     });
     for(const mode of ["Smooth","Sharp","Strong","Crisp","None"]){
       await t.test(font[1]+" · "+mode,async()=>{
@@ -81,11 +83,20 @@ test("Font programs, Unicode layout and final type coverage in the system WebVie
     assert.ok(result.tested>=5);
     assert.deepEqual(result.faults,[]);
   });
-  await t.test("Complex scripts or a missing glyph keep the complete canvas path",async()=>{
-    for(const text of ["مرحبا بالعالم","漫画","A\u0301, c'est fait !","Salut ☕"]){
+  await t.test("Resolved scripts use outlines and unknown symbols preserve the complete canvas path",async()=>{
+    for(const text of ["مرحبا بالعالم","漫画","A\u0301, c'est fait !","Salut ☕","Salut 🐕","Non assigné \u0378"]){
       const params={text,size:31,mode:"Smooth",font:fonts[0]};
       const expected=await app.evaluate(render,{...params,native:false});
       const actual=await app.evaluate(render,params);
+      if(text.startsWith("A\u0301")||process.platform==="darwin"&&["مرحبا بالعالم","漫画"].includes(text)){
+        assert.ok(actual.used>0&&actual.mass>10000);
+        if(text.startsWith("A\u0301")){
+          const composed=await app.evaluate(render,{...params,text:text.normalize("NFC")});
+          assert.ok(Buffer.from(actual.data,"base64").equals(Buffer.from(composed.data,"base64")));
+        }
+        continue;
+      }
+      assert.equal(actual.used,0);
       assert.equal(actual.mass,expected.mass);
       assert.ok(Buffer.from(actual.data,"base64").equals(Buffer.from(expected.data,"base64")));
     }

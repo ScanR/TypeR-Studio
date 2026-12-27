@@ -8,5 +8,8 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-rustybuzz = "0.20.1"
+harfrust = "0.16.2"
+ttf-parser = "0.25.1"
+unicode-bidi = "0.3.18"
+unicode-script = "0.5.9"
 tiny-skia-path = "0.12.0"

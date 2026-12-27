@@ -6,7 +6,7 @@ const fonts=[
   ["Bangers","Bangers-Regular","Regular"],
   ["Arial","ArialMT","Regular"]
 ];
-async function render({font,size,mode,stroke,text,style={},foreground,background,native=true,channel=0,vertical=false}){
+async function render({font,size,mode,stroke,text,style={},foreground,background,native=true,channel=0,vertical=false,fixed=false}){
   const PS=TypeRPhotoshop,{ops}=PS;
   const [fontName,fontPostScriptName,fontStyleName]=font;
   const width=vertical?180:540,height=vertical?540:180;
@@ -34,7 +34,12 @@ async function render({font,size,mode,stroke,text,style={},foreground,background
     await document.fonts.ready;
     if(mode)ops.setTextAntiAlias([l.id],"antiAlias"+mode);
     if(stroke)ops.setTextStroke([l.id],{enabled:true,position:"outer",size:stroke,opacity:100,color:{r:175,g:175,b:175}});
-    const layer=doc.state.layers.find(e=>e.id===l.id);
+    let layer=doc.state.layers.find(e=>e.id===l.id);
+    if(fixed){
+      layer=structuredClone(layer);
+      layer.params.layerText.textClickPoint={horizontal:50,vertical:50};
+      ops.setLayers([doc.state.layers[0],layer],"Fixed",{activeIds:[l.id]});
+    }
     const out=PS.newCanvas(width,height);
     const ctx=out.getContext("2d",{willReadFrequently:true});
     PS.paintDoc(doc,ctx);

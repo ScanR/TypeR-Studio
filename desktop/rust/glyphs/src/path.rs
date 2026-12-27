@@ -1,5 +1,5 @@
-use rustybuzz::ttf_parser::OutlineBuilder;
 use tiny_skia_path::{LineJoin, Path, PathBuilder, Stroke};
+use ttf_parser::OutlineBuilder;
 
 #[derive(Default)]
 pub(super) struct Shape {
@@ -183,8 +183,8 @@ pub(super) fn expand(path: &Path, width: f32, zoom: f32, join: bool, ring: bool)
 // The fallback face has no italic of its own. Skew the outline just as
 // the synthetic oblique canvas does, not its rectangular ink box.
 pub(super) fn slanted(
-    face: &rustybuzz::Face<'_>,
-    id: rustybuzz::ttf_parser::GlyphId,
+    face: &crate::programs::Face<'_>,
+    id: ttf_parser::GlyphId,
 ) -> Option<(f64, f64)> {
     let mut shape = Shape::default();
     face.outline_glyph(id, &mut shape)?;

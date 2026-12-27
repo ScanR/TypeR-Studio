@@ -2,7 +2,7 @@
 //! cluster boundary without UNSAFE_TO_BREAK can be reused when measuring
 //! candidate lines. At all other offsets the caller shapes just the span.
 use super::{GLYPHS, shaping};
-use rustybuzz::Face;
+use crate::programs::Face;
 const NONE: u32 = u32::MAX;
 
 #[derive(Default)]
@@ -35,7 +35,7 @@ impl Spans {
         let mut byte = 0;
         let mut index = 0;
         let em = f64::from(font.units_per_em());
-        let shaped = cache.shape(font, text, flags, false);
+        let shaped = cache.shape(font, text, flags, false)?;
         if tracking != 0. {
             self.tracked.push(0);
         }
@@ -100,11 +100,11 @@ impl Spans {
 pub extern "C" fn prepare_spans(tracking: f64, flags: u32) -> u32 {
     GLYPHS
         .with_borrow_mut(|s| {
-            let font = Face::from_slice(s.programs.primary(), 0)?;
+            let font = s.programs.primary().face()?;
             let text = std::str::from_utf8(&s.data).ok()?;
             s.spans
                 .prepare(&mut s.shape, &font, text, tracking, flags)?;
-            Some(font.units_per_em() as u32)
+            Some(u32::from(font.units_per_em()))
         })
         .unwrap_or(0)
 }
