@@ -279,6 +279,7 @@
 
   let bundle = {};
   let pageSwitch = null;
+  let scriptStore;
   let pageGeneration = 0;
   let latestOpen = 0;
   const openingPages = new Set();
@@ -296,11 +297,14 @@
   const panelScript = (script, callback) => {
     if (!/^(openFile|scanPsdFonts)\(/.test(script)) return photoshop.evalScript(script, callback, true);
     const generation = pageGeneration;
-    // On restore the panel asks for page one before it has parsed the saved line.
-    // Only the last page requested while the folder loads should move the script.
     const open = script.startsWith("openFile(") ? ++latestOpen : 0;
+    // On restore the panel asks for the first image until it has parsed the
+    // saved line. Remember that at request time. By the time the folder is
+    // ready the lines can already exist but their effect has not run yet.
+    const state = open && scriptStore?.getState();
+    const placeholder = state && state.text && state.currentLineIndex > 0 && !state.lines?.length;
     const run = () => {
-      if (generation !== pageGeneration || (open && open !== latestOpen)) {
+      if (placeholder || generation !== pageGeneration || (open && open !== latestOpen)) {
         callback(JSON.stringify({ ok: false, superseded: true }));
         return;
       }
@@ -976,7 +980,10 @@
       const held = [event.metaKey && "W", event.ctrlKey && "C", event.altKey && "A", event.shiftKey && "S"].filter(Boolean).join("");
       if (watcherLine) watcherLine(`MB|${name === "MOUSE5" ? 6 : 5}|${held}|Photoshop`);
     },
-    connectScriptStore: (store) => window.TypeRScriptSync.connect(store, switchScriptPages, scriptSync),
+    connectScriptStore: (store) => {
+      scriptStore = store;
+      return window.TypeRScriptSync.connect(store, switchScriptPages, scriptSync);
+    },
     get txtSync() { return scriptSync.txt; },
     switchingPages: () => Boolean(pageSwitch),
     quickAction: (id) => window.parent.TypeRApp.panelQuickAction(id),

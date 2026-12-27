@@ -25,7 +25,17 @@ const launch = async () => {
     Object.defineProperty(window, "__typerWeb", { configurable: true, get: () => bridge, set(value) {
       bridge = value;
       const connect = value.connectScriptStore;
-      value.connectScriptStore = (store) => { window.testStore = store; return connect(store); };
+      value.connectScriptStore = (store) => {
+        window.testStore = store;
+        const initial = store.getState();
+        window.restoredLines = [];
+        if (initial.currentLineIndex > 0) store.subscribe(() => {
+          const state = store.getState();
+          if (state.currentTabId === initial.currentTabId && state.currentLineIndex !== initial.currentLineIndex &&
+              window.restoredLines.length < 10) window.restoredLines.push(state.currentLineIndex);
+        });
+        return connect(store);
+      };
     } });
   });
   page = await app.firstWindow();
@@ -505,6 +515,26 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
     await exit();
     await launch();
     await waitForWorkPage("Series B", "02.psd", 3);
+    await frame.waitForFunction(() => window.testStore.getState().lines.length > 0);
+    // Inspect transitions as well as the final page. A late echo can return
+    // to the current page just in time for waitForWorkPage to succeed.
+    const restored = await frame.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const { currentLineIndex, lastOpenedImagePath } = window.testStore.getState();
+      return [currentLineIndex, lastOpenedImagePath, window.restoredLines];
+    });
+    assert.deepEqual(restored, [4, "web-file://02.psd", []]);
+    console.log("ok the placeholder page never moves the restored script line");
+    // The pager still leads the panel when the user changes pages.
+    for (const [pageIndex, line] of [[0, 1], [1, 4]]) {
+      await page.evaluate(index => window.TypeRApp.goToPage(index), pageIndex);
+      await frame.waitForFunction(([index, path]) => {
+        const state = window.testStore.getState();
+        return state.currentLineIndex === index && state.lastOpenedImagePath === path;
+      }, [line, "web-file://0" + (pageIndex + 1) + ".psd"]);
+      await waitForWorkPage("Series B", "0" + (pageIndex + 1) + ".psd", 3);
+    }
+    console.log("ok the pager can still change the current line in both directions");
     await select(first);
     await waitForWorkPage("Series A", "01.psd", 2);
     assert.equal(await page.evaluate(() => window.TypeRPhotoshop.isDirty(window.TypeRPhotoshop.app.doc)), true);
