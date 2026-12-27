@@ -865,7 +865,7 @@
         // Em Box Height: the squares of the first line touch the frame's right side, where
         // TypeR, as Photoshop, has its baseline one ascent in from it (see frameGeometry).
         // The box's right side comes in by what lies between the two, which the fonts say.
-        await Fonts.ready(read.ranges.map((range) => range.textStyle.fontPostScriptName));
+        await Fonts.ready(read.ranges.map((range) => range.textStyle.fontPostScriptName), [{ params }]);
         const first = PS().layoutLayer({ params }, { width, height, resolution }).relative.lines[0];
         const inside = first && first.m.fontAscent > 0 ? squaresOf(first).right - first.baseline : 0;
         if (inside && params.layerText.textShape[0].box.width - inside >= 1) params = paramsOf(inside);

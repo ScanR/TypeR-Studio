@@ -48,7 +48,8 @@
     // Standard ligatures off, or Contextual alternates as the style has them: a twin of the font
     // (see variantOf in fonts.js)
     const family = (upright ? Fonts.verticalOf(font) : Fonts.variantOf(font, textStyle.ligature !== false, textStyle.contextualLigatures !== false, spacingOf(textStyle) !== 0)) || font.css;
-    return `${italic ? "italic " : ""}${weight} ${sizePx}px "${family}", "Wildjess", sans-serif`;
+    const substitute = window.TypeRDesktop?.ideographFamily?.(font, languageTagOf(textStyle));
+    return `${italic ? "italic " : ""}${weight} ${sizePx}px "${family}", "Wildjess", ${substitute ? '"' + substitute + '", ' : ""}sans-serif`;
   };
 
   // With Strong it outlines the font's own letters in their colour, as much of the size wide
@@ -359,6 +360,9 @@
   const FULL_IDEOGRAPHS = "\u7B2C\u916C\u58A8\u9F0E\u91CF\u610F";
   const MOVED_UPRIGHT = new Set(Array.from("\u3001\u3002\uFF0C\uFF0E"));
   const TURNED_DASHES = new Set(Array.from("\u2014\u2015\u2026\u2025"));
+  const columnMetrics = (shown, style, size, tracking, vertical) =>
+    window.TypeRDesktop?.measureGlyphs?.(Fonts.resolve(style), style, shown, size, tracking, true, vertical, languageTagOf(style)) ||
+    measureCtx.measureText(shown);
   const uprightBases = new Map();
   // `wide`: for a Chinese or Japanese character, which the browser may take from another font
   const uprightBaseOf = (textStyle, wide) => {
@@ -373,9 +377,17 @@
         measureCtx.font = css;
         // The ideographs as the text's language has them drawn, not as the text measured last
         if ("lang" in measureCtx) measureCtx.lang = languageTagOf(textStyle);
-        const m = measureCtx.measureText(FULL_IDEOGRAPHS);
-        const high = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;
-        base = high > INK_SIZE * 0.5 ? 0.5 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2 / INK_SIZE : 0.88;
+        const desktop = window.TypeRDesktop;
+        const font = Fonts.resolve(textStyle);
+        const lang = languageTagOf(textStyle);
+        const own = desktop?.measureGlyphs?.(font, textStyle, FULL_IDEOGRAPHS, INK_SIZE, 0, "axis", false, lang);
+        const axis = !own && desktop?.ideographAxis?.(font, lang);
+        if (axis) base = axis;
+        else {
+          const m = own || measureCtx.measureText(FULL_IDEOGRAPHS);
+          const high = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;
+          base = high > INK_SIZE * 0.5 ? 0.5 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2 / INK_SIZE : 0.88;
+        }
       } else base = boundsSharesOf(textStyle).rise;
       uprightBases.set(key, { base });
     }
@@ -399,7 +411,7 @@
           measureCtx.letterSpacing = "0px";
         }
         measureCtx.textAlign = "left";
-        return measureCtx.measureText(shown);
+        return columnMetrics(shown, textStyle, INK_SIZE, 0, isUpright && upright !== cssFont(textStyle, INK_SIZE));
       };
       const m = measure(true);
       glyph = { w: m.width / INK_SIZE, left: m.actualBoundingBoxLeft / INK_SIZE, right: m.actualBoundingBoxRight / INK_SIZE, rise: m.actualBoundingBoxAscent / INK_SIZE, fall: m.actualBoundingBoxDescent / INK_SIZE, base, dx: 0, dy: 0, turn: false };
@@ -540,12 +552,12 @@
         if (piece.side) {
           setRunFont(measureCtx, run.style, size);
           measureCtx.textAlign = "left";
-          const m = measureCtx.measureText(shown);
+          const m = columnMetrics(shown, run.style, size, spacingOf(run.style));
           if (stops) {
             let at = 0;
             lettersOf(piece.text).forEach((letter) => {
               at += letter.length;
-              stopAt(from + at - letter.length, from + at, advance, advance + measureCtx.measureText(shownText({ text: piece.text.slice(0, at), style: run.style })).width * scaleX);
+              stopAt(from + at - letter.length, from + at, advance, advance + columnMetrics(shownText({ text: piece.text.slice(0, at), style: run.style }), run.style, size, spacingOf(run.style)).width * scaleX);
             });
           }
           const lifted = shift + (piece.lift || 0) * size;
@@ -581,7 +593,8 @@
   // GTK's canvas can round every letter to a whole pixel. Use one font
   // measurement for fitting a line, placing it and walking its caret.
   const runMetrics = (shown, style, size) =>
-    window.TypeRDesktop?.measureGlyphs?.(Fonts.resolve(style), style, shown, size, spacingOf(style)) || measureCtx.measureText(shown);
+    window.TypeRDesktop?.measureGlyphs?.(Fonts.resolve(style), style, shown, size, spacingOf(style), false, false, languageTagOf(style)) ||
+    measureCtx.measureText(shown);
 
   const measureRuns = (runs, resolution) => {
     if (runs.length && runs[0].vertical) return measureColumn(runs, resolution);
@@ -5562,7 +5575,8 @@
   // `bands`: the only rows to draw (see keptRows)
   const drawText = (canvas, ctx, transform, k, lines, stroke, layer, antiAlias, opacity, bands, skipFinish, whole) => {
     const [a, b, c, d, e, f] = transform;
-    const straight = a === 1 && b === 0 && c === 0 && d === 1 && !verticalOf(layer.params.layerText);
+    const untransformed = a === 1 && b === 0 && c === 0 && d === 1;
+    const straight = untransformed && !verticalOf(layer.params.layerText);
     const gradientStroke = Boolean(stroke && (strokeIsGradient(stroke) || (stroke.outer && stroke.outer.color && stroke.outer.color.gradient)));
     let lineBounds = null;
     if (straight && !gradientStroke && lines.length > 4) {
@@ -5576,9 +5590,10 @@
     }
     // The Rust renderer computes coverage directly for complete, unrotated
     // bubbles. Keep the same renderer for every band of a cached paragraph.
-    const direct = whole && straight && window.TypeRDesktop?.drawGlyphs && fillOf(layer) === 1 &&
+    const direct = whole && untransformed && window.TypeRDesktop?.drawGlyphs && fillOf(layer) === 1 &&
       (!stroke || (strokeUnder(layer, stroke) && !stroke.part && !stroke.outer && !stroke.third)) &&
-      window.TypeRDesktop.drawGlyphs(ctx, lines, e, f, k, antiAlias, oneColourOf(layer), stroke, Fonts.resolve, weightOf, spacingOf);
+      window.TypeRDesktop.drawGlyphs(ctx, lines, e, f, k, antiAlias, oneColourOf(layer), stroke, Fonts.resolve, weightOf, spacingOf,
+        !straight, languageTagOf);
     if (!direct) drawFromOutlines(canvas, ctx, transform, k, (g, x0, y0, tileW, tileH) => {
       if (lineBounds) {
         const minY = y0 - f;
@@ -8419,7 +8434,7 @@
   // A text's lines as they show, for TextShapeR to learn from: a point text's own returns, a
   // paragraph's lines as its box sets them (Photoshop turns it into point text for this), once
   // its fonts are in, since they decide where its lines end
-  const linesReady = (layers) => Fonts.ready(layers.flatMap(({ params }) => params.layerText.textStyleRange.map((range) => range.textStyle.fontPostScriptName)));
+  const linesReady = (layers) => Fonts.ready(layers.flatMap(({ params }) => params.layerText.textStyleRange.map((range) => range.textStyle.fontPostScriptName)), layers);
   const shownLines = (lt, resolution) => {
     if (!boxShape(lt)) return lt.textKey || "";
     return relativeLayout(lt, resolution).wrapped.map((runs) => runs.map((run) => run.text).join("").replace(/\s+$/, "")).join("\r");

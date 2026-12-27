@@ -6,10 +6,10 @@ const fonts=[
   ["Bangers","Bangers-Regular","Regular"],
   ["Arial","ArialMT","Regular"]
 ];
-async function render({font,size,mode,stroke,text,style={},foreground,background,native=true,channel=0}){
+async function render({font,size,mode,stroke,text,style={},foreground,background,native=true,channel=0,vertical=false}){
   const PS=TypeRPhotoshop,{ops}=PS;
   const [fontName,fontPostScriptName,fontStyleName]=font;
-  const width=540,height=180;
+  const width=vertical?180:540,height=vertical?540:180;
   const doc=ops.newDocument({name:"Dialogues",width,height,resolution:72,background:background||"#ffffff"});
   const draw=TypeRDesktop.drawGlyphs;
   let used=0,attempted=0;
@@ -22,6 +22,12 @@ async function render({font,size,mode,stroke,text,style={},foreground,background
     }:null;
     const l=ops.newText(width/2,height/2,text);
     await TypeRFonts.ready([fontPostScriptName]);
+    if(vertical){
+      const f=TypeRFonts.get(fontPostScriptName);
+      if(!f)throw Error(fontPostScriptName);
+      for(let i=0;i<60&&!TypeRFonts.verticalOf(f);i++)await new Promise(requestAnimationFrame);
+      ops.setTextOrientation([l.id],"vertical");
+    }
     used=attempted=0;
     ops.setTextStyle([l.id],{size,fontName,fontPostScriptName,fontStyleName,autoLeading:false,leading:size*1.15,
       color:foreground||{red:0,green:0,blue:0},...style});

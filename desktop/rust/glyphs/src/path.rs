@@ -117,3 +117,20 @@ pub(super) fn expand(path: &Path, width: f32, zoom: f32, join: bool, ring: bool)
         expanded_outline(path, &wide)
     }
 }
+// The fallback face has no italic of its own. Skew the outline just as
+// the synthetic oblique canvas does, not its rectangular ink box.
+pub(super) fn slanted(
+    face: &rustybuzz::Face<'_>,
+    id: rustybuzz::ttf_parser::GlyphId,
+) -> Option<(f64, f64)> {
+    let mut shape = Shape::default();
+    face.outline_glyph(id, &mut shape)?;
+    let path = shape.path()?;
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    for p in path.points() {
+        let x = f64::from(p.x) + 0.25 * f64::from(p.y);
+        low = low.min(x);
+        high = high.max(x);
+    }
+    (low.is_finite() && high.is_finite()).then_some((low, high))
+}

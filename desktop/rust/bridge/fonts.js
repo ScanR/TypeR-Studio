@@ -145,11 +145,156 @@ if(platform==="mac"||platform==="linux"){
   let module,api,active,expires;
   // Retain a view, not another copy. Releasing a face releases its program.
   desktop.fontInk=buffer=>{
-    if(!(buffer instanceof ArrayBuffer)||buffer.byteLength<12||buffer.byteLength>8*1024*1024)return;
+    if(!(buffer instanceof ArrayBuffer)||buffer.byteLength<12||buffer.byteLength>24*1024*1024)return;
     const token={};
     programs.set(token,new Uint8Array(buffer));
     return token;
   };
+  // One explicit system face per script. FontFace(local(...)) may load
+  // a regional UI font instead of the selected typeface, with blank kana.
+  // Choose the actual collection member for the matching desktop font.
+  const axes=new Map(),fallbacks=new Map();
+  const asian=/[\u2e80-\u312f\u3190-\u9fff\uac00-\ud7af\uf900-\ufaff\ufe30-\ufe6f\uff01-\uffef\u{20000}-\u{3ffff}]/u;
+  const languageCode=lang=>lang==="ja"?1:lang==="zh-Hans"?2:lang==="zh-Hant"?3:lang==="ko"?4:0;
+  // In the macOS reference these Latin families retain pair kerning
+  // when their kana come from Hiragino. True Japanese faces use the
+  // square advance, while their own Latin pairs remain kerned.
+  const proportionalKana=/^(?:Arial(?:-Bold|-Italic|-BoldItalic)?MT|AvenirNext-(?:Regular|Bold|Italic)|GillSans)$/;
+  const regionalFlags=(font,lang)=>512|(font.italic?1024:0)|
+    (lang==="ja"&&proportionalKana.test(font.postScriptName)?8192:0);
+  const substitute=(font,lang)=>{
+    const bold=font.weight>=600;
+    if(lang==="ja")return bold?"HiraginoSans-W6":"HiraginoSans-W3";
+    if(lang==="ko")return bold?"AppleSDGothicNeo-Bold":"AppleSDGothicNeo-Regular";
+    if(lang==="zh-Hant")return bold?"PingFangTC-Semibold":"PingFangTC-Regular";
+    return bold?"PingFangSC-Semibold":"PingFangSC-Regular";
+  };
+  if(platform==="mac"){
+    desktop.preferFontFile=bytes=>{
+      if(!bytes||bytes.byteLength<12||bytes.byteLength>24*1024*1024)return false;
+      const v=new DataView(bytes);
+      const n=v.getUint16(4);
+      if(12+16*n>v.byteLength)return false;
+      for(let i=12;i<12+16*n;i+=16){
+        if(v.getUint32(i)!==0x4f532f32)continue; // OS/2
+        const at=v.getUint32(i+8);
+        if(v.getUint32(i+12)<50||at+50>v.byteLength)return false;
+        return !!(v.getUint32(at+46)&((1<<17)|(1<<18)|(1<<24)|(1<<27)));
+      }
+      return false;
+    };
+    desktop.ideographAxis=(font,lang)=>axes.get(substitute(font,lang));
+    desktop.ideographFamily=(font,lang)=>{
+      const name=substitute(font,lang);
+      if(!fallbacks.has(name))return;
+      return fallbacks.get(name)?.family;
+    };
+  }
+  // A chapter export may request pixels before a second frame. Prepare
+  // only the variants and regional substitutes that are used on this page.
+  desktop.prepareType=async(layers,variant)=>{
+    const fonts=window.TypeRFonts,ps=window.TypeRPhotoshop;
+    if(!fonts||!ps)return;
+    const pending=[],needed=new Map(),seenVertical=new Set();
+    for(const layer of layers){
+      const lt=layer?.params?.layerText;
+      const text=lt?.textKey;
+      if(!text)continue;
+      const vertical=lt.textShape?.[0]?.orientation==="vertical";
+      if(!vertical&&!asian.test(text))continue;
+      for(const range of lt.textStyleRange||[]){
+        const style=range.textStyle;
+        if(!style)continue;
+        const font=fonts.resolve(style);
+        if(!font?.ready)continue;
+        if(vertical&&!seenVertical.has(font)){
+          seenVertical.add(font);
+          const wait=variant(font);
+          if(wait)pending.push(wait);
+        }
+        if(platform!=="mac")continue;
+        const part=text.slice(range.from,range.to);
+        if(!asian.test(part))continue;
+        const lang=ps.languageTagOf(style),name=substitute(font,lang);
+        if(!axes.has(name)||font.postScriptName===name||needed.has(name))continue;
+        const bytes=program(font);
+        try{
+          engine();
+          if(prepare(bytes,part)&&api.own_ideographs())continue;
+        }catch{clearTimeout(expires);release();}
+        needed.set(name,{lang,font});
+      }
+    }
+    for(const [name,{lang,font}]of needed){
+      pending.push((async()=>{
+        if(!fonts.get(name)&&!fonts.installedListed())await fonts.useInstalled();
+        if(!fonts.get(name)||!await fonts.ensure(name))return;
+        if(regionalFace(font,lang))await fallbacks.get(name)?.face?.loaded;
+      })());
+    }
+    await Promise.allSettled(pending);
+  };
+  let watchingSubstitutes=false;
+  function regionalFace(font,lang){
+    const name=substitute(font,lang);
+    if(!axes.has(name)||font.postScriptName===name)return;
+    const fonts=window.TypeRFonts,found=fonts.get(name);
+    if(!found||found.source!=="local")return;
+    if(!watchingSubstitutes){
+      watchingSubstitutes=true;
+      fonts.onChange(()=>{
+        for(const [ps,entry]of fallbacks){
+          const current=fonts.get(ps);
+          if(entry&&current?.ink===entry.ink)continue;
+          if(!entry&&current&&!fonts.isMissing(ps))continue;
+          if(entry?.face)document.fonts.delete(entry.face);
+          fallbacks.delete(ps);
+          layouts=new WeakMap();measured=0;
+        }
+      });
+    }
+    if(!found.ready){
+      if(!fallbacks.has(name)){
+        fallbacks.set(name,null);
+        fonts.ensure(name).catch(()=>{fallbacks.delete(name);});
+      }
+      return;
+    }
+    const bytes=program(found);
+    if(!bytes)return;
+    const existing=fallbacks.get(name);
+    if(existing?.bytes!==bytes){
+      const family="TypeR-CJK-"+name;
+      const face=new FontFace(family,bytes,{
+        unicodeRange:"U+2E80-312F, U+3190-9FFF, U+AC00-D7AF, U+F900-FAFF, U+FE30-FE6F, U+FF01-FFEF, U+20000-3FFFF",
+        weight:String(found.weight||400)
+      });
+      if(existing?.face)document.fonts.delete(existing.face);
+      fallbacks.set(name,{bytes,face,family,ink:found.ink});
+      document.fonts.add(face);
+      face.load().catch(()=>{if(fallbacks.get(name)?.face===face)fallbacks.delete(name);});
+    }
+    return bytes;
+  }
+  let alternate,regional;
+  function setRegional(bytes){
+    if(regional===bytes)return true;
+    const p=api.regional_bytes(bytes.length);
+    if(!p)return false;
+    new Uint8Array(api.memory.buffer,p,bytes.length).set(bytes);
+    regional=bytes;
+    return true;
+  }
+  function setAlternate(bytes){
+    if(alternate===bytes)return true;
+    const p=api.fallback_bytes(bytes?.length||0);
+    if(bytes){
+      if(!p)return false;
+      new Uint8Array(api.memory.buffer,p,bytes.length).set(bytes);
+    }
+    alternate=bytes;
+    return true;
+  }
   desktop.glyphReady=call("fonts/glyphs").then(async bytes=>{
     if(!bytes)return false;
     const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
@@ -161,6 +306,7 @@ if(platform==="mac"||platform==="linux"){
       const data=bytes.subarray(i,i+length);
       i+=length;
       if(key==="shaper")module=await WebAssembly.compile(data);
+      else if(key.startsWith("axis:"))axes.set(key.slice(5),new DataView(data.buffer,data.byteOffset).getFloat64(0,true));
       else builtinPrograms.set(key,data.slice());
     }
     for(const [name,bytes] of builtinPrograms){
@@ -170,7 +316,7 @@ if(platform==="mac"||platform==="linux"){
     return !!module;
   }).catch(()=>false);
   function release(){
-    api=active=expires=null;
+    api=active=expires=null;alternate=regional=undefined;
   }
   const encoder=new TextEncoder();
   const packed=colour=>colour.r|(colour.g<<8)|(colour.b<<16);
@@ -192,13 +338,10 @@ if(platform==="mac"||platform==="linux"){
       const dst=api.font_bytes(bytes.length);
       if(!dst)return false;
       new Uint8Array(api.memory.buffer,dst,bytes.length).set(bytes);
-      const backup=accents.get(bytes);
-      if(backup){
-        const p=api.fallback_bytes(backup.length);
-        if(p)new Uint8Array(api.memory.buffer,p,backup.length).set(backup);
-      }
+      alternate=undefined;
       active=bytes;
     }
+    if(!setAlternate(accents.get(bytes)))return false;
     const src=encoder.encode(text);
     const ptr=api.text_bytes(src.length);
     if(!ptr)return false;
@@ -257,11 +400,15 @@ if(platform==="mac"||platform==="linux"){
     }catch{clearTimeout(expires);release();return;}
   };
   let layouts=new WeakMap(),measured=0;
-  desktop.measureGlyphs=(font,style,shown,size,tracking)=>{
-    if(!module||!shown||style.syntheticItalic||style.fontCaps==="smallCaps"||contextual.test(shown))return;
+  const cjkColumn=/^[\u0020-\u02ff\u2000-\u206f\u2e80-\u2fdf\u3000-\u312f\u3190-\u4dbf\u4e00-\u9fff\uf900-\ufaff\ufe30-\ufe6f\uff01-\uff9f\uffe0-\uffe6\u{1b000}-\u{1b16f}\u{20000}-\u{3ffff}]+$/u;
+  desktop.measureGlyphs=(font,style,shown,size,tracking,column=false,vertical=false,lang)=>{
+    if(!module||!shown||style.syntheticItalic||style.fontCaps==="smallCaps")return;
+    if(!column&&platform==="mac"&&asian.test(shown))column="horizontal";
+    if(contextual.test(shown)&&(!column||!cjkColumn.test(shown)))return;
     const bytes=program(font);
     if(!bytes)return;
-    const flags=features(style,tracking);
+    const langCode=column?languageCode(lang):0;
+    const flags=features(style,tracking)|(vertical?16:0)|(langCode<<5)|(column?256:0);
     let recent=layouts.get(bytes);
     if(!recent)layouts.set(bytes,recent=new Map());
     const key=flags+"/"+tracking+"/"+shown;
@@ -278,6 +425,21 @@ if(platform==="mac"||platform==="linux"){
         if(measured>2*1024*1024){layouts=new WeakMap();measured=0;}
       }catch{clearTimeout(expires);release();return;}
     }
+    if(!row&&column&&platform==="mac"&&column!=="axis"&&asian.test(shown)){
+      const backup=regionalFace(font,lang);
+      if(backup){
+        try{
+          engine();
+          if(!prepare(bytes,shown)||!setRegional(backup))return;
+          const ptr=api.measure_text(tracking,flags|regionalFlags(font,lang));
+          if(ptr){
+            row=new Float64Array(api.memory.buffer,ptr,8).slice();
+            units.set(bytes,row[7]);
+            recent.set(key,row);
+          }
+        }catch{clearTimeout(expires);release();return;}
+      }
+    }
     if(!row)return;
     const px=pixels(size,bytes);
     const left=fp(fp(row[1])*px),top=fp(fp(row[3])*px);
@@ -293,7 +455,7 @@ if(platform==="mac"||platform==="linux"){
   };
   // The host's layout is authoritative. Shaping any unsupported run, a
   // missing glyph or an advance difference must leave the canvas untouched.
-  desktop.drawGlyphs=(ctx,lines,x0,y0,zoom,antiAlias,ink,stroke,resolve,weightOf,spacingOf)=>{
+  desktop.drawGlyphs=(ctx,lines,x0,y0,zoom,antiAlias,ink,stroke,resolve,weightOf,spacingOf,vertical=false,languageOf)=>{
     if(!module||!ink||!supported(ink)||(stroke&&!supported(stroke.color)))return false;
     const {width:w,height:h}=ctx.canvas;
     if(!w||!h||w*h>2097152)return false;
@@ -305,17 +467,40 @@ if(platform==="mac"||platform==="linux"){
         for(const item of line.m.placed){
           if(!item.shown)continue;
           const style=item.run.style;
-          if(style.syntheticItalic||style.syntheticBold||style.fontCaps==="smallCaps"||item.upright||
-            item.scaleX!==1||item.scaleY!==1||contextual.test(item.shown))return false;
-          const bytes=program(resolve(style));
+          const east=asian.test(item.shown);
+          if(style.syntheticItalic||style.syntheticBold||style.fontCaps==="smallCaps"||
+            item.scaleX!==1||item.scaleY!==1||
+            (contextual.test(item.shown)&&(!(vertical||east)||!cjkColumn.test(item.shown))))return false;
+          const font=resolve(style),bytes=program(font);
           // Separate typefaces can use opposite winding conventions.
           if(current&&current!==bytes||!prepare(bytes,item.shown))return false;
           current=bytes;
           const weight=weightOf(style,item.size,antiAlias);
-          const spacing=spacingOf(style)*item.size;
-          const flags=features(style,spacing);
-          const expected=line.m.placed.length===1?line.m.advance:0;
-          if(!api.add_text(x0+line.x+item.x,y0+line.baseline-item.shift,pixels(item.size,bytes),zoom,expected,spacing,
+          const {upright:g,size}=item;
+          const spacing=g?0:spacingOf(style)*size;
+          let flags=features(style,spacing);
+          let x=line.x+item.x,y=line.baseline-item.shift;
+          if(vertical||east){
+            const lang=languageOf?.(style);
+            flags|=256|(languageCode(lang)<<5);
+            if(g&&window.TypeRFonts.verticalOf(font))flags|=16;
+            if(east){
+              const spare=fallbacks.get(substitute(font,lang));
+              if(spare&&spare.bytes!==bytes){
+                if(!setRegional(spare.bytes))return false;
+                flags|=regionalFlags(font,lang);
+              }
+            }
+          }
+          if(vertical){
+            if(g){
+              x+=(g.base+g.dy)*size;
+              y+=(.5-g.base+g.w/2-g.dx)*size;
+            }else flags|=2048;
+            [x,y]=[-y,x];
+          }
+          const expected=g?g.w*size:!vertical&&line.m.placed.length===1?line.m.advance:0;
+          if(!api.add_text(x0+x,y0+y,pixels(size,bytes),zoom,expected,spacing,
               weight.page,stroke?.size||0,flags))return false;
         }
       }

@@ -23,11 +23,31 @@ impl Plans {
     ) -> rustybuzz::GlyphBuffer {
         let mut input = self.scratch.take().unwrap_or_default();
         input.push_str(text);
+        if options & 0xe0 != 0 {
+            let language = match (options >> 5) & 7 {
+                1 => "ja",
+                2 => "zh-Hans",
+                3 => "zh-Hant",
+                _ => "ko",
+            };
+            if let Ok(tag) = language.parse() {
+                input.set_language(tag);
+            }
+        }
         input.guess_segment_properties();
         let direction = input.direction();
         let script = input.script();
+        let mut ranges = if options & 256 != 0 {
+            super::han::options(
+                text,
+                options & 16 != 0,
+                options & 1 == 0 && !(alternate && options & 8192 != 0),
+            )
+        } else {
+            Vec::new()
+        };
         let pos = self.items.iter().position(|&(o, a, d, s, _)| {
-            o == options && a == alternate && d == direction && s == script
+            ranges.is_empty() && o == options && a == alternate && d == direction && s == script
         });
         let index = if let Some(i) = pos {
             i
@@ -42,6 +62,18 @@ impl Plans {
                     ));
                 }
             }
+            // TypeR's column is laid out in em squares. Substitute the
+            // vertical outlines, keeping the horizontal advance used to
+            // center the glyph and to set short numeral pairs.
+            if options & 16 != 0 {
+                features.push(Feature::new(
+                    rustybuzz::ttf_parser::Tag::from_bytes(b"vert"),
+                    1,
+                    ..,
+                ));
+            }
+            let transient = !ranges.is_empty();
+            features.append(&mut ranges);
             let plan = ShapePlan::new(
                 font,
                 direction,
@@ -49,6 +81,9 @@ impl Plans {
                 input.language().as_ref(),
                 &features,
             );
+            if transient {
+                return rustybuzz::shape_with_plan(font, &plan, input);
+            }
             if self.items.len() >= 12 {
                 self.items.remove(0);
             }
@@ -72,7 +107,9 @@ pub(super) struct Glyph<'a, 'b> {
 
 // Only separate spans if shaping the complete run actually yielded a
 // missing glyph. Keep native shaping, kerning and ligatures everywhere
-// else. Fallback data includes Latin accents only, never colour emoji.
+// else. Only the primary typeface owns the vertical OpenType feature
+// of a TypeR twin. A missing character uses its natural orientation and
+// the column formatter will supply the turn or lift it needs.
 pub(super) fn walk(
     cache: &mut Plans,
     font: &Face<'_>,
@@ -116,7 +153,12 @@ pub(super) fn walk(
                     let face = if missing { &alt } else { font };
                     cache.scratch = Some(visit(
                         face,
-                        cache.shape(face, &text[start..at], options, missing),
+                        cache.shape(
+                            face,
+                            &text[start..at],
+                            if missing { options & !16 } else { options },
+                            missing,
+                        ),
                         missing,
                     )?);
                 }
@@ -127,7 +169,12 @@ pub(super) fn walk(
         let face = if missing { &alt } else { font };
         cache.scratch = Some(visit(
             face,
-            cache.shape(face, &text[start..], options, missing),
+            cache.shape(
+                face,
+                &text[start..],
+                if missing { options & !16 } else { options },
+                missing,
+            ),
             missing,
         )?);
     }

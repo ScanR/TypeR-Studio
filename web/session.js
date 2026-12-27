@@ -738,7 +738,7 @@
         const snapshot = keep.legacy ? record : await recovery.load(record, keep, shelf);
         await unpacked(snapshot, keep, shelf);
         keep.package = snapshot.package || null;
-        await window.TypeRFonts.ready(fontsOf(snapshot));
+        await window.TypeRFonts.ready(fontsOf(snapshot), snapshot.state.layers);
         const doc = ops.restoreDoc(snapshot, record === first);
         if (snapshot.archiveId) doc.archiveId = snapshot.archiveId;
         rank.set(doc, place.get(record.uid));

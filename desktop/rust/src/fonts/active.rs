@@ -191,6 +191,57 @@ pub(super) fn listen(send: crossbeam_channel::Sender<()>) {
         }
     }
 }
+
+/// A Latin font without kanji still needs the rotation axis of its CJK
+/// substitute for a vertical line. Read six characters, leaving complete
+/// system fonts unloaded until the user actually types in their script.
+pub(super) fn column_axes(out: &mut Vec<u8>) {
+    use objc2_core_foundation::CGRect;
+    use objc2_core_text::CTFontOrientation;
+    use std::ptr::NonNull;
+    let mut chars = [0x7b2c_u16, 0x916c, 0x58a8, 0x9f0e, 0x91cf, 0x610f];
+    let mut glyphs = [0_u16; 6];
+    for name in [
+        "HiraginoSans-W3",
+        "HiraginoSans-W6",
+        "PingFangSC-Regular",
+        "PingFangSC-Semibold",
+        "PingFangTC-Regular",
+        "PingFangTC-Semibold",
+        "AppleSDGothicNeo-Regular",
+        "AppleSDGothicNeo-Bold",
+    ] {
+        let mut boxes = [CGRect::default(); 6];
+        // The aligned input and output buffers each contain six elements.
+        let bounds = unsafe {
+            let font = CTFont::with_name(&CFString::from_str(name), 1000., std::ptr::null());
+            if font.post_script_name().to_string() != name
+                || !font.glyphs_for_characters(
+                    NonNull::from(&mut chars[0]),
+                    NonNull::from(&mut glyphs[0]),
+                    6,
+                )
+            {
+                continue;
+            }
+            font.bounding_rects_for_glyphs(
+                CTFontOrientation::Horizontal,
+                NonNull::from(&mut glyphs[0]),
+                boxes.as_mut_ptr(),
+                6,
+            )
+        };
+        let axis = 0.5 + (bounds.origin.y + bounds.size.height / 2.) / 1000.;
+        if !(0.5..=1.5).contains(&axis) {
+            continue;
+        }
+        let key = format!("axis:{name}");
+        out.extend_from_slice(&(key.len() as u16).to_le_bytes());
+        out.extend_from_slice(&8u32.to_le_bytes());
+        out.extend_from_slice(key.as_bytes());
+        out.extend_from_slice(&axis.to_le_bytes());
+    }
+}
 #[cfg(test)]
 mod tests {
     #[test]

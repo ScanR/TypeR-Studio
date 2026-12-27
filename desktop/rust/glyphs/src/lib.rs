@@ -2,6 +2,7 @@
 //! This is an independent Wasm module. Its entire state can be discarded
 //! when the editor stops lettering or when the last font is released.
 use rustybuzz::Face;
+mod han;
 mod shaping;
 mod spans;
 use std::cell::RefCell;
@@ -17,6 +18,8 @@ struct Workspace {
     spans: spans::Spans,
     font: Vec<u8>,
     alternate: Vec<u8>,
+    regional: Vec<u8>,
+    regional_shape: shaping::Plans,
     data: Vec<u8>,
     metrics: [f64; 8],
     // The paths stay in font units. Only the coverage calculation depends
@@ -39,13 +42,14 @@ thread_local! {static GLYPHS:RefCell<Workspace>=RefCell::default();}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn font_bytes(n: usize) -> *mut u8 {
-    if !(1..=16_777_216).contains(&n) {
+    if !(1..=24 * 1024 * 1024).contains(&n) {
         return std::ptr::null_mut();
     }
     GLYPHS.with_borrow_mut(|s| {
         s.paths.clear();
         s.strokes.clear();
         s.alternate.clear();
+        s.regional_shape.invalidate();
         s.spans.reset();
         s.shape.invalidate();
         s.font.resize(n, 0);
@@ -60,6 +64,25 @@ pub extern "C" fn text_bytes(n: usize) -> *mut u8 {
     GLYPHS.with_borrow_mut(|s| {
         s.data.resize(n, 0);
         s.data.as_mut_ptr()
+    })
+}
+// Check the selected file before loading a multi-megabyte fallback face.
+// Latin punctuation and spaces in a mixed dialogue have their own route.
+#[unsafe(no_mangle)]
+pub extern "C" fn own_ideographs() -> u32 {
+    GLYPHS.with_borrow(|s| {
+        let Some(face) = Face::from_slice(&s.font, 0) else {
+            return 0;
+        };
+        let Ok(text) = std::str::from_utf8(&s.data) else {
+            return 0;
+        };
+        u32::from(text.chars().all(|c| {
+            !matches!(c as u32,
+            0x2e80..=0x312f|0x3190..=0x9fff|0xac00..=0xd7af|0xf900..=0xfaff|
+            0xfe30..=0xfe6f|0xff01..=0xffef|0x20000..=0x3ffff)
+                || face.glyph_index(c).is_some()
+        }))
     })
 }
 #[unsafe(no_mangle)]
@@ -85,13 +108,32 @@ pub extern "C" fn begin_text(w: usize, h: usize) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn fallback_bytes(n: usize) -> *mut u8 {
-    if n > 1024 * 1024 {
+    if n > 24 * 1024 * 1024 {
         return std::ptr::null_mut();
     }
     GLYPHS.with_borrow_mut(|s| {
+        // The same glyph index in different fallback faces is unrelated.
+        s.paths.retain(|key, _| *key < 0x1_0000);
+        s.strokes.clear();
         s.alternate.resize(n, 0);
         s.shape.invalidate();
         s.alternate.as_mut_ptr()
+    })
+}
+
+// A fallback CJK face can represent several MiB. Keep a separate slot so
+// adjacent Latin and kana letters do not copy it back and forth every time.
+#[unsafe(no_mangle)]
+pub extern "C" fn regional_bytes(n: usize) -> *mut u8 {
+    if !(1..=24 * 1024 * 1024).contains(&n) {
+        return std::ptr::null_mut();
+    }
+    GLYPHS.with_borrow_mut(|s| {
+        s.paths.retain(|key, _| *key & 0x4_0000 == 0);
+        s.strokes.retain(|key, _| key.0 & 0x4_0000 == 0);
+        s.regional.resize(n, 0);
+        s.regional_shape.invalidate();
+        s.regional.as_mut_ptr()
     })
 }
 
@@ -112,25 +154,27 @@ pub extern "C" fn measure_text(tracking: f64, options: u32) -> *const f64 {
             let mut right = f64::NEG_INFINITY;
             let mut top = f64::NEG_INFINITY;
             let mut bottom = f64::INFINITY;
-            let advance = shaping::walk(
-                &mut s.shape,
-                &font,
-                text,
-                options,
-                &s.alternate,
-                tracking,
-                |g| {
-                    if let Some(b) = g.face.glyph_bounding_box(g.id) {
-                        let bearing = g.face.glyph_hor_side_bearing(g.id).unwrap_or(b.x_min);
-                        let x = g.x + f64::from(bearing) / g.em;
-                        left = left.min(x);
-                        right = right.max(x + (f64::from(b.x_max) - f64::from(b.x_min)) / g.em);
-                        top = top.max(g.y + f64::from(b.y_max) / g.em);
-                        bottom = bottom.min(g.y + f64::from(b.y_min) / g.em);
-                    }
-                    Some(())
-                },
-            )?;
+            let (shape, secondary) = if options & 512 != 0 {
+                (&mut s.regional_shape, &s.regional)
+            } else {
+                (&mut s.shape, &s.alternate)
+            };
+            let advance = shaping::walk(shape, &font, text, options, secondary, tracking, |g| {
+                if let Some(b) = g.face.glyph_bounding_box(g.id) {
+                    let bearing = g.face.glyph_hor_side_bearing(g.id).unwrap_or(b.x_min);
+                    let (lo, hi) = if options & 1024 != 0 && g.key >= 0x1_0000 {
+                        path::slanted(g.face, g.id)?
+                    } else {
+                        let lo = f64::from(bearing);
+                        (lo, lo + f64::from(b.x_max) - f64::from(b.x_min))
+                    };
+                    left = left.min(g.x + lo / g.em);
+                    right = right.max(g.x + hi / g.em);
+                    top = top.max(g.y + f64::from(b.y_max) / g.em);
+                    bottom = bottom.min(g.y + f64::from(b.y_min) / g.em);
+                }
+                Some(())
+            })?;
             let visible = |v: f64| if v.is_finite() { v } else { 0. };
             s.metrics = [
                 advance,
@@ -176,30 +220,60 @@ pub extern "C" fn add_text(
             }
             let font = Face::from_slice(&s.font, 0)?;
             let text = std::str::from_utf8(&s.data).ok()?;
+            let regional = options & 512 != 0;
+            let turn = options & 2048 != 0;
+            let (shape, secondary) = if regional {
+                (&mut s.regional_shape, &s.regional)
+            } else {
+                (&mut s.shape, &s.alternate)
+            };
             let advance = shaping::walk(
-                &mut s.shape,
+                shape,
                 &font,
                 text,
                 options,
-                &s.alternate,
+                secondary,
                 spacing / size,
                 |g| {
                     let (font, id) = (g.face, g.id);
                     let k = size / g.em;
-                    let mut dx = x + size * g.x;
-                    let dy = y - size * g.y;
                     let Some(b) = font.glyph_bounding_box(id) else {
                         return Some(());
                     };
                     let offset = i32::from(font.glyph_hor_side_bearing(id).unwrap_or(b.x_min))
                         - i32::from(b.x_min);
-                    dx += k * f64::from(offset);
-                    if let std::collections::btree_map::Entry::Vacant(slot) = s.paths.entry(g.key) {
+                    let along = size * g.x + k * f64::from(offset);
+                    let above = size * g.y;
+                    let (dx, dy) = if turn {
+                        (x + above, y + along)
+                    } else {
+                        (x + along, y - above)
+                    };
+                    let substitute = regional && g.key >= 0x1_0000;
+                    let slant = substitute && options & 1024 != 0;
+                    let key = g.key
+                        | (u32::from(turn) << 17)
+                        | (u32::from(substitute) << 18)
+                        | (u32::from(slant) << 19);
+                    if let std::collections::btree_map::Entry::Vacant(slot) = s.paths.entry(key) {
                         let mut shape = path::Shape::default();
                         font.outline_glyph(id, &mut shape)?;
-                        slot.insert(shape.path()?);
+                        let p = shape.path()?;
+                        slot.insert(if turn || slant {
+                            // Font units point upward. Turn only the sideways
+                            // pieces of a column and keep numeral pairs upright.
+                            let skew = if slant { 0.25 } else { 0. };
+                            let transform = if turn {
+                                tiny_skia_path::Transform::from_row(0., -1., 1., -skew, 0., 0.)
+                            } else {
+                                tiny_skia_path::Transform::from_row(1., 0., skew, 1., 0., 0.)
+                            };
+                            p.transform(transform)?
+                        } else {
+                            p
+                        });
                     }
-                    let p = &s.paths[&g.key];
+                    let p = &s.paths[&key];
                     s.drawn += p.len();
                     if s.drawn > 500_000 {
                         return None;
@@ -228,10 +302,10 @@ pub extern "C" fn add_text(
                         if width <= 0. {
                             continue;
                         }
-                        let join = !band && options & 16 != 0;
+                        let join = !band && options & 4096 != 0;
                         let width = (width / k) as f32;
                         let res = (zoom * k) as f32;
-                        let key = (g.key, width.to_bits(), res.to_bits(), join, band);
+                        let key = (key, width.to_bits(), res.to_bits(), join, band);
                         if let std::collections::btree_map::Entry::Vacant(slot) =
                             s.strokes.entry(key)
                         {

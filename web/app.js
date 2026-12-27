@@ -16891,7 +16891,7 @@
     read.pkg.stamp = stamp;
     const docs = [];
     for (const page of pages) {
-      await Fonts.ready(page.fontNames);
+      await Fonts.ready(page.fontNames, page.layers);
       const doc = ops.addDoc({ name: page.name, path: `idml://${read.pkg.id}/${page.idml.page}`, width: page.width, height: page.height, resolution: page.resolution, layers: page.layers, handle, stamp, idml: page.idml });
       page.fontNames.filter((ps) => ps && Fonts.isMissing(ps)).forEach((ps) => openNotices.missing.add(ps));
       docs.push(doc);

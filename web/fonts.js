@@ -192,11 +192,18 @@
       // A face available only by local() may also have a readable file
       // once the user has granted font access. A cached list alone is
       // insufficient and must not delay the first paint.
+      if (src === local && window.TypeRDesktop?.preferFontFile && !installedData.get(ps)?.blob && pendingList) await pendingList;
       if (src === local && installedData.get(ps)?.blob) {
         const bytes = await bytesOf({ source: "local", postScriptName: ps }).catch(() => null);
         const exact = instanceSettings(ps, known?.style || style, bytes);
         const pinned = await instance(bytes, exact);
         inkBytes = pinned || bytes;
+        if (!pinned && window.TypeRDesktop?.preferFontFile?.(bytes)) {
+          try {
+            face = await new FontFace(css, bytes, descriptors).load();
+            src = bytes;
+          } catch { /* The locally registered face remains a valid fallback. */ }
+        }
         if (pinned) {
           descriptors = exact;
           src = pinned;
@@ -403,6 +410,8 @@
   //   fonts that ship with the page (none has the feature) go without.
   // Until a twin is there, the font itself is used, and the page is drawn again after.
   const twins = new Map(); // a twin's CSS name -> true once it is there, null while it loads, false if it can't
+  const pendingTwins = new Map();
+  const twinName = (font, suffix) => (font.source === "builtin" ? font.file : font.css) + "--" + suffix;
   const sourceOf = (font) => {
     if (font.source === "builtin") return `url("../assets/fonts/${font.file}.woff2")`;
     if (font.source === "file") return font.url ? `url(${quote(font.url)})` : null;
@@ -411,8 +420,7 @@
   const twinOf = (font, suffix, source, features) => {
     // Built-in faces share a CSS family, but each features variant only
     // loads one file. Keep its weight and slant tied to that face.
-    const family = font.source === "builtin" ? font.file : font.css;
-    const css = `${family}--${suffix}`;
+    const css = twinName(font, suffix);
     if (twins.has(css)) return twins.get(css) ? css : null;
     if (typeof source === "function") source = source();
     if (!source) {
@@ -426,7 +434,7 @@
     const face = new FontFace(css, source, descriptors);
     const entry = installedData.get(font.postScriptName);
     if (entry?.recovered && font.source === "local") (entry.variants ||= new Map()).set(css, face);
-    face.load().then(() => {
+    const loading = face.load().then(() => {
       if (entry?.revoked) return;
       document.fonts.add(face);
       twins.set(css, true);
@@ -436,6 +444,9 @@
       console.warn("TypeR web: could not make a font's twin", css, error);
       twins.set(css, false);
     });
+    pendingTwins.set(css, loading);
+    const settled = () => { if (pendingTwins.get(css) === loading) pendingTwins.delete(css); };
+    loading.then(settled, settled);
     return null;
   };
 
@@ -585,7 +596,17 @@
 
   const isMissing = (ps) => Boolean(ps) && missing.has(ps) && !(fonts.get(ps) && fonts.get(ps).ready) && !sameFont(ps);
 
-  const ready = (names) => Promise.all(Array.from(new Set(names)).filter(Boolean).map((ps) => ensure(ps)));
+  const ready = (names, layers) => {
+    const loading = Promise.all(Array.from(new Set(names)).filter(Boolean).map((ps) => ensure(ps)));
+    if (!layers || !window.TypeRDesktop?.prepareType) return loading;
+    return loading.then(async (result) => {
+      await window.TypeRDesktop.prepareType(layers, (font) => {
+        verticalOf(font);
+        return pendingTwins.get(twinName(font, "vert"));
+      });
+      return result;
+    });
+  };
 
   const builtinsLoaded = async () => {
     const faces = Promise.all(BUILTIN.map((font) => document.fonts.load(`${font.italic ? "italic " : ""}${font.weight} 32px "${font.family}"`))).catch(() => []);

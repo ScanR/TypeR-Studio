@@ -1463,7 +1463,7 @@
       layers.push(engine.newRaster("Background", { bitmap: psd.canvas, isBackground: true }));
     }
 
-    await Fonts.ready(fontNames);
+    await Fonts.ready(fontNames, layers);
     const missing = Array.from(new Set(fontNames)).filter((name) => name && Fonts.isMissing(name));
     // A font this computer has under another spelling of its name (Photoshop and the computer
     // don't spell every name alike): the text takes the font as it's known here, family and

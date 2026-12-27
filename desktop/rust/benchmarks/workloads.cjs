@@ -180,6 +180,7 @@ module.exports={
   scale:"("+require("./scale.cjs")+")()",
   sfx:"("+require("./sfx.cjs")+")("+require("../tests/sfx-fixture.cjs")+")",
   typography:"("+require("./typography.cjs")+")()",
+  columns:"("+require("./columns.cjs")+")()",
   lettering:"("+require("./lettering.cjs")+")("+require("../tests/lettering-fixture.cjs")+")",
   styles:"("+require("./styles.cjs")+")("+require("../tests/styles-fixture.cjs")+")",
   warp:"("+require("./warp.cjs")+")()",

@@ -712,6 +712,7 @@ pub fn append_accents(output: &mut Vec<u8>) {
     }
     #[cfg(target_os = "macos")]
     {
+        active::column_axes(output);
         let path = Path::new("/System/Library/Fonts/Helvetica.ttc");
         if let Ok(faces) = enumerate(path, "", "")
             && let Ok(data) = fs::read(path)
