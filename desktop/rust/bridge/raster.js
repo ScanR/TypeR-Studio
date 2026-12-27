@@ -193,6 +193,87 @@
     dst.set(bytes(api,to,dst.length));
     return true;
   };
+  // Pixel edits stored as patches cannot affect the rest of an empty
+  // layer. Work in page coordinates, including a live move and the offset
+  // of a canvas that grew when the layer was moved off the page.
+  desktop.paintBounds=(ops,x,y)=>{
+    if(!ops?.length||ops.length>128)return;
+    let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+    function include(part){
+      if(!part)return false;
+      const w=part.canvas?.width??part.width,h=part.canvas?.height??part.height;
+      if(!(w>0&&h>0))return false;
+      left=Math.min(left,part.x);top=Math.min(top,part.y);
+      right=Math.max(right,part.x+w);bottom=Math.max(bottom,part.y+h);
+      return true;
+    }
+    for(const op of ops){
+      if(op.t==="pixels"){
+        if(!op.pieces?.length||!op.pieces.every(include))return;
+      }else if(!include(op.t==="fill"?op.clip:op.t==="image"?op:op.t==="patch"?op.source:null))return;
+    }
+    if(![left,top,right,bottom,x,y].every(Number.isSafeInteger))return;
+    return {left:left+x,top:top+y,right:right+x,bottom:bottom+y};
+  };
+  // Avoid uploading a whole page for every small opaque or masked patch.
+  // Read the affected region once and commit it after every pass succeeds.
+  desktop.paintPatches=(ctx,rows,keep,rect)=>{
+    if(platform==="windows"||!raster||!rows.length)return false;
+    const {width:w,height:h}=ctx.canvas;
+    const x0=Math.max(0,rect?.left??0),x1=Math.min(w,rect?.right??w);
+    const y0=Math.max(0,rect?.top??0),y1=Math.min(h,rect?.bottom??h);
+    if(![x0,x1,y0,y1].every(Number.isInteger)||x1<=x0||y1<=y0)return false;
+    const first=rows[0];
+    const base=!keep&&first.blend==="source-over"&&first.x===0&&first.y===0&&first.alpha===1&&
+      first.canvas.width===w&&first.canvas.height===h&&first.canvas.getContext?.("2d");
+    const sw=!!ctx.getContextAttributes?.().willReadFrequently;
+    const passes=[];
+    let left=x1,right=x0,top=y1,bottom=y0,count=0,area=0;
+    for(let i=base?1:0;i<rows.length;i++){
+      const {x,y,canvas,alpha,blend,patch}=rows[i];
+      if(!(alpha>=0&&alpha<=1)||!Number.isInteger(x)||!Number.isInteger(y))return false;
+      const dx=Math.max(x0,x,patch?.left??x),dy=Math.max(y0,y,patch?.top??y);
+      const width=Math.min(x1,x+canvas.width,patch?.right??x1)-dx;
+      const height=Math.min(y1,y+canvas.height,patch?.bottom??y1)-dy;
+      if(width<=0||height<=0||alpha===0)continue;
+      count+=width*height;
+      area+=canvas.width*canvas.height;
+      if(count>1048576||passes.length>=128)return false;
+      const mode=layerBlends.indexOf(blend),src=canvas.getContext?.("2d");
+      if(mode<0||!src||src===ctx)return false;
+      passes.push({x,y,dx,dy,width,height,src,mode,alpha});
+      left=Math.min(left,dx);right=Math.max(right,dx+width);
+      top=Math.min(top,dy);bottom=Math.max(bottom,dy+height);
+    }
+    const width=right-left,height=bottom-top,n=width*height;
+    if(!count||n>524288||count*3>area||n*2>area)return false;
+    const api=planes(n);
+    const dst=api.plane(1,n);
+    const image=base||keep?(base||ctx).getImageData(left,top,width,height):ctx.createImageData(width,height);
+    bytes(api,dst,n*4).set(image.data);
+    for(const p of passes){
+      const size=p.width*p.height;
+      const part=p.src.getImageData(p.dx-p.x,p.dy-p.y,p.width,p.height);
+      const from=api.plane(0,size);
+      bytes(api,from,size*4).set(part.data);
+      const offset=(p.dy-top)*width+(p.dx-left);
+      const cpu=sw&&p.src.getContextAttributes?.().willReadFrequently;
+      if(!api.composite_patch(width,offset,p.width,p.mode,Math.round(p.alpha*255),!!cpu))return false;
+    }
+    image.data.set(bytes(api,dst,n*4));
+    if(!keep){
+      ctx.save();
+      ctx.clearRect(x0,y0,x1-x0,y1-y0);
+      if(base){
+        ctx.globalCompositeOperation="source-over";ctx.globalAlpha=1;
+        ctx.drawImage(first.canvas,x0,y0,x1-x0,y1-y0,x0,y0,x1-x0,y1-y0);
+      }
+      ctx.restore();
+    }
+    ctx.putImageData(image,left,top);
+    return true;
+  };
+  if(platform==="linux")desktop.paintStack=(...args)=>desktop.paintPatches(...args);
   // Composite in page coordinates, restricted to the editor's known
   // rectangular clip. putImageData deliberately bypasses the state stack.
   // Never send a transformed source or an unknown clip through this path.

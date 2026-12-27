@@ -186,9 +186,78 @@ pub(super) fn mix(dst: &mut [Pixel], src: &[Pixel], mode: u32, opacity: u32, sw:
         }
     }
 }
+// Blend only the painted portion of a layer. Several source rectangles
+// share one destination readback. Their order and per-layer rounding must
+// stay identical to compositing the whole page one layer at a time.
+#[unsafe(no_mangle)]
+pub extern "C" fn composite_patch(
+    stride: usize,
+    start: usize,
+    width: usize,
+    mode: u32,
+    opacity: u32,
+    sw: u32,
+) -> bool {
+    crate::pixels::with(|p| {
+        if width == 0
+            || stride < width
+            || start % stride > stride - width
+            || mode > 17
+            || opacity > 255
+            || p.src.is_empty()
+            || !p.src.len().is_multiple_of(width)
+        {
+            return false;
+        }
+        let Some(dst) = p.dst.get_mut(start..) else {
+            return false;
+        };
+        let height = p.src.len() / width;
+        if dst.len() < width || height - 1 > (dst.len() - width) / stride {
+            return false;
+        }
+        for (row, top) in dst.chunks_mut(stride).zip(p.src.chunks_exact(width)) {
+            mix(&mut row[..width], top, mode, opacity, sw != 0);
+        }
+        true
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn patches_obey_the_last_scanline_and_reject_wrapping() {
+        let start = 2 * 9 + 5;
+        let source = [51, 100, 129, 255];
+        crate::pixels::with(|p| {
+            p.src = vec![source; 4 * 3];
+            p.dst = vec![[0; 4]; 9 * 5];
+        });
+        for (stride, offset, width) in [
+            (0, 0, 0),
+            (1, 0, 2),
+            (9, start + 1, 4),
+            (9, usize::MAX, 4),
+            (usize::MAX, 9, 4),
+            (9, 27, 4),
+            (9, 20, 5),
+        ] {
+            assert!(!composite_patch(stride, offset, width, 0, 255, 0));
+        }
+        assert!(composite_patch(9, start, 4, 0, 255, 0));
+        crate::pixels::with(|p| {
+            for (i, pixel) in p.dst.iter().enumerate() {
+                assert_eq!(
+                    *pixel,
+                    if i / 9 >= 2 && i % 9 >= 5 {
+                        source
+                    } else {
+                        [0; 4]
+                    }
+                );
+            }
+        });
+    }
     #[test]
     fn bounded_and_transparent() {
         let mut seed = 0x932454u32;

@@ -9354,7 +9354,9 @@
             x += Math.round(live.dx);
             y += Math.round(live.dy);
           }
-          planes.push({ canvas, x, y, alpha, blend, static: layer === original && layer !== doc.extra?.layer && canvas === layer.bitmap && !visual.version });
+          const patch = !layer.bitmap && !doc.liveStroke && layer.paint?.length
+            ? window.TypeRDesktop?.paintBounds?.(layer.paint, x - visual.x + (layer.dx || 0), y - visual.y + (layer.dy || 0)) : undefined;
+          planes.push({ canvas, x, y, alpha, blend, patch, static: layer === original && layer !== doc.extra?.layer && canvas === layer.bitmap && !visual.version });
         }
         if (planes.length && stack(ctx, planes, options.keep, rect)) first = j;
       }

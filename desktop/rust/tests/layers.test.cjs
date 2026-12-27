@@ -78,7 +78,7 @@ test("Opacity, RGB components and layer stacks",async t=>{
   for(const name of operators)await t.test(name,()=>{
     assert.equal(report.result[name].error,0,"partial redraw changed pixels");
   });
-  const warm=await app.evaluate(async()=>{
+  const warm=process.platform!=="darwin"?"disabled":await app.evaluate(async()=>{
     if(!TypeRDesktop.paintStack)return "disabled";
     if(!document.createElement("canvas").getContext("webgl2"))return "no-webgl";
     const ctx=TypeRPhotoshop.newCanvas(619,537).getContext("2d");

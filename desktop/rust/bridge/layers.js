@@ -178,6 +178,7 @@
   }
   let gpu,release,disabled=false;
   desktop.paintStack=(ctx,rows,keep,rect)=>{
+    if(desktop.paintPatches(ctx,rows,keep,rect))return true;
     if(platform!=="mac"||disabled)return false;
     const {width:w,height:h}=ctx.canvas;
     if(w*h<262144||w*h>budget/4||w>16384||h>16384)return false;
