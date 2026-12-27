@@ -349,7 +349,7 @@ fn run() -> Result<()> {
                     ready = false;
                     let _ = view.reload();
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 Some("input") => {
                     let sent = automation::input(&view, &cmd);
                     automation::report("test-result", &json!({"id":cmd["id"],"value":sent}));

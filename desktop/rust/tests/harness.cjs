@@ -16,11 +16,29 @@ harness.boot=async function boot(o={}){
     // an italic face. Do not list that same face before the mock runs.
     const emptyFonts=/test-font-instances\.js$/.test(process.argv[1]);
     page=await launch({...work,options:{harness:true,htmlMenu,emptyFonts,observe:!!process.env.TRACE_RESIZE,w:o.w,h:o.h,lang:o.lang,query:o.query,dpr:o.dpr,touch:o.touch,storage}});
+    // WebKitGTK exposes no origin-private storage in some configurations.
+    // Give these original browser tests a real, private scratch directory
+    // using the desktop picker and file API. Never grant the profile itself.
+    if(!await page.evaluate(()=>typeof navigator.storage?.getDirectory==="function")){
+      const testDir=path.join(work.dir,"files");
+      fs.mkdirSync(testDir);
+      const attachDirectory=async()=>{
+        await page.pick(testDir);
+        await page.evaluate(async()=>{
+          const directory=await showDirectoryPicker({mode:"readwrite"});
+          if(!navigator.storage)Object.defineProperty(navigator,"storage",{value:{}});
+          Object.defineProperty(navigator.storage,"getDirectory",{value:async()=>directory});
+        });
+      };
+      await attachDirectory();
+      const reload=page.reload;
+      page.reload=async()=>{await reload();await attachDirectory();};
+    }
     const browser={async unrouteAll(){
       fs.rmSync(path.join(page.profile,"fixtures"),{recursive:true,force:true});
     },async close(){try{await page.close();}finally{work.remove();}}};
     // Adapt the repository mouse test to the Rust host's own local
-    // AppKit button dispatcher. No Chromium protocol or global events.
+    // native button dispatcher. No Chromium protocol or global events.
     browser.newCDPSession=async()=>({async send(method,{type,x,y,button,modifiers=0}){
       if(method!=="Input.dispatchMouseEvent")throw Error(method);
       if(type==="mouseMoved")return page.mouse.move(x,y);

@@ -10,7 +10,7 @@ const keys={Enter:[36,"\r"],Tab:[48,"\t"],Space:[49," "],Backspace:[51,"\x7f"],E
 for(const [code,c] of Object.entries([..."asdfhgzxcv§bqwer" + "yt123465=97-80]o" + "u[ip\nlj'k;\\,/nm."])){
   keys[c]=[Number(code),c];
 }
-const masks={Shift:1<<17,Control:1<<18,Alt:1<<19,Meta:1<<20,ControlOrMeta:1<<20};
+const masks={Shift:1<<17,Control:1<<18,Alt:1<<19,Meta:1<<20,ControlOrMeta:process.platform==="darwin"?1<<20:1<<18};
 module.exports=async page=>{
   const offset=os.uptime()-performance.now()/1000;
   let x=0,y=0,button="",flags=0;
@@ -27,7 +27,7 @@ module.exports=async page=>{
     if(!pair)throw Error("Unknown key "+value);
     const [code,plain]=pair;
     const char=flags&masks.Shift ? plain.toUpperCase():plain;
-    await event(name,{code,plain,char});
+    await event(name,{key,code,plain,char});
   };
   page.keyboard={
     async down(key){await keyEvent("down",key);await settle();},
@@ -58,7 +58,7 @@ module.exports=async page=>{
         await event(button?button==="right"?"right-drag":"drag":"move");
         // An inactive WKWebView suppresses hover at the system cursor.
         // Clicks, drags and key strokes still go through AppKit.
-        if(!button)await page.evaluate(([x,y,flags])=>{
+        if(!button&&process.platform==="darwin")await page.evaluate(([x,y,flags])=>{
           const el=document.elementFromPoint(x,y);
           const props={bubbles:true,clientX:x,clientY:y,pointerType:"mouse",pointerId:1,isPrimary:true,view:window,
             shiftKey:!!(flags&(1<<17)),ctrlKey:!!(flags&(1<<18)),altKey:!!(flags&(1<<19)),metaKey:!!(flags&(1<<20))};
@@ -87,13 +87,18 @@ module.exports=async page=>{
         target?.dispatchEvent(new WheelEvent("wheel",{bubbles:true,cancelable:true,clientX:x,clientY:y,deltaX,deltaY}));
       },[x,y,deltaX,deltaY]);
     },
-    async down({button:b="left",clickCount:clicks=1}={}){button=b;await event(button==="right"?"right-press":"press",{clicks});await settle();},
+    async down({button:b="left",clickCount:clicks=1}={},paired=false){
+      button=b;await event(button==="right"?"right-press":"press",{clicks});
+      // WebKitGTK can consume transient activation on an intervening
+      // evaluation. Deliver a click without executing JS between halves.
+      if(!paired||process.platform!=="linux")await settle();
+    },
     async up({button:b=button,clickCount:clicks=1}={}){button="";await event(b==="right"?"right-release":"release",{clicks});await settle();},
     async click(x,y,opts={}){
       await withMods(opts.modifiers||[],async()=>{
         await this.move(x,y);
         for(let i=1;i<=(opts.clickCount||1);i++){
-          await this.down({...opts,clickCount:i});if(opts.delay)await wait(opts.delay);
+          await this.down({...opts,clickCount:i},true);if(opts.delay)await wait(opts.delay);
           await this.up({...opts,clickCount:i});
         }
       });

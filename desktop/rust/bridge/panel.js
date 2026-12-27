@@ -98,3 +98,44 @@ if(window!==top && location.origin===origin && location.pathname.startsWith("/we
     history.value=next;
   },true);
 }
+// In WebKitGTK, assigning multiline text while attached can leave hit
+// testing one row below the visible script. Use the same native field and
+// reset its value before layout, as happens on the initial mount. Ordinary
+// typing, selection, composition and all other fields retain native editing.
+if (window!==top && location.origin===origin && location.pathname.startsWith("/web/panel/") && parent.TypeRDesktop?.platform==="linux") {
+  const proto=HTMLTextAreaElement.prototype;
+  const value=Object.getOwnPropertyDescriptor(proto,"value");
+  Object.defineProperty(proto,"value",{...value,set(text){
+    if(!this.isConnected || !this.classList.contains("text-area") ||
+        typeof text!=="string" || !/[\n\r]/.test(text) || value.get.call(this)===text)
+      return value.set.call(this,text);
+    const parent=this.parentNode, next=this.nextSibling;
+    const active=this===document.activeElement;
+    const top=parent.scrollTop, left=parent.scrollLeft;
+    const y=this.scrollTop, x=this.scrollLeft;
+    this.remove();
+    try { value.set.call(this,text); }
+    finally {
+      parent.insertBefore(this,next?.parentNode===parent ? next : null);
+      if(active)this.focus({preventScroll:true});
+      parent.scrollTop=top;parent.scrollLeft=left;
+      this.scrollTop=y;this.scrollLeft=x;
+    }
+  }});
+}
+// GTK passes Ctrl+Z through to the page even when the focused field
+// has an undo entry. Keep text edits separate from the document history.
+if (location.origin===origin && (window===top || location.pathname.startsWith("/web/panel/")) && top.TypeRDesktop?.platform==="linux") {
+  addEventListener("load",()=>{
+    addEventListener("keydown",event=>{
+      if(!event.isTrusted||event.defaultPrevented||!event.ctrlKey||event.metaKey||event.altKey||event.isComposing)return;
+      const field=event.target;
+      if(!(field.matches?.("textarea,input:not([type=button]):not([type=checkbox])")||field.isContentEditable))return;
+      const command=event.code==="KeyZ"?(event.shiftKey?"redo":"undo"):event.code==="KeyY"&&!event.shiftKey?"redo":null;
+      if(command){
+        event.preventDefault();
+        document.execCommand(command);
+      }
+    });
+  },{once:true});
+}

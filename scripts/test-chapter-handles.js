@@ -62,14 +62,29 @@ async function test() {
       throw new Error("Missing chapter");
     });
     await page.addInitScript(() => {
-      const get = FileSystemFileHandle.prototype.getFile;
-      FileSystemFileHandle.prototype.getFile = async function () {
-        if (this.name === "01.psd" && window.TypeRApp?.pagesComing() && !window.resumeRead) {
+      const pause = async handle => {
+        if (handle.name === "01.psd" && window.TypeRApp?.pagesComing() && !window.resumeRead) {
           await new Promise(resolve => { window.resumeRead = resolve; });
         }
+      };
+      // The desktop restores native files from their metadata without
+      // reading the whole PSD. Browser handles still go through getFile().
+      const desktop = window.TypeRDesktop;
+      if (desktop?.fileInfo) {
+        const info = desktop.fileInfo;
+        desktop.fileInfo = (handle, listed) => handle?.typerRustHandle
+          ? pause(handle).then(() => info(handle, listed)) : info(handle, listed);
+      }
+      const get = FileSystemFileHandle.prototype.getFile;
+      FileSystemFileHandle.prototype.getFile = async function () {
+        await pause(this);
         return get.call(this);
       };
     });
+    // A native WebView can display the unsaved-changes prompt during
+    // reload, even in a test. Give the dirty page time to reach recovery.
+    await page.evaluate(() => TypeRSession.flush());
+    await page.waitForFunction(() => TypeRPhotoshop.app.docs.every(d => !TypeRPhotoshop.isDirty(d) || TypeRSession.isKept(d)));
     await page.reload();
     await page.waitForFunction(() => window.resumeRead, null, { timeout: 6000 });
     assert.equal(await page.evaluate(async () => {

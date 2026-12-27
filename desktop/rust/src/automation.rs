@@ -43,6 +43,11 @@ pub fn route(profile: &std::path::Path, path: &str) -> Option<crate::assets::Rep
         .body(content.into())
         .ok()
 }
+#[cfg(target_os = "linux")]
+mod gtk_input;
+#[cfg(target_os = "linux")]
+pub(crate) use gtk_input::input;
+
 // Events go directly to the test's own non-key window. No system input
 // injection, cursor movement, screen recording or accessibility access.
 #[cfg(target_os = "macos")]

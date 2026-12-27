@@ -107,7 +107,7 @@ Les tests qui comparent les anciens et nouveaux traitements à l’intérieur de
 
 ## Parcours complets de l’éditeur
 
-Les commandes suivantes se lancent depuis `desktop/rust` après `cargo build --locked --features automation`. Les gestes natifs du pilote des anciens scénarios de l’éditeur utilisent AppKit sur Mac.
+Les commandes suivantes se lancent depuis `desktop/rust` après `cargo build --locked --features automation`. Les gestes natifs utilisent AppKit sur Mac et GDK sous Linux. Sur WebKitGTK sans stockage de fichiers privé du navigateur, le pilote ouvre un dossier temporaire via le sélecteur de l’application. Les scénarios y créent de vrais fichiers, conservés entre les rechargements et supprimés à la fin du test. Le test `input` vérifie dix clics dans un script importé, puis le remplacement d’une sélection, l’annulation et le rétablissement au clavier.
 
 ```sh
 node tests/editor.cjs
