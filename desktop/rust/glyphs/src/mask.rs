@@ -248,6 +248,16 @@ impl Mask {
         self.end();
         Some(())
     }
+    // Coverage of one row, for sampling the thickness and cap height
+    // directly from an outline, without a temporary full-size page.
+    pub fn scanline(&self, row: usize) -> impl Iterator<Item = u8> + '_ {
+        let start = row * (self.w + 1);
+        let mut sum = 0_f32;
+        self.deltas[start..start + self.w].iter().map(move |d| {
+            sum += d;
+            (sum.abs() * 255. + 0.5) as u8
+        })
+    }
     pub fn compose(
         &self,
         out: &mut [u8],

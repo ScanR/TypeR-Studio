@@ -1139,6 +1139,11 @@
   const inkTopOf = (textStyle, ch) => {
     const key = Fonts.generation + "|" + cssFont(textStyle, INK_SIZE) + "|" + languageTagOf(textStyle) + "|" + ch;
     if (!inkTops.has(key)) {
+      const probe = window.TypeRDesktop?.typeProbe?.(Fonts.resolve(textStyle), textStyle, ch);
+      if (probe != null) {
+        inkTops.set(key, probe);
+        return probe;
+      }
       setRunFont(measureCtx, textStyle, INK_SIZE);
       const m = measureCtx.measureText(ch);
       const left = Math.ceil(m.actualBoundingBoxLeft) + 8;
@@ -1171,6 +1176,11 @@
   const stemWidthOf = (textStyle) => {
     const key = Fonts.generation + "|" + cssFont(textStyle, INK_SIZE);
     if (!stemWidths.has(key)) {
+      const probe = window.TypeRDesktop?.typeProbe?.(Fonts.resolve(textStyle), textStyle);
+      if (probe != null) {
+        stemWidths.set(key, probe);
+        return probe;
+      }
       const canvas = newCanvas(INK_SIZE * 2, Math.round(INK_SIZE * 1.5));
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
       const widths = [];

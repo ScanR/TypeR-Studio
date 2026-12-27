@@ -69,6 +69,9 @@ async function measure(name,task,index) {
   for(const out of strokes.slice(1))for(const [k,ref]of Object.entries(strokes[0])){
     if(Math.abs(out[k].mass-ref.mass)>ref.mass*.005)throw Error("Round brush coverage changed for "+k);
   }
+  const heights=totals.filter(o=>o.task==="stems"&&o.result).map(o=>o.result.records.flat());
+  for(const entry of heights)if(!entry.length||entry.length!==heights[0].length||
+    entry.some((v,i)=>!Number.isFinite(v)||Math.abs(v-heights[0][i])>.00016))throw Error("Cap height or stem width changed");
   const scans=totals.filter(o=>o.task==="resizeFile"&&o.result).map(o=>o.result.hash);
   if(scans.some(hash=>!hash||hash!==scans[0]))throw Error("Resized scan changed");
   const stacks=totals.filter(o=>o.task==="layers"&&o.result).map(o=>o.result);

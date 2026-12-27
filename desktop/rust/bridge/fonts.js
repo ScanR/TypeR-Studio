@@ -668,6 +668,21 @@ if(platform==="mac"||platform==="linux"){
       return window.TypeRFonts.get("WildjessItalic")||font;
     return font;
   }
+  // Probe only the same file we will draw with. A missing character,
+  // small caps or a failed outline stays with the editor's canvas path.
+  desktop.typeProbe=(font,style,ch)=>{
+    if(!module||style.fontCaps==="smallCaps"||(ch&&ch.length!==1))return;
+    font=styledFace(font,style);
+    const bytes=program(font);
+    if(!bytes)return;
+    try{
+      engine();
+      if(!activate(bytes))return;
+      const flags=features(style,!!style.tracking||style.syntheticBold,font);
+      const n=api.type_probe(ch?ch.charCodeAt(0):0,flags);
+      if(Number.isFinite(n))return n;
+    }catch{clearTimeout(expires);release();}
+  };
   function smallRatio(style,size,bytes){
     return style.fontCaps==="smallCaps"?Math.max(1,Math.round(size*.7))/pixels(size,bytes):1;
   }

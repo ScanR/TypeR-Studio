@@ -10,6 +10,7 @@ mod programs;
 mod runs;
 mod shaping;
 mod spans;
+mod stems;
 mod system;
 mod weight;
 use std::cell::RefCell;

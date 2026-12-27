@@ -174,6 +174,7 @@ module.exports={
   drop:"("+require("./drop.cjs")+")()",
   revisions:require("./revisions.cjs"),
   links:require("./links.cjs"),
+  stems:require("./stems.cjs"),
   metadata:require("./metadata.cjs"),
   packets:require("./packets.cjs"),
   contours:require("./contours.cjs"),
