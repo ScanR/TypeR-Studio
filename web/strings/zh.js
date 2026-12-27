@@ -1095,6 +1095,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Got it": "知道了",
     "Support the project": "支持这个项目",
     "Support the Project": "支持这个项目",
+    "Star on GitHub": "在 GitHub 上点星",
+    "Enjoying TypeR Studio? Give it a star on GitHub!": "喜欢 TypeR Studio 吗？在 GitHub 上给它点个星吧！",
     "Discord Server": "Discord 服务器",
     "This layer is locked.": "此图层已锁定。",
     "The page has changed size since that step: click the left box of a later one in the History panel.": "页面在该步骤之后改变了大小:请在历史记录面板中点击较新步骤左侧的方框。",

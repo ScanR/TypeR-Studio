@@ -7,6 +7,10 @@
 // Help → Send Feedback… brings it anytime. With it go what tells which TypeR Studio it's about:
 // the installed app's version, the newest commit in its files, the system and the browser, and
 // how it was asked; and a Discord username, only if one is given, so that someone can answer.
+//
+// "Enjoying TypeR Studio? Give it a star on GitHub!" is a note at the corner, on a computer: from
+// the third day, in a session without the other questions, twice at most, and never again once
+// GitHub was opened from it or from Help → Star on GitHub, nor after a rating of three or less.
 
 (function () {
   "use strict";
@@ -36,6 +40,12 @@
   // At the next start, about the first experience: sooner than the other question
   const FIRST_AFTER_START = 30 * 1000;
   const DAY = 86400000;
+  const GITHUB = "https://github.com/ScanR/TypeR-Studio";
+  const STAR_DAYS = 3;
+  // Not Now: asked once more, this much later
+  const STAR_AGAIN_DAYS = 30;
+  // After a question about the app, some days without another
+  const STAR_AFTER_ASK_DAYS = 3;
 
   const App = () => window.TypeRApp;
   const T = (text) => (App() ? App().T(text) : text);
@@ -314,7 +324,7 @@
     try {
       await send({ rating, text, contact, state: read(), from: first ? "first" : from, details });
       // A word on the first experience still leaves the question asked after a few days
-      update(first ? { firstSent: Date.now(), draft: null } : { sent: Date.now(), draft: null });
+      update(first ? { firstSent: Date.now(), rating, draft: null } : { sent: Date.now(), rating, draft: null });
       App().toast(T("Thank you! Your feedback was sent."));
       return true;
     } catch (error) {
@@ -354,6 +364,50 @@
       // Counted as asked as soon as it shows, whatever the answer
       update({ asks: (state.asks || 0) + 1, askedAt: Date.now() });
       ask({ from: "asked" }).catch((error) => console.warn("TypeR web: feedback", error));
+    }, AFTER_START);
+  };
+
+  /* ------------------------------ a star on GitHub ------------------------------ */
+
+  const since = (time, days) => !time || Date.now() - time >= days * DAY;
+  const starDue = (state) => Boolean(state) && !state.off && !state.starred &&
+    !window.TypeRMobile && !document.documentElement.classList.contains("touch") &&
+    state.days >= STAR_DAYS && (state.starAsks || 0) < MAX_ASKS && !(state.rating <= 3) &&
+    since(state.starAskedAt, STAR_AGAIN_DAYS) && since(state.askedAt, STAR_AFTER_ASK_DAYS);
+
+  const openGitHub = () => {
+    const note = document.getElementById("star-note");
+    if (note) note.remove();
+    update({ starred: Date.now() });
+    window.open(GITHUB, "_blank", "noopener");
+  };
+  const showStar = () => {
+    const note = el("div", "update-note");
+    note.id = "star-note";
+    note.setAttribute("role", "status");
+    if (lang() === "ar") note.dir = "rtl";
+    note.innerHTML = STAR;
+    el("span", "update-note__text", note, T("Enjoying TypeR Studio? Give it a star on GitHub!"));
+    const yes = el("button", "btn btn--small btn--main", note, T("Star on GitHub"));
+    yes.type = "button";
+    yes.addEventListener("click", openGitHub);
+    const no = el("button", "btn btn--small", note, T("Not Now"));
+    no.type = "button";
+    no.addEventListener("click", () => note.remove());
+    document.body.appendChild(note);
+  };
+  const starLater = () => {
+    setTimeout(function check() {
+      // Read again: another tab may have asked meanwhile
+      const state = read();
+      if (!starDue(state)) return;
+      if (!quiet() || document.getElementById("update-note")) {
+        setTimeout(check, CHECK_EVERY);
+        return;
+      }
+      // Counted as asked as soon as it shows, whatever the answer
+      update({ starAsks: (state.starAsks || 0) + 1, starAskedAt: Date.now() });
+      showStar();
     }, AFTER_START);
   };
 
@@ -414,9 +468,10 @@
     if (state.welcome === "ready" && !state.off) welcomeLater();
     else if (due(state)) later(state);
     else if (state.welcome === "due" && !state.off) firstSession();
+    else if (starDue(state)) starLater();
   };
   if (App() && App().booted) start();
   else window.addEventListener("typer-booted", start, { once: true });
 
-  window.TypeRFeedback = { show: () => ask().catch((error) => console.warn("TypeR web: feedback", error)) };
+  window.TypeRFeedback = { show: () => ask().catch((error) => console.warn("TypeR web: feedback", error)), star: openGitHub };
 })();
