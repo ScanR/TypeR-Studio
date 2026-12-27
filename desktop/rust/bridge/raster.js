@@ -687,16 +687,49 @@
   };
 
   const bytes=(api,ptr,n)=>new Uint8Array(api.memory.buffer,ptr,n);
+  // Page-sized canvases would otherwise need two additional full copies
+  // in WebAssembly. A strip includes its own filter halo. On an accelerated
+  // source extract the pixels once, to avoid a GPU sync at every boundary.
+  function scaleStrips(api,source,target,dx,dy,dw,dh){
+    const sw=source.width,sh=source.height,w=target.width,h=target.height;
+    const sourceCtx=source.getContext("2d");
+    const chunk=Math.max(1,Math.floor(1024*1024/(w+sw*sh/h)));
+    const full=sw*sh>16*1024*1024||sourceCtx.getContextAttributes?.().willReadFrequently?null:
+      sourceCtx.getImageData(0,0,sw,sh).data;
+    const ctx=target.getContext("2d",{willReadFrequently:true});
+    let painted=0;
+    try{
+      for(let y=0;y<h;y+=chunk){
+        const end=Math.min(h,y+chunk),m=w*(end-y);
+        const range=api.scale_source(sw,sh,w,h,dx,dy,dw,dh,y,end);
+        const first=range&65535,stop=range>>>16,n=sw*(stop-first);
+        if(stop<=first||stop>sh||n>2*1024*1024)return false;
+        const src=api.plane(0,n),dst=api.plane(1,m);
+        if(!src||!dst)return false;
+        const raw=full?full.subarray(first*sw*4,stop*sw*4):sourceCtx.getImageData(0,first,sw,stop-first).data;
+        bytes(api,src,n*4).set(raw);
+        if(!api.scale_strip(sw,sh,w,h,dx,dy,dw,dh,y,end))return false;
+        const out=new Uint8ClampedArray(api.memory.buffer,dst,m*4);
+        ctx.putImageData(new ImageData(out,w,end-y),0,y);
+        painted=end;
+      }
+      return true;
+    }finally{
+      if(painted&&painted<h)ctx.clearRect(0,0,w,painted);
+    }
+  }
   // Match the sampling of Image Size for the pixels and their masks. Keep
   // a direct copy for unscaled layers and for artwork beyond the work budget.
   desktop.scalePicture=(source,target,dx,dy,dw,dh)=>{
     const sw=source.width,sh=source.height,w=target.width,h=target.height;
     if(!source.getContext || (sw===w&&sh===h&&!dx&&!dy&&dw===sw&&dh===sh))return false;
     const n=sw*sh,m=w*h;
-    if(!n||!m||n+m>40*1024*1024||Math.max(sw,sh,w,h)>60000)return false;
-    const api=planes(Math.max(n,m));
+    if(source===target||!n||!m||Math.max(n,m)>64*1024*1024||Math.max(sw,sh,w,h)>60000)return false;
+    const strips=n+m>=1024*1024;
+    const api=planes(strips?1024*1024:Math.max(n,m));
     if(!api)return false;
     try{
+      if(strips)return scaleStrips(api,source,target,dx,dy,dw,dh);
       const src=api.plane(0,n),dst=api.plane(1,m);
       if(!src||!dst)return false;
       const data=source.getContext("2d").getImageData(0,0,sw,sh).data;

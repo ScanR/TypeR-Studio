@@ -15,6 +15,8 @@ use vector::{FloatPixel, horizontal, scaled, zero};
 
 struct Axis {
     input: usize,
+    first: usize,
+    base: usize,
     offset: f32,
     span: f32,
 }
@@ -30,6 +32,8 @@ impl Axis {
         let right = if end.fract() > 0.5 { snap(end) } else { end };
         Self {
             input,
+            first: 0,
+            base: 0,
             offset: left,
             span: (right - left).max(0.000001),
         }
@@ -44,10 +48,11 @@ impl Axis {
         if v < 0.5 || d <= -0.5 { 0. } else { v.min(1.) }
     }
     fn clamp(&self, index: i32) -> usize {
-        index.clamp(0, self.input as i32 - 1) as usize
+        index.clamp(0, self.input as i32 - 1) as usize - self.base
     }
     fn linear(&self, i: usize) -> Line {
-        let centre = self.centre(i);
+        let i = i + self.first;
+        let centre = self.centre(i).clamp(-2., self.input as f32 + 2.);
         let x = centre.floor() as i32;
         let span = ((centre - x as f32) * 256.).round_ties_even() as u32;
         Line {
@@ -58,7 +63,9 @@ impl Axis {
         }
     }
     fn cubic(&self, i: usize) -> Cubic {
-        let idx = (i as f32 + 0.5 - self.offset) * (self.span / self.input as f32).recip() - 0.5;
+        let i = i + self.first;
+        let idx = ((i as f32 + 0.5 - self.offset) * (self.span / self.input as f32).recip() - 0.5)
+            .clamp(-2., self.input as f32 + 2.);
         let x = idx.floor() as i32;
         let t = idx - x as f32;
         Cubic {
@@ -239,6 +246,143 @@ fn cubic(src: &[Pixel], out: &mut [Pixel], x: &Axis, y: &Axis, w: usize) {
     }
 }
 
+// Resolve the same global sample centres for each strip. Only the
+// source row indices are rebased, after clamping. This preserves the
+// fractional phase and the filter support at every seam.
+#[derive(Clone, Copy)]
+struct Scale {
+    sw: usize,
+    sh: usize,
+    w: usize,
+    h: usize,
+    dx: f32,
+    dy: f32,
+    dw: f32,
+    dh: f32,
+}
+impl Scale {
+    fn valid(self) -> bool {
+        let Self {
+            sw,
+            sh,
+            w,
+            h,
+            dx,
+            dy,
+            dw,
+            dh,
+        } = self;
+        area(sw, sh).is_some()
+            && area(w, h).is_some()
+            && [dx, dy, dw, dh].into_iter().all(f32::is_finite)
+            && dx.abs() <= 1.
+            && dy.abs() <= 1.
+            && dw > 0.
+            && dh > 0.
+            && dw <= 60001.
+            && dh <= 60001.
+            && w.max(h).max(sw).max(sh) <= 60000
+            && dw + 2.01 >= w as f32
+            && dh + 2.01 >= h as f32
+    }
+    fn rows(self, start: usize, end: usize) -> Option<std::ops::Range<usize>> {
+        if !self.valid() || start >= end || end > self.h {
+            return None;
+        }
+        let y = Axis::new(self.sh, self.dy, self.dh);
+        Some(if self.dw > self.sw as f32 && self.dh > self.sh as f32 {
+            y.cubic(start).at[0]..y.cubic(end - 1).at[3] + 1
+        } else {
+            y.linear(start).a..y.linear(end - 1).b + 1
+        })
+    }
+    fn paint(self, strip: Option<(usize, usize)>) -> u32 {
+        let Self {
+            sw,
+            sh,
+            w,
+            h,
+            dx,
+            dy,
+            dw,
+            dh,
+        } = self;
+        let (start, end, source) = if let Some((start, end)) = strip {
+            let Some(rows) = self.rows(start, end) else {
+                return 0;
+            };
+            (start, end, rows)
+        } else {
+            if !self.valid() {
+                return 0;
+            }
+            (0, h, 0..sh)
+        };
+        pixels::with(|p| {
+            if area(sw, source.len()) != Some(p.src.len())
+                || area(w, end - start) != Some(p.dst.len())
+            {
+                return 0;
+            }
+            if sw == w * 2
+                && sh == h * 2
+                && dx == 0.
+                && dy == 0.
+                && dw == w as f32
+                && dh == h as f32
+            {
+                quarter(&p.src, &mut p.dst, w);
+                return 1;
+            }
+            let x = Axis::new(sw, dx, dw);
+            let y = Axis {
+                first: start,
+                base: source.start,
+                ..Axis::new(sh, dy, dh)
+            };
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            if dx == 0.
+                && dy == 0.
+                && dw == w as f32
+                && dh == h as f32
+                && vector::gray_sheet(&p.src)
+            {
+                if dw > sw as f32 && dh > sh as f32 {
+                    vector::gray_cubic(&p.src, &mut p.dst, &x, &y, w);
+                } else {
+                    vector::gray_linear(&p.src, &mut p.dst, &x, &y, w);
+                }
+                return 1;
+            }
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            let opaque = vector::premultiply(&mut p.src);
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            for block in p.src.chunks_mut(32) {
+                if !block.iter().all(|px| px[3] == 255) {
+                    for px in block {
+                        *px = premultiply(*px);
+                    }
+                }
+            }
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            if dx == 0. && dy == 0. && dw == w as f32 && dh == h as f32 {
+                if dw > sw as f32 && dh > sh as f32 {
+                    vector::cubic(&p.src, &mut p.dst, &x, &y, w, opaque);
+                } else {
+                    vector::linear(&p.src, &mut p.dst, &x, &y, w);
+                }
+                return 1;
+            }
+            if dw > sw as f32 && dh > sh as f32 {
+                cubic(&p.src, &mut p.dst, &x, &y, w);
+            } else {
+                linear(&p.src, &mut p.dst, &x, &y, w);
+            }
+            1
+        })
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn scale_pixels(
     sw: usize,
@@ -250,67 +394,137 @@ pub extern "C" fn scale_pixels(
     dw: f32,
     dh: f32,
 ) -> u32 {
-    pixels::with(|p| {
-        if area(sw, sh) != Some(p.src.len())
-            || area(w, h) != Some(p.dst.len())
-            || ![dx, dy, dw, dh].into_iter().all(f32::is_finite)
-            || dx.abs() > 1.
-            || dy.abs() > 1.
-            || dw <= 0.
-            || dh <= 0.
-            || dw > 60001.
-            || dh > 60001.
-            || w.max(h).max(sw).max(sh) > 60000
-            || dw + 2.01 < w as f32
-            || dh + 2.01 < h as f32
-        {
-            return 0;
-        }
-        if sw == w * 2 && sh == h * 2 && dx == 0. && dy == 0. && dw == w as f32 && dh == h as f32 {
-            quarter(&p.src, &mut p.dst, w);
-            return 1;
-        }
-        let x = Axis::new(sw, dx, dw);
-        let y = Axis::new(sh, dy, dh);
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        if dx == 0. && dy == 0. && dw == w as f32 && dh == h as f32 && vector::gray_sheet(&p.src) {
-            if dw > sw as f32 && dh > sh as f32 {
-                vector::gray_cubic(&p.src, &mut p.dst, &x, &y, w);
-            } else {
-                vector::gray_linear(&p.src, &mut p.dst, &x, &y, w);
-            }
-            return 1;
-        }
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        let opaque = vector::premultiply(&mut p.src);
-        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-        for block in p.src.chunks_mut(32) {
-            if !block.iter().all(|px| px[3] == 255) {
-                for px in block {
-                    *px = premultiply(*px);
-                }
-            }
-        }
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        if dx == 0. && dy == 0. && dw == w as f32 && dh == h as f32 {
-            if dw > sw as f32 && dh > sh as f32 {
-                vector::cubic(&p.src, &mut p.dst, &x, &y, w, opaque);
-            } else {
-                vector::linear(&p.src, &mut p.dst, &x, &y, w);
-            }
-            return 1;
-        }
-        if dw > sw as f32 && dh > sh as f32 {
-            cubic(&p.src, &mut p.dst, &x, &y, w);
-        } else {
-            linear(&p.src, &mut p.dst, &x, &y, w);
-        }
-        1
-    })
+    Scale {
+        sw,
+        sh,
+        w,
+        h,
+        dx,
+        dy,
+        dw,
+        dh,
+    }
+    .paint(None)
+}
+
+/// Half-open source rows, packed in two u16s (both axes are below 60001).
+#[unsafe(no_mangle)]
+pub extern "C" fn scale_source(
+    sw: usize,
+    sh: usize,
+    w: usize,
+    h: usize,
+    dx: f32,
+    dy: f32,
+    dw: f32,
+    dh: f32,
+    start: usize,
+    end: usize,
+) -> u32 {
+    let request = Scale {
+        sw,
+        sh,
+        w,
+        h,
+        dx,
+        dy,
+        dw,
+        dh,
+    };
+    request
+        .rows(start, end)
+        .map_or(0, |r| r.start as u32 | ((r.end as u32) << 16))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn scale_strip(
+    sw: usize,
+    sh: usize,
+    w: usize,
+    h: usize,
+    dx: f32,
+    dy: f32,
+    dw: f32,
+    dh: f32,
+    start: usize,
+    end: usize,
+) -> u32 {
+    Scale {
+        sw,
+        sh,
+        w,
+        h,
+        dx,
+        dy,
+        dw,
+        dh,
+    }
+    .paint(Some((start, end)))
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn strip_boundaries_reuse_the_same_sample_centres() {
+        let mut seed = 2312u32;
+        for (sw, sh, w, h, dx, dy) in [
+            (153, 37, 701, 268, 0.0, 0.0),
+            (329, 211, 61, 72, 0.0, 0.0),
+            (204, 182, 102, 91, 0., 0.),
+            (129, 65, 21, 5, 0.0, 0.121),
+            (150, 14, 14, 190, 0.65, 0.25),
+            (11, 14, 259, 336, -0.75, -0.21),
+            (1, 1, 29, 100, 0.25, 0.0),
+            (1, 60000, 1, 1, 0., -1.0),
+            (1, 1, 2, 60000, 0., 0.),
+        ] {
+            let dw = w as f32 - dx;
+            let dh = h as f32 - dy;
+            let mut original = vec![[0u8; 4]; sw * sh];
+            for v in original.iter_mut() {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                *v = seed.to_le_bytes();
+            }
+            pixels::with(|p| {
+                p.src.clone_from(&original);
+                p.dst.resize(w * h, [0; 4]);
+            });
+            assert_eq!(scale_pixels(sw, sh, w, h, dx, dy, dw, dh), 1);
+            let scaled = pixels::with(|p| p.dst.clone());
+            let mut actual = Vec::new();
+            for start in (0..h).step_by(7) {
+                let end = h.min(start + 7);
+                let source = scale_source(sw, sh, w, h, dx, dy, dw, dh, start, end);
+                let first = (source & 65535) as usize;
+                let stop = (source >> 16) as usize;
+                assert!(first < stop && stop <= sh);
+                pixels::with(|p| {
+                    p.src = original[first * sw..stop * sw].to_vec();
+                    p.dst = vec![[0; 4]; w * (end - start)];
+                });
+                assert_eq!(scale_strip(sw, sh, w, h, dx, dy, dw, dh, start, end), 1);
+                pixels::with(|p| actual.extend_from_slice(&p.dst));
+            }
+            assert_eq!(actual, scaled);
+        }
+    }
+    #[test]
+    fn strips_check_both_buffers_and_all_bounds() {
+        for (start, end) in [(0, 0), (1, 0), (24, 25), (24, 23), (15, usize::MAX)] {
+            assert_eq!(
+                scale_source(94, 71, 16, 24, 0., 0., 16., 24., start, end),
+                0
+            );
+            assert_eq!(scale_strip(94, 71, 16, 24, 0., 0., 16., 24., start, end), 0);
+        }
+        pixels::plane(0, 128);
+        pixels::plane(1, 12);
+        assert_eq!(scale_strip(8, 16, 4, 8, 0., 0., 4., 8., 0, 8), 0);
+        pixels::plane(0, 120);
+        pixels::plane(1, 32);
+        assert_eq!(scale_strip(8, 16, 4, 8, 0., 0., 4., 8., 0, 8), 0);
+        let one = scale_source(1, 60000, 1, 1, 0., -1., 1., 0.0001, 0, 1);
+        assert_eq!(one, 59999 | (60000 << 16));
+    }
     #[test]
     fn exact_half_matches_the_full_sampler_at_every_rounding_boundary() {
         let mut state = 151_u32;
