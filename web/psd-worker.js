@@ -424,9 +424,49 @@ const assembled = (psd, options, remember) => {
   return { bytes: out, scans };
 };
 
-const write = ({ psd, options, thumbnail, remember }, stats) => {
+// A snapshot is complete only when all outstanding host packets have
+// arrived. Reject incomplete transfers and let the editor retry the save.
+const completeLayers = (psd, { count, port }) => new Promise((resolve, reject) => {
+  const waiting = new Map();
+  const fail = () => reject(Error("Incomplete PSD channel transfer"));
+  const find = node => {
+    if (node.typerPending !== undefined) waiting.set(node.typerPending, node);
+    if (node.children) node.children.forEach(find);
+  };
+  find(psd);
+  if (!port || count < 1 || count > 2 || waiting.size !== count) return fail();
+  const timer = setTimeout(() => { port.close(); fail(); }, 60000);
+  const close = () => { clearTimeout(timer); port.close(); };
+  port.onmessageerror = () => { close(); fail(); };
+  port.onmessage = ({ data }) => {
+    const node = waiting.get(data?.id);
+    if (!node || data.error || !(data.typerChannels || data.imageData)) {
+      close();
+      return fail();
+    }
+    try {
+      waiting.delete(data.id);
+      delete node.typerPending;
+      if (data.typerChannels) node.typerChannels = data.typerChannels;
+      else {
+        const { width, height, data: pixels } = data.imageData;
+        node.imageData = new ImageData(pixels, width, height);
+      }
+    } catch (error) {
+      close();
+      return reject(error);
+    }
+    if (!waiting.size) { close(); resolve(); }
+  };
+});
+const write = async ({ psd, options, thumbnail, remember, pending }, stats) => {
   restoreImages(psd);
   stats.packed = packImages(psd, options);
+  if (pending) {
+    stats.overlapped = pending.count;
+    await completeLayers(psd, pending);
+    stats.packed += packImages(psd, options);
+  }
   if (thumbnail) {
     const { width, height, url } = thumbnail;
     psd.imageResources = Object.assign({}, psd.imageResources, { thumbnail: { width, height, toDataURL: () => url } });
@@ -449,7 +489,7 @@ self.onmessage = async ({ data: { id, type, payload } }) => {
   let answer;
   try {
     const stats = {};
-    answer = prepare(type === "read" ? await read(payload) : write(payload, stats));
+    answer = prepare(type === "read" ? await read(payload) : await write(payload, stats));
     answer.stats = stats;
   } catch (error) {
     self.postMessage({ id, error: String((error && error.message) || error) });
@@ -462,4 +502,4 @@ self.onmessage = async ({ data: { id, type, payload } }) => {
   }
 };
 
-self.postMessage({ ready: true, textOnly: true, scanChannels: true, layerDecoder: self.location.search === "?typer-rust=1", indexedLayers: self.location.search === "?typer-rust=1", nativeCodec: Boolean(lib.typerComposite), channelBlocks: 1, bitmaps: typeof OffscreenCanvas === "function" });
+self.postMessage({ ready: true, textOnly: true, scanChannels: true, layerDecoder: self.location.search === "?typer-rust=1", indexedLayers: self.location.search === "?typer-rust=1", nativeCodec: Boolean(lib.typerComposite), channelBlocks: 1, channelStream: true, bitmaps: typeof OffscreenCanvas === "function" });

@@ -380,21 +380,20 @@ impl Studio {
                     args["width"].as_u64().unwrap_or_default(),
                     args["height"].as_u64().unwrap_or_default(),
                 );
-                let mut data = bytes;
-                return Ok(Output::Bytes(
-                    encode(
-                        w as usize,
-                        h as usize,
-                        &mut data,
-                        Settings {
-                            large: args["large"] == true,
-                            target,
-                            gray: args["gray"] == true,
-                            trim: args["trim"] == true,
-                        },
-                    )
-                    .context("DataError")?,
-                ));
+                let settings = Settings {
+                    large: args["large"] == true,
+                    target,
+                    gray: args["gray"] == true,
+                    trim: args["trim"] == true,
+                };
+                let (w, h) = (w as usize, h as usize);
+                let result = if args["channels"] == 1 {
+                    typer_engine::packbits::opaque_gray(w, h, &bytes, settings)
+                } else {
+                    let mut rgba = bytes;
+                    encode(w, h, &mut rgba, settings)
+                };
+                return Ok(Output::Bytes(result.context("DataError")?));
             }
             "encode/png" => {
                 return Ok(match crate::export::png(body) {

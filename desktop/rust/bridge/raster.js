@@ -371,7 +371,7 @@
   }
   // Chunk the SIMD input so an 11 MP page never pins an extra page in
   // WebAssembly memory. Keep the original data until all chunks agree.
-  compactCanvas=(data)=>{
+  compactCanvas=(data,grayOnly=false)=>{
     const count=data.byteLength/4;
     if(count<262144||count>32*1024*1024||!Number.isInteger(count)||data.BYTES_PER_ELEMENT!==1)return;
     const block=65536,api=planes(block);
@@ -379,7 +379,7 @@
     const src=api.plane(0,block),dst=api.plane(1,block);
     if(!src||!dst)return;
     const pixels=bytes(api,src,block*4);
-    let channels=0,packed;
+    let channels=grayOnly?1:0,packed;
     for(let i=0;i<count;i+=block){
       const size=Math.min(block,count-i);
       pixels.set(data.subarray(i*4,(i+size)*4));

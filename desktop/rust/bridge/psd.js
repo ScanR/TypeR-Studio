@@ -72,19 +72,51 @@
     const large=!!options.psb,gray=mode===1,trim=!!options.trimImageData;
     const tasks=new Set();
     let queued=0;
-    async function encode(node,transfer,target,image){
+    async function encode(job,target){
+      const {node,image,transfer}=job;
       const {width,height,data}=image;
-      let result;
-      try{ result=await call("encode/psd",{width,height,target,large,gray,trim},data); }
-      catch{
-        transfer.push(data.buffer);
-        return;
+      let packet;
+      try{
+        const compact=compactCanvas?.(data,true);
+        const request={width,height,target,large,gray,trim,channels:compact?.channels};
+        packet=await call("encode/psd",request,compact?.data||data);
       }
-      transfer.push(result.buffer);
-      delete node.imageData;
-      node.typerChannels=result;
+      catch{ /* Send the original snapshot to the worker for compression. */ }
+      // Remove the task synchronously with delivery. A .finally()
+      // handler would leave a tick in which an already completed job
+      // could acquire a port and the worker would never get a message.
+      tasks.delete(job);queued-=data.byteLength;
+      if(job.deliver){
+        job.deliver(packet?{typerChannels:packet}:{imageData:image},packet?.buffer||data.buffer);
+      }else if(packet){
+        transfer.push(packet.buffer);
+        delete node.imageData;
+        node.typerChannels=packet;
+      }else transfer.push(data.buffer);
     }
+    const outstanding=()=>Array.from(tasks,job=>job.pending);
     return {
+      // Let the PSD worker compress its own small layers while the host
+      // finishes the last scanned page or composite. At most two packets
+      // can remain pending when the tree leaves the editor.
+      stream(transfer){
+        if(!tasks.size||typeof MessageChannel!=="function")return;
+        const {port1,port2}=new MessageChannel();
+        const count=tasks.size;
+        let next=0,pending=count;
+        for(const job of tasks){
+          const id=next++;
+          delete job.node.imageData;
+          job.node.typerPending=id;
+          job.deliver=(image,buffer)=>{
+            try{port1.postMessage({id,...image},[buffer]);}
+            catch{port1.postMessage({id,error:true});}
+            finally{if(--pending===0)port1.close();}
+          };
+        }
+        transfer.push(port2);
+        return {count,port:port2};
+      },
       afterRead(image){
         if(platform!=="mac"||image.width*image.height<4000000||document.visibilityState!=="visible")return;
         return new Promise(resolve=>{
@@ -101,13 +133,14 @@
         if(target!=="composite"&&options.compress)return false;
         if(target==="composite"&&(width!==psd.width||height!==psd.height))return false;
         const bytes=image.data.byteLength;
-        while(tasks.size&&(tasks.size>=2||queued+bytes>96*1024*1024))await Promise.race(tasks);
+        while(tasks.size&&(tasks.size>=2||queued+bytes>96*1024*1024))await Promise.race(outstanding());
         queued+=bytes;
-        const task=encode(node,transfer,target,image).finally(()=>{tasks.delete(task);queued-=bytes;});
-        tasks.add(task);
+        const job={node,transfer,image};
+        tasks.add(job);
+        job.pending=encode(job,target);
         return true;
       },
-      finish:()=>Promise.all(tasks)
+      finish:()=>Promise.all(outstanding())
     };
   };
 }

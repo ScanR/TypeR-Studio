@@ -2646,8 +2646,9 @@
         const remember = refresh ? Array.from(scans.keys()) : [];
         const codec = workerFeatures.nativeCodec && workerFeatures.channelBlocks === 1 && window.TypeRDesktop?.preparePsd?.(root, options);
         const psd = await nodeForWorker(root, transfer, { psb: Boolean(options.psb), colorMode: root.colorMode, readPixels, codec, until: performance.now() + 8 }, -1);
-        if (codec) await codec.finish();
-        const result = await askWorker("write", { psd, options, thumbnail, remember }, transfer);
+        const pending = workerFeatures.channelStream && codec?.stream?.(transfer);
+        if (codec && !pending) await codec.finish();
+        const result = await askWorker("write", { psd, options, thumbnail, remember, pending }, transfer);
         if (!remember.length) return result;
         // Hold at most one export's worth of compressed channels. Detached
         // copies keep neither the rest of the PSD nor its original file alive.

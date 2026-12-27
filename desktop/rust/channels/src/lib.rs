@@ -6,38 +6,43 @@ use rayon::prelude::*;
 pub mod template;
 pub const LIMIT: usize = 32 * 1024 * 1024;
 
-/// Encode one channel of an interleaved RGBA row. Adobe's three-or-more
-/// rule matters for the literal immediately preceding a run of three bytes.
-fn pack(row: &[u8], channel: usize, dest: &mut Vec<u8>, planar: bool) {
+/// Encode one plane of a packed or interleaved row. At the start of
+/// a planar run Photoshop accepts two equal samples. Literal termination
+/// always requires three equal samples.
+fn pack<const STEP: usize>(row: &[u8], channel: usize, dest: &mut Vec<u8>, planar: bool) {
     let rest = &row[channel..];
     let mut i = 0;
     while i < rest.len() {
         let value = rest[i];
-        let stop = (i + 128 * 4).min(rest.len());
-        // A planar grayscale channel can start a row or packet with
-        // a pair. An RGB channel requires a literal for the same pair.
-        if i + 4 < rest.len()
-            && value == rest[i + 4]
-            && (planar || i + 8 < rest.len() && value == rest[i + 8])
+        let stop = (i + 128 * STEP).min(rest.len());
+        if i + STEP < rest.len()
+            && value == rest[i + STEP]
+            && (planar || i + 2 * STEP < rest.len() && value == rest[i + 2 * STEP])
         {
             let begin = i;
-            i += 8;
-            while i < stop && rest[i] == value {
-                i += 4;
+            i += 2 * STEP;
+            if STEP == 1 {
+                let repeated = [value; 16];
+                while i + 16 <= stop && rest[i..i + 16] == repeated {
+                    i += 16;
+                }
             }
-            dest.push((257 - (i - begin) / 4) as u8);
+            while i < stop && rest[i] == value {
+                i += STEP;
+            }
+            dest.push((257 - (i - begin) / STEP) as u8);
             dest.push(value);
         } else {
             let control = dest.len();
             dest.extend_from_slice(&[0, value]);
-            i += 4;
+            i += STEP;
             while i < stop {
                 let b = rest[i];
-                if i + 8 < rest.len() && b == rest[i + 4] && b == rest[i + 8] {
+                if i + 2 * STEP < rest.len() && b == rest[i + STEP] && b == rest[i + 2 * STEP] {
                     break;
                 }
                 dest.push(b);
-                i += 4;
+                i += STEP;
             }
             dest[control] = (dest.len() - control - 2) as u8;
         }
@@ -80,8 +85,15 @@ struct Plane {
     len: usize,
 }
 impl Plane {
-    fn new(raw: &[u8], w: usize, h: usize, c: usize, large: bool, planar: bool) -> Option<Self> {
-        let row = w * 4;
+    fn new<const STEP: usize>(
+        raw: &[u8],
+        w: usize,
+        h: usize,
+        c: usize,
+        large: bool,
+        planar: bool,
+    ) -> Option<Self> {
+        let row = w * STEP;
         let band = row * (65536 / w).max(1);
         let width = if large { 4 } else { 2 };
         #[cfg(feature = "parallel")]
@@ -92,11 +104,11 @@ impl Plane {
             .map(|pixels| {
                 let mut s = Stripe {
                     counts: Vec::with_capacity(width * pixels.len() / row),
-                    runs: Vec::with_capacity(pixels.len() / 12 + 32),
+                    runs: Vec::with_capacity(pixels.len() / (STEP * 3) + 32),
                 };
                 for line in pixels.chunks_exact(row) {
                     let before = s.runs.len();
-                    pack(line, c, &mut s.runs, planar);
+                    pack::<STEP>(line, c, &mut s.runs, planar);
                     let length = s.runs.len() - before;
                     if !large && length > u16::MAX as usize {
                         return None;
@@ -277,16 +289,8 @@ pub fn encode(w: usize, h: usize, raw: &mut [u8], options: Settings) -> Option<V
     } else {
         [0, 0, w, h]
     };
-    let header = |v: &mut Vec<u8>| {
-        v.resize(20, 0);
-        for n in [left, top, w, h] {
-            v.extend_from_slice(&(n as u32).to_le_bytes());
-        }
-    };
     if w == 0 || h == 0 {
-        let mut result = Vec::with_capacity(36);
-        header(&mut result);
-        return Some(result);
+        return Some(container(&[], [left, top, w, h], false));
     }
     if left != 0 || top != 0 || w != stride {
         for y in 0..h {
@@ -319,7 +323,7 @@ pub fn encode(w: usize, h: usize, raw: &mut [u8], options: Settings) -> Option<V
             if (c == 3 && !alpha) || ((one_channel || gray) && (c == 1 || c == 2)) {
                 Some(None)
             } else {
-                Plane::new(raw, w, h, c, large, mono && !mask).map(Some)
+                Plane::new::<4>(raw, w, h, c, large, mono && !mask).map(Some)
             }
         })
         .collect::<Option<Vec<_>>>()?;
@@ -335,31 +339,119 @@ pub fn encode(w: usize, h: usize, raw: &mut [u8], options: Settings) -> Option<V
         .iter()
         .map(|&i| planes[i].as_ref().or(planes[0].as_ref()).unwrap())
         .collect::<Vec<_>>();
-    let mut result = Vec::with_capacity(36 + ordered.iter().map(|p| p.len).sum::<usize>());
-    result.extend_from_slice(&(count as u32).to_le_bytes());
-    for plane in &ordered {
-        result.extend_from_slice(&(plane.len as u32).to_le_bytes());
+    Some(container(&ordered, [left, top, w, h], composite))
+}
+
+fn container(ordered: &[&Plane], bounds: [usize; 4], composite: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(36 + ordered.iter().map(|p| p.len).sum::<usize>());
+    out.extend_from_slice(&(ordered.len() as u32).to_le_bytes());
+    for plane in ordered {
+        out.extend_from_slice(&(plane.len as u32).to_le_bytes());
     }
-    header(&mut result);
+    out.resize(20, 0);
+    for v in bounds {
+        out.extend_from_slice(&(v as u32).to_le_bytes());
+    }
     if composite {
-        for plane in &ordered {
-            plane.table(&mut result);
+        for plane in ordered {
+            plane.table(&mut out);
         }
-        for plane in &ordered {
-            plane.runs(&mut result);
+        for plane in ordered {
+            plane.runs(&mut out);
         }
     } else {
-        for plane in &ordered {
-            plane.table(&mut result);
-            plane.runs(&mut result);
+        for plane in ordered {
+            plane.table(&mut out);
+            plane.runs(&mut out);
         }
     }
-    Some(result)
+    out
+}
+
+// An opaque grey canvas is simultaneously an RGB document's three
+// identical colour planes. Encode it just once. The flattened image
+// stores every length table first; layers put a table before each plane.
+pub fn opaque_gray(w: usize, h: usize, gray: &[u8], settings: Settings) -> Option<Vec<u8>> {
+    if w == 0
+        || h == 0
+        || w > 300000
+        || h > 300000
+        || w.checked_mul(h)? > LIMIT
+        || gray.len() != w * h
+    {
+        return None;
+    }
+    let Settings {
+        large,
+        target,
+        gray: mono,
+        ..
+    } = settings;
+    let composite = target == Target::Composite;
+    let mask = target == Target::Mask;
+    let planar = mono && !mask;
+    let base = Plane::new::<1>(gray, w, h, 0, large, planar)?;
+    let alpha = if target == Target::Layer {
+        // A fully opaque layer outside the background still owns a
+        // transparency channel. All its rows are identical.
+        let mut row = Vec::new();
+        pack::<1>(&vec![255; w], 0, &mut row, planar);
+        let width = if large { 4 } else { 2 };
+        let count = (row.len() as u32).to_be_bytes();
+        let data = Stripe {
+            counts: count[4 - width..].repeat(h),
+            runs: row.repeat(h),
+        };
+        Some(Plane {
+            stripes: vec![data],
+            len: (width + row.len()) * h,
+        })
+    } else {
+        None
+    };
+    let n = if mono || mask { 1 } else { 3 };
+    let ordered = alpha
+        .iter()
+        .chain(std::iter::repeat_n(&base, n))
+        .collect::<Vec<_>>();
+    Some(container(&ordered, [0, 0, w, h], composite))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mono_pages_and_rgba_have_identical_channel_data() {
+        for w in [
+            1, 2, 3, 7, 16, 63, 127, 128, 129, 130, 131, 256, 309, 929, 2400,
+        ] {
+            let h = 38;
+            let source = (0..w * h)
+                .map(|i| (i % w / [1, 2, 3, 5, 8, 24, 128, 201, 9999][i / w % 9]) as u8)
+                .collect::<Vec<_>>();
+            let mut raw = source.iter().map(|&v| [v, v, v, 255]).collect::<Vec<_>>();
+            for target in [
+                Target::Background,
+                Target::Layer,
+                Target::Composite,
+                Target::Mask,
+            ] {
+                for large in [false, true] {
+                    for gray in [false, true] {
+                        let settings = Settings {
+                            target,
+                            large,
+                            gray,
+                            trim: true,
+                        };
+                        let compact = opaque_gray(w, h, &source, settings).unwrap();
+                        let expected = encode(w, h, raw.as_flattened_mut(), settings).unwrap();
+                        assert!(compact == expected, "{w} {target:?} {large} {gray}");
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn transparent_padding_and_partial_vectors() {
         for n in 1..=79 {
@@ -385,7 +477,7 @@ mod tests {
         let input = [5, 0, 0, 255, 5, 0, 0, 255, 0, 0, 0, 255];
         for planar in [false, true] {
             let mut out = vec![];
-            pack(&input, 0, &mut out, planar);
+            pack::<4>(&input, 0, &mut out, planar);
             assert_eq!(out, if planar { [255, 5, 0, 0] } else { [2, 5, 5, 0] });
         }
     }
@@ -400,7 +492,7 @@ mod tests {
                     .flat_map(|i| [0, (i / span) as u8, 255, 36])
                     .collect::<Vec<_>>();
                 let mut packed = vec![128];
-                pack(&row, 1, &mut packed, false);
+                pack::<4>(&row, 1, &mut packed, false);
                 let mut bytes = vec![0; n];
                 assert_eq!(unpack(&packed, &mut bytes), Some(()));
                 assert!(

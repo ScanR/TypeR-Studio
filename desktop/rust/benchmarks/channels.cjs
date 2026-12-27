@@ -25,7 +25,9 @@ module.exports=async function channels(make){
         }
       };
       await schedule(psd,-1);
-      if(codec)await codec.finish();
+      const pending=codec?.stream?.(transfers);
+      if(pending)payload.pending=pending;
+      else if(codec)await codec.finish();
       const sent=performance.now();
       const result=await new Promise((ok,no)=>{
         worker.onmessage=({data})=>data.error?no(Error(data.error)):ok(data);
@@ -34,7 +36,7 @@ module.exports=async function channels(make){
       const done=performance.now();
       if(codec&&result.packed!==layers+2)throw Error("One or more unpacked layers");
       const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",result.result)),x=>x.toString(16).padStart(2,"0")).join("");
-      output[name]={hash,bytes:result.result.byteLength,ms:done-t0,prepareMs:sent-t0,workerMs:done-sent};
+      output[name]={hash,bytes:result.result.byteLength,ms:done-t0,prepareMs:sent-t0,workerMs:done-sent,overlapped:result.overlapped||0};
     }
     return {...output,hash:output.rgb.hash+"-"+output.gray.hash};
   }finally{worker.terminate();}

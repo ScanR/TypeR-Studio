@@ -6,7 +6,7 @@ test("Canvas transport only drops exactly redundant channels",async t=>{
   const work=workspace(),app=await launch(work);
   t.after(async()=>{try{await app.close();}finally{work.remove();}});
   const source=fs.readFileSync(path.resolve(__dirname,"../bridge/raster.js"),"utf8");
-  const code=source.slice(source.indexOf("compactCanvas=(data)=>"),source.indexOf("// Pixels are already in RGBA"));
+  const code=source.slice(source.indexOf("compactCanvas=("),source.indexOf("// Pixels are already in RGBA"));
   for(const scalar of [true,false]){
     await t.test(scalar?"portable":"SIMD if available",async()=>{
       const output=await app.evaluate(async({code,scalar})=>{

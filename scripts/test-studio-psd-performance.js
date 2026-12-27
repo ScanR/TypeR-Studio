@@ -69,7 +69,10 @@ async function main() {
           reused.push(Boolean(layer?.rawData) && !packed);
           const frame = layer?.typerChannels;
           const compiled = window.TypeRDesktop?.preparePsd && frame instanceof Uint8Array && frame[0] === 4 && args[0].includes(frame.buffer);
-          if (!transferred && (packed || compiled)) transferred = true;
+          const pending = message.payload.pending;
+          const streaming = Number.isInteger(layer?.typerPending) && pending?.port instanceof MessagePort &&
+            layer.typerPending < pending.count && args[0].includes(pending.port) && !layer.imageData;
+          if (!transferred && (packed || compiled || streaming)) transferred = true;
         }
         if (message.type === "write" && reused.length === 1) {
           const nodes = message.payload.psd.children;
