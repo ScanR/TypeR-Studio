@@ -17,7 +17,10 @@ pub fn request(files: &Files, args: &Value, body: &[u8]) -> Result<Output> {
     let format = args["format"].as_str().context("DataError")?;
     let marks = args["marks"] == true;
     if format == "write" {
-        return Ok(Output::Bytes(pack(body)?));
+        return Ok(Output::Bytes(pack(body, false)?));
+    }
+    if format == "write-idml" {
+        return Ok(Output::Bytes(pack(body, true)?));
     }
     if args.get("key").is_some() {
         let (key, stamp) = grant(args)?;
@@ -131,7 +134,7 @@ impl<'a> Part<'a> {
         Ok(Self { name, raw, store })
     }
 }
-fn pack(packet: &[u8]) -> Result<Vec<u8>> {
+fn pack(packet: &[u8], idml: bool) -> Result<Vec<u8>> {
     ensure!((8..=MAX_PACKET).contains(&packet.len()), "DataError");
     let count = usize::from(short(packet, 0));
     let comment_len = usize::from(short(packet, 2));
@@ -144,6 +147,25 @@ fn pack(packet: &[u8]) -> Result<Vec<u8>> {
         .map(|_| Part::parse(&mut remaining))
         .collect::<Result<_>>()?;
     ensure!(remaining.is_empty(), "DataError");
+    let generated;
+    let parts = if idml {
+        generated = crate::indesign::write(parts.iter().map(|p| (p.name, p.raw)))?;
+        generated
+            .iter()
+            .map(|(name, data)| Part {
+                name,
+                raw: data,
+                store: name == "mimetype",
+            })
+            .collect()
+    } else {
+        parts
+    };
+    let count = parts.len();
+    ensure!(
+        count <= MAX_COUNT && parts.iter().map(|p| p.raw.len()).sum::<usize>() <= MAX_PLAIN,
+        "QuotaExceededError"
+    );
     let pieces: Vec<_> = parts
         .par_iter()
         .with_min_len(8)
@@ -215,7 +237,7 @@ mod tests {
             data.extend_from_slice(key.as_bytes());
             data.extend_from_slice(value.as_bytes());
         }
-        let bytes = pack(&data).unwrap();
+        let bytes = pack(&data, false).unwrap();
         assert_eq!(&bytes[bytes.len() - 2..], &[4, 5]);
         for (format, n) in [("kit", 1), ("idml", 3)] {
             let Output::Bytes(bundle) =
@@ -229,9 +251,9 @@ mod tests {
             }
         }
         for i in 0..data.len() {
-            assert!(pack(&data[..i]).is_err());
+            assert!(pack(&data[..i], false).is_err());
         }
         data.push(0);
-        assert!(pack(&data).is_err());
+        assert!(pack(&data, false).is_err());
     }
 }

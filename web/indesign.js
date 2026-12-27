@@ -1218,9 +1218,8 @@
 
   // Where a text layer sits on its page, in pixels: its frame's corner, size and turn. A point
   // text gets a frame around its lines that InDesign fits to them.
-  const frameGeometry = (layer, doc) => {
+  const frameGeometry = (layer, doc, layout = PS().layoutLayer(layer, doc)) => {
     const lt = layer.params.layerText;
-    const layout = PS().layoutLayer(layer, doc);
     const relative = layout.relative;
     const spin = layer.rotated && layer.spin ? layer.spin : [1, 0, 0, 1];
     const anchor = layout.anchor;
@@ -1479,6 +1478,29 @@
 
   // Pages made elsewhere, as a new .idml: each page's picture embedded as a PNG, its texts as
   // frames. `docs` with their pictures: [{ doc, picture: PNG bytes }]
+  // Share the measured lines with the native IDML writer. Style identity
+  // is significant even for adjacent runs with the same attributes.
+  const exportText = (layer, doc) => {
+    const lt = layer.params.layerText;
+    const layout = PS().layoutLayer(layer, doc);
+    const indices = new Map(), styles = [];
+    const keyOf = (style) => {
+      if (!indices.has(style)) {
+        const font = fontOf(style);
+        indices.set(style, styles.length);
+        styles.push({ ...style, family: font.family, weight: font.style, ps: font.ps });
+      }
+      return indices.get(style);
+    };
+    keyOf(lt.textStyleRange?.[0]?.textStyle || {});
+    const lines = layout.relative.wrapped.map((line) => line.map(({ text, style }) => [text, keyOf(style)]));
+    return {
+      name: cleanText(layer.name || "").slice(0, 60), visible: layer.visible !== false, lines, styles,
+      geometry: frameGeometry(layer, doc, layout), stroke: layer.stroke,
+      paragraph: lt.paragraphStyleRange?.[0]?.paragraphStyle || {},
+    };
+  };
+
   const exportPackage = async (name, entries) => {
     const ids = { next: 0x200 };
     const id = () => `u${(ids.next++).toString(16)}`;
@@ -1514,6 +1536,7 @@
 <ViewPreference HorizontalMeasurementUnits="Millimeters" VerticalMeasurementUnits="Millimeters" TypographicMeasurementUnits="Points" TextSizeMeasurementUnits="Points"/>
 </idPkg:Preferences>`);
     const spreads = [];
+    const writer = window.TypeRDesktop?.exportLayout;
     entries.forEach(({ doc, picture }, index) => {
       const spreadSelf = id();
       const pageSelf = id();
@@ -1526,7 +1549,7 @@
         const graphic = id();
         const link = id();
         const ppi = num(doc.resolution);
-        image = `<Rectangle Self="${frame}" ContentType="GraphicType" ItemLayer="${artLayer}" Locked="false" Visible="true" Name="$ID/" AppliedObjectStyle="ObjectStyle/$ID/[None]" FillColor="Swatch/None" StrokeColor="Swatch/None" StrokeWeight="0" ItemTransform="1 0 0 1 0 0"><Properties>${rectPath(pw, ph)}</Properties><Image Self="${graphic}" ItemTransform="1 0 0 1 0 0" ActualPpi="${ppi} ${ppi}" EffectivePpi="${ppi} ${ppi}" ImageRenderingIntent="UseColorSettings" Space="$ID/RGB" ImageTypeName="$ID/Portable Network Graphics (PNG)" Visible="true" Name="$ID/"><Properties><Contents><![CDATA[${bytesToBase64(picture)}]]></Contents><GraphicBounds Left="0" Top="0" Right="${num(pw)}" Bottom="${num(ph)}"/></Properties><Link Self="${link}" AssetURL="$ID/" AssetID="$ID/" LinkResourceURI="file:${esc(encodeURIComponent(doc.name.replace(/\.[^.]+$/, "") + ".png"))}" LinkResourceFormat="$ID/Portable Network Graphics (PNG)" StoredState="Embedded" LinkClassID="35906" LinkClientID="257" LinkObjectModified="false" ShowInUI="true" ExportPolicy="NoAutoExport" ImportPolicy="NoAutoImport" CanEmbed="true" CanUnembed="true" CanPackage="true" LinkImportStamp="" LinkImportModificationTime="1970-01-01T00:00:00" LinkImportTime="1970-01-01T00:00:00" LinkResourceModified="false"/></Image></Rectangle>`;
+        image = `<Rectangle Self="${frame}" ContentType="GraphicType" ItemLayer="${artLayer}" Locked="false" Visible="true" Name="$ID/" AppliedObjectStyle="ObjectStyle/$ID/[None]" FillColor="Swatch/None" StrokeColor="Swatch/None" StrokeWeight="0" ItemTransform="1 0 0 1 0 0"><Properties>${rectPath(pw, ph)}</Properties><Image Self="${graphic}" ItemTransform="1 0 0 1 0 0" ActualPpi="${ppi} ${ppi}" EffectivePpi="${ppi} ${ppi}" ImageRenderingIntent="UseColorSettings" Space="$ID/RGB" ImageTypeName="$ID/Portable Network Graphics (PNG)" Visible="true" Name="$ID/"><Properties><Contents><![CDATA[${writer ? "" : bytesToBase64(picture)}]]></Contents><GraphicBounds Left="0" Top="0" Right="${num(pw)}" Bottom="${num(ph)}"/></Properties><Link Self="${link}" AssetURL="$ID/" AssetID="$ID/" LinkResourceURI="file:${esc(encodeURIComponent(doc.name.replace(/\.[^.]+$/, "") + ".png"))}" LinkResourceFormat="$ID/Portable Network Graphics (PNG)" StoredState="Embedded" LinkClassID="35906" LinkClientID="257" LinkObjectModified="false" ShowInUI="true" ExportPolicy="NoAutoExport" ImportPolicy="NoAutoImport" CanEmbed="true" CanUnembed="true" CanPackage="true" LinkImportStamp="" LinkImportModificationTime="1970-01-01T00:00:00" LinkImportTime="1970-01-01T00:00:00" LinkResourceModified="false"/></Image></Rectangle>`;
       }
       files[path] = encode(`<idPkg:Spread xmlns:idPkg="${IDPKG}" DOMVersion="${dom}"><Spread Self="${spreadSelf}" PageCount="1" BindingLocation="0" AllowPageShuffle="true" ItemTransform="1 0 0 1 0 0" ShowMasterItems="true"><Page Self="${pageSelf}" Name="${index + 1}" AppliedMaster="n" GeometricBounds="0 0 ${num(ph)} ${num(pw)}" ItemTransform="1 0 0 1 0 0" MasterPageTransform="1 0 0 1 0 0" OverrideList=""/>${image}</Spread></idPkg:Spread>`);
       spreads.push({ path, pageSelf });
@@ -1542,6 +1565,23 @@
 ${spreads.map((spread) => `<idPkg:Spread src="${spread.path}"/>`).join("\n")}
 </Document>`);
     // The texts go in as new frames, as TypeR writes any frame
+    if (writer) {
+      const result = await writer(files, entries, spreads, {
+        extraBold: PS().EXTRA_BOLD_WIDTH, textLayer, next: ids.next,
+        pages: entries.map(({ doc, picture }, i) => ({
+          path: spreads[i].path, resolution: doc.resolution, embedded: Boolean(picture),
+          layers: doc.state.layers.filter((layer) => layer.kind === "text").map((layer) => exportText(layer, doc)),
+        })),
+      });
+      if (result) return result;
+      // Preserve the usual archive writer for unusually large packages.
+      const decoder = new TextDecoder(), encoder = new TextEncoder();
+      entries.forEach(({ picture }, i) => {
+        if (!picture) return;
+        const path = spreads[i].path;
+        files[path] = encoder.encode(decoder.decode(files[path]).replace("<![CDATA[]]>", () => "<![CDATA[" + bytesToBase64(picture) + "]]>"));
+      });
+    }
     const pkg = { id: packageId(), name, format: "idml", files, frames: {} };
     const docs = entries.map(({ doc }, index) => ({ resolution: doc.resolution, width: doc.width, height: doc.height, state: doc.state, idml: { pkg, page: spreads[index].pageSelf } }));
     // Layers of another .idml are new here

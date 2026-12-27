@@ -1,6 +1,8 @@
 //! Parse IDML while the uncompressed members are still in the host.
 //! The original XML remains untouched for lossless editing of resources
 //! which the preview does not use (master spreads, plug-in data, etc.).
+mod emit;
+pub use emit::write;
 mod geometry;
 mod spread;
 mod story;

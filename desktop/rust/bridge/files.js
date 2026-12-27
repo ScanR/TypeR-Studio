@@ -87,7 +87,19 @@ desktop.readPackage=async(file,format,marks=false)=>{
     return format==="kit"?{json,fonts}:Object.fromEntries(files);
   }catch{ /* The browser also accepts converted or unusual ZIP variants. */ }
 };
-desktop.writePackage=async(entries,comment,time,day)=>{
+desktop.exportLayout=async(files,pages,spreads,plan)=>{
+  const entries=Object.entries(files).map(([name,data])=>({name,data}));
+  for(let i=0;i<pages.length;i++){
+    const image=pages[i].picture;
+    if(image)entries.push({name:"art/"+spreads[i].pageSelf+".png",data:image});
+  }
+  entries.push({name:"index.json",data:new TextEncoder().encode(JSON.stringify(plan))});
+  const now=new Date();
+  const time=(now.getHours()<<11)|(now.getMinutes()<<5)|(now.getSeconds()>>1);
+  const day=(Math.max(now.getFullYear()-1980,0)<<9)|((now.getMonth()+1)<<5)|now.getDate();
+  return desktop.writePackage(entries,new Uint8Array(),time,day,true);
+};
+desktop.writePackage=async(entries,comment,time,day,idml=false)=>{
   if(entries.length>5000||comment.length>65535)return;
   const encoder=new TextEncoder(),names=[];
   let size=8+comment.length;
@@ -114,7 +126,7 @@ desktop.writePackage=async(entries,comment,time,day)=>{
     bytes.set(name,at);at+=name.length;
     bytes.set(entry.data,at);at+=entry.data.length;
   }
-  const out=await call("zip/package",{format:"write"},bytes).catch(()=>null);
+  const out=await call("zip/package",{format:idml?"write-idml":"write"},bytes).catch(()=>null);
   if(out)return new Blob([out]);
 };
 desktop.chapterZip=async(file,handle,rar=false)=>{
