@@ -3,6 +3,7 @@
 //! when the editor stops lettering or when the last font is released.
 use rustybuzz::Face;
 mod han;
+mod metadata;
 mod programs;
 mod shaping;
 mod spans;
@@ -22,6 +23,8 @@ struct Workspace {
     regional_shape: shaping::Plans,
     data: Vec<u8>,
     metrics: [f64; 8],
+    face_metrics: Vec<f64>,
+    changes: Vec<u32>,
     // The paths stay in font units. Only the coverage calculation depends
     // on where the text landed on the page.
     paths: BTreeMap<u32, Path>,

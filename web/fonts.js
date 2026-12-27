@@ -507,6 +507,8 @@
   // in calt. Tracking suppresses both in the browser. Retag only the
   // features enabled on this run, keeping their lookup order intact.
   const readAlternates = (buffer) => {
+    const features = window.TypeRDesktop?.fontFeatures?.(buffer);
+    if (features) return features;
     const data = new DataView(buffer);
     const tag = (at) => String.fromCharCode(data.getUint8(at), data.getUint8(at + 1), data.getUint8(at + 2), data.getUint8(at + 3));
     const count = data.getUint16(4);
@@ -660,6 +662,8 @@
   // `spaceKerns` is the `kern` table's pairs with a space, by letter (null without that table:
   // the browser's own kerning says).
   const readMeasures = (buffer) => {
+    const measures = window.TypeRDesktop?.fontMeasures?.(buffer);
+    if (measures) return measures;
     const data = new DataView(buffer);
     const tables = {};
     const count = data.getUint16(4);

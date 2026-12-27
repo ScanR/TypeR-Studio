@@ -154,7 +154,9 @@ if(platform==="mac"||platform==="linux"){
   desktop.fontInk=buffer=>{
     if(!(buffer instanceof ArrayBuffer)||buffer.byteLength<12||buffer.byteLength>24*1024*1024)return;
     const token={};
-    programs.set(token,new Uint8Array(buffer));
+    const view=tableViews.get(buffer)||new Uint8Array(buffer);
+    tableViews.set(buffer,view);
+    programs.set(token,view);
     return token;
   };
   // One explicit system face per script. FontFace(local(...)) may load
@@ -335,8 +337,56 @@ if(platform==="mac"||platform==="linux"){
   function program(font){
     return font.source==="builtin"?builtinPrograms.get(font.file):programs.get(font.ink);
   }
-  function prepare(bytes,text){
-    if(!bytes||!text||text.length>16384)return false;
+  // Everything below uses the same immutable program as the shaper.
+  // Never expose a mutable view of that program to a FontFace constructor.
+  const tableViews=new WeakMap();
+  function faceOf(buffer){
+    if(!module||!(buffer instanceof ArrayBuffer)||buffer.byteLength<12||buffer.byteLength>24*1024*1024)return;
+    const bytes=tableViews.get(buffer)||new Uint8Array(buffer);
+    tableViews.set(buffer,bytes);
+    engine();
+    if(!activate(bytes))return;
+    return api;
+  }
+  desktop.fontMeasures=buffer=>{
+    try{
+      const wasm=faceOf(buffer);
+      const ptr=wasm?.type_measures();
+      if(!ptr)return;
+      const [cap,bottom,n]=new Float64Array(wasm.memory.buffer,ptr,3);
+      let spaceKerns=null;
+      if(n>=0){
+        spaceKerns=new Map();
+        const pairs=new Float64Array(wasm.memory.buffer,ptr+24,2*n);
+        for(let i=0;i<pairs.length;i+=2)spaceKerns.set(String.fromCharCode(pairs[i]),pairs[i+1]);
+      }
+      return {cap:cap||null,bottom,spaceKerns};
+    }catch{clearTimeout(expires);release();}
+  };
+  desktop.fontFeatures=buffer=>{
+    try{
+      const mask=faceOf(buffer)?.type_alternates();
+      if(!mask)return;
+      const calt=!!(mask&1);
+      if(mask&8)return {calt,kept:null};
+      if(!(mask&4))return {calt};
+      return {calt,liga:!!(mask&2),kept(contextual,ligatures){
+        let wasm,ptr;
+        try{
+          wasm=faceOf(buffer);
+          ptr=wasm?.type_substitutions((contextual?1:0)|(ligatures?2:0));
+        }catch{clearTimeout(expires);release();}
+        // On memory pressure a plain twin still draws the original text.
+        if(!ptr)return buffer.slice(0);
+        const n=new Uint32Array(wasm.memory.buffer,ptr,1)[0];
+        const patches=new Uint32Array(wasm.memory.buffer,ptr+4,2*n);
+        const copy=buffer.slice(0),v=new DataView(copy);
+        for(let i=0;i<patches.length;i+=2)v.setUint32(patches[i],patches[i+1]);
+        return copy;
+      }};
+    }catch{clearTimeout(expires);release();}
+  };
+  function activate(bytes){
     if(active!==bytes){
       spanning++;
       const dst=api.font_bytes(identifier(bytes),bytes.length);
@@ -345,6 +395,10 @@ if(platform==="mac"||platform==="linux"){
       alternate=regional=undefined;
       active=bytes;
     }
+    return true;
+  }
+  function prepare(bytes,text){
+    if(!bytes||!text||text.length>16384||!activate(bytes))return false;
     if(!setAlternate(accents.get(bytes)))return false;
     const src=encoder.encode(text);
     const ptr=api.text_bytes(src.length);
