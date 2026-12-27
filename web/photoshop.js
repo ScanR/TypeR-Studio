@@ -9100,6 +9100,8 @@
         else drawUnder(target, visual, ox, oy, alpha, turning, extra && extra.clip ? { canvas: extra.clip(), x: 0, y: 0 } : null);
       } else if (rect && !turning && (x >= rect.right || y >= rect.bottom || x + visual.canvas.width <= rect.left || y + visual.canvas.height <= rect.top)) return;
       if (typeof blend !== "string") return blendImage(target, visual.canvas, x, y, blend, alpha, rect, turning);
+      if (!turning && (blend !== "source-over" || alpha < 1) &&
+          window.TypeRDesktop?.placeLayer?.(target, visual.canvas, x, y, blend, alpha, rect)) return;
       target.globalAlpha = alpha;
       target.globalCompositeOperation = blend;
       if (!turning) {
@@ -9150,10 +9152,13 @@
         target.transform(...doc.liveTransform.matrix);
         target.drawImage(visual.canvas, x, y);
         target.restore();
-      } else blendImage(target, visual.canvas, x, y, blend, alpha);
+      } else if (!window.TypeRDesktop?.placeLayer?.(target, visual.canvas, x, y, blend, alpha, rect)) {
+        blendImage(target, visual.canvas, x, y, blend, alpha);
+      }
       // What it holds in a blend mode of its own, onto the page
       (visual.over || NONE).forEach((item) => {
         if (typeof item.blend !== "string") return blendImage(target, item.canvas, item.x + x - visual.x, item.y + y - visual.y, item.blend, alpha * item.alpha, rect, turning && doc.liveTransform.matrix);
+        if (!turning && window.TypeRDesktop?.placeLayer?.(target, item.canvas, item.x + x - visual.x, item.y + y - visual.y, item.blend, alpha * item.alpha, rect)) return;
         target.save();
         if (turning) target.transform(...doc.liveTransform.matrix);
         target.globalAlpha = alpha * item.alpha;
@@ -9176,7 +9181,47 @@
       if (!options.keep) ctx.clearRect(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top);
     } else if (!options.keep) ctx.clearRect(0, 0, doc.width, doc.height);
     const anyStyled = layers.some((layer) => isStyledGroup(layer, layers));
-    for (let i = 0; i < layers.length; i++) {
+    // Keep an untransformed stack of pixel layers together for the GPU.
+    // As in the undo history, only an original immutable bitmap may be
+    // retained. A brush canvas can change while the layer stays the same.
+    let first = 0;
+    const stack = window.TypeRDesktop?.paintStack;
+    if (stack && !anyStyled && layers.length > 1 && !options.x && !options.y && !doc.liveTransform &&
+        !options.skip && ctx.canvas.width === doc.width && ctx.canvas.height === doc.height) {
+      const rows = [];
+      let j = 0;
+      let mixed = false;
+      for (; j < layers.length; j++) {
+        const original = layers[j];
+        const layer = onPage(original, doc);
+        if (layer.kind !== "raster" || layer.group || layer.clipping || clip.clipped.has(layer.id) ||
+            layers[j + 1]?.clipping || layer.adjustment || layer.effects || layer.stroke || layer.mask ||
+            layer.vectorMask || layer.smart || layer.filters || layer.id !== original.id || layer.kind !== original.kind) break;
+        if (original.visible === false) continue;
+        const blend = blendOf(original);
+        if (typeof blend !== "string") break;
+        const alpha = original.opacity ?? 1;
+        if (alpha !== 1 || blend !== "source-over") mixed = true;
+        rows.push({ layer, blend, alpha, original });
+      }
+      if (mixed && rows.length) {
+        const planes = [];
+        for (const { layer, blend, alpha, original } of rows) {
+          const visual = pageVisualOf(layer, doc);
+          if (!visual?.canvas?.width) continue;
+          const { canvas } = visual;
+          let { x, y } = visual;
+          visualBoxes.set(layer, { x, y, width: canvas.width, height: canvas.height });
+          if (live?.ids.has(layer.id)) {
+            x += Math.round(live.dx);
+            y += Math.round(live.dy);
+          }
+          planes.push({ canvas, x, y, alpha, blend, static: layer === original && layer !== doc.extra?.layer && canvas === layer.bitmap && !visual.version });
+        }
+        if (planes.length && stack(ctx, planes, options.keep, rect)) first = j;
+      }
+    }
+    for (let i = first; i < layers.length; i++) {
       const layer = layers[i];
       const styledTop = anyStyled && layer.kind === "group" && isStyledGroup(layer, layers) && !styledParentOf(layer, byId, layers);
       if (!styledTop) {
@@ -9283,6 +9328,7 @@
         blendImage(ctx, composed, 0, 0, blend, alpha, rect);
         continue;
       }
+      if (window.TypeRDesktop?.placeLayer?.(ctx, composed, 0, 0, blend, alpha, { left: rx, top: ry, right: rx + rw, bottom: ry + rh })) continue;
       ctx.globalAlpha = alpha;
       ctx.globalCompositeOperation = blend;
       ctx.drawImage(composed, rx, ry, rw, rh, rx, ry, rw, rh);

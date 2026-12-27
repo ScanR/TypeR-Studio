@@ -44,6 +44,7 @@ La compilation `--features automation` accepte des commandes de test dans deux t
 | `paper` | Nettoyage des bulles et des cartouches sur papier uni ou dégradé. Vérification des hachures, des trames, des bordures et des traits qui traversent la zone. |
 | `ground` | Placement des images générées avec déplacement et zoom, ordre des candidats ex æquo, correction par histogramme, application et annulation hors ligne. |
 | `coverage`, `stencil` | Sélections combinées et déplacées hors page, tracés de travail avec contour progressif, transparence, masque rapide, échantillonnage de Smart Paste et marges des masques PSD. |
+| `layers` | Composition de 18 modes, décalages et opacités, zones partielles, sélection du fond, invalidation des textures et comparaison GPU avec le calcul Rust. |
 | `levels`, `blur`, `styles`, `mesh`, `warp`, `pixels` | Niveaux, histogrammes de la zone sélectionnée, luminosité et contraste, conversion en gris, flous de calques, styles, modes de fusion, transparence, déformation de texte, sélections et dégradés. Les contrôles portent sur le résultat en mémoire et sur la présence effective du chemin Rust. |
 | `textmask`, `lettering`, `perspective`, `outline`, `glyphs` | Lettres et ponctuation, césures, dimensions, détection et modification des bulles, trames, inclinaison, perspective, grilles et pages sans texte. |
 | `archive`, `flow`, `reader`, `psd-index`, `packbits`, `scan`, `tiff`, `indesign`, `material` | Archives avec membres inchangés, sauvegardes volumineuses, PSD et PSB avec canaux et masques, fichiers creux de 5 Gio, polices et TextShapeR, TIFF, IDML vertical, matériaux CLIP avec et sans transparence. |
@@ -82,6 +83,7 @@ Après la préparation des [applications de mesure](benchmarks/README.md), les c
 ```sh
 node tests/transfer.cjs
 node tests/compare-blends.cjs
+node tests/compare-layers.cjs
 node tests/compare-sfx.cjs
 node tests/compare-typography.cjs
 node tests/compare-glyphs.cjs

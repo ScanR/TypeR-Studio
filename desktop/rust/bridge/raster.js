@@ -163,17 +163,50 @@
   };
 
   const effectBlends=["source-over","multiply","screen","darken","lighten","exclusion","difference","overlay","hard-light"];
-  desktop.blendRgba=(dst,src,mode)=>{
-    const code=effectBlends.indexOf(mode);
+  const layerBlends=effectBlends.concat("lighter","soft-light","color-burn","color-dodge","hue","saturation","color","luminosity","source-atop");
+  desktop.blendRgba=(dst,src,mode,alpha=1,software=false)=>{
+    const code=layerBlends.indexOf(mode);
     if(code<0||src.length!==dst.length)return false;
     const n=src.length/4,api=planes(n);
     if(!api)return false;
     const from=api.plane(0,n),to=api.plane(1,n);
     bytes(api,from,src.length).set(src);
     bytes(api,to,dst.length).set(dst);
-    api.composite_rgba(code);
+    api.composite_rgba(code,Math.round(alpha*255),+software);
     dst.set(bytes(api,to,dst.length));
     return true;
+  };
+  // Composite in page coordinates, restricted to the editor's known
+  // rectangular clip. putImageData deliberately bypasses the state stack.
+  // Never send a transformed source or an unknown clip through this path.
+  desktop.composeLayer=(ctx,canvas,x,y,mode,alpha=1,rect)=>{
+    if(!raster||!canvas?.getContext||!layerBlends.includes(mode)||!Number.isFinite(alpha)||alpha<0||alpha>1)return false;
+    const {a,b,c,d,e,f}=ctx.getTransform();
+    if(a!==1||b!==0||c!==0||d!==1||!Number.isInteger(x+e)||!Number.isInteger(y+f))return false;
+    const left=Math.max(x,-e,rect?.left??-Infinity),top=Math.max(y,-f,rect?.top??-Infinity);
+    const right=Math.min(x+canvas.width,ctx.canvas.width-e,rect?.right??Infinity);
+    const bottom=Math.min(y+canvas.height,ctx.canvas.height-f,rect?.bottom??Infinity);
+    const w=right-left,h=bottom-top;
+    if(w<=0||h<=0||alpha===0)return true;
+    if(w>32767||![w,h,left+e,top+f].every(Number.isInteger))return false;
+    const src=canvas.getContext("2d");
+    if(!src||src===ctx)return false;
+    const sw=!!(src.getContextAttributes?.().willReadFrequently&&ctx.getContextAttributes?.().willReadFrequently);
+    const step=Math.max(1,Math.floor(524288/w));
+    for(let i=0;i<h;i+=step){
+      const size=Math.min(step,h-i);
+      const above=src.getImageData(left-x,top-y+i,w,size);
+      const dst=ctx.getImageData(left+e,top+f+i,w,size);
+      if(!desktop.blendRgba(dst.data,above.data,mode,alpha,sw))return false;
+      ctx.putImageData(dst,left+e,top+f+i);
+    }
+    return true;
+  };
+  desktop.placeLayer=(ctx,canvas,x,y,mode,alpha,rect)=>{
+    if(platform==="windows")return false;
+    // Leave common, already bit-identical display operations on the GPU.
+    if(alpha===1&&["source-over","screen","darken","lighten","overlay","lighter"].includes(mode))return false;
+    return desktop.composeLayer(ctx,canvas,x,y,mode,alpha,rect);
   };
   desktop.drawEffect=(ctx,canvas,x,y,mode)=>{
     if(!raster||mode!=="multiply"&&mode!=="hard-light")return false;

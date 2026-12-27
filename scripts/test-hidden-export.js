@@ -65,11 +65,26 @@ async function main() {
           const paused = [];
           const batchJob = ["batch", "action"].includes(command);
           const image = ["png", "jpeg", "webp"].includes(command);
-          HTMLCanvasElement.prototype.toBlob = function (callback, ...args) {
+          const encoding = (canvas) => {
             if (image && !picked) encodedBeforePicker = true;
-            if (batchJob && this.width === 16) encoded.push(this);
+            if (batchJob && canvas.width === 16 && !encoded.includes(canvas)) encoded.push(canvas);
+          };
+          HTMLCanvasElement.prototype.toBlob = function (callback, ...args) {
+            encoding(this);
             return toBlob.call(this, callback, ...args);
           };
+          // Native encoders read image data directly. Track the same canvas
+          // there, including a retry through toBlob if encoding falls back.
+          const encoders = [];
+          for (const key of ["encodeImage", "encodeWebp"]) {
+            const encode = window.TypeRDesktop?.[key];
+            if (typeof encode !== "function" || Object.isFrozen(TypeRDesktop)) continue;
+            TypeRDesktop[key] = function (canvas, ...args) {
+              encoding(canvas);
+              return encode.call(this, canvas, ...args);
+            };
+            encoders.push([key, encode]);
+          }
           let hidden = false;
           Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
           const hide = () => {
@@ -100,6 +115,7 @@ async function main() {
           }
           const stalled = await Promise.race([job.then(() => false), new Promise((done) => setTimeout(() => done(true), 2000))]);
           HTMLCanvasElement.prototype.toBlob = toBlob;
+          for (const [key, encode] of encoders) TypeRDesktop[key] = encode;
           window.requestAnimationFrame = frame;
 
           delete document.hidden;

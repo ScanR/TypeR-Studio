@@ -172,6 +172,20 @@ fn init(studio: &Studio) -> String {
     setup.push_str(include_str!("../bridge/clipboard.js"));
     setup.push_str(include_str!("../bridge/engine.js"));
     setup.push_str(include_str!("../bridge/raster.js"));
+    #[cfg(target_os = "macos")]
+    {
+        setup.push_str("{const VERTEX=");
+        setup.push_str(
+            &serde_json::to_string(include_str!("../raster/src/styles/layers.vert")).unwrap(),
+        );
+        setup.push_str(",FRAGMENT=");
+        setup.push_str(
+            &serde_json::to_string(include_str!("../raster/src/styles/layers.frag")).unwrap(),
+        );
+        setup.push_str(";\n");
+        setup.push_str(include_str!("../bridge/layers.js"));
+        setup.push_str("\n}\n");
+    }
     setup.push_str(include_str!("../bridge/layout.js"));
     setup.push_str(include_str!("../bridge/tiles.js"));
     setup.push_str(include_str!("../bridge/psd.js"));

@@ -53,6 +53,13 @@ async function measure(name,task,index) {
     if(ref.points!==run.points||ref.count!==run.count||Math.abs(ref.checksum-run.checksum)>0.001)
       throw Error("Letter placement changed for "+k);
   }
+  const stacks=totals.filter(o=>o.task==="layers"&&o.result).map(o=>o.result);
+  for(const out of stacks.slice(1))for(const [k,ref]of Object.entries(stacks[0])){
+    const img=out[k];
+    if(img.max>1||img.firstDelta>1||Math.abs(img.energy-ref.energy)>ref.energy*.00001||
+       Math.abs(img.previewInk-ref.previewInk)>ref.previewInk*.00002||
+       ((k==="normal"||k==="multiply")&&img.digest!==ref.digest))throw Error("Blended page changed for "+k);
+  }
   const sizes=totals.filter(o=>o.task==="scale"&&o.result).map(o=>o.result);
   for(const out of sizes.slice(1))for(const [k,ref]of Object.entries(sizes[0])){
     const img=out[k];

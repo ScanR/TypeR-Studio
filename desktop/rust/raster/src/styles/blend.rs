@@ -31,7 +31,7 @@ pub(crate) fn straight(mut px: Pixel) -> Pixel {
     }
     px
 }
-fn lay(lower: Pixel, upper: Pixel, mode: u32) -> Pixel {
+pub(super) fn lay(lower: Pixel, upper: Pixel, mode: u32) -> Pixel {
     let b = u32::from(upper[3]);
     if b == 0 {
         return lower;
@@ -113,14 +113,8 @@ pub extern "C" fn fx_stack() -> *mut u8 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn composite_rgba(mode: u32) {
-    crate::pixels::with(|s| {
-        for (dst, &src) in s.dst.iter_mut().zip(&s.src) {
-            if src[3] != 0 {
-                *dst = straight(lay(premultiply(*dst), premultiply(src), mode));
-            }
-        }
-    })
+pub extern "C" fn composite_rgba(mode: u32, opacity: u32, sw: u32) {
+    crate::pixels::with(|s| super::layers::mix(&mut s.dst, &s.src, mode, opacity, sw != 0))
 }
 
 #[cfg(test)]
