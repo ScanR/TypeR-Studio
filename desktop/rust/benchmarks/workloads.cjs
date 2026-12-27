@@ -20,7 +20,11 @@ function extract(file,start,end){
   return source.slice(a,b);
 }
 const psd=extract("scripts/bench-studio-psd.js","async () => {","\n    });\n  } finally")+"}";
-const studio=extract("scripts/bench-studio.js","async count => {","}, count);")+"}";
+// A 1 ms clock in WebKit would round most of the original batches to
+// 0 ms or 1 ms. Use the same larger batches on both systems.
+const studioSource=extract("scripts/bench-studio.js","async count => {","}, count);")+"}";
+const studio=studioSource.replace("const times = [];","batch*=8;const times = [];");
+if(studio===studioSource)throw Error("Missing layer benchmark batch");
 const brush=extract("scripts/bench-brush.js","async function measure(scenario)","\nasync function main");
 const toneSource=extract("web/photoshop.js","  const matchTones =","  const restoreDetail =");
 async function detail(source,make){

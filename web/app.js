@@ -13734,9 +13734,11 @@
   const showBlend = (value, disabled) => {
     const button = $("layer-blend");
     if (!button) return;
-    button.dataset.value = value;
-    button.querySelector(".blend-field__name").textContent = blendLabel(value);
-    button.disabled = disabled;
+    if (button.dataset.value !== value) button.dataset.value = value;
+    const label = button.querySelector(".blend-field__name");
+    const text = blendLabel(value);
+    if (label.textContent !== text) label.textContent = text;
+    if (button.disabled !== disabled) button.disabled = disabled;
   };
   const blendField = () => {
     const button = document.createElement("button");
@@ -14489,6 +14491,29 @@
   ui.layers.addEventListener("scroll", () => { layersScroll = ui.layers.scrollTop; }, { passive: true });
   let shownActive = "";
 
+  // Updating the text, visibility or position of a plain text layer
+  // leaves the row structure intact. Other decorations take the full path.
+  const plainTextRow = (layer) => layer.kind === "text" && !layer.mask && !layer.vectorMask && !layer.embedded &&
+    !layer.adjustment && !layer.locked && !layer.locks && !layer.isBackground && !hasFx(layer) && !ops.isSmart(layer);
+  const sameTextRows = (previous, layers) => {
+    if (previous?.layers.length !== layers.length || finding() || dragIds || maskDrag || fxDrag) return false;
+    const changed = [];
+    for (let i = 0; i < layers.length; i++) {
+      const old = previous.layers[i], next = layers[i];
+      if (old === next) continue;
+      const entry = previous.rows.get(next.id);
+      if (old.id !== next.id || old.group !== next.group || old.clipping !== next.clipping || old.link !== next.link ||
+          old.color !== next.color || old.clean !== next.clean || !entry?.syncText || entry.layer !== old || !plainTextRow(next) ||
+          old.params.layerText.textStyleRange[0].textStyle.fontPostScriptName !== next.params.layerText.textStyleRange[0].textStyle.fontPostScriptName) return false;
+      changed.push([entry, next]);
+    }
+    // Validate the entire stack before mutating any row. Its listeners
+    // must keep the original snapshot if a neighbour also changed.
+    for (const [entry, next] of changed) entry.syncText(next);
+    previous.layers = layers;
+    return true;
+  };
+
   const renderLayers = () => {
     const doc = app.doc;
     const opacity = $("layer-opacity");
@@ -14555,7 +14580,7 @@
         entry.row.querySelector(".layer__thumb").classList.toggle("is-target", single === id && target?.id !== id);
       }
     };
-    if (previous?.layers === layers) {
+    if (previous?.layers === layers || sameTextRows(previous, layers)) {
       for (const id of previous.selected) mark(previous.rows.get(id), id);
       for (const id of selected) if (!previous.selected.has(id)) mark(previous.rows.get(id), id);
       previous.selected = selected;
@@ -14634,7 +14659,8 @@
   };
 
   const makeLayerRow = (doc, entry, filtered, single, target) => {
-    const { layer, depth, dimmed, clipped, base, linked, selected } = entry;
+    const { depth, dimmed, clipped, base, linked, selected } = entry;
+    let layer = entry.layer;
     const row = document.createElement("li");
     row.className = "layer" + (selected ? " is-on" : "") + (layer.visible === false ? " is-hidden" : "") + (dimmed ? " is-dimmed" : "") + (dragIds && dragIds.includes(layer.id) ? " is-dragged" : "");
     if (layer.color && labelColor(layer.color)) {
@@ -15077,6 +15103,20 @@
       maskDrag = null;
       fxDrag = null;
     });
+    if (!filtered && plainTextRow(layer)) {
+      entry.syncText = (next) => {
+        if (layer.name !== next.name || name.firstElementChild) {
+          name.textContent = next.clean ? "TypeR Clean" : next.name;
+          eye.setAttribute("aria-label", `${T("Show or hide")}: ${next.name}`);
+        }
+        if (layer.visible !== next.visible) {
+          row.classList.toggle("is-hidden", next.visible === false);
+          eye.setAttribute("aria-pressed", String(next.visible !== false));
+        }
+        // All existing pointer, edit and drag handlers now see this version.
+        layer = entry.layer = next;
+      };
+    }
     return row;
   };
   let layersScrollFrame = 0;
