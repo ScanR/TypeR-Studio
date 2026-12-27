@@ -1087,7 +1087,9 @@
   // A row of bytes packed as PSD files pack them (PackBits)
   const packBits = (row) => {
     const n = row.length;
-    const out = new Uint8Array(n + Math.ceil(n / 128) + 2);
+    // A literal followed by a repeated pair costs four bytes for three
+    // pixels. There can be a new header for every single literal.
+    const out = new Uint8Array(n * 2);
     let o = 0;
     let i = 0;
     while (i < n) {
