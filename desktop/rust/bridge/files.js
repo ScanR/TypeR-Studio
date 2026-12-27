@@ -94,12 +94,35 @@ desktop.exportLayout=async(files,pages,spreads,plan)=>{
     if(image)entries.push({name:"art/"+spreads[i].pageSelf+".png",data:image});
   }
   entries.push({name:"index.json",data:new TextEncoder().encode(JSON.stringify(plan))});
+  return layoutArchive(entries,"write-idml");
+};
+function layoutArchive(entries,method){
   const now=new Date();
   const time=(now.getHours()<<11)|(now.getMinutes()<<5)|(now.getSeconds()>>1);
   const day=(Math.max(now.getFullYear()-1980,0)<<9)|((now.getMonth()+1)<<5)|now.getDate();
-  return desktop.writePackage(entries,new Uint8Array(),time,day,true);
+  return desktop.writePackage(entries,new Uint8Array(),time,day,method);
+}
+desktop.updateLayout=async(files,changes)=>{
+  const entries=Object.entries(files).map(([name,data])=>({name,data}));
+  const encoder=new TextEncoder();
+  entries.push({name:"typer/idml-changes.json",data:encoder.encode(JSON.stringify(changes))});
+  const data=await layoutArchive(entries,"edit-idml");
+  if(!data)return;
+  const length=new DataView(data.buffer,data.byteOffset,data.byteLength).getUint32(0,true);
+  const {members,removed,frames,added}=JSON.parse(new TextDecoder().decode(data.subarray(4,4+length)));
+  let at=4+length;
+  const fresh=new Map();
+  for(const [name,n] of members){
+    fresh.set(name,data.slice(at,at+n));at+=n;
+  }
+  const gone=new Set(removed);
+  const next=Object.fromEntries(Object.entries(files).filter(([name])=>!gone.has(name))
+    .map(([name,body])=>[name,fresh.get(name)||body]));
+  for(const name of added)next[name]=fresh.get(name);
+  next.mimetype=encoder.encode("application/vnd.adobe.indesign-idml-package");
+  return {files:next,frames,blob:new Blob([data.subarray(at)])};
 };
-desktop.writePackage=async(entries,comment,time,day,idml=false)=>{
+desktop.writePackage=async(entries,comment,time,day,method="write")=>{
   if(entries.length>5000||comment.length>65535)return;
   const encoder=new TextEncoder(),names=[];
   let size=8+comment.length;
@@ -126,8 +149,8 @@ desktop.writePackage=async(entries,comment,time,day,idml=false)=>{
     bytes.set(name,at);at+=name.length;
     bytes.set(entry.data,at);at+=entry.data.length;
   }
-  const out=await call("zip/package",{format:idml?"write-idml":"write"},bytes).catch(()=>null);
-  if(out)return new Blob([out]);
+  const out=await call("zip/package",{format:method},bytes).catch(()=>null);
+  if(out)return method==="edit-idml"?out:new Blob([out]);
 };
 desktop.chapterZip=async(file,handle,rar=false)=>{
   const raw=fileKeys.get(file);

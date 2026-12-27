@@ -1372,7 +1372,55 @@
   };
 
   // The package with the pages' texts as they are now. `docs`: its open pages.
-  const build = async (pkg, docs) => {
+  const revision = (pkg, files, frames, updates, blob) => {
+    // Advance the package and frame identities only after the file reaches disk.
+    const commit = () => {
+      pkg.files = files;
+      pkg.format = "idml";
+      pkg.saves = (pkg.saves || 0) + 1;
+      Object.assign(pkg.frames, frames);
+      updates.forEach(({ layer, frame }) => {
+        layer.idml = { pkg: pkg.id, frame, text: textSignature(layer), place: placeSignature(layer), visible: layer.visible !== false };
+      });
+    };
+    return { blob, commit };
+  };
+
+  const updateLayout = async (writer, pkg, docs) => {
+    const pages = docs.map((doc) => {
+      const id = doc.idml.page;
+      const seen = new Set();
+      const layers = doc.state.layers.filter((layer) => layer.kind === "text").map((layer) => {
+        const original = layer.idml;
+        const info = original && original.pkg === pkg.id && !seen.has(original.frame) ? original : null;
+        if (info) seen.add(info.frame);
+        const text = !info || textSignature(layer) !== info.text;
+        const visible = layer.visible !== false;
+        return {
+          frame: info && info.frame, text,
+          visible: info && info.visible !== undefined && info.visible !== visible ? visible : null,
+          layer: text || placeSignature(layer) !== info.place ? exportText(layer, doc) : null,
+        };
+      });
+      return { id, resolution: doc.resolution, original: pkg.frames[id] || [], layers };
+    });
+    const output = await writer(pkg.files, { pages, extra: PS().EXTRA_BOLD_WIDTH });
+    if (!output) return null;
+    const updates = [];
+    docs.forEach((doc) => {
+      const frames = output.frames[doc.idml.page];
+      if (!frames) return;
+      doc.state.layers.filter((layer) => layer.kind === "text").forEach((layer, i) => updates.push({ layer, frame: frames[i] }));
+    });
+    return revision(pkg, output.files, output.frames, updates, output.blob);
+  };
+
+  const build = async (pkg, docs, existing = true) => {
+    const writer = existing && window.TypeRDesktop?.updateLayout;
+    if (writer) {
+      const output = await updateLayout(writer, pkg, docs);
+      if (output) return output;
+    }
     const files = Object.assign({}, pkg.files);
     const model = readModel(files);
     const dirty = new Set();
@@ -1461,17 +1509,7 @@
     files.mimetype = new TextEncoder().encode(MIMETYPE);
     const order = ["mimetype"].concat(Object.keys(files).filter((path) => path !== "mimetype"));
     const blob = await Kit().writeArchive(order.map((path) => ({ name: path, data: files[path], store: path === "mimetype" })));
-    // Called once the file is written: the package and its layers now match it
-    const commit = () => {
-      pkg.files = files;
-      pkg.format = "idml";
-      pkg.saves = (pkg.saves || 0) + 1;
-      Object.assign(pkg.frames, frames);
-      updates.forEach(({ layer, frame }) => {
-        layer.idml = { pkg: pkg.id, frame, text: textSignature(layer), place: placeSignature(layer), visible: layer.visible !== false };
-      });
-    };
-    return { blob, commit };
+    return revision(pkg, files, frames, updates, blob);
   };
 
   /* ------------------------------ a new package ------------------------------ */
@@ -1586,7 +1624,7 @@ ${spreads.map((spread) => `<idPkg:Spread src="${spread.path}"/>`).join("\n")}
     const docs = entries.map(({ doc }, index) => ({ resolution: doc.resolution, width: doc.width, height: doc.height, state: doc.state, idml: { pkg, page: spreads[index].pageSelf } }));
     // Layers of another .idml are new here
     const fresh = docs.map((doc) => Object.assign({}, doc, { state: Object.assign({}, doc.state, { layers: doc.state.layers.map((layer) => (layer.kind === "text" && layer.idml ? Object.assign({}, layer, { idml: null }) : layer)) }) }));
-    const { blob } = await build(pkg, fresh);
+    const { blob } = await build(pkg, fresh, false);
     return blob;
   };
 

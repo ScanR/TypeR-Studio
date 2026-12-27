@@ -1,8 +1,14 @@
+use super::xml::Changes;
 use super::{
     Context, Layer, Result, Value, ensure,
     format::{Color, attr, entry, finite, number as num},
     resources::Resources,
 };
+use crate::indesign::{
+    child,
+    geometry::{IDENTITY, Matrix, compose, inverse, transform, values},
+};
+use roxmltree::Node;
 use serde::Deserialize;
 use std::fmt::Write as _;
 
@@ -29,28 +35,33 @@ impl BoxSpec {
             _ => "TopCenterPoint",
         }
     }
-    fn matrix(&self, k: f64) -> Result<String> {
+    fn matrix(&self, k: f64, page: Matrix, parent: Matrix) -> Result<String> {
         let [a, b, c, d] = self.spin;
         let [x, y] = self.origin;
         let mut words = vec![];
-        for value in [a * k, b * k, c * k, d * k, x, y] {
-            words.push(num(finite((1. / k) * value)?));
+        let m = compose(
+            inverse(parent),
+            compose(page, [a * k, b * k, c * k, d * k, x, y]),
+        );
+        for value in m {
+            words.push(num(finite(value)?));
         }
         Ok(words.join(" "))
     }
-    fn draw(&self, out: &mut String, k: f64) -> Result<()> {
+    fn rectangle(&self, out: &mut String, k: f64) -> Result<()> {
         let w = num(finite(self.width / k)?);
         let h = num(finite(self.height / k)?);
-        out.push_str(
-            r#"<Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>"#,
-        );
+        out.push_str(r#"<PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>"#);
         for (x, y) in [("0", "0"), ("0", &h), (&w, &h), (&w, "0")] {
             write!(
                 out,
                 r#"<PathPointType Anchor="{x} {y}" LeftDirection="{x} {y}" RightDirection="{x} {y}"/>"#
             )?;
         }
-        out.push_str("</PathPointArray></GeometryPathType></PathGeometry></Properties>");
+        out.push_str("</PathPointArray></GeometryPathType></PathGeometry>");
+        Ok(())
+    }
+    fn preferences(&self, out: &mut String) -> Result<()> {
         let reference = self.reference();
         let offset = if self.vertical {
             "EmboxHeight"
@@ -100,6 +111,7 @@ pub(super) struct Frame<'a> {
     pub parent: &'a str,
     pub story: &'a str,
     pub k: f64,
+    pub page: Matrix,
 }
 impl Frame<'_> {
     pub fn insert(&self, assets: &mut Resources, out: &mut String) -> Result<()> {
@@ -109,6 +121,7 @@ impl Frame<'_> {
             parent,
             story,
             k,
+            page,
         } = *self;
         let name = if layer.name.is_empty() {
             "$ID/".into()
@@ -123,14 +136,74 @@ impl Frame<'_> {
             )
         };
         let visible = layer.visible;
-        let transform = layer.geometry.matrix(k)?;
+        let transform = layer.geometry.matrix(k, page, IDENTITY)?;
+        let parent = attr(parent);
         write!(
             out,
             r#"<TextFrame Self="{id}" ParentStory="{story}" PreviousTextFrame="n" NextTextFrame="n" ContentType="TextType" ItemLayer="{parent}" Visible="{visible}" Name="{name}" AppliedObjectStyle="ObjectStyle/$ID/[None]" FillColor="Swatch/None" StrokeColor="Swatch/None" StrokeWeight="0" ItemTransform="{transform}">"#
         )?;
-        layer.geometry.draw(out, k)?;
+        out.push_str("<Properties>");
+        layer.geometry.rectangle(out, k)?;
+        out.push_str("</Properties>");
+        layer.geometry.preferences(out)?;
         glow(assets, &layer.stroke, out, k)?;
         out.push_str("</TextFrame>");
         Ok(())
     }
+}
+pub(super) fn page_transform(page: Node<'_, '_>, k: f64) -> Result<Matrix> {
+    let [top, left, _, _] = values(page.attribute("GeometricBounds").unwrap_or("0 0 792 612"))
+        .context("Missing page bounds")?;
+    Ok(compose(
+        transform(page),
+        [1. / k, 0., 0., 1. / k, left, top],
+    ))
+}
+pub(super) fn amend(
+    assets: &mut Resources,
+    changes: &mut Changes,
+    el: Node<'_, '_>,
+    layer: &Layer,
+    k: f64,
+    page: Matrix,
+) -> Result<()> {
+    let mut group = IDENTITY;
+    let parents: Vec<_> = el
+        .ancestors()
+        .skip(1)
+        .take_while(|n| !n.has_tag_name("Spread"))
+        .collect();
+    ensure!(parents.len() <= 96, "Deep IDML group");
+    for parent in parents.into_iter().rev() {
+        ensure!(parent.has_tag_name("Group"), "Unsupported nested frame");
+        group = compose(group, transform(parent));
+    }
+    changes.attribute(el, "ItemTransform", &layer.geometry.matrix(k, page, group)?)?;
+    let mut rectangle = String::new();
+    layer.geometry.rectangle(&mut rectangle, k)?;
+    if let Some(properties) = child(el, "Properties") {
+        if let Some(node) = child(properties, "PathGeometry") {
+            changes.replace(node.range(), rectangle);
+        } else {
+            changes.inside(properties, rectangle)?;
+        }
+    } else {
+        changes.inside(el, format!("<Properties>{rectangle}</Properties>"))?;
+    }
+    let mut pref = String::new();
+    layer.geometry.preferences(&mut pref)?;
+    if let Some(old) = child(el, "TextFramePreference") {
+        changes.replace(old.range(), pref);
+    } else {
+        changes.inside(el, pref)?;
+    }
+    if let Some(old) = child(el, "ContentTransparencySetting") {
+        changes.remove(old);
+    }
+    let mut halo = String::new();
+    glow(assets, &layer.stroke, &mut halo, k)?;
+    if !halo.is_empty() {
+        changes.inside(el, halo)?;
+    }
+    Ok(())
 }

@@ -17,6 +17,11 @@ pub(super) struct Resources {
     fonts: Vec<Family>,
     swatches: HashMap<Color, String>,
     colors: String,
+    old_families: usize,
+    black: bool,
+    paper: bool,
+    has_fonts: bool,
+    has_colors: bool,
 }
 struct Family {
     name: String,
@@ -32,12 +37,21 @@ pub(super) struct Face {
     pub data: Value,
 }
 impl Resources {
+    pub fn fresh() -> Self {
+        Self {
+            black: true,
+            paper: true,
+            has_fonts: true,
+            has_colors: true,
+            ..Self::default()
+        }
+    }
     pub fn register(&mut self, face: &Face) -> Result<()> {
         ensure!(
             face.family.len() + face.weight.len() + face.ps.len() <= 1024,
             "Excessive font name"
         );
-        if face.ps.is_empty() {
+        if !self.has_fonts || face.ps.is_empty() {
             return Ok(());
         }
         if !self
@@ -79,10 +93,10 @@ impl Resources {
             green: g,
             blue: b,
         } = color;
-        if r == 0 && g == 0 && b == 0 {
+        if !self.has_colors || self.black && r == 0 && g == 0 && b == 0 {
             return Ok("Color/Black");
         }
-        if r == 255 && g == 255 && b == 255 {
+        if self.paper && r == 255 && g == 255 && b == 255 {
             return Ok("Color/Paper");
         }
         ensure!(self.swatches.len() <= 65536, "Excessive swatch table");
@@ -127,5 +141,114 @@ impl Resources {
         result.push_str(&self.colors);
         result.push_str(&xml[at..]);
         Ok(result)
+    }
+}
+use super::xml::Changes;
+use roxmltree::Node;
+impl Resources {
+    pub fn from_documents(
+        fonts: Option<Node<'_, '_>>,
+        colors: Option<Node<'_, '_>>,
+    ) -> Result<Self> {
+        let mut data = Self::default();
+        if let Some(root) = fonts {
+            data.has_fonts = true;
+            for family in root.children().filter(|n| n.has_tag_name("FontFamily")) {
+                let name = family
+                    .attribute("Name")
+                    .context("Missing font family name")?;
+                let key = family.attribute("Self").context("Missing font family id")?;
+                ensure!(name.len() + key.len() <= 4096, "Excessive family metadata");
+                let i = data.fonts.len();
+                data.families.entry(name.into()).or_insert(i);
+                data.fonts.push(Family {
+                    name: attr(name),
+                    key: attr(key),
+                    items: String::new(),
+                });
+            }
+            data.old_families = data.fonts.len();
+            for node in root.descendants().filter(|n| n.has_tag_name("Font")) {
+                if let (Some(family), Some(style)) = (
+                    node.attribute("FontFamily"),
+                    node.attribute("FontStyleName"),
+                ) {
+                    data.names.insert((family.into(), style.into()));
+                }
+            }
+        }
+        if let Some(root) = colors {
+            data.has_colors = true;
+            for node in root.descendants().filter(Node::is_element) {
+                let Some(name) = node.attribute("Self") else {
+                    continue;
+                };
+                data.black |= name == "Color/Black";
+                data.paper |= name == "Color/Paper";
+                if node.has_tag_name("Color")
+                    && node.attribute("Space") == Some("RGB")
+                    && let Some([r, g, b]) = node
+                        .attribute("ColorValue")
+                        .and_then(crate::indesign::geometry::values)
+                {
+                    ensure!(name.len() <= 4096, "Excessive swatch name");
+                    let component = |n: f64| n.round().clamp(0., 255.) as u8;
+                    data.swatches
+                        .entry(Color {
+                            red: component(r),
+                            green: component(g),
+                            blue: component(b),
+                        })
+                        .or_insert_with(|| attr(name));
+                }
+            }
+        }
+        Ok(data)
+    }
+    pub fn amend_fonts(&self, root: Node<'_, '_>) -> Result<Option<String>> {
+        let mut edits = Changes::default();
+        for (f, el) in self
+            .fonts
+            .iter()
+            .zip(root.children().filter(|n| n.has_tag_name("FontFamily")))
+        {
+            if !f.items.is_empty() {
+                edits.inside(el, &f.items)?;
+            }
+        }
+        let mut extra = String::new();
+        for f in &self.fonts[self.old_families..] {
+            write!(
+                extra,
+                r#"<FontFamily Self="{}" Name="{}">{}</FontFamily>"#,
+                f.key, f.name, f.items
+            )?;
+        }
+        if !extra.is_empty() {
+            if let Some(first) = crate::indesign::child(root, "CompositeFont") {
+                edits.insert(first.range().start, extra);
+            } else {
+                edits.inside(root, extra)?;
+            }
+        }
+        if edits.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(edits.apply(root.document().input_text())?))
+        }
+    }
+    pub fn amend_colors(&self, root: Node<'_, '_>) -> Result<Option<String>> {
+        if self.colors.is_empty() {
+            return Ok(None);
+        }
+        let mut edits = Changes::default();
+        if let Some(last) = root.children().rev().find(|n| n.has_tag_name("Color")) {
+            edits.insert(last.range().end, &self.colors);
+        } else if let Some(first) = root.first_element_child() {
+            edits.insert(first.range().start, &self.colors);
+        } else {
+            edits.inside(root, &self.colors)?;
+        }
+        Ok(Some(edits.apply(root.document().input_text())?))
     }
 }

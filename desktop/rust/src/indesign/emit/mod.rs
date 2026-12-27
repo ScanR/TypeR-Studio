@@ -1,7 +1,10 @@
-//! Build new IDML packages in one pass. Existing InDesign projects
-//! retain their original arbitrary XML members on the editing path.
+//! Create new IDML packages in one pass or write a revision of an
+//! existing document, preserving member bytes outside the edited areas.
+mod edit;
 mod format;
 mod frame;
+mod xml;
+pub use edit::update;
 mod resources;
 mod story;
 use anyhow::{Context, Result, ensure};
@@ -120,7 +123,7 @@ pub fn write<'a>(
     let mut stories = Vec::new();
     let mut spreads = BTreeMap::new();
     let mut keys = vec![];
-    let mut assets = Resources::default();
+    let mut assets = Resources::fresh();
     let mut used = 0;
     for page in pages {
         ensure!(
@@ -142,7 +145,8 @@ pub fn write<'a>(
         for layer in &page.layers {
             let frame = format::id(&mut next);
             let name = format::id(&mut next);
-            let xml = story::write_story(&mut assets, layer, &name, extra_bold, LIMIT - used)?;
+            let xml =
+                story::write_story(&mut assets, layer, &name, "8.0", extra_bold, LIMIT - used)?;
             used += xml.len();
             stories.push((format!("Stories/Story_{name}.xml"), xml.into_bytes()));
             Frame {
@@ -151,6 +155,7 @@ pub fn write<'a>(
                 parent: &text_layer,
                 story: &name,
                 k,
+                page: [1. / k, 0., 0., 1. / k, 0., 0.],
             }
             .insert(&mut assets, &mut updated)?;
             ensure!(

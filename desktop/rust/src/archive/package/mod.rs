@@ -16,11 +16,8 @@ const MAX_PLAIN: usize = 192 * 1024 * 1024;
 pub fn request(files: &Files, args: &Value, body: &[u8]) -> Result<Output> {
     let format = args["format"].as_str().context("DataError")?;
     let marks = args["marks"] == true;
-    if format == "write" {
-        return Ok(Output::Bytes(pack(body, false)?));
-    }
-    if format == "write-idml" {
-        return Ok(Output::Bytes(pack(body, true)?));
+    if matches!(format, "write" | "write-idml" | "edit-idml") {
+        return Ok(Output::Bytes(pack(body, format)?));
     }
     if args.get("key").is_some() {
         let (key, stamp) = grant(args)?;
@@ -134,7 +131,7 @@ impl<'a> Part<'a> {
         Ok(Self { name, raw, store })
     }
 }
-fn pack(packet: &[u8], idml: bool) -> Result<Vec<u8>> {
+fn pack(packet: &[u8], format: &str) -> Result<Vec<u8>> {
     ensure!((8..=MAX_PACKET).contains(&packet.len()), "DataError");
     let count = usize::from(short(packet, 0));
     let comment_len = usize::from(short(packet, 2));
@@ -148,7 +145,20 @@ fn pack(packet: &[u8], idml: bool) -> Result<Vec<u8>> {
         .collect::<Result<_>>()?;
     ensure!(remaining.is_empty(), "DataError");
     let generated;
-    let parts = if idml {
+    let mut revision = None;
+    let parts = if format == "edit-idml" {
+        let update = crate::indesign::update(parts.iter().map(|p| (p.name, p.raw)))?;
+        let source = revision.insert(update);
+        source
+            .entries(parts.iter().map(|p| (p.name, p.raw)))?
+            .into_iter()
+            .map(|(name, raw)| Part {
+                name,
+                raw,
+                store: name == "mimetype",
+            })
+            .collect()
+    } else if format == "write-idml" {
         generated = crate::indesign::write(parts.iter().map(|p| (p.name, p.raw)))?;
         generated
             .iter()
@@ -219,7 +229,11 @@ fn pack(packet: &[u8], idml: bool) -> Result<Vec<u8>> {
     bytes.extend_from_slice(&offset.to_le_bytes());
     bytes.extend_from_slice(&(comment_len as u16).to_le_bytes());
     bytes.extend_from_slice(comment);
-    Ok(bytes)
+    if let Some(update) = revision {
+        update.response(&bytes)
+    } else {
+        Ok(bytes)
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -237,7 +251,7 @@ mod tests {
             data.extend_from_slice(key.as_bytes());
             data.extend_from_slice(value.as_bytes());
         }
-        let bytes = pack(&data, false).unwrap();
+        let bytes = pack(&data, "write").unwrap();
         assert_eq!(&bytes[bytes.len() - 2..], &[4, 5]);
         for (format, n) in [("kit", 1), ("idml", 3)] {
             let Output::Bytes(bundle) =
@@ -251,9 +265,9 @@ mod tests {
             }
         }
         for i in 0..data.len() {
-            assert!(pack(&data[..i], false).is_err());
+            assert!(pack(&data[..i], "write").is_err());
         }
         data.push(0);
-        assert!(pack(&data, false).is_err());
+        assert!(pack(&data, "write").is_err());
     }
 }

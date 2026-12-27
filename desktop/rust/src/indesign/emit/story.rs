@@ -190,6 +190,7 @@ pub(super) fn write_story(
     assets: &mut Resources,
     layer: &Layer,
     name: &str,
+    version: &str,
     extra: f64,
     limit: usize,
 ) -> Result<String> {
@@ -198,8 +199,31 @@ pub(super) fn write_story(
     let orient = if vertical { "Vertical" } else { "Horizontal" };
     let hangs = layer.paragraph["hangingRoman"] == true;
     let mut out = format!(
-        r#"{HEAD}<idPkg:Story xmlns:idPkg="{PACKAGE}" DOMVersion="8.0"><Story Self="{name}" UserText="true" IsEndnoteStory="false" AppliedTOCStyle="n" TrackChanges="false" StoryTitle="$ID/" AppliedNamedGrid="n"><StoryPreference OpticalMarginAlignment="{hangs}" OpticalMarginSize="12" FrameType="TextFrameType" StoryOrientation="{orient}" StoryDirection="LeftToRightDirection"/><InCopyExportOption IncludeGraphicProxies="true" IncludeAllResources="false"/>"#
+        r#"{HEAD}<idPkg:Story xmlns:idPkg="{PACKAGE}" DOMVersion="{version}"><Story Self="{name}" UserText="true" IsEndnoteStory="false" AppliedTOCStyle="n" TrackChanges="false" StoryTitle="$ID/" AppliedNamedGrid="n"><StoryPreference OpticalMarginAlignment="{hangs}" OpticalMarginSize="12" FrameType="TextFrameType" StoryOrientation="{orient}" StoryDirection="LeftToRightDirection"/><InCopyExportOption IncludeGraphicProxies="true" IncludeAllResources="false"/>"#
     );
+    content(
+        &mut out,
+        assets,
+        layer,
+        "ParagraphStyle/$ID/NormalParagraphStyle",
+        extra,
+        limit,
+    )?;
+    out.push_str("</Story></idPkg:Story>");
+    Ok(out)
+}
+
+fn content(
+    out: &mut String,
+    assets: &mut Resources,
+    layer: &Layer,
+    base: &str,
+    extra: f64,
+    limit: usize,
+) -> Result<()> {
+    ensure!(!layer.styles.is_empty(), "Missing story style");
+    let vertical = layer.geometry.vertical;
+    let base = attr(base);
     let lines = Lines::gather(layer)?;
     let align = match layer.paragraph["alignment"].as_str() {
         Some("left") => "LeftAlign",
@@ -209,7 +233,7 @@ pub(super) fn write_story(
     let leading = num(nonzero(entry(&layer.paragraph, "autoLeadingPercentage"), 1.2) * 100.);
     write!(
         out,
-        r#"<ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle" Justification="{align}" AutoLeading="{leading}" LeftIndent="0" RightIndent="0" FirstLineIndent="0" SpaceBefore="0" SpaceAfter="0" Hyphenation="false""#
+        r#"<ParagraphStyleRange AppliedParagraphStyle="{base}" Justification="{align}" AutoLeading="{leading}" LeftIndent="0" RightIndent="0" FirstLineIndent="0" SpaceBefore="0" SpaceAfter="0" Hyphenation="false""#
     )?;
     if vertical {
         let upright = lines.upright(&layer.styles);
@@ -237,6 +261,58 @@ pub(super) fn write_story(
         out.push_str("</Content></CharacterStyleRange>");
         ensure!(out.len() <= limit, "IDML text exceeds archive budget");
     }
-    out.push_str("</ParagraphStyleRange></Story></idPkg:Story>");
-    Ok(out)
+    out.push_str("</ParagraphStyleRange>");
+    Ok(())
+}
+pub(super) fn amend(
+    assets: &mut Resources,
+    story: roxmltree::Node<'_, '_>,
+    layer: &Layer,
+    extra: f64,
+    limit: usize,
+) -> Result<String> {
+    use super::xml::Changes;
+    use crate::indesign::child;
+    let mut edits = Changes::default();
+    let hangs = layer.paragraph["hangingRoman"] == true;
+    let vertical = layer.geometry.vertical;
+    if let Some(pref) = child(story, "StoryPreference") {
+        edits.attribute(
+            pref,
+            "OpticalMarginAlignment",
+            if hangs { "true" } else { "false" },
+        )?;
+        if vertical || pref.attribute("StoryOrientation") == Some("Vertical") {
+            edits.attribute(
+                pref,
+                "StoryOrientation",
+                if vertical { "Vertical" } else { "Horizontal" },
+            )?;
+        }
+    } else if vertical {
+        let form = format!(
+            r#"<StoryPreference OpticalMarginAlignment="{hangs}" StoryOrientation="Vertical"/>"#
+        );
+        if let Some(first) = story.first_element_child() {
+            edits.insert(first.range().start, form);
+        } else {
+            edits.inside(story, form)?;
+        }
+    }
+    let base = child(story, "ParagraphStyleRange")
+        .and_then(|el| el.attribute("AppliedParagraphStyle"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or("ParagraphStyle/$ID/NormalParagraphStyle");
+    for el in story.children().filter(roxmltree::Node::is_element) {
+        if !matches!(
+            el.tag_name().name(),
+            "StoryPreference" | "InCopyExportOption" | "Properties"
+        ) {
+            edits.remove(el);
+        }
+    }
+    let mut xml = String::new();
+    content(&mut xml, assets, layer, base, extra, limit)?;
+    edits.inside(story, xml)?;
+    edits.apply(story.document().input_text())
 }
