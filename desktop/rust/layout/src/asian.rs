@@ -123,48 +123,50 @@ impl Text {
         }
     }
     fn pairs(&mut self) {
-        fn category(unit: u16) -> u8 {
-            match unit {
-                48..=57 => 1,
-                33 | 63 => 2,
-                _ => 0,
-            }
+        column_pairs(&self.input, &mut self.result);
+    }
+}
+/// UTF-16 offsets of automatically upright pairs in a plain vertical run.
+pub fn column_pairs(s: &[u16], result: &mut Vec<u32>) {
+    fn category(unit: u16) -> u8 {
+        match unit {
+            48..=57 => 1,
+            33 | 63 => 2,
+            _ => 0,
         }
-        fn in_word(unit: u16) -> bool {
-            matches!(unit,0x41..=0x5a|0x61..=0x7a|37|45|47)
+    }
+    fn in_word(unit: u16) -> bool {
+        matches!(unit,0x41..=0x5a|0x61..=0x7a|37|45|47)
+    }
+    fn decimal(unit: u16) -> bool {
+        matches!(unit, 44 | 46 | 58)
+    }
+    result.clear();
+    let mut j = 0;
+    while j < s.len() {
+        let start = j;
+        let k = category(s[start]);
+        j += 1;
+        if k == 0 {
+            continue;
         }
-        fn decimal(unit: u16) -> bool {
-            matches!(unit, 44 | 46 | 58)
-        }
-        self.result.clear();
-        let s = &self.input;
-        let mut j = 0;
-        while j < s.len() {
-            let start = j;
-            let k = category(s[start]);
+        while j < s.len() && category(s[j]) == k {
             j += 1;
-            if k == 0 {
-                continue;
-            }
-            while j < s.len() && category(s[j]) == k {
-                j += 1;
-            }
-            if j - start != 2 {
-                continue;
-            }
-            if k == 1 {
-                if start > 0 && (in_word(s[start - 1]) || decimal(s[start - 1])) {
-                    continue;
-                }
-                if j < s.len()
-                    && (in_word(s[j])
-                        || decimal(s[j]) && j + 1 < s.len() && category(s[j + 1]) == 1)
-                {
-                    continue;
-                }
-            }
-            self.result.push(start as u32);
         }
+        if j - start != 2 {
+            continue;
+        }
+        if k == 1 {
+            if start > 0 && (in_word(s[start - 1]) || decimal(s[start - 1])) {
+                continue;
+            }
+            if j < s.len()
+                && (in_word(s[j]) || decimal(s[j]) && j + 1 < s.len() && category(s[j + 1]) == 1)
+            {
+                continue;
+            }
+        }
+        result.push(start as u32);
     }
 }
 thread_local! {static ASIAN:RefCell<Text>=RefCell::default();}

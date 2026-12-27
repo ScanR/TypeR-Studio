@@ -35,6 +35,12 @@ desktop.openSource=async handle=>{
 // Kits, scripts and InDesign packages share the same bounded ZIP reader.
 // On disk it only reads members needed by the requested format. An IDML
 // import transfers the XML in one packet instead of many small requests.
+const pagePlans=new WeakMap();
+desktop.packageLayout=files=>{
+  const plan=pagePlans.get(files);
+  pagePlans.delete(files);
+  return plan;
+};
 desktop.readPackage=async(file,format,marks=false)=>{
   const grant=fileKeys.get(file);
   if(!grant&&(file.size??file.byteLength)>64*1024*1024)return;
@@ -61,6 +67,20 @@ desktop.readPackage=async(file,format,marks=false)=>{
       }else if(format==="materials")files.push({name:path,bytes:data});
       else files.push([path,data.slice()]);
       at+=size;
+    }
+    if(format==="idml"&&marks&&view.getUint16(2,true)===1){
+      const offset=packet.byteLength-view.getUint32(4,true);
+      if(offset<at)return;
+      const model=JSON.parse(decoder.decode(packet.subarray(offset)));
+      const members=Object.fromEntries(files);
+      for(const item of model.items){
+        if(!item.graphic?.offset)continue;
+        const [start,end]=item.graphic.offset;
+        if(start<0||end>offset-at||end<start)return;
+        item.graphic.bytes=packet.subarray(at+start,at+end);
+      }
+      pagePlans.set(members,model);
+      return members;
     }
     if(at!==packet.byteLength)return;
     if(format==="materials")return {bytes:packet.buffer,unpacked:files};

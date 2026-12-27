@@ -16,6 +16,7 @@ mod files;
 mod flow;
 mod fonts;
 mod hyphens;
+mod indesign;
 mod instance;
 mod local_ai;
 #[cfg(target_os = "macos")]

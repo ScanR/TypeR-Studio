@@ -1,6 +1,7 @@
 //! Synchronous line composition. Only the ephemeral host measurement
 //! functions below can be called back while a paragraph is being laid out.
 mod asian;
+pub use asian::column_pairs;
 mod balance;
 mod bidi;
 mod frame;

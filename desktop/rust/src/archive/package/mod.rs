@@ -104,6 +104,11 @@ fn unpack(mut file: impl Read + Seek, len: u64, format: &str, marks: bool) -> Re
         packet.extend_from_slice(entry.name.as_bytes());
         entry.append(&mut file, &mut packet)?;
     }
+    if format == "idml" && marks {
+        // Optional page model. The members are authoritative on export
+        // and also support the legacy reader for unusual XML dialects.
+        let _ = crate::indesign::append(&mut packet);
+    }
     Ok(Output::Bytes(packet))
 }
 

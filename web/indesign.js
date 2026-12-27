@@ -693,6 +693,7 @@
     return ((ra && ra.rank) || 0) - ((rb && rb.rank) || 0) || a.order - b.order;
   });
   const itemShown = (model, item) => {
+    if (item.shown !== undefined) return item.shown;
     const layer = model.layerRank.get(item.layer);
     return !item.hidden && (!layer || layer.visible);
   };
@@ -704,9 +705,25 @@
   };
   const placeSignature = (layer) => JSON.stringify([layer.params.layerText.textClickPoint, layer.rotated ? layer.spin : null]);
 
+  // IDML opened by the desktop can carry a precomputed spread and story
+  // index. Keep the original XML parts for saving, and defer construction
+  // of the editable DOM until a caller actually needs it.
+  const pagePlans = new WeakMap();
+  const indexedStory = (model, story, scale) => {
+    const ranges = story.ranges.map(({ from, to, style: index }) => {
+      const source = model.styles[index];
+      const style = { ...source, color: { ...source.color } };
+      if (!style.fontPostScriptName) style.fontPostScriptName = postScriptOf(model, style.fontName, style.fontStyleName);
+      for (const key of ["size", "impliedFontSize", "baselineShift", "leading"]) if (style[key] !== undefined) style[key] *= scale;
+      return { from, to, textStyle: style };
+    });
+    const stroke = story.stroke && { ...story.stroke, weight: story.stroke.weight * scale };
+    return { ...story, paragraph: { ...story.paragraph }, ranges, stroke };
+  };
+
   const pageDocument = async (model, pkg, page, assets) => {
     const toPage = invert(page.transform);
-    const items = layerOrder(model, itemsOfPage(model, page));
+    const items = page.items ? page.items.map((index) => model.items[index]) : layerOrder(model, itemsOfPage(model, page));
     const wPt = page.bounds.right - page.bounds.left;
     const hPt = page.bounds.bottom - page.bounds.top;
 
@@ -715,13 +732,13 @@
     let ppi = 0;
     let largest = 0;
     for (const item of items) {
-      const graphic = graphicOf(item.el);
+      const graphic = item.el ? graphicOf(item.el) : item.graphic;
       if (!graphic || !itemShown(model, item)) continue;
-      const self = graphic.getAttribute("Self");
-      const link = child(graphic, "Link");
-      const uri = link ? link.getAttribute("LinkResourceURI") : "";
-      const contents = descendant(graphic, ["Properties", "Contents"]);
-      let bytes = contents ? base64ToBytes(contents.textContent) : await findLinked(assets.folder, uri).catch(() => null);
+      const self = item.el ? graphic.getAttribute("Self") : graphic.id;
+      const link = item.el && child(graphic, "Link");
+      const uri = item.el ? link && link.getAttribute("LinkResourceURI") || "" : graphic.uri;
+      const contents = item.el && descendant(graphic, ["Properties", "Contents"]);
+      const bytes = item.graphic?.bytes || (contents ? base64ToBytes(contents.textContent) : await findLinked(assets.folder, uri).catch(() => null));
       let picture = null;
       try {
         picture = bytes ? await decodePicture(bytes) : null;
@@ -738,9 +755,9 @@
         continue;
       }
       if (fromPreview) assets.previewed.add(linkName(uri));
-      const gb = child(child(graphic, "Properties"), "GraphicBounds");
-      const box = gb ? ["Left", "Top", "Right", "Bottom"].map((name) => Number(gb.getAttribute(name))) : [0, 0, picture.width, picture.height];
-      const graphicT = compose(item.transform, matrixOf(graphic.getAttribute("ItemTransform")));
+      const gb = item.el && child(child(graphic, "Properties"), "GraphicBounds");
+      const box = item.graphic?.bounds || (gb ? ["Left", "Top", "Right", "Bottom"].map((name) => Number(gb.getAttribute(name))) : [0, 0, picture.width, picture.height]);
+      const graphicT = item.graphic?.transform || compose(item.transform, matrixOf(graphic.getAttribute("ItemTransform")));
       const onPage = compose(toPage, graphicT);
       const widthPt = (box[2] - box[0]) * Math.hypot(onPage[0], onPage[1]);
       const area = widthPt * (box[3] - box[1]) * Math.hypot(onPage[2], onPage[3]);
@@ -772,11 +789,10 @@
         continue;
       }
       const m = compose(toPixels, item.transform);
-      const paths = pathsOf(item.el);
-      const blending = descendant(item.el, ["TransparencySetting", "BlendingSetting"]);
-      const opacity = blending && blending.hasAttribute("Opacity") ? Math.max(0, Math.min(1, Number(blending.getAttribute("Opacity")) / 100)) : 1;
-      ctx.globalAlpha = opacity;
-      const fill = colorOf(model, itemValue(model, item.el, "FillColor"), itemValue(model, item.el, "FillTint"));
+      const paths = item.paths || pathsOf(item.el);
+      const blending = item.el && descendant(item.el, ["TransparencySetting", "BlendingSetting"]);
+      ctx.globalAlpha = item.opacity ?? (blending && blending.hasAttribute("Opacity") ? Math.max(0, Math.min(1, Number(blending.getAttribute("Opacity")) / 100)) : 1);
+      const fill = item.el ? colorOf(model, itemValue(model, item.el, "FillColor"), itemValue(model, item.el, "FillTint")) : item.fill;
       if (fill && paths.length) {
         ctx.save();
         ctx.fillStyle = cssOf(fill);
@@ -797,7 +813,7 @@
         const [l, t, r, b] = placed.box;
         ctx.drawImage(placed.picture, l, t, r - l, b - t);
         ctx.restore();
-      } else if (graphicOf(item.el) && paths.length) {
+      } else if ((item.el ? graphicOf(item.el) : item.graphic) && paths.length) {
         // A picture that can't be shown: the frame stays visible, as InDesign shows it
         ctx.save();
         tracePaths(ctx, paths, m);
@@ -805,8 +821,8 @@
         ctx.fill("evenodd");
         ctx.restore();
       }
-      const strokeColor = colorOf(model, itemValue(model, item.el, "StrokeColor"), itemValue(model, item.el, "StrokeTint"));
-      const weight = Number(itemValue(model, item.el, "StrokeWeight")) || 0;
+      const strokeColor = item.el ? colorOf(model, itemValue(model, item.el, "StrokeColor"), itemValue(model, item.el, "StrokeTint")) : item.outline;
+      const weight = item.weight ?? (Number(itemValue(model, item.el, "StrokeWeight")) || 0);
       if (strokeColor && weight > 0 && paths.length) {
         ctx.save();
         ctx.strokeStyle = cssOf(strokeColor);
@@ -825,19 +841,21 @@
     // The texts, on top, in InDesign's order
     const fontNames = [];
     for (const item of texts) {
-      const el = item.el;
-      const previous = el.getAttribute("PreviousTextFrame");
+      const { el, frame } = item;
+      if (!el && !frame) continue;
+      const previous = el?.getAttribute("PreviousTextFrame");
       // A story threaded through several frames is all in its first one
       if (previous && previous !== "n") continue;
-      const story = model.stories.get(el.getAttribute("ParentStory"));
+      const story = model.stories.get(frame ? frame.story : el.getAttribute("ParentStory"));
       if (!story) continue;
       const m = compose(toPixels, item.transform);
       const sx = Math.hypot(m[0], m[1]);
       const sy = Math.hypot(m[2], m[3]);
       const scale = (sx + sy) / 2 / k;
-      const read = readStory(model, story.el, scale);
-      const insets = insetsOf(model, el);
-      const local = pathBounds(pathsOf(el));
+      const read = frame ? indexedStory(model, story, scale) : readStory(model, story.el, scale);
+      const [top, left, bottom, right] = frame?.insets || [];
+      const insets = frame ? { top, left, bottom, right } : insetsOf(model, el);
+      const local = frame ? frame.local : pathBounds(pathsOf(el));
       // A vertical text's box is held by its top right corner, where its first line starts
       const cornerOf = (inside) => apply(m, [read.vertical ? local.right - insets.right - inside / sx : local.left + insets.left, local.top + insets.top]);
       const paramsOf = (inside) => {
@@ -846,7 +864,7 @@
           width: Math.max(1, (local.right - local.left - insets.left - insets.right) * sx - inside),
           height: Math.max(1, (local.bottom - local.top - insets.top - insets.bottom) * sy),
           autoHeight: false,
-          verticalAlign: framePrefOf(model, el, "VerticalJustification") === "CenterAlign" ? "center" : "top",
+          verticalAlign: (frame ? frame.center : framePrefOf(model, el, "VerticalJustification") === "CenterAlign") ? "center" : "top",
         };
         return {
           layerText: {
@@ -861,7 +879,7 @@
       };
       let params = paramsOf(0);
       read.ranges.forEach((range) => fontNames.push(range.textStyle.fontPostScriptName));
-      if (read.vertical && params.layerText.textShape[0].box.verticalAlign === "top" && framePrefOf(model, el, "FirstBaselineOffset") === "EmboxHeight") {
+      if (read.vertical && params.layerText.textShape[0].box.verticalAlign === "top" && (frame ? frame.embox : framePrefOf(model, el, "FirstBaselineOffset") === "EmboxHeight")) {
         // Em Box Height: the squares of the first line touch the frame's right side, where
         // TypeR, as Photoshop, has its baseline one ascent in from it (see frameGeometry).
         // The box's right side comes in by what lies between the two, which the fonts say.
@@ -872,12 +890,16 @@
       }
       let stroke = read.stroke ? { enabled: true, size: Math.max(1, (read.stroke.weight / 2) * k), opacity: 100, position: "outer", color: { r: read.stroke.color.red, g: read.stroke.color.green, b: read.stroke.color.blue } } : null;
       // The stroke TypeR writes: a precise outer glow on the text
-      const glow = descendant(el, ["ContentTransparencySetting", "OuterGlowSetting"]);
-      if (glow && glow.getAttribute("Applied") === "true" && glow.getAttribute("Technique") === "Precise") {
+      const glow = el && descendant(el, ["ContentTransparencySetting", "OuterGlowSetting"]);
+      if (frame?.glow) {
+        const { color, size, opacity } = frame.glow;
+        stroke = { enabled: true, size: size * sx, opacity, position: "outer", color: { r: color.red, g: color.green, b: color.blue } };
+      } else if (glow && glow.getAttribute("Applied") === "true" && glow.getAttribute("Technique") === "Precise") {
         const color = colorOf(model, glow.getAttribute("EffectColor"), -1) || { red: 255, green: 255, blue: 255 };
         stroke = { enabled: true, size: Number(glow.getAttribute("Size")) * sx, opacity: glow.hasAttribute("Opacity") ? Number(glow.getAttribute("Opacity")) : 75, position: "outer", color: { r: color.red, g: color.green, b: color.blue } };
       }
-      const layer = PS().newTextLayer(null, params, stroke, el.getAttribute("Name") && !/^\$ID\//.test(el.getAttribute("Name")) ? el.getAttribute("Name") : read.text);
+      const name = frame ? frame.name : el.getAttribute("Name");
+      const layer = PS().newTextLayer(null, params, stroke, name && !/^\$ID\//.test(name) ? name : read.text);
       if (!itemShown(model, item)) layer.visible = false;
       const turned = Math.abs(m[1]) > 1e-6 || Math.abs(m[2]) > 1e-6 || m[0] < 0 || m[3] < 0;
       if (turned) {
@@ -898,7 +920,7 @@
 
   // The .idml or .indd, read: its pages to open, and the pictures it links
   const read = async (file) => {
-    let files = /\.idml$/i.test(file.name) && await window.TypeRDesktop?.readPackage?.(file, "idml");
+    let files = /\.idml$/i.test(file.name) && await window.TypeRDesktop?.readPackage?.(file, "idml", true);
     let zipped = true;
     let previews = null;
     let warnings = [];
@@ -911,7 +933,18 @@
         previews = converted.previews;
         warnings = converted.warnings;
       }
-      files = await window.TypeRDesktop?.readPackage?.(bytes, "idml") || await readZip(bytes);
+      files = await window.TypeRDesktop?.readPackage?.(bytes, "idml", true) || await readZip(bytes);
+    }
+    const indexed = window.TypeRDesktop?.packageLayout?.(files);
+    if (indexed) {
+      const pkg = { id: packageId(), name: file.name, format: zipped ? "idml" : "indd", files, frames: {}, previews, warnings };
+      let full;
+      const read = {
+        pkg, links: Array.from(new Set(indexed.links.map(linkName))), embedded: indexed.embedded, pageCount: indexed.pages.length,
+        get model() { return full || (full = readModel(files)); },
+      };
+      pagePlans.set(read, { items: indexed.items, styles: indexed.styles, stories: new Map(Object.entries(indexed.stories)), pages: new Map(indexed.pages.map((p) => [p.self, p])), fontNames: new Map() });
+      return read;
     }
     const model = readModel(files);
     const links = new Set();
@@ -930,7 +963,9 @@
   };
 
   // Each page as what TypeR's addDoc takes. `folder`: the pictures, from linkFolder() or linkFiles()
-  const pages = async ({ pkg, model }, folder) => {
+  const pages = async (read, folder) => {
+    const { pkg } = read;
+    const model = pagePlans.get(read) || read.model;
     const assets = { folder, previews: pkg.previews, missing: new Set(), previewed: new Set() };
     const out = [];
     const stemName = pkg.name.replace(/\.[^.]+$/, "");

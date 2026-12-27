@@ -166,6 +166,7 @@ module.exports={
   get hyphen(){return require("./hyphen.cjs");},
   get catalog(){return require("./catalog.cjs");},
   get materials(){return require("./materials.cjs");},
+  spreads:"("+require("./spreads.cjs")+")("+JSON.stringify(require("../tests/indesign-spreads.cjs").build({spreads:12,columns:20,art:false,linked:false}).toString("base64"))+")",
   layout:"("+require("./layout.cjs")+")("+JSON.stringify(pagePng())+")",
   paper:"("+require("./paper.cjs")+")("+require("../tests/paper-fixture.cjs")+")",
   ground:"("+require("./ground.cjs")+")("+JSON.stringify(extract("web/photoshop.js","  const mul3 =","  const matchLevels ="))+")",

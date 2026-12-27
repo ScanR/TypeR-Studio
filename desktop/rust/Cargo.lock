@@ -3179,6 +3179,7 @@ dependencies = [
  "tempfile",
  "ttf-parser",
  "typer-engine",
+ "typer-layout",
  "ureq",
  "url",
  "wait-timeout",
