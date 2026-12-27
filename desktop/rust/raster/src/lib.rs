@@ -5,6 +5,7 @@ mod blur;
 mod brush;
 mod bubble;
 mod catalog;
+mod clip;
 mod composite;
 mod feather;
 mod gradient;

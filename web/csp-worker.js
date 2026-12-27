@@ -23,6 +23,7 @@ const Engine = self.TypeRBrushEngine;
 
 // A picture as the smallest PNG that holds it: two bits a pixel when it is black, white and
 // nothing, grey and alpha when it has no colours
+const bitPalette = () => [["PLTE", new Uint8Array([0, 0, 0, 0, 0, 0, 255, 255, 255])], ["tRNS", new Uint8Array([0, 255, 255])]];
 const pngOfPicture = async (picture) => {
   const { width, height, alpha, gray, rgb } = picture;
   if (picture.bits) {
@@ -35,7 +36,7 @@ const pngOfPicture = async (picture) => {
         if (index) raw[y * row + 1 + (x >> 2)] |= index << (6 - (x & 3) * 2);
       }
     }
-    return pngOf(width, height, 2, 3, raw, [["PLTE", new Uint8Array([0, 0, 0, 0, 0, 0, 255, 255, 255])], ["tRNS", new Uint8Array([0, 255, 255])]]);
+    return pngOf(width, height, 2, 3, raw, bitPalette());
   }
   if (rgb) {
     const row = width * 4 + 1;
@@ -229,7 +230,9 @@ const importFiles = async (id, files) => {
           read++;
           const { picture, tiling } = loaded;
           const set = entry.group || stem(name);
-          send({ type: "material", name: material.name || stem(name), group: material.group ? `${set} / ${material.group}` : set, width: picture.width, height: picture.height, pageWidth: doc.width, pageHeight: doc.height, tiling, png: await pngOfPicture(picture), thumb: await thumbOfPicture(picture, tiling) });
+          const compressed = self.TypeRMaterialImages?.(picture, tiling);
+          const [png, thumb] = await (compressed || Promise.all([pngOfPicture(picture), thumbOfPicture(picture, tiling)]));
+          send({ type: "material", name: material.name || stem(name), group: material.group ? `${set} / ${material.group}` : set, width: picture.width, height: picture.height, pageWidth: doc.width, pageHeight: doc.height, tiling, png, thumb });
         }
         if (read < doc.materials.length) send({ type: "skipped", name, why: "layers", count: doc.materials.length - read });
         else if (!read) send({ type: "skipped", name, why: "unread" });
@@ -307,9 +310,75 @@ const catalogReader = (module, bytes, encoding) => {
   };
 };
 
+// Pass raw, big-endian Clip Studio records to Rust. The surrounding
+// little-endian lengths keep all views local to this one layer.
+const vectorReader = (module) => {
+  let scratch;
+  return (lists, styles, graphs) => {
+    const api = scratch || new WebAssembly.Instance(module, { math: Math }).exports;
+    scratch = null;
+    if (!api.clip_vectors_input || styles.size > 65536 || graphs.size > 65536) return;
+    let length = 20 + 12 * (styles.size + graphs.size);
+    for (const data of lists) length += data?.byteLength || 0;
+    for (const row of styles.values()) length += row.SizeEffector?.byteLength || 0;
+    for (const row of graphs.values()) length += row.ControlPoints?.byteLength || 0;
+    if (length > 48 * 1024 * 1024) return;
+    const start = api.clip_vectors_input(length);
+    if (!start) return;
+    const bytes = new Uint8Array(api.memory.buffer, start, length);
+    const fields = new DataView(bytes.buffer, start, length);
+    let offset = 0;
+    const word = n => { fields.setUint32(offset, n, true); offset += 4; };
+    const blob = data => {
+      word(data?.byteLength || 0);
+      if (data?.byteLength) { bytes.set(data, offset); offset += data.byteLength; }
+  };
+  lists.forEach(blob);
+  word(styles.size);
+  for (const [id, row] of styles) { word(id); word(+!!row.AntiAlias); blob(row.SizeEffector); }
+  word(graphs.size);
+  for (const [id, row] of graphs) { word(id); word(row.ControlNumber || 0); blob(row.ControlPoints); }
+  if (offset !== length) return;
+  const picture = api.clip_vectors_render();
+  if (!picture) return;
+  const [width, height, bits, ink, color] = new Uint32Array(api.memory.buffer, picture, 5);
+  const pixels = new Uint8Array(api.memory.buffer);
+  const size = width * height;
+  const result = { width, height, alpha: pixels.slice(ink, ink + size), gray: pixels.slice(color, color + size) };
+  if (bits) result.bits = true;
+  if (api.memory.buffer.byteLength <= 32 * 1024 * 1024) scratch = api;
+  return result;
+  };
+};
+
+const materialImages = (module) => (picture, tiling) => {
+  const { width, height, alpha, gray, rgb, bits } = picture;
+  const size = width * height, planes = rgb ? 3 : gray ? 1 : 0;
+  if (size > 32 * 1024 * 1024 || alpha.length !== size) return;
+  const color = rgb || gray;
+  if (color && color.length !== size * planes) return;
+  const api = new WebAssembly.Instance(module, { math: Math }).exports;
+  const offset = api.clip_image_input?.(size * (1 + planes));
+  if (!offset) return;
+  const raw = new Uint8Array(api.memory.buffer);
+  raw.set(alpha, offset);
+  if (color) raw.set(color, offset + size);
+  const out = api.clip_image_output(width, height, planes, (bits ? 1 : 0) | (tiling ? 2 : 0));
+  if (!out) return;
+  const [start, length, w, h, thumbStart, thumbSize] = new Uint32Array(api.memory.buffer, out, 6);
+  const pixels = new Uint8Array(api.memory.buffer, start, length);
+  const thumb = new Uint8Array(api.memory.buffer, thumbStart, thumbSize);
+  return Promise.all([
+    bits ? pngOf(width, height, 2, 3, pixels, bitPalette()) : pngOf(width, height, 8, rgb ? 6 : 4, pixels),
+    pngOfRgba(w, h, thumb),
+  ]);
+};
+
 const materialReader = (payload) => {
   const module = payload instanceof WebAssembly.Module ? payload : new WebAssembly.Module(payload);
   self.TypeRCatalog = (bytes, encoding) => catalogReader(module, bytes, encoding);
+  self.TypeRClipVectors = vectorReader(module);
+  self.TypeRMaterialImages = materialImages(module);
   // Thumbnail painting is synchronous. Its pixels have been copied by
   // the time the next stroke begins. Release unusually large tip buffers.
   let preview;

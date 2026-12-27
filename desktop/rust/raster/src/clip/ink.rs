@@ -1,0 +1,266 @@
+use super::*;
+
+struct Mask {
+    w: usize,
+    h: usize,
+    origin: Point,
+    cover: Vec<u8>,
+    edges: Vec<[usize; 2]>,
+    top: usize,
+    bottom: usize,
+}
+impl Mask {
+    fn new(w: usize, h: usize, origin: Point) -> Self {
+        Self {
+            w,
+            h,
+            origin,
+            cover: vec![0; w * h],
+            edges: vec![[w, 0]; h],
+            top: h,
+            bottom: 0,
+        }
+    }
+    fn disc(&mut self, cx: f64, cy: f64, r: f64, soft: bool, budget: &mut Budget) -> Option<()> {
+        if r <= 0.05 {
+            return Some(());
+        }
+        let cx = cx - self.origin[0];
+        let cy = cy - self.origin[1];
+        let top = ((cy - r - 1.).floor() as usize).min(self.h);
+        let bottom = ((cy + r + 1.).ceil() as usize + 1).min(self.h);
+        let left = ((cx - r - 1.).floor() as usize).min(self.w);
+        let right = ((cx + r + 1.).ceil() as usize + 1).min(self.w);
+        if left >= right || top >= bottom {
+            return Some(());
+        }
+        budget.take((bottom - top) * (right - left))?;
+        self.top = self.top.min(top);
+        self.bottom = self.bottom.max(bottom);
+        for y in top..bottom {
+            let dy = y as f64 + 0.5 - cy;
+            let range = &mut self.edges[y];
+            range[0] = range[0].min(left);
+            range[1] = range[1].max(right);
+            let row = &mut self.cover[y * self.w..(y + 1) * self.w];
+            for (i, c) in row[left..right].iter_mut().enumerate() {
+                if *c == 255 {
+                    continue;
+                }
+                let dx = (left + i) as f64 + 0.5 - cx;
+                let d = (dx * dx + dy * dy).sqrt();
+                let strength = if soft {
+                    ((r - d + 0.5).clamp(0., 1.) * 255.) as u8
+                } else if d <= r {
+                    255
+                } else {
+                    0
+                };
+                *c = (*c).max(strength);
+            }
+        }
+        Some(())
+    }
+    fn stroke(&mut self, item: &Drawing, style: &pen::Style, budget: &mut Budget) -> Option<()> {
+        let width = |v: &Vertex, work: &mut Budget| Some(item.pen.radius * style.width(v, work)?);
+        let first = item.line.first()?;
+        let mut a = first;
+        let mut ra = width(a, budget)?;
+        for b in item
+            .line
+            .iter()
+            .skip(1)
+            .chain(item.filled().then_some(first))
+        {
+            let rb = width(b, budget)?;
+            let dx = b.p[0] - a.p[0];
+            let dy = b.p[1] - a.p[1];
+            let steps = ((hypot(dx, dy) / (ra.min(rb) / 3.).max(0.5)).ceil() as usize).max(1);
+            budget.take(steps)?;
+            for k in 0..steps {
+                let t = k as f64 / steps as f64;
+                self.disc(
+                    a.p[0] + dx * t,
+                    a.p[1] + dy * t,
+                    ra + (rb - ra) * t,
+                    style.soft,
+                    budget,
+                )?;
+            }
+            a = b;
+            ra = rb;
+        }
+        self.disc(a.p[0], a.p[1], ra, style.soft, budget)
+    }
+}
+
+struct Edge {
+    a: Point,
+    b: Point,
+    sign: i32,
+}
+// Nonzero winding at pixel centres. The intersection order is stable
+// for coincident edges; zero-width intervals do not contribute twice.
+fn spans(
+    item: &Drawing,
+    mask: &Mask,
+    budget: &mut Budget,
+    mut apply: impl FnMut(usize, usize),
+) -> Option<()> {
+    let [x0, y0] = mask.origin;
+    let mut edges = Vec::new();
+    let mut prev = item.line.last()?.p;
+    let mut last = 0;
+    for v in &item.line {
+        let next = v.p;
+        if prev[1] != next[1] {
+            let (a, b, sign) = if prev[1] < next[1] {
+                (prev, next, 1)
+            } else {
+                (next, prev, -1)
+            };
+            last = last.max(((b[1] - y0).ceil() as usize + 1).min(mask.h));
+            edges.push(Edge {
+                a: [a[0] - x0, a[1] - y0],
+                b: [b[0] - x0, b[1] - y0],
+                sign,
+            });
+        }
+        prev = next;
+    }
+    if edges.is_empty() {
+        return Some(());
+    }
+    edges.sort_by(|a, b| a.a[1].total_cmp(&b.a[1]));
+    let mut live: Vec<&Edge> = Vec::new();
+    let mut hits = Vec::new();
+    let mut start = 0;
+    for y in edges[0].a[1].floor() as usize..last {
+        let cy = y as f64 + 0.5;
+        while start < edges.len() && edges[start].a[1] <= cy {
+            live.push(&edges[start]);
+            start += 1;
+        }
+        hits.clear();
+        live.retain(|e| e.b[1] > cy);
+        budget.take(live.len())?;
+        for e in live.iter().rev() {
+            let x = e.a[0] + ((e.b[0] - e.a[0]) * (cy - e.a[1])) / (e.b[1] - e.a[1]);
+            hits.push((x, e.sign));
+        }
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut winding = 0;
+        for pair in hits.windows(2) {
+            winding += pair[0].1;
+            if winding == 0 {
+                continue;
+            }
+            let lo = (pair[0].0 - 0.5).ceil() as usize;
+            let hi = ((pair[1].0 - 0.5).ceil() as usize).min(mask.w);
+            if lo < hi {
+                budget.take(hi - lo)?;
+                apply(y * mask.w + lo, y * mask.w + hi);
+            }
+        }
+    }
+    Some(())
+}
+pub(super) struct Canvas<'a> {
+    mask: Mask,
+    alpha: &'a mut [u8],
+    gray: &'a mut [u8],
+    inside: Vec<u8>,
+}
+impl<'a> Canvas<'a> {
+    pub(super) fn new(
+        w: usize,
+        h: usize,
+        x: f64,
+        y: f64,
+        alpha: &'a mut [u8],
+        gray: &'a mut [u8],
+    ) -> Self {
+        Self {
+            mask: Mask::new(w, h, [x, y]),
+            alpha,
+            gray,
+            inside: Vec::new(),
+        }
+    }
+    pub(super) fn fill(&mut self, item: &Drawing, budget: &mut Budget) -> Option<()> {
+        let union = item.kind == Kind::Balloon;
+        if union && self.inside.is_empty() {
+            self.inside.resize(self.alpha.len(), 0);
+        }
+        spans(item, &self.mask, budget, |from, to| {
+            self.alpha[from..to].fill(255);
+            self.gray[from..to].fill(item.fill);
+            if union {
+                // Overlapping balloon parts share an outer border. Only
+                // zero, one or multiple covers are needed during tracing.
+                for v in &mut self.inside[from..to] {
+                    *v = (*v + 1).min(2);
+                }
+            }
+        })
+    }
+    pub(super) fn trace(
+        &mut self,
+        draw: &Drawing,
+        style: &pen::Style,
+        budget: &mut Budget,
+    ) -> Option<()> {
+        let mask = &mut self.mask;
+        mask.stroke(draw, style, budget)?;
+        if mask.top >= mask.bottom {
+            return Some(());
+        }
+        let union = draw.kind == Kind::Balloon;
+        // Temporarily tag this balloon's own span. This avoids an
+        // additional full-page stencil for every vector layer.
+        if union {
+            spans(draw, mask, budget, |from, to| {
+                for n in &mut self.inside[from..to] {
+                    *n |= 4;
+                }
+            })?;
+        }
+        let strength = if draw.opacity == 0. {
+            1.
+        } else {
+            draw.opacity.clamp(0., 1.)
+        };
+        for y in mask.top..mask.bottom {
+            let [left, right] = mask.edges[y];
+            if left >= right {
+                continue;
+            }
+            budget.take(right - left)?;
+            for i in y * mask.w + left..y * mask.w + right {
+                let coverage = std::mem::take(&mut mask.cover[i]);
+                if coverage == 0 || union && !matches!(self.inside[i], 0 | 5) {
+                    continue;
+                }
+                let c = f64::from(coverage) / 255. * strength;
+                let a = f64::from(self.alpha[i]) / 255.;
+                let total = c + a * (1. - c);
+                self.gray[i] = ((f64::from(draw.pen.ink) * c
+                    + f64::from(self.gray[i]) * a * (1. - c))
+                    / total)
+                    .round() as u8;
+                self.alpha[i] = (total * 255.).round() as u8;
+            }
+            mask.edges[y] = [mask.w, 0];
+        }
+        mask.top = mask.h;
+        mask.bottom = 0;
+        if union {
+            spans(draw, mask, budget, |from, to| {
+                for n in &mut self.inside[from..to] {
+                    *n &= 3;
+                }
+            })?;
+        }
+        Some(())
+    }
+}

@@ -778,10 +778,14 @@
       const list = (id) => {
         const row = id ? vectors.lists.get(id) : null;
         const data = row && row.VectorData ? external.get(ascii(row.VectorData, 0, row.VectorData.length)) : null;
-        return data ? vectorObjects(data) : null;
+        return data || null;
       };
-      const lists = { fills: list(layer.VectorNormalFillIndex), balloons: list(layer.VectorNormalBalloonIndex), strokes: list(layer.VectorNormalStrokeIndex) };
-      return lists.fills || lists.balloons || lists.strokes ? vectorPicture(lists, vectors.styles, vectors.graphs) : null;
+      const records = [list(layer.VectorNormalFillIndex), list(layer.VectorNormalBalloonIndex), list(layer.VectorNormalStrokeIndex)];
+      if (!records.some(Boolean)) return null;
+      const rendered = root.TypeRClipVectors?.(records, vectors.styles, vectors.graphs);
+      if (rendered !== undefined) return rendered;
+      const [fills, balloons, strokes] = records.map(data => data ? vectorObjects(data) : null);
+      return vectorPicture({ fills, balloons, strokes }, vectors.styles, vectors.graphs);
     };
     const layers = byMainId(db.rows("Layer", layerColumns.filter((column) => db.columns("Layer").includes(column))));
     const materials = [];
