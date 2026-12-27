@@ -234,6 +234,11 @@ if(platform==="mac"||platform==="linux"){
     (lang==="ja"&&proportionalKana.test(font.postScriptName)?8192:0);
   const substitute=(font,lang)=>{
     const bold=font.weight>=600;
+    if(serifs.has(font.postScriptName)){
+      if(lang==="jp-serif")return bold?"HiraMinProN-W6":"HiraMinProN-W3";
+      if(lang==="kr-serif")return "AppleMyungjo";
+      if(!languageCode(lang))return bold?"STSongti-SC-Bold":"STSongti-SC-Regular";
+    }
     if(lang==="ja")return bold?"HiraginoSans-W6":"HiraginoSans-W3";
     if(lang==="ko")return bold?"AppleSDGothicNeo-Bold":"AppleSDGothicNeo-Regular";
     if(lang==="zh-Hant")return bold?"PingFangTC-Semibold":"PingFangTC-Regular";
@@ -340,7 +345,7 @@ if(platform==="mac"||platform==="linux"){
     const times=strong?italic?"TimesNewRomanPS-BoldItalicMT":"TimesNewRomanPS-BoldMT":
         italic?"TimesNewRomanPS-ItalicMT":"TimesNewRomanPSMT";
     const latin="Helvetica"+(strong?italic?"-BoldOblique":"-Bold":italic?"-Oblique":"");
-    const bits=FALLBACK|(font.italic&&complexScript.test(shown)?SLANT_ALTERNATE:0);
+    const bits=FALLBACK|(font.italic&&(complexScript.test(shown)||textSymbol.test(shown)||asian.test(shown))?SLANT_ALTERNATE:0);
     const use=()=>{
       if(!list.length||!setRegional(list))return;
       const result=shape(bits);
@@ -354,6 +359,20 @@ if(platform==="mac"||platform==="linux"){
     if(/[\u0900-\u097f]/.test(shown))add(serif?strong?"ITFDevanagari-Bold":"ITFDevanagari-Book":
         strong?"KohinoorDevanagari-Bold":"KohinoorDevanagari-Regular");
     if(/[\u0e00-\u0e7f]/.test(shown))add(strong?"Thonburi-Bold":"Thonburi");
+    if(shown.includes("→")){
+      // Preserve Helvetica's Greek and mathematical operators. Lucida
+      // supplies just the arrow missing from its cmap.
+      add(latin);
+      if(serif)add(times);
+      add(strong?"LucidaGrande-Bold":"LucidaGrande");
+    }
+    if(textSymbol.test(shown)){
+      add(latin);
+      if(serif)add(times);
+      if(shown.includes("❤"))add("ZapfDingbatsITC");
+      const symbols="☀☁☂☃★☆☎☞☹☺♠♡♥♣♦♪♫";
+      append(firstGlyphs?.(strong?"HiraginoSans-W6":"HiraginoSans-W3",shown+symbols));
+    }
     if(asian.test(shown))for(const item of regionalPrograms(font,lang,shown).list)append(item);
     const first=use();
     if(first)return first;
@@ -517,7 +536,9 @@ if(platform==="mac"||platform==="linux"){
       if(bytes&&!list.includes(bytes))list.push(bytes);
     };
     add(lang);
-    if(lang!=="ja"&&kana.test(shown))add("ja");
+    const serif=serifs.has(font.postScriptName);
+    if(lang!=="ja"&&kana.test(shown))add(serif?"jp-serif":"ja");
+    if(lang!=="ko"&&/[\uac00-\ud7af]/.test(shown))add(serif?"kr-serif":"ko");
     return {list,loaded};
   }
   let alternate,regional,nextProgram=0;
@@ -719,6 +740,8 @@ if(platform==="mac"||platform==="linux"){
     return 1<<18;
   }
   const complexScript=/[\u0300-\u036f\u0590-\u0fff\u1000-\u109f\u1780-\u17ff\u1e00-\u1eff]/;
+  const textSymbol=/[☀☁☂☃★☆☎☞☹☺♠♡♥♣♦♪♫❤]/;
+  const colorScript=/[\p{Emoji_Presentation}\u20e3\ufe0f]/u;
   const mixedEast=/[\u0370-\u052f]/;
   const contextual=/[\u0300-\u036f\u0590-\u1dff\u2060-\u20ff\u2e80-\uffff]/;
   // A canvas resolves the font size to hundredths of a CSS pixel. Match
@@ -764,21 +787,74 @@ if(platform==="mac"||platform==="linux"){
     }catch{clearTimeout(expires);release();return;}
   };
   let layouts=new WeakMap(),measured=0;
+  function copyMetrics(ptr,color,text){
+    if(!ptr)return null;
+    const row=new Float64Array(api.memory.buffer,ptr,10).slice();
+    if(color){
+      const count=api.color_count();
+      if(count){
+        const src=encoder.encode(/[\u0300-\u036f]/.test(text)?text.normalize("NFC"):text);
+        const decoder=new TextDecoder();
+        const data=new Float64Array(api.memory.buffer,api.color_fragments(),count*4);
+        const list=[];
+        for(let i=0;i<data.length;i+=4){
+          const start=data[i],end=start+data[i+1];
+          if(end>src.length||start>=end)return row;
+          list.push({text:decoder.decode(src.subarray(start,end)),x:data[i+2],flags:data[i+3]});
+        }
+        row.parts=list;
+        measured+=count*128+src.length*2;
+      }
+    }
+    return row;
+  }
+  // The text shaper already found visual positions and grapheme stops.
+  // Request the bitmap strike at the resolution of the supersampled
+  // layer, without shifting the next letter to its new advance.
+  if(platform==="mac")desktop.colorText=(g,item,resolve,spacingOf,language,setFont)=>{
+    if(item.upright||!colorScript.test(item.shown))return;
+    const {size}=item,style=item.run.style,font=resolve(style);
+    const m=desktop.measureGlyphs(font,style,item.shown,size,spacingOf(style),false,false,language(style),g.direction==="rtl");
+    if(!m?.parts)return;
+    const matrix=g.getTransform();
+    const k=Math.min(64,Math.hypot(matrix.a,matrix.b));
+    if(!(k>0))return;
+    const write=(op,x,y)=>{
+      for(const part of m.parts){
+        const scale=part.flags&1&&k>1&&size<30?k:1;
+        g.save();
+        if("direction" in g)g.direction=part.flags&2?"rtl":"ltr";
+        if(scale!==1){
+          g.scale(1/scale,1/scale);
+          setFont(g,style,size*scale,false);
+          g.lineWidth*=scale;
+        }
+        g[op](part.text,(part.x*m.pixels+x)*scale,y*scale);
+        g.restore();
+      }
+    };
+    return {
+      fillText(_s,x,y){write("fillText",x,y);},
+      strokeText(_s,x,y){write("strokeText",x,y);}
+    };
+  };
   const cjkColumn=/^[\u0020-\u02ff\u2000-\u2fdf\u3000-\u312f\u3190-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\ufe30-\ufe6f\uff01-\uff9f\uffe0-\uffe6\u{1b000}-\u{1b16f}\u{20000}-\u{3ffff}]+$/u;
-  desktop.measureGlyphs=(font,style,shown,size,tracking,column=false,vertical=false,lang)=>{
+  desktop.measureGlyphs=(font,style,shown,size,tracking,column=false,vertical=false,lang,rtl=false)=>{
     if(!module||!shown)return;
     font=styledFace(font,style);
     if(!column&&platform==="mac"&&(asian.test(shown)||shown.includes("→")))column="horizontal";
-    const scripts=(!column||column==="horizontal")&&(complexScript.test(shown)||column==="horizontal"&&mixedEast.test(shown));
+    const color=platform==="mac"&&(!column||column==="horizontal")&&(colorScript.test(shown)||textSymbol.test(shown));
+    const scripts=(!column||column==="horizontal")&&(color||complexScript.test(shown)||column==="horizontal"&&(mixedEast.test(shown)||shown.includes("→")));
     if(!scripts&&contextual.test(shown)&&(!column||!cjkColumn.test(shown)))return;
     const bytes=program(font);
     if(!bytes)return;
     const langCode=column?languageCode(lang):0;
-    const flags=features(style,tracking,font)|(scripts?scriptFlags(font,style,tracking):0)|(vertical?16:0)|(langCode<<5)|(column?256:0);
+    const flags=features(style,tracking,font)|(scripts?scriptFlags(font,style,tracking):0)|(vertical?16:0)|(langCode<<5)|(column?256:0)|
+      (color?(1<<29)|(rtl?1<<19:0)|((font.italic||style.syntheticItalic)?1<<30:0):0);
     let recent=layouts.get(bytes);
     if(!recent)layouts.set(bytes,recent=new Map());
     const small=smallRatio(style,size,bytes);
-    const responsive=platform==="linux"||column||systemSlots.has(bytes.buffer);
+    const responsive=color||platform==="linux"||column||systemSlots.has(bytes.buffer);
     // Apple tracking uses the specified point size. Glyphs themselves
     // are drawn at the WebView's rounded hundredth of a pixel.
     const key=flags+"/"+tracking+"/"+small+"/"+(responsive?size+"/":"")+shown;
@@ -788,7 +864,7 @@ if(platform==="mac"||platform==="linux"){
         engine();
         if(!prepare(bytes,shown))return;
         const ptr=api.measure_text(tracking,flags,small,size);
-        row=ptr?new Float64Array(api.memory.buffer,ptr,10).slice():null;
+        row=copyMetrics(ptr,color,shown);
         if(row)units.set(bytes,row[7]);
         recent.set(key,row);
         measured+=192+key.length*2;
@@ -801,7 +877,7 @@ if(platform==="mac"||platform==="linux"){
         if(!prepare(bytes,shown))return;
         const ptr=withScript(bytes,font,style,shown,lang,bits=>api.measure_text(tracking,flags|bits,small,size));
         if(ptr){
-          row=new Float64Array(api.memory.buffer,ptr,10).slice();
+          row=copyMetrics(ptr,color,shown);
           units.set(bytes,row[7]);
           recent.set(key,row);
         }else recent.set(key,false);
@@ -849,6 +925,7 @@ if(platform==="mac"||platform==="linux"){
     const extra=tracking?(size-px)*tracking:0;
     return {
       width:row[0]*px+extra*row[8],
+      parts:row.parts,pixels:px,
       actualBoundingBoxLeft:left,
       actualBoundingBoxRight:farEdge(-left,fp(fp(row[2])*px))+extra*row[9],
       actualBoundingBoxAscent:top,
@@ -920,6 +997,7 @@ if(platform==="mac"||platform==="linux"){
           if(!item.shown)continue;
           const style=item.run.style;
           const east=asian.test(item.shown)||item.shown.includes("→");
+          if(platform==="mac"&&colorScript.test(item.shown))return false;
           const scripts=!vertical&&(complexScript.test(item.shown)||east&&mixedEast.test(item.shown));
           if(!scripts&&contextual.test(item.shown)&&(!(vertical||east)||!cjkColumn.test(item.shown)))return false;
           const font=styledFace(resolve(style),style),bytes=program(font);

@@ -9,8 +9,11 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 hinted = ["dep:skrifa"]
+color = ["dep:unicode-properties", "dep:unicode-segmentation"]
 
 [dependencies]
+unicode-properties = { version = "0.1.5", default-features = false, features = ["emoji"], optional = true }
+unicode-segmentation = { version = "=1.13.3", optional = true }
 skrifa = { version = "0.50", optional = true }
 harfrust = "0.16.2"
 ttf-parser = "0.25.1"

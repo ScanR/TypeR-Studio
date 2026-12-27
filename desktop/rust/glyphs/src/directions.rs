@@ -128,6 +128,9 @@ pub(super) fn keep_cluster(section: &str) -> bool {
     let Some(c) = chars.next() else {
         return false;
     };
+    if matches!(c, '#' | '*' | '0'..='9') && chars.as_str() == "\u{20e3}" {
+        return true;
+    }
     let script = c.script();
     !matches!(script, Script::Common | Script::Unknown | Script::Inherited)
         && chars.any(|mark| {
@@ -135,6 +138,10 @@ pub(super) fn keep_cluster(section: &str) -> bool {
                 && unicode_bidi::bidi_class(mark) == unicode_bidi::BidiClass::NSM
                 && !mark.script_extension().contains_script(script)
         })
+}
+pub(super) fn keycap(text: &str) -> bool {
+    let mut chars = text.chars();
+    matches!(chars.next(), Some('#' | '*' | '0'..='9')) && chars.next() == Some('\u{20e3}')
 }
 #[cfg(test)]
 mod tests {

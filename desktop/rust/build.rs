@@ -119,6 +119,8 @@ fn main() {
             cargo.args(["--package", "typer-glyphs", "--package", "typer-layout"]);
             if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
                 cargo.args(["--features", "typer-glyphs/hinted"]);
+            } else if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+                cargo.args(["--features", "typer-glyphs/color"]);
             }
         }
         let stack = "-Clink-arg=-zstack-size=262144";

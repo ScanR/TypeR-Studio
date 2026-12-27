@@ -2568,7 +2568,8 @@
         g.rotate(-Math.PI / 2);
       } else g.translate(line.x + item.x, line.baseline - item.shift);
       g.scale(item.scaleX, item.scaleY);
-      draw();
+      const writer = window.TypeRDesktop?.colorText?.(g, item, Fonts.resolve, spacingOf, languageTagOf, setRunFont);
+      draw(writer || g);
       g.restore();
     };
     // Where a run's letters are drawn, in its own units: once, or for a Faux Bold drawn again
@@ -2599,7 +2600,7 @@
           const own = tint && item.run.style[tint];
           if (only && !own) return;
           g.strokeStyle = colorCss(own || color);
-          place(g, line, item, () => {
+          place(g, line, item, (writer) => {
             const weight = weightOf(item.run.style, item.size, antiAlias);
             const bold = outlineOf(weight, item);
             g.lineWidth = Math.max(0.1, reach * 2 + (inside ? -bold : bold));
@@ -2611,8 +2612,8 @@
             const steps = /[.…:;!?·。]/.test(item.shown) ? Math.min(20, Math.ceil(width / (item.size * 0.075))) : 1;
             for (let i = 1; i <= steps; i++) {
               g.lineWidth = width * i / steps;
-              g.strokeText(item.shown, ...copies[0]);
-              if (copies.length > 1) g.strokeText(item.shown, ...copies[copies.length - 1]);
+              writer.strokeText(item.shown, ...copies[0]);
+              if (copies.length > 1) writer.strokeText(item.shown, ...copies[copies.length - 1]);
             }
           });
         });
@@ -2634,13 +2635,13 @@
     };
     const letters = (g, hollow) => lines.forEach((line) => {
       line.m.placed.forEach((item) => {
-        place(g, line, item, () => {
+        place(g, line, item, (writer) => {
           g.fillStyle = hollow ? "#000" : rgbCss(item.run.style.color);
           // Faux Bold, Extra Bold and the anti-aliasing method's own weight, as Photoshop
           // draws them (see weightOf)
           const weight = weightOf(item.run.style, item.size, antiAlias);
           const copies = copiesOf(weight, item);
-          copies.forEach(([x, y]) => g.fillText(item.shown, x, y));
+          copies.forEach(([x, y]) => writer.fillText(item.shown, x, y));
           const bold = outlineOf(weight, item);
           if (bold) {
             g.strokeStyle = g.fillStyle;
@@ -2648,7 +2649,7 @@
             // Photoshop's outline has sharp corners
             g.lineJoin = weight.around ? "miter" : "round";
             g.miterLimit = weight.around ? 4 : 2;
-            g.strokeText(item.shown, 0, 0);
+            writer.strokeText(item.shown, 0, 0);
           }
         });
       });

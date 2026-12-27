@@ -96,7 +96,8 @@ fn preferred(name: &str) -> Option<PathBuf> {
 pub(super) fn fallback(name: &str) -> Option<PathBuf> {
     if !matches!(
         name,
-        "LucidaGrande"
+        "ZapfDingbatsITC"
+            | "LucidaGrande"
             | "LucidaGrande-Bold"
             | "GeezaPro"
             | "GeezaPro-Bold"
@@ -245,7 +246,7 @@ pub(super) fn listen(send: crossbeam_channel::Sender<()>) {
     }
 }
 
-pub(super) const SUBSTITUTES: [&str; 8] = [
+pub(super) const SUBSTITUTES: [&str; 13] = [
     "HiraginoSans-W3",
     "HiraginoSans-W6",
     "PingFangSC-Regular",
@@ -254,6 +255,11 @@ pub(super) const SUBSTITUTES: [&str; 8] = [
     "PingFangTC-Semibold",
     "AppleSDGothicNeo-Regular",
     "AppleSDGothicNeo-Bold",
+    "STSongti-SC-Regular",
+    "STSongti-SC-Bold",
+    "HiraMinProN-W3",
+    "HiraMinProN-W6",
+    "AppleMyungjo",
 ];
 /// A Latin font without kanji still needs the rotation axis of its CJK
 /// substitute for a vertical line. Read six characters, leaving complete

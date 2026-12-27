@@ -1,6 +1,8 @@
 //! Text shaping and direct coverage of font contours at page resolution.
 //! This is an independent Wasm module. Its entire state can be discarded
 //! when the editor stops lettering or when the last font is released.
+#[cfg(feature = "color")]
+mod color;
 mod directions;
 mod han;
 #[cfg(feature = "hinted")]
@@ -192,6 +194,22 @@ pub extern "C" fn measure_text(tracking: f64, options: u32, small: f64, size: f6
                 secondary,
                 [tracking, small],
                 |g| {
+                    #[cfg(feature = "color")]
+                    if g.key == u32::MAX {
+                        let b = color::strike(size, options & color::SKEW != 0)?.bounds;
+                        left = left.min(g.x + b.min_x / g.em);
+                        let end = g.x + b.max_x / g.em;
+                        if end > right {
+                            right = end;
+                            end_step = steps;
+                        }
+                        top = top.max(b.max_y / g.em);
+                        bottom = bottom.min(b.min_y / g.em);
+                        if g.step {
+                            steps += 1.;
+                        }
+                        return Some(());
+                    }
                     let slant = (options & shaping::OBLIQUE != 0 && !g.face.is_italic())
                         || options & 1024 != 0 && g.key >= 0x1_0000;
                     #[cfg(feature = "hinted")]

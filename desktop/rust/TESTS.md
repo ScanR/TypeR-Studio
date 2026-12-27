@@ -79,6 +79,7 @@ La compilation `--features automation` accepte des commandes de test dans deux t
 | `row` | Mesure horizontale et verticale, crénage, soulèvement, paires de chiffres, segments vides, tabulations et positions du curseur. Contrôle le nombre d’instances WebAssembly quand un retour à la ligne relance une mesure. |
 | `frame` | Placement du texte, 20 écritures et échantillons, 1 660 compositions avec `--large`. Compare coordonnées, césures, justification, retraits, tabulations, rotation, alignement, sauts et coupures de cadre avec le moteur du site. |
 | `large` | Avec `--large`, lecture et clonage d’un PSD de 101 Mio, aperçu dans un worker, UTF-8 traversant des blocs de 16 Mio et lectures successives. |
+| `color-text`, `compare-color-text.cjs` | Sur Mac, couvre 9 576 placements face à Electron, dont les drapeaux et les séquences avec sélecteur de variante, peau et liaison. Vérifie également 65 rendus avec des chiffres, des lettres et des écritures de droite à gauche. |
 | `ink-grid`, `compare-ink-grid.cjs` | Sous Linux, mesure les 4 polices intégrées, les tailles fractionnaires et le passage au rendu à grande taille. Le second script reçoit le chemin d’Electron instrumenté et ses éventuels arguments. |
 | `paragraph-ink`, `compare-print.cjs` | Paragraphes jusqu’à 32 lignes avec changements de police, de couleur et de contour. Le second script compare les pixels et les ancrages à Electron sur macOS. |
 | `dialogues` et `compare-dialogues.cjs` | Textes modifiables, dialogue multicolore, export avec ou sans contour, mise en correspondance du PNG et du composite PSD. Le second script ouvre chaque PSD dans l’autre application, modifie le texte et réenregistre le résultat. |
@@ -150,6 +151,7 @@ node tests/compare-glyphs.cjs
 node tests/compare-contours.cjs
 node tests/compare-runs.cjs
 node tests/compare-ink.cjs
+node tests/compare-color-text.cjs
 node tests/compare-print.cjs
 node tests/compare-pictures.cjs
 TYPER_LARGE_TESTS=1 node tests/compare-scale.cjs

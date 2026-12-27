@@ -12,7 +12,8 @@ if (flags.some(flag => !["--large","--kernels","--app","--no-build"].includes(fl
 const run = (binary, args) => execFileSync(binary, args, { cwd, stdio: "inherit", env: process.env });
 const cargo = (...args) => run("cargo", args);
 const node = (...args) => run(process.execPath, args);
-const features = process.platform === "linux" ? "automation,typer-glyphs/hinted" : "automation";
+const features = process.platform === "linux" ? "automation,typer-glyphs/hinted" :
+  process.platform === "darwin" ? "automation,typer-glyphs/color" : "automation";
 if (!flags.includes("--app")) {
   if (!flags.includes("--no-build")) {
     cargo("fmt", "--all", "--check");

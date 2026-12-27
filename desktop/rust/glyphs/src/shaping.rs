@@ -238,8 +238,16 @@ pub(super) fn walk(
         if options & CAPS != 0 {
             return None;
         }
+        #[cfg(feature = "color")]
+        let color = options & crate::color::COLOR != 0;
+        #[cfg(not(feature = "color"))]
+        let color = false;
+        #[cfg(feature = "color")]
+        if color {
+            crate::color::begin();
+        }
         let split = tracking != 0.
-            && text.contains(' ')
+            && (color || text.contains(' '))
             && text.chars().any(|c| matches!(c as u32, 0x600..=0x8ff))
             && (options & 1 != 0
                 || !*cache
@@ -252,6 +260,47 @@ pub(super) fn walk(
         };
         let mut advance = 0.;
         directions::segments(text, options, |part, features| {
+            #[cfg(feature = "color")]
+            if features & crate::color::COLOR != 0 {
+                let strike = crate::color::strike(cache.size, features & crate::color::SKEW != 0)?;
+                crate::color::split(part, features & directions::REVERSE != 0, |s, color| {
+                    crate::color::fragment(
+                        text,
+                        s,
+                        advance,
+                        color,
+                        features & directions::REVERSE != 0,
+                    );
+                    if color {
+                        // This tag is only used for the metrics pass. A
+                        // real face cannot produce a key above 28 bits.
+                        let step =
+                            features & directions::JOINED == 0 || features & directions::WORDS != 0;
+                        emit(Glyph {
+                            step,
+                            face: font,
+                            id: GlyphId(0),
+                            key: u32::MAX,
+                            x: advance,
+                            y: 0.,
+                            em: strike.em,
+                        })?;
+                        advance += strike.advance + if step { tracking } else { 0. };
+                    } else {
+                        advance = run(
+                            cache,
+                            font,
+                            s,
+                            features,
+                            alternate,
+                            [tracking, 1., advance],
+                            &mut emit,
+                        )?;
+                    }
+                    Some(())
+                })?;
+                return Some(());
+            }
             advance = run(
                 cache,
                 font,
@@ -344,7 +393,10 @@ fn run(
             if glyph.glyph_id == 0
                 && !(slot == 0
                     && options & directions::SCRIPT != 0
-                    && directions::keep_cluster(part))
+                    && (directions::keep_cluster(part)
+                        || part
+                            .get(glyph.cluster as usize..)
+                            .is_some_and(directions::keycap)))
             {
                 return None;
             }
