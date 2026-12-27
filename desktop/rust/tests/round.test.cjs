@@ -36,7 +36,7 @@ test("Round brush coverage in previews, history and replayed paint",async t=>{
           return new Uint32Array(v.canvas.getContext("2d").getImageData(-v.x,-v.y,w,h).data.buffer);
         };
         const before=shot(layer);
-        if(!ops.beginStroke(layer.id,{color:{red:185,green:225,blue:83},size:spec.size,opacity:spec.opacity,hardness:100,erase:spec.erase}))throw Error("begin");
+        if(!ops.beginStroke(layer.id,{color:{red:185,green:225,blue:83},size:spec.size,opacity:spec.opacity,hardness:spec.hardness??100,erase:spec.erase}))throw Error("begin");
         const native=!!doc.liveStroke.round;
         for(let i=0;i<(spec.points||96);i++){
           const x=w*.5+Math.sin(.21*i)*w*.45,y=h*.5+Math.cos(.17*i)*h*.47;
@@ -71,9 +71,15 @@ test("Round brush coverage in previews, history and replayed paint",async t=>{
         const spec={size,clip,opacity,layerOrigin:size!==5,erase:size===118,base:size>10};
         await t.test(JSON.stringify(spec),async()=>{
           const result=await app.evaluate(fixture,spec,45000);
-          assert.equal(result.native,clip!=="fence");
+          assert.equal(result.native,true);
         });
       }
+    }
+  }
+  for(const [size,hardness]of [[1,1],[9,0],[21.5,72],[88,45],[117,99]]){
+    for(const opacity of [1,.37]){
+      const spec={size,hardness,opacity,layerOrigin:true,base:true,clip:size===9?"rect":null,step:5};
+      await t.test(JSON.stringify(spec),async()=>assert.ok((await app.evaluate(fixture,spec,45000)).native));
     }
   }
   if(process.env.TYPER_LARGE_TESTS==="1"){

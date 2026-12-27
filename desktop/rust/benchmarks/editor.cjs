@@ -59,6 +59,10 @@ async function measure(name,task,index) {
     if(ref.points!==run.points||ref.count!==run.count||Math.abs(ref.checksum-run.checksum)>0.001)
       throw Error("Letter placement changed for "+k);
   }
+  const strokes=totals.filter(o=>o.task==="round"&&o.result).map(o=>o.result);
+  for(const out of strokes.slice(1))for(const [k,ref]of Object.entries(strokes[0])){
+    if(Math.abs(out[k].mass-ref.mass)>ref.mass*.005)throw Error("Round brush coverage changed for "+k);
+  }
   const stacks=totals.filter(o=>o.task==="layers"&&o.result).map(o=>o.result);
   for(const out of stacks.slice(1))for(const [k,ref]of Object.entries(stacks[0])){
     const img=out[k];

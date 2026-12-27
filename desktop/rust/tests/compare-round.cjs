@@ -51,6 +51,22 @@ const evaluate=(a,b)=>{
       mean:sum("delta")/(4*sum("covered")),alpha:sum("alpha")/sum("covered"),mass:peak("mass")};
     console.log(JSON.stringify(out));
     assert.ok(out.mean<.5);
+    const stroke=require("./mask-stroke.cjs");
+    let maximum=0,total=0,pixels=0;
+    for(const s of stroke.cases){
+      const a=await electron.evaluate(stroke,s);
+      const b=await rust.evaluate(stroke,{...s,history:true,step:11,restore:true});
+      const x=Buffer.from(a.image,"base64"),y=Buffer.from(b.image,"base64");
+      assert.ok(b.handled&&b.redo&&b.replay&&b.exit);
+      assert.equal(x.length,y.length);
+      for(let i=0;i<x.length;i++){
+        const d=Math.abs(y[i]-x[i]);
+        total+=d;maximum=Math.max(maximum,d);
+      }
+      pixels+=x.length;
+    }
+    console.log(JSON.stringify({masks:stroke.cases.length,pixels,maximum,mean:total/pixels}));
+    assert.ok(maximum<=12&&total/pixels<.06);
     assert.deepEqual(electron.problems,[]);assert.deepEqual(rust.problems,[]);
   }finally{
     try{await electron?.close();}finally{await rust?.close();ref.remove();other.remove();}

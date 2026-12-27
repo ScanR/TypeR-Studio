@@ -371,7 +371,8 @@
   }
   // Paint complete-coverage segments with round ends. Only translation
   // is supported here. The original path still handles scaled previews.
-  let inkTile,inkTileCtx,lastInk,inkNumber;
+  let lastInk,inkNumber;
+  const inkTiles=new Map();
   desktop.roundStroke=(ctx,op,points)=>{
     if(!raster||!points?.length||points.length>2)return false;
     const r=op.size*.5;
@@ -394,36 +395,41 @@
     const width=Math.min(right-left,512),height=Math.min(bottom-top,512);
     const api=planes(width*height);
     if(!api?.round_ink)return false;
-    inkBuffer(width,height);
+    const tile=inkBuffer(ctx,width,height);
     for(let y=top;y<bottom;y+=height){
       const h=Math.min(height,bottom-y);
       for(let x=left;x<right;x+=width){
         const w=Math.min(width,right-x);
         const address=api.round_ink(w,h,ax-x,ay-y,bx-x,by-y,r,inkNumber);
         if(!address)return false;
-        inkDraw(ctx,api,address,x,y,w,h);
+        inkDraw(ctx,tile,api,address,x,y,w,h);
       }
     }
     return true;
   };
-  function inkBuffer(width,height){
-    if(!inkTile||inkTile.width<width||inkTile.height<height){
-      if(!inkTile){
-        inkTile=document.createElement("canvas");
-        inkTile.width=inkTile.height=32;
-      }
-      inkTile.width=Math.max(inkTile.width,2**Math.ceil(Math.log2(width)));
-      inkTile.height=Math.max(inkTile.height,2**Math.ceil(Math.log2(height)));
-      inkTileCtx=inkTile.getContext("2d",desktop.softwarePaint?{willReadFrequently:true}:undefined);
+  function inkBuffer(ctx,width,height){
+    // Crossing between software and accelerated surfaces can invalidate
+    // earlier draws from the same stamp in a deferred WebKit command list.
+    const cpu=!!(ctx.getContextAttributes?.().willReadFrequently??desktop.softwarePaint);
+    let tile=inkTiles.get(cpu);
+    if(!tile){
+      const canvas=document.createElement("canvas");
+      canvas.width=canvas.height=32;
+      tile=canvas.getContext("2d",{willReadFrequently:cpu});
+      inkTiles.set(cpu,tile);
     }
+    const canvas=tile.canvas;
+    if(canvas.width<width)canvas.width=2**Math.ceil(Math.log2(width));
+    if(canvas.height<height)canvas.height=2**Math.ceil(Math.log2(height));
+    return tile;
   }
-  function inkDraw(ctx,api,address,x,y,w,h){
+  function inkDraw(ctx,inkTileCtx,api,address,x,y,w,h){
     const pixels=new Uint8ClampedArray(api.memory.buffer,address,4*w*h);
     // WebKit can reuse the previous GPU snapshot across putImageData
     // calls. A draw into the same allocation invalidates that snapshot.
     inkTileCtx.clearRect(0,0,w,h);
     inkTileCtx.putImageData(new ImageData(pixels,w,h),0,0);
-    ctx.drawImage(inkTile,0,0,w,h,x,y,w,h);
+    ctx.drawImage(inkTileCtx.canvas,0,0,w,h,x,y,w,h);
   }
   // For a live preview, restore only tiles already exposed in an earlier
   // frame. The first update borrows the same snapshots as Undo. If the
@@ -453,17 +459,46 @@
       }
     }
   }
+  // New selections already own this coverage. Restored sessions may
+  // have only the canvas; in that case read just the intersecting tile.
+  const inkSelections=new WeakMap();
+  desktop.rememberSelection=(canvas,mask)=>{
+    if(!mask||mask.width!==canvas.width||mask.height!==canvas.height)return;
+    const alpha=mask.alpha||mask.data;
+    if(alpha?.length===canvas.width*canvas.height&&alpha.BYTES_PER_ELEMENT===1)
+      inkSelections.set(canvas,{alpha,binary:!mask.alpha});
+  };
+  function inkSelection(api,canvas,x,y,w,h){
+    const from=inkSelections.get(canvas);
+    const ptr=api.plane(5,w*h);
+    const alpha=new Uint8Array(api.memory.buffer,ptr,w*h);
+    if(from){
+      for(let i=0;i<h;i++){
+        const at=(i+y)*canvas.width+x;
+        if(from.binary){
+          for(let j=0;j<w;j++)alpha[i*w+j]=from.alpha[at+j]?255:0;
+        }else alpha.set(from.alpha.subarray(at,at+w),i*w);
+      }
+    }else{
+      const data=canvas.getContext("2d").getImageData(x,y,w,h).data;
+      for(let i=0;i<alpha.length;i++)alpha[i]=data[i*4+3];
+    }
+  }
   // A preview paints the new bounds once. Rebuild coverage over the
   // original pixels there, so this frame and a later replay are identical.
-  desktop.roundPath=(ctx,op,canvasLike)=>{
-    if(!raster||op.source||op.clip?.canvas||!(op.hardness>=100)||!(op.size>=1&&op.size<=131072))return;
-    if(op.clip&&![op.clip.x,op.clip.y,op.clip.width,op.clip.height].every(Number.isInteger))return;
+  desktop.roundPath=(ctx,op,canvasLike,mask=false)=>{
+    const soft=op.hardness<100;
+    if(!raster||op.source||!(op.hardness>=0)||!(op.size>=1&&op.size<=(soft?4096:131072)))return;
+    const stencil=op.clip?.canvas;
+    const clip=stencil?{x:op.clip.x,y:op.clip.y,width:stencil.width,height:stencil.height}:op.clip;
+    if(clip&&![clip.x,clip.y,clip.width,clip.height].every(Number.isInteger))return;
     const m=ctx.getTransform();
     if(m.a!==1||m.b||m.c||m.d!==1||!Number.isInteger(m.e)||!Number.isInteger(m.f))return;
     const color=op.erase?null:op.color;
     const channel=v=>Math.max(0,Math.min(255,Math.round(v||0)));
     const rgb=color?(channel(color.red??color.r)<<16)|(channel(color.green??color.g)<<8)|channel(color.blue??color.b):0;
     const radius=op.size*.5;
+    const reach=soft?radius+1:radius;
     let sent=0;
     return (live,done=true)=>{
       const points=op.points,n=points.length;
@@ -475,21 +510,19 @@
         if(x>right)right=x;if(y>bottom)bottom=y;
       }
       sent=n;
-      const clip=op.clip;
-      left=Math.max(0,m.e+Math.max(Math.floor(left-radius),clip?clip.x:-Infinity));
-      top=Math.max(0,m.f+Math.max(Math.floor(top-radius),clip?clip.y:-Infinity));
-      right=Math.min(ctx.canvas.width,m.e+Math.min(Math.ceil(right+radius+.01),clip?clip.x+clip.width:Infinity));
-      bottom=Math.min(ctx.canvas.height,m.f+Math.min(Math.ceil(bottom+radius),clip?clip.y+clip.height:Infinity));
+      left=Math.max(0,m.e+Math.max(Math.floor(left-reach),clip?clip.x:-Infinity));
+      top=Math.max(0,m.f+Math.max(Math.floor(top-reach),clip?clip.y:-Infinity));
+      right=Math.min(ctx.canvas.width,m.e+Math.min(Math.ceil(right+reach+.01),clip?clip.x+clip.width:Infinity));
+      bottom=Math.min(ctx.canvas.height,m.f+Math.min(Math.ceil(bottom+reach),clip?clip.y+clip.height:Infinity));
       if(!(right>left&&bottom>top))return;
       const width=Math.min(right-left,512),height=Math.min(bottom-top,512);
       const api=planes(width*height);
-      inkBuffer(width,height);
+      const tile=inkBuffer(ctx,width,height);
       ctx.save();
       try{
         ctx.setTransform(1,0,0,1,0,0);
         if(live)inkRestore(ctx,live,left,top,right,bottom,done,canvasLike);
-        ctx.globalCompositeOperation=op.erase?"destination-out":op.atop?"source-atop":"source-over";
-        ctx.globalAlpha=op.opacity??1;
+        const mode=mask||op.erase?"destination-out":op.atop?"source-atop":"source-over";
         const copy=(i,count)=>{
           const ptr=api.round_points(count);
           const values=new Float64Array(api.memory.buffer,ptr,count*2);
@@ -500,15 +533,24 @@
         if(n<=65536)copy(0,n);
         for(let y=top;y<bottom;y+=height)for(let x=left;x<right;x+=width){
           const h=Math.min(height,bottom-y),w=Math.min(width,right-x);
+          if(stencil)inkSelection(api,stencil,x-m.e-clip.x,y-m.f-clip.y,w,h);
           let ptr;
           for(let i=0;i<n;){
             const count=Math.min(65536,n-i);
             if(n>65536)copy(i,count);
-            ptr=api.round_layer(w,h,x-m.e,y-m.f,radius,rgb,!i);
+            ptr=soft?api.round_soft(w,h,x-m.e,y-m.f,op.size,op.hardness,rgb,!i,!!stencil):
+              api.round_layer(w,h,x-m.e,y-m.f,radius,rgb,!i,!!stencil);
             if(i+count===n)break;
             i+=count-1;
           }
-          inkDraw(ctx,api,ptr,x,y,w,h);
+          ctx.globalCompositeOperation=mode;
+          ctx.globalAlpha=op.opacity??1;
+          inkDraw(ctx,tile,api,ptr,x,y,w,h);
+          if(mask&&op.gray>0){
+            ctx.globalCompositeOperation="lighter";
+            ctx.globalAlpha=(op.opacity??1)*op.gray/255;
+            ctx.drawImage(tile.canvas,0,0,w,h,x,y,w,h);
+          }
         }
       }finally{ctx.restore();}
     };

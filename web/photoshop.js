@@ -3235,6 +3235,7 @@
     } else {
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
+    window.TypeRDesktop?.rememberSelection?.(canvas, selection.mask);
     selectionCanvases.set(selection, canvas);
     return canvas;
   };
@@ -7616,12 +7617,11 @@
     let x = 0;
     let y = 0;
     if (op.t === "stroke") {
-      if (!points && op.opacity < 1) {
-        drawFaded(ctx, op, true);
-        return;
-      }
       if (!points) {
-        op.points.forEach((point, index) => maskDrawOp(ctx, op, index ? [op.points[index - 1], point] : [point]));
+        const round = window.TypeRDesktop?.roundPath?.(ctx, op, canvasLike, true);
+        if (round) round();
+        else if (op.opacity < 1) drawFaded(ctx, op, true);
+        else op.points.forEach((point, index) => maskDrawOp(ctx, op, index ? [op.points[index - 1], point] : [point]));
         return;
       }
       const box = tipBox(points, op.size);
@@ -7969,6 +7969,7 @@
     let picture;
     if ((mask.paint && mask.paint.length) || live) {
       const entry = maskEntry(holder, doc);
+      if (live && doc.liveStroke.round) doc.liveStroke.round(doc.liveStroke, false);
       picture = { canvas: entry.canvas, x: ox + entry.x0, y: oy + entry.y0, outside: mask.defaultColor ? 1 : 0, version: entry.version };
     } else if (mask.canvas && mask.canvas.width && mask.canvas.height) picture = { canvas: maskAlpha(mask), x: ox, y: oy, outside: mask.defaultColor ? 1 : 0, version: 0 };
     else picture = { canvas: null, x: 0, y: 0, outside: mask.defaultColor ? 1 : 0, version: 0 };
@@ -18185,7 +18186,8 @@
         if (fields.opacity < 1) op.opacity = fields.opacity;
         if (doc.state.selection) op.clip = clipOf(doc.state.selection, ox, oy);
         doc.liveStroke = { layerId, holderId: holder.id, target: fields.target, op, dx: ox, dy: oy, steady: steadyOf(fields) };
-        maskEntry(holder, doc);
+        const entry = maskEntry(holder, doc);
+        doc.liveStroke.round = window.TypeRDesktop?.roundPath?.(entry.ctx, op, canvasLike, true);
         return true;
       }
       const layer = doc && doc.state.layers.find((item) => item.id === layerId && item.kind === "raster");
@@ -18265,9 +18267,11 @@
         const holder = maskHolder(doc, live.target, live.layerId);
         if (!holder) return;
         const entry = maskEntry(holder, doc);
-        if (live.op.opacity < 1) {
-          if (!fadeSegment(entry, live, segment, entry.x0, entry.y0, true)) return;
-        } else maskDrawOp(entry.ctx, live.op, segment);
+        if (!live.round) {
+          if (live.op.opacity < 1) {
+            if (!fadeSegment(entry, live, segment, entry.x0, entry.y0, true)) return;
+          } else maskDrawOp(entry.ctx, live.op, segment);
+        }
         entry.version++;
         touched(entry.canvas, entry.version - 1, entry.version, onCanvas(entry, entry.x0, entry.y0));
       } else {
@@ -18299,7 +18303,7 @@
       if (live.steady) live.steady.end(extendSteadied);
       doc.liveStroke = null;
       if (live.round) {
-        captureRound(rasterCache.get(live.layerId), live, true);
+        if (!live.target) captureRound(rasterCache.get(live.layerId), live, true);
         live.round(live);
       } else if (live.defer) flushFade(rasterCache.get(live.layerId), live);
       dropFade(live);

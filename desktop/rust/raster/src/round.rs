@@ -1,6 +1,7 @@
 //! Round brush segments. At pixel centres the coverage ramp spans one
 //! pixel, measured normal to the segment rather than along a scan line.
 //! Fill the solid interior with a span and only shade its two fringes.
+mod soft;
 use crate::pixels;
 type Pixel = [u8; 4];
 
@@ -163,6 +164,76 @@ pub extern "C" fn round_ink(
     })
 }
 
+// A feathered selection multiplies the coverage of each input segment,
+// after combining that segment's dabs and before compositing it with the
+// preceding segments. Applying the mask only once changes intersections.
+struct Surface<'a> {
+    width: usize,
+    reach: f64,
+    out: &'a mut [Pixel],
+    coverage: Option<(&'a mut [Pixel], &'a [u8])>,
+}
+impl<'a> Surface<'a> {
+    fn new(
+        width: usize,
+        reach: f64,
+        out: &'a mut [Pixel],
+        scratch: &'a mut Vec<Pixel>,
+        mask: Option<&'a [u8]>,
+    ) -> Self {
+        let coverage = mask.map(|alpha| {
+            scratch.resize(out.len(), [0; 4]);
+            scratch.fill([0; 4]);
+            (scratch.as_mut_slice(), alpha)
+        });
+        Self {
+            width,
+            reach,
+            out,
+            coverage,
+        }
+    }
+    fn ink(&mut self) -> &mut [Pixel] {
+        match &mut self.coverage {
+            Some((scratch, _)) => scratch,
+            None => self.out,
+        }
+    }
+    fn clip(&mut self, a: (f64, f64), b: (f64, f64)) {
+        let Some((scratch, mask)) = &mut self.coverage else {
+            return;
+        };
+        let w = self.width;
+        let h = self.out.len() / w;
+        let left = ((a.0.min(b.0) - self.reach).floor() as usize).min(w);
+        let right = ((a.0.max(b.0) + self.reach).ceil() as usize).min(w);
+        if left >= right {
+            return;
+        }
+        let first = ((a.1.min(b.1) - self.reach).floor() as usize).min(h);
+        let last = ((a.1.max(b.1) + self.reach).ceil() as usize).min(h);
+        for y in first..last {
+            let range = y * w + left..y * w + right;
+            let source = &mut scratch[range.clone()];
+            let dest = &mut self.out[range.clone()];
+            for ((p, q), &amount) in dest.iter_mut().zip(source).zip(&mask[range]) {
+                let [r, g, b, a] = *q;
+                *q = [0; 4];
+                if amount == 0 || a == 0 || p[3] == 255 {
+                    continue;
+                }
+                let alpha = (u32::from(a) * u32::from(amount) + 127) / 255;
+                *p = [
+                    r,
+                    g,
+                    b,
+                    (alpha + (u32::from(p[3]) * (255 - alpha) + 127) / 255) as u8,
+                ];
+            }
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn round_points(n: usize) -> *mut f64 {
     if n == 0 || n > 65536 {
@@ -185,24 +256,30 @@ pub extern "C" fn round_layer(
     radius: f64,
     rgb: u32,
     first: bool,
+    clipped: bool,
 ) -> *const u8 {
     if w == 0 || h == 0 || w > 512 || h > 512 || !(radius > 0. && radius <= 65536.) {
         return std::ptr::null();
     }
     pixels::with(|p| {
-        if p.grid.is_empty() {
+        if p.grid.is_empty() || (clipped && p.mask.len() < w * h) {
             return std::ptr::null();
         }
         if p.dst.len() < w * h {
             p.dst.resize(w * h, [0; 4]);
         }
         let out = &mut p.dst[..w * h];
+        if first {
+            out.fill([0; 4]);
+        }
+        let mut surface = Surface::new(w, radius, out, &mut p.src, clipped.then_some(&p.mask));
         let color = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255];
         let start = p.grid[0];
         let mut a = (start[0] - left, start[1] - top);
         if first {
-            out.fill([0; 4]);
-            Segment::new(a, (a.0 + 0.01, a.1)).paint(out, w, radius, color);
+            let b = (a.0 + 0.01, a.1);
+            Segment::new(a, b).paint(surface.ink(), w, radius, color);
+            surface.clip(a, b);
         }
         let max_x = w as f64 + radius;
         let max_y = h as f64 + radius;
@@ -213,7 +290,8 @@ pub extern "C" fn round_layer(
                 || a.1.max(b.1) < -radius
                 || a.1.min(b.1) > max_y)
             {
-                Segment::new(a, b).paint(out, w, radius, color);
+                Segment::new(a, b).paint(surface.ink(), w, radius, color);
+                surface.clip(a, b);
             }
             a = b;
         }
