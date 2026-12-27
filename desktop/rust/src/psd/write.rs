@@ -55,7 +55,7 @@ impl Parts {
         if data.len() < 1024 || self.slots.len() >= MAX_PARTS || cap > MAX_HELD {
             return data;
         }
-        if RETAINED.fetch_add(cap, Ordering::Relaxed)>MAX_HELD-cap{
+        if RETAINED.fetch_add(cap, Ordering::Relaxed) > MAX_HELD - cap {
             RETAINED.fetch_sub(cap, Ordering::Relaxed);
             return data;
         }

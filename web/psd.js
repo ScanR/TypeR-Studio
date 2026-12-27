@@ -2598,6 +2598,8 @@
       if (readPixels) readPixels.set(canvas, image);
     }
     const { data } = image;
+    const native = window.TypeRDesktop?.psdHasColour?.(data, COLOUR_LEVELS);
+    if (native !== undefined) return native;
     for (let i = 0; i < data.length; i += 4) {
       const a = data[i + 3];
       if (!a) continue;
@@ -2618,7 +2620,11 @@
     })) return true;
     const text = node.text;
     if (text && [text.style, ...(text.styleRuns || []).map((run) => run.style)].some((style) => style && (colourOf(style.fillColor) || colourOf(style.strokeColor)))) return true;
-    if (!node.typerRaw && canvasHasColour(node.canvas, readPixels)) return true;
+    const layer = scanLayers.get(node);
+    const saved = layer && lastScans.get(layer);
+    const gray = saved && saved.colorMode === PS().GRAYSCALE && saved.bitmap === node.canvas &&
+      saved.width === node.canvas.width && saved.height === node.canvas.height;
+    if (!node.typerRaw && !gray && canvasHasColour(node.canvas, readPixels)) return true;
     return Boolean(node.children) && nodesHaveColour(node.children, readPixels);
   });
 
@@ -2635,13 +2641,14 @@
         const thumbnail = composite ? thumbnailOf(composite, root.width, root.height) : undefined;
         const scans = new Map();
         let refresh = false;
-        if (workerFeatures.scanChannels && composite && root.colorMode === PS().RGB) {
+        if (workerFeatures.scanChannels && composite && (root.colorMode === PS().RGB ||
+            (workerFeatures.nativeCodec && workerFeatures.channelBlocks === 1 && root.colorMode === PS().GRAYSCALE))) {
           root.children.forEach((node, index) => {
             const layer = scanLayers.get(node);
             if (!layer) return;
             scans.set(index, layer);
             const kept = lastScans.get(layer);
-            if (kept && kept.index === index && kept.x === node.left && kept.y === node.top &&
+            if (kept && kept.colorMode === root.colorMode && kept.index === index && kept.x === node.left && kept.y === node.top &&
                 kept.bitmap === node.canvas && kept.width === node.canvas.width &&
                 kept.height === node.canvas.height && kept.background === !options.noBackground && kept.large === options.psb) {
               node.typerRaw = kept;

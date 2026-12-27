@@ -121,6 +121,44 @@ fn encode(input: &[Pixel], out: &mut [u8], requested: usize) -> usize {
     }
     channels
 }
+// A document can stay in Grayscale when the visible colour spread is
+// smaller than the editor's tolerance. A transparent coloured pixel is
+// harmless even when its straight RGB channels differ considerably.
+fn has_colour(input: &[Pixel], levels: u8) -> bool {
+    let threshold = u16::from(levels) * 255;
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let input = {
+        use core::arch::wasm32::*;
+        let (body, tail) = input.as_chunks::<4>();
+        let mask = u32x4_splat(255);
+        let limit = u32x4_splat(u32::from(threshold));
+        for values in body {
+            let rgba = vector(values);
+            let gb = u32x4_shr(rgba, 8);
+            let ba = u32x4_shr(gb, 8);
+            let high = u8x16_max(rgba, u8x16_max(gb, ba));
+            let low = u8x16_min(rgba, u8x16_min(gb, ba));
+            let delta = v128_and(u8x16_sub(high, low), mask);
+            let score = i32x4_mul(delta, u32x4_shr(rgba, 24));
+            if v128_any_true(u32x4_ge(score, limit)) {
+                return true;
+            }
+        }
+        tail
+    };
+    input.iter().any(|&[r, g, b, a]| {
+        u16::from(r.max(g).max(b) - r.min(g).min(b)) * u16::from(a) >= threshold
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn transfer_colour(count: usize, levels: u8) -> bool {
+    pixels::with(|p| {
+        p.src
+            .get(..count)
+            .is_none_or(|input| has_colour(input, levels))
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn transfer_pack(count: usize, requested: usize) -> usize {
     pixels::with(|p| {
@@ -232,6 +270,20 @@ pub extern "C" fn transfer_unpack(count: usize, channels: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn visible_colour_threshold_matches_every_spread_and_opacity() {
+        for spread in 0..=255u8 {
+            for alpha in 0..=255u8 {
+                let middle = spread / 2;
+                let minimum = alpha.min(255 - spread);
+                for levels in [1u8, 3, 7, 128, 255] {
+                    let expected = u16::from(spread) * u16::from(alpha) >= u16::from(levels) * 255;
+                    let pixel = [minimum, middle + minimum, spread + minimum, alpha];
+                    assert_eq!(has_colour(&[pixel], levels), expected);
+                }
+            }
+        }
+    }
     #[test]
     fn channels_are_valid_for_every_pixel_in_a_block() {
         let mut pixels = vec![[157, 157, 157, 255]; 129];

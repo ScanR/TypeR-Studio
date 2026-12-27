@@ -557,6 +557,20 @@
   };
   // Chunk the SIMD input so an 11 MP page never pins an extra page in
   // WebAssembly memory. Keep the original data until all chunks agree.
+  desktop.psdHasColour=(data,levels)=>{
+    if(!raster||data.length<65536||data.length%4||data.BYTES_PER_ELEMENT!==1||!(levels>0&&levels<=255))return;
+    const block=65536;
+    const api=planes(block);
+    if(!api?.transfer_colour)return;
+    const at=api.plane(0,block);
+    const src=new Uint8Array(api.memory.buffer,at,4*block);
+    for(let i=0;i<data.length;i+=src.length){
+      const part=data.subarray(i,i+src.length);
+      src.set(part);
+      if(api.transfer_colour(part.length/4,levels))return true;
+    }
+    return false;
+  };
   compactCanvas=(data,grayOnly=false)=>{
     const count=data.byteLength/4;
     if(count<262144||count>32*1024*1024||!Number.isInteger(count)||data.BYTES_PER_ELEMENT!==1)return;

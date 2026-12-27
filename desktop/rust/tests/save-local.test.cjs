@@ -41,7 +41,7 @@ test("Local PSD and PSB saves use the granted atomic writer",async t=>{
         if(fallback)continue;
         assert.ok(row.plan>20&&row.slots>0);
         assert.ok(row.registered&&!row.dirty);
-        if(sample.kind==="color"||sample.kind==="trim"||sample.kind==="mono"){
+        if(sample.kind==="color"||sample.kind==="trim"||sample.kind==="mono"||sample.kind==="gray"){
           assert.ok(row.plan<row.size*.1,"unexpected return of full RGB channels");
           assert.equal(row.borrowed,i>0);
         }
