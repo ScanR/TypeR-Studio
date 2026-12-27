@@ -19,7 +19,7 @@ test("Reusing the shaper at safe boundaries", {skip:process.platform==="win32"},
         for(let i=0;i<size;i++){
           const style={...base,autoKern:i%2?"manual":"normal",ligature:i%4!==1,contextualLigatures:i%3===0};
           const z=[24,31.599,73.125,8.214,132,34.49,506.45,100][i],tracking=[0,.03,-.014][i%3];
-          for(const text of ["AV fi We WOW! office foot...","lumière ici, TU VAS OÙ ?","really no ligature AFFLECK","BAM... SAY FI, KNOCK!","TATATAWAYA, WA/TO. Y...","ffl - ff - ffi - ffI kg ffffI"]){
+          for(const text of ["AV fi We WOW! office foot...","I‌L F‌A‌I‌T", "Il fait si froid ici !","lumière ici, TU VAS OÙ ?","really no ligature AFFLECK","BAM... SAY FI, KNOCK!","TATATAWAYA, WA/TO. Y...","ffl - ff - ffi - ffI kg ffffI"]){
             const trial=D.glyphSpans(face,style,text,z,tracking);
             if(!trial){skipped++;continue;}
             for(let a=0;a<text.length;a++)for(let b=a+1;b<=text.length;b++){

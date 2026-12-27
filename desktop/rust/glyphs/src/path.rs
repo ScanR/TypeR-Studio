@@ -46,27 +46,90 @@ impl OutlineBuilder for Shape {
     }
 }
 
-fn signed_area(path: &Path) -> f64 {
+#[derive(Default, Clone, Copy)]
+struct Contour {
+    area: f64,
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+}
+impl Contour {
+    fn include(&mut self, point: tiny_skia_path::Point) {
+        self.left = self.left.min(point.x);
+        self.right = self.right.max(point.x);
+        self.bottom = self.bottom.min(point.y);
+        self.top = self.top.max(point.y);
+    }
+    fn contains(&self, other: &Self) -> bool {
+        self.left <= other.left
+            && self.right >= other.right
+            && self.top >= other.top
+            && self.bottom <= other.bottom
+            && self.area.abs() > other.area.abs()
+    }
+}
+// Counterforms follow the side chosen for their surrounding shape.
+// Separate pieces can be drawn in opposite directions, even within
+// one glyph (the acute accent of Wildjess É is one example).
+fn outside(path: &Path) -> Option<Vec<bool>> {
     use tiny_skia_path::PathSegment::*;
     let (mut prev, mut start) = (
         tiny_skia_path::Point::default(),
         tiny_skia_path::Point::default(),
     );
-    let mut area = 0.0;
+    let mut contours = Vec::new();
+    let mut cur = Contour::default();
     for segment in path.segments() {
         let end = match segment {
             MoveTo(p) => {
+                cur = Contour {
+                    area: 0.,
+                    left: p.x,
+                    right: p.x,
+                    top: p.y,
+                    bottom: p.y,
+                };
                 prev = p;
                 start = p;
                 continue;
             }
-            LineTo(p) | QuadTo(_, p) | CubicTo(_, _, p) => p,
+            LineTo(p) => p,
+            QuadTo(a, p) => {
+                cur.include(a);
+                p
+            }
+            CubicTo(a, b, p) => {
+                cur.include(a);
+                cur.include(b);
+                p
+            }
             Close => start,
         };
-        area += f64::from(prev.x) * f64::from(end.y) - f64::from(end.x) * f64::from(prev.y);
+        cur.include(end);
+        cur.area += f64::from(prev.x) * f64::from(end.y) - f64::from(end.x) * f64::from(prev.y);
         prev = end;
+        if matches!(segment, Close) {
+            if contours.len() >= 256 {
+                return None;
+            }
+            contours.push(cur);
+        }
     }
-    area
+    Some(
+        contours
+            .iter()
+            .map(|part| {
+                let mut outer = part;
+                for other in &contours {
+                    if other.contains(part) && other.area.abs() > outer.area.abs() {
+                        outer = other;
+                    }
+                }
+                outer.area < 0.
+            })
+            .collect(),
+    )
 }
 // Advance the outside of each closed glyph contour by half the weight.
 // Keep the opposite side for counters (e.g. the centre of O). TrueType and
@@ -74,12 +137,12 @@ fn signed_area(path: &Path) -> f64 {
 // winding instead of inferring it from the file's extension.
 fn expanded_outline(base: &Path, ring: &Path) -> Option<Path> {
     use tiny_skia_path::PathSegment::*;
-    let pick_second = signed_area(base) < 0.0;
+    let side = outside(base)?;
     let mut out = PathBuilder::new();
     let mut second = false;
     let mut ends = 0;
     for segment in ring.segments() {
-        if pick_second == second {
+        if *side.get(ends / 2)? == second {
             match segment {
                 MoveTo(p) => out.move_to(p.x, p.y),
                 LineTo(p) => out.line_to(p.x, p.y),
@@ -93,7 +156,7 @@ fn expanded_outline(base: &Path, ring: &Path) -> Option<Path> {
             ends += 1;
         }
     }
-    if ends != 2 * base.segments().filter(|s| matches!(s, Close)).count() {
+    if ends != 2 * side.len() {
         return None;
     }
     out.finish()
@@ -114,7 +177,7 @@ pub(super) fn expand(path: &Path, width: f32, zoom: f32, join: bool, ring: bool)
     if ring {
         Some(wide)
     } else {
-        expanded_outline(path, &wide)
+        expanded_outline(path, &wide).or(Some(wide))
     }
 }
 // The fallback face has no italic of its own. Skew the outline just as

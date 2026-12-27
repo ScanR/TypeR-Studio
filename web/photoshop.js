@@ -5436,7 +5436,8 @@
   const lightnessOf = (color) => (color ? (color.r * 77 + color.g * 150 + color.b * 29) >> 8 : 0);
   // The stroke a text's letters stand on, whose colour they are blended into: all of it
   // outside them, whole, in one colour, under letters at their full Fill
-  const strokeUnder = (layer, stroke) => Boolean(stroke) && !layer.unblended && stroke.size > 0 && strokeOutside(stroke) >= stroke.size && strokeAlpha(stroke) >= 1 && !strokeIsGradient(stroke) && Boolean(stroke.color) && !tintsIn(layer, "strokeTint") && fillOf(layer) === 1 && !layer.params.layerText.textStyleRange.some((range) => extraBoldOf(range.textStyle));
+  const fullOuterStroke = (layer, stroke) => Boolean(stroke) && !layer.unblended && stroke.size > 0 && strokeOutside(stroke) >= stroke.size && strokeAlpha(stroke) >= 1 && !strokeIsGradient(stroke) && Boolean(stroke.color) && !tintsIn(layer, "strokeTint") && fillOf(layer) === 1;
+  const strokeUnder = (layer, stroke) => fullOuterStroke(layer, stroke) && !layer.params.layerText.textStyleRange.some((range) => extraBoldOf(range.textStyle));
   // The colour of a text's letters when they all have the same, as { r, g, b }
   const oneColourOf = (layer) => {
     const colours = layer.params.layerText.textStyleRange.map(({ textStyle }) => (textStyle.color ? [Math.round(textStyle.color.red), Math.round(textStyle.color.green), Math.round(textStyle.color.blue)] : [0, 0, 0]));
@@ -5606,9 +5607,9 @@
     // The Rust renderer computes coverage directly for complete, unrotated
     // bubbles. Keep the same renderer for every band of a cached paragraph.
     const direct = whole && untransformed && window.TypeRDesktop?.drawGlyphs && fillOf(layer) === 1 &&
-      (!stroke || (strokeUnder(layer, stroke) && !stroke.part && !stroke.outer && !stroke.third)) &&
+      (!stroke || (fullOuterStroke(layer, stroke) && !stroke.part && !stroke.outer && !stroke.third)) &&
       window.TypeRDesktop.drawGlyphs(ctx, lines, e, f, k, antiAlias, oneColourOf(layer), stroke, Fonts.resolve, weightOf, spacingOf,
-        !straight, languageTagOf);
+        !straight, languageTagOf, stemWidthOf);
     if (!direct) drawFromOutlines(canvas, ctx, transform, k, (g, x0, y0, tileW, tileH) => {
       if (lineBounds) {
         const minY = y0 - f;

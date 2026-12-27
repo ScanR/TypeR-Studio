@@ -46,6 +46,28 @@ impl Plans {
         } else {
             Vec::new()
         };
+        // A legacy kern table is not a request for shaping across
+        // word boundaries. Preserve GPOS and contextual lookups on both
+        // sides, but skip a traditional space pair inside the line.
+        if options & 1 == 0
+            && text.contains(' ')
+            && font.tables().kern.is_some()
+            && !font.tables().gpos.is_some_and(|table| {
+                table
+                    .features
+                    .into_iter()
+                    .any(|f| f.tag == rustybuzz::ttf_parser::Tag::from_bytes(b"kern"))
+            })
+        {
+            for (at, _) in text.match_indices(' ') {
+                ranges.push(Feature {
+                    tag: rustybuzz::ttf_parser::Tag::from_bytes(b"kern"),
+                    value: 0,
+                    start: at as u32,
+                    end: at as u32 + 1,
+                });
+            }
+        }
         let pos = self.items.iter().position(|&(o, a, d, s, _)| {
             ranges.is_empty() && o == options && a == alternate && d == direction && s == script
         });
@@ -68,6 +90,13 @@ impl Plans {
             if options & 16 != 0 {
                 features.push(Feature::new(
                     rustybuzz::ttf_parser::Tag::from_bytes(b"vert"),
+                    1,
+                    ..,
+                ));
+            }
+            if options & CAPS != 0 {
+                features.push(Feature::new(
+                    rustybuzz::ttf_parser::Tag::from_bytes(b"smcp"),
                     1,
                     ..,
                 ));
@@ -103,6 +132,16 @@ pub(super) struct Glyph<'a, 'b> {
     pub x: f64,
     pub y: f64,
     pub em: f64,
+    pub step: bool,
+}
+
+// The editor inserts a non-joiner when ligatures are suppressed. Its
+// invisible glyph has zero advance and must not add another tracking gap.
+pub(super) fn adds_tracking(text: &str, cluster: u32) -> bool {
+    !text
+        .as_bytes()
+        .get(cluster as usize..)
+        .is_some_and(|s| s.starts_with("\u{200c}".as_bytes()))
 }
 
 // Only separate spans if shaping the complete run actually yielded a
@@ -110,23 +149,99 @@ pub(super) struct Glyph<'a, 'b> {
 // else. Only the primary typeface owns the vertical OpenType feature
 // of a TypeR twin. A missing character uses its natural orientation and
 // the column formatter will supply the turn or lift it needs.
+pub(super) const CAPS: u32 = 1 << 14;
+pub(super) const OBLIQUE: u32 = 1 << 15;
+const TURKISH: u32 = 1 << 16;
+
+/// Small capitals either come from the font's smcp feature or from
+/// separate uppercase runs at the smaller, pixel-rounded type size.
+/// Tracking is in the caller's em, independent of the run's scale.
 pub(super) fn walk(
     cache: &mut Plans,
     font: &Face<'_>,
     text: &str,
     options: u32,
     alternate: &[u8],
-    tracking: f64,
+    geometry: [f64; 2],
     mut emit: impl FnMut(Glyph<'_, '_>) -> Option<()>,
 ) -> Option<f64> {
+    let [tracking, small] = geometry;
+    if options & CAPS == 0
+        || font.tables().gsub.is_some_and(|table| {
+            table
+                .features
+                .into_iter()
+                .any(|f| f.tag == rustybuzz::ttf_parser::Tag::from_bytes(b"smcp"))
+        })
+    {
+        return run(
+            cache,
+            font,
+            text,
+            options,
+            alternate,
+            [tracking, 1., 0.],
+            emit,
+        );
+    }
+    if !(0.1..=1.5).contains(&small) {
+        return None;
+    }
+    let options = options & !CAPS;
+    let mut group = String::with_capacity(text.len());
+    let mut reduced = false;
     let mut advance = 0.;
-    let mut visit = |face: &Face<'_>, shaped: rustybuzz::GlyphBuffer, alt: bool| {
-        let em = f64::from(face.units_per_em());
+    let mut part = |s: &str, tiny: bool, at: f64| {
+        run(
+            cache,
+            font,
+            s,
+            options,
+            alternate,
+            [tracking, if tiny { small } else { 1. }, at],
+            &mut emit,
+        )
+    };
+    for ch in text.chars() {
+        let lowercase = ch.is_lowercase();
+        if reduced != lowercase && !group.is_empty() {
+            advance = part(&group, reduced, advance)?;
+            group.clear();
+        }
+        reduced = lowercase;
+        if lowercase && ch == 'i' && options & TURKISH != 0 {
+            group.push('\u{130}');
+        } else if lowercase {
+            group.extend(ch.to_uppercase());
+        } else {
+            group.push(ch);
+        }
+    }
+    if !group.is_empty() {
+        advance = part(&group, reduced, advance)?;
+    }
+    Some(advance)
+}
+
+fn run(
+    cache: &mut Plans,
+    font: &Face<'_>,
+    text: &str,
+    options: u32,
+    alternate: &[u8],
+    geometry: [f64; 3],
+    mut emit: impl FnMut(Glyph<'_, '_>) -> Option<()>,
+) -> Option<f64> {
+    let [tracking, scale, mut advance] = geometry;
+    let mut visit = |face: &Face<'_>, shaped: rustybuzz::GlyphBuffer, alt: bool, part: &str| {
+        let em = f64::from(face.units_per_em()) / scale;
         for (glyph, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
             if glyph.glyph_id == 0 {
                 return None;
             }
+            let step = tracking == 0. || adds_tracking(part, glyph.cluster);
             emit(Glyph {
+                step,
                 face,
                 id: GlyphId(glyph.glyph_id as u16),
                 key: glyph.glyph_id | (u32::from(alt) << 16),
@@ -134,13 +249,13 @@ pub(super) fn walk(
                 y: f64::from(pos.y_offset) / em,
                 em,
             })?;
-            advance += f64::from(pos.x_advance) / em + tracking;
+            advance += f64::from(pos.x_advance) / em + if step { tracking } else { 0. };
         }
         Some(shaped.clear())
     };
     let whole = cache.shape(font, text, options, false);
     if whole.glyph_infos().iter().all(|v| v.glyph_id != 0) {
-        cache.scratch = Some(visit(font, whole, false)?);
+        cache.scratch = Some(visit(font, whole, false, text)?);
     } else {
         cache.scratch = Some(whole.clear());
         let alt = Face::from_slice(alternate, 0)?;
@@ -160,6 +275,7 @@ pub(super) fn walk(
                             missing,
                         ),
                         missing,
+                        &text[start..at],
                     )?);
                 }
                 start = at;
@@ -176,6 +292,7 @@ pub(super) fn walk(
                 missing,
             ),
             missing,
+            &text[start..],
         )?);
     }
     Some(advance)

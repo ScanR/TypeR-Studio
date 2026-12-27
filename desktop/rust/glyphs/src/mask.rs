@@ -16,7 +16,7 @@ pub(super) struct Mask {
     w: usize,
     h: usize,
     origin: Pt,
-    k: f64,
+    k: [f64; 2],
     deltas: Vec<f32>,
     start: Pt,
     at: Pt,
@@ -31,7 +31,7 @@ impl Mask {
         self.deltas.clear();
         self.deltas.resize(n, 0.0);
     }
-    pub fn origin(&mut self, x: f64, y: f64, k: f64) {
+    pub fn origin(&mut self, x: f64, y: f64, k: [f64; 2]) {
         self.origin = Pt(x, y);
         self.k = k;
     }
@@ -40,8 +40,8 @@ impl Mask {
     }
     fn project(&self, x: f32, y: f32) -> Pt {
         Pt(
-            self.origin.0 + f64::from(x) * self.k,
-            self.origin.1 - f64::from(y) * self.k,
+            self.origin.0 + f64::from(x) * self.k[0],
+            self.origin.1 - f64::from(y) * self.k[1],
         )
     }
     // A segment crossing a row adds its signed height to the coverage
@@ -125,7 +125,60 @@ impl Mask {
         self.cubic(u, x, x.mid(y), depth + 1);
         self.cubic(y, w, end, depth + 1);
     }
-    pub fn paint(&mut self, path: &tiny_skia_path::Path, x: f64, y: f64, k: f64) -> Option<()> {
+    // Resolve the union before shrinking. At small sizes one pixel may
+    // straddle both sides of a narrow stem, covered by different copies.
+    pub fn reduce(&mut self, n: usize) {
+        let w = self.w / n;
+        let h = self.h / n;
+        let stride = self.w + 1;
+        let norm = 1. / (n * n) as f32;
+        for y in 0..h {
+            let mut last = 0.;
+            let mut running = [0f32; 4];
+            for x in 0..w {
+                let base = y * n * stride + x * n;
+                let mut area = 0.;
+                for (j, a) in running.iter_mut().take(n).enumerate() {
+                    let at = base + j * stride;
+                    for &step in &self.deltas[at..at + n] {
+                        *a += step;
+                        area += a.abs().min(1.);
+                    }
+                }
+                let next = area * norm;
+                self.deltas[y * (w + 1) + x] = next - last;
+                last = next;
+            }
+        }
+        self.w = w;
+        self.h = h;
+        self.deltas.truncate((w + 1) * h);
+    }
+    pub fn union(&mut self, other: &Self) {
+        debug_assert_eq!((self.w, self.h), (other.w, other.h));
+        let stride = self.w + 1;
+        for (row, copy) in self
+            .deltas
+            .chunks_exact_mut(stride)
+            .zip(other.deltas.chunks_exact(stride))
+        {
+            let (mut a, mut b, mut previous) = (0f32, 0f32, 0f32);
+            for (dst, src) in row.iter_mut().zip(copy) {
+                a += *dst;
+                b += *src;
+                let coverage = a.abs().max(b.abs());
+                *dst = coverage - previous;
+                previous = coverage;
+            }
+        }
+    }
+    pub fn paint(
+        &mut self,
+        path: &tiny_skia_path::Path,
+        x: f64,
+        y: f64,
+        k: [f64; 2],
+    ) -> Option<()> {
         use tiny_skia_path::PathSegment::*;
         self.origin(x, y, k);
         for seg in path.segments() {
@@ -246,7 +299,7 @@ mod tests {
     fn alpha(path: &tiny_skia_path::Path) -> Vec<u8> {
         let mut mask = Mask::default();
         mask.reset(20, 18);
-        mask.paint(path, 0., 18., 1.).unwrap();
+        mask.paint(path, 0., 18., [1.; 2]).unwrap();
         let mut pixels = vec![0; 4 * 20 * 18];
         mask.compose(&mut pixels, 0., 0x00aa22, 0, None, None);
         pixels.as_chunks::<4>().0.iter().map(|p| p[3]).collect()

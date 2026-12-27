@@ -53,6 +53,7 @@ La compilation `--features automation` accepte des commandes de test dans deux t
 | `row` | Mesure horizontale et verticale, crénage, soulèvement, paires de chiffres, segments vides, tabulations et positions du curseur. Contrôle le nombre d’instances WebAssembly quand un retour à la ligne relance une mesure. |
 | `frame` | Placement du texte, 20 écritures et échantillons, 1 660 compositions avec `--large`. Compare coordonnées, césures, justification, retraits, tabulations, rotation, alignement, sauts et coupures de cadre avec le moteur du site. |
 | `large` | Avec `--large`, lecture et clonage d’un PSD de 101 Mio, aperçu dans un worker, UTF-8 traversant des blocs de 16 Mio et lectures successives. |
+| `typecases` | Petites capitales, ligatures, chasse, italique, faux gras, accent et échelle par caractère. Compare le dessin CSS des caractères au fichier de la police, y compris avec une famille absente du système. |
 | `typemeta` | Hauteur des capitales, limite des descendantes CFF, paires de crénage avant un retour et substitution des variantes. Avec `--large`, compare chaque octet des copies OpenType de toutes les polices de 24 Mio ou moins. Les fichiers plus grands gardent la lecture partagée. |
 | `compare-fonts.cjs` | Sur macOS, compare les noms PostScript et les libellés de tout le catalogue actif avec Electron. Avec `TYPER_LARGE_TESTS=1`, relit chaque police et compare les empreintes des tables de glyphes, de mesures et de composition. Les résultats restent agrégés. |
 | `pen` | Plume sur 8 niveaux de zoom, déplacement et sélection de points, tracés ouverts, fermés, contours SVG, peinture, annulation et réouverture au format PSD. |
@@ -99,6 +100,8 @@ node tests/compare-layers.cjs
 node tests/compare-sfx.cjs
 node tests/compare-typography.cjs
 node tests/compare-glyphs.cjs
+node tests/compare-runs.cjs
+node tests/compare-ink.cjs
 node tests/compare-pictures.cjs
 TYPER_LARGE_TESTS=1 node tests/compare-scale.cjs
 node tests/compare-jpeg.cjs

@@ -141,6 +141,8 @@ pub(super) fn resolve(active: Vec<Active>, entries: &BTreeMap<String, Entry>) ->
                 faces => faces.iter().find(|f| f.postscript_name == item.name)?,
             };
             Some(Face {
+                map_by_name: file.path.starts_with("/System/Library")
+                    && !item.name.starts_with("PingFang"),
                 postscript_name: item.name,
                 family: item.family,
                 style: item.style,

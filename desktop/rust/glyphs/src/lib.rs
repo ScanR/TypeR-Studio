@@ -7,6 +7,7 @@ mod metadata;
 mod programs;
 mod shaping;
 mod spans;
+mod weight;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use tiny_skia_path::Path;
@@ -22,7 +23,7 @@ struct Workspace {
     alternate: Vec<u8>,
     regional_shape: shaping::Plans,
     data: Vec<u8>,
-    metrics: [f64; 8],
+    metrics: [f64; 10],
     face_metrics: Vec<f64>,
     changes: Vec<u32>,
     // The paths stay in font units. Only the coverage calculation depends
@@ -30,6 +31,8 @@ struct Workspace {
     paths: BTreeMap<u32, Path>,
     strokes: BTreeMap<(u32, u32, u32, bool, bool), Path>,
     ink: Mask,
+    copies: weight::Copies,
+    oversample: usize,
     edge: Mask,
     backing: Mask,
     interior: Mask,
@@ -85,7 +88,7 @@ pub extern "C" fn own_ideographs() -> u32 {
     })
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn begin_text(w: usize, h: usize) -> u32 {
+pub extern "C" fn begin_text(w: usize, h: usize, thicken: bool) -> u32 {
     if w == 0 || h == 0 || w > 16384 || h > 4096 || w.saturating_mul(h) > 2 * 1024 * 1024 {
         return 0;
     }
@@ -94,20 +97,29 @@ pub extern "C" fn begin_text(w: usize, h: usize) -> u32 {
             s.paths.clear();
             s.strokes.clear();
         }
-        s.width = w;
-        s.height = h;
+        let n = if thicken && w * h <= 48 * 1024 {
+            4
+        } else if thicken && w * h <= 150 * 1024 {
+            2
+        } else {
+            1
+        };
+        s.oversample = n;
+        s.width = w * n;
+        s.height = h * n;
         s.drawn = 0;
         s.edged = false;
         s.outlined = false;
         s.swept = false;
-        s.ink.reset(w, h);
+        s.ink.reset(w * n, h * n);
+        s.copies.reset(w * n, h * n);
     });
     1
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn fallback_bytes(n: usize) -> *mut u8 {
-    if n > 24 * 1024 * 1024 {
+    if n > 1024 * 1024 {
         return std::ptr::null_mut();
     }
     GLYPHS.with_borrow_mut(|s| {
@@ -136,7 +148,7 @@ pub extern "C" fn regional_bytes(id: u32, n: usize) -> usize {
 // tried at a dozen different sizes by Harmonize). FreeType-backed canvas
 // measurements round every glyph to the nearest pixel on some systems.
 #[unsafe(no_mangle)]
-pub extern "C" fn measure_text(tracking: f64, options: u32) -> *const f64 {
+pub extern "C" fn measure_text(tracking: f64, options: u32, small: f64) -> *const f64 {
     GLYPHS
         .with_borrow_mut(|s| {
             if !(-1.0..=4.0).contains(&tracking) {
@@ -149,27 +161,46 @@ pub extern "C" fn measure_text(tracking: f64, options: u32) -> *const f64 {
             let mut right = f64::NEG_INFINITY;
             let mut top = f64::NEG_INFINITY;
             let mut bottom = f64::INFINITY;
+            let mut steps = 0.;
+            let mut end_step = 0.;
             let (shape, secondary) = if options & 512 != 0 {
                 (&mut s.regional_shape, s.programs.fallback())
             } else {
                 (&mut s.shape, s.alternate.as_slice())
             };
-            let advance = shaping::walk(shape, &font, text, options, secondary, tracking, |g| {
-                if let Some(b) = g.face.glyph_bounding_box(g.id) {
-                    let bearing = g.face.glyph_hor_side_bearing(g.id).unwrap_or(b.x_min);
-                    let (lo, hi) = if options & 1024 != 0 && g.key >= 0x1_0000 {
-                        path::slanted(g.face, g.id)?
-                    } else {
-                        let lo = f64::from(bearing);
-                        (lo, lo + f64::from(b.x_max) - f64::from(b.x_min))
-                    };
-                    left = left.min(g.x + lo / g.em);
-                    right = right.max(g.x + hi / g.em);
-                    top = top.max(g.y + f64::from(b.y_max) / g.em);
-                    bottom = bottom.min(g.y + f64::from(b.y_min) / g.em);
-                }
-                Some(())
-            })?;
+            let advance = shaping::walk(
+                shape,
+                &font,
+                text,
+                options,
+                secondary,
+                [tracking, small],
+                |g| {
+                    if let Some(b) = g.face.glyph_bounding_box(g.id) {
+                        let bearing = g.face.glyph_hor_side_bearing(g.id).unwrap_or(b.x_min);
+                        let (lo, hi) = if (options & shaping::OBLIQUE != 0 && !g.face.is_italic())
+                            || options & 1024 != 0 && g.key >= 0x1_0000
+                        {
+                            path::slanted(g.face, g.id)?
+                        } else {
+                            let lo = f64::from(bearing);
+                            (lo, lo + f64::from(b.x_max) - f64::from(b.x_min))
+                        };
+                        left = left.min(g.x + lo / g.em);
+                        let end = g.x + hi / g.em;
+                        if end > right {
+                            end_step = steps;
+                            right = end;
+                        }
+                        top = top.max(g.y + f64::from(b.y_max) / g.em);
+                        bottom = bottom.min(g.y + f64::from(b.y_min) / g.em);
+                    }
+                    if g.step {
+                        steps += 1.;
+                    }
+                    Some(())
+                },
+            )?;
             let visible = |v: f64| if v.is_finite() { v } else { 0. };
             s.metrics = [
                 advance,
@@ -180,6 +211,8 @@ pub extern "C" fn measure_text(tracking: f64, options: u32) -> *const f64 {
                 f64::from(font.ascender()) / em,
                 -f64::from(font.descender()) / em,
                 em,
+                steps,
+                end_step,
             ];
             Some(s.metrics.as_ptr())
         })
@@ -197,6 +230,12 @@ pub extern "C" fn add_text(
     edge: f64,
     stroke: f64,
     options: u32,
+    small: f64,
+    scale_x: f64,
+    scale_y: f64,
+    right: f64,
+    down: f64,
+    page: f64,
 ) -> u32 {
     GLYPHS
         .with_borrow_mut(|s| {
@@ -209,6 +248,11 @@ pub extern "C" fn add_text(
                 || !(0.0..=40.0).contains(&stroke)
                 || !(0.0..=20.0).contains(&edge)
                 || !(-size..=size * 4.).contains(&spacing)
+                || !(0.01..=100.).contains(&scale_x)
+                || !(0.01..=100.).contains(&scale_y)
+                || !(0.0..=50.).contains(&right)
+                || !(0.0..=50.).contains(&down)
+                || !(0.0..=20.).contains(&page)
                 || s.width == 0
             {
                 return None;
@@ -217,6 +261,20 @@ pub extern "C" fn add_text(
             let text = std::str::from_utf8(&s.data).ok()?;
             let regional = options & 512 != 0;
             let turn = options & 2048 != 0;
+            let oversample = s.oversample as f64;
+            let spread = weight::Spread::new(
+                page * oversample,
+                right * oversample,
+                down * oversample,
+                options & (1 << 17) != 0,
+            );
+            let origin = if spread.len() > 0 { page * 0.5 } else { 0. };
+            let (x, y) = (x - origin, y - origin);
+            let [kx, ky] = if turn {
+                [scale_y, scale_x]
+            } else {
+                [scale_x, scale_y]
+            };
             let (shape, secondary) = if regional {
                 (&mut s.regional_shape, s.programs.fallback())
             } else {
@@ -228,7 +286,7 @@ pub extern "C" fn add_text(
                 text,
                 options,
                 secondary,
-                spacing / size,
+                [spacing / size, small],
                 |g| {
                     let (font, id) = (g.face, g.id);
                     let k = size / g.em;
@@ -237,15 +295,18 @@ pub extern "C" fn add_text(
                     };
                     let offset = i32::from(font.glyph_hor_side_bearing(id).unwrap_or(b.x_min))
                         - i32::from(b.x_min);
-                    let along = size * g.x + k * f64::from(offset);
-                    let above = size * g.y;
+                    let along = (size * g.x + k * f64::from(offset)) * scale_x;
+                    let above = size * g.y * scale_y;
+                    let scale = [kx * k * oversample, ky * k * oversample];
                     let (dx, dy) = if turn {
                         (x + above, y + along)
                     } else {
                         (x + along, y - above)
                     };
+                    let (dx, dy) = (dx * oversample, dy * oversample);
                     let substitute = regional && g.key >= 0x1_0000;
-                    let slant = substitute && options & 1024 != 0;
+                    let slant = (options & shaping::OBLIQUE != 0 && !font.is_italic())
+                        || substitute && options & 1024 != 0;
                     let key = g.key
                         | (u32::from(turn) << 17)
                         | (u32::from(substitute) << 18)
@@ -269,11 +330,12 @@ pub extern "C" fn add_text(
                         });
                     }
                     let p = &s.paths[&key];
-                    s.drawn += p.len();
+                    s.drawn += p.len() * (spread.len() + 1);
                     if s.drawn > 500_000 {
                         return None;
                     }
-                    s.ink.paint(p, dx, dy, k)?;
+                    s.ink.paint(p, dx, dy, scale)?;
+                    s.copies.body(p, dx, dy, scale, spread)?;
                     let dots =
                         stroke > 0. && text.contains(['.', '…', ':', ';', '!', '?', '·', '。']);
                     let steps = if dots {
@@ -299,7 +361,7 @@ pub extern "C" fn add_text(
                         }
                         let join = !band && options & 4096 != 0;
                         let width = (width / k) as f32;
-                        let res = (zoom * k) as f32;
+                        let res = (zoom * k * kx.max(ky)) as f32;
                         let key = (key, width.to_bits(), res.to_bits(), join, band);
                         if let std::collections::btree_map::Entry::Vacant(slot) =
                             s.strokes.entry(key)
@@ -326,7 +388,11 @@ pub extern "C" fn add_text(
                         if s.drawn > 500_000 {
                             return None;
                         }
-                        mask.paint(path, dx, dy, k)?;
+                        mask.paint(path, dx, dy, scale)?;
+                        if band {
+                            s.copies
+                                .outline(path, [dx, dy], scale, spread, step < steps)?;
+                        }
                     }
                     Some(())
                 },
@@ -342,7 +408,25 @@ pub extern "C" fn add_text(
 #[unsafe(no_mangle)]
 pub extern "C" fn finish_text(pad: f64, fill: u32, outline: u32) -> *const u8 {
     GLYPHS.with_borrow_mut(|s| {
-        s.pixels.resize(s.width * s.height * 4, 0);
+        let n = s.oversample;
+        if n == 0 || s.width == 0 {
+            return std::ptr::null();
+        }
+        s.pixels.resize((s.width / n) * (s.height / n) * 4, 0);
+        s.copies.merge(&mut s.ink, &mut s.backing, &mut s.interior);
+        if n > 1 {
+            s.ink.reduce(n);
+            if s.edged {
+                s.edge.reduce(n);
+            }
+            if s.outlined {
+                s.backing.reduce(n);
+            }
+            if s.swept {
+                s.interior.reduce(n);
+            }
+        }
+        s.width = 0;
         s.ink.compose(
             &mut s.pixels,
             pad,

@@ -9,13 +9,13 @@ if (permissions) {
 // The native watch invalidates this snapshot as soon as the catalogue
 // changes. Keep the opaque revisions in the closures, out of the web API.
 let catalogue;
-const faceReaders=new WeakMap();
+const faceReaders=new WeakMap(),mapped=new WeakSet();
 desktop.installedFontBytes=entry=>faceReaders.get(entry.blob)?.();
 const invalidateFaces=()=>{catalogue=undefined;};
 listen("fonts-changed",invalidateFaces);
 window.queryLocalFonts = async ({postscriptNames}={}) => {
   const names = postscriptNames && new Set(postscriptNames);
-  const pending=catalogue ||= call("fonts/list").then(list=>list.map(({id,revision,index,...meta})=>{
+  const pending=catalogue ||= call("fonts/list").then(list=>list.map(({id,revision,index,mapByName,...meta})=>{
     const read=async()=>{
       const bytes=await call("fonts/read",{id,revision,index});
       if(!bytes)throw new DOMException(meta.fullName,"NotReadableError");
@@ -25,6 +25,7 @@ window.queryLocalFonts = async ({postscriptNames}={}) => {
     // renderer needs the bytes directly and already has a per-face cache.
     const blob=async()=>new Blob([await read()]);
     faceReaders.set(blob,read);
+    if(mapByName)mapped.add(blob);
     return {...meta,blob};
   }));
   let faces;
@@ -178,11 +179,11 @@ if(platform==="mac"||platform==="linux"){
     if(lang==="zh-Hant")return bold?"PingFangTC-Semibold":"PingFangTC-Regular";
     return bold?"PingFangSC-Semibold":"PingFangSC-Regular";
   };
+  // WebKit may report success for a private font it won't use by name.
+  // Load the same bytes as the shaper and the family preview. System
+  // fonts which resolve correctly stay mapped from the OS.
+  desktop.preferFontFile=(bytes,entry)=>bytes?.byteLength<=50*1024*1024&&!mapped.has(entry?.blob);
   if(platform==="mac"){
-    // WebKit can resolve local("PingFangSC-Regular") to a distinct UI
-    // font with blank kana. Other system faces, including large Hiragino
-    // collections, can stay mapped directly from the OS for both variants.
-    desktop.preferFontFile=(ps,bytes)=>/^PingFang(?:SC|HK|TC)-/.test(ps)&&bytes?.byteLength<=24*1024*1024;
     desktop.ideographAxis=(font,lang)=>axes.get(substitute(font,lang));
     desktop.ideographFamily=(font,lang)=>{
       const name=substitute(font,lang);
@@ -406,8 +407,20 @@ if(platform==="mac"||platform==="linux"){
     new Uint8Array(api.memory.buffer,ptr,src.length).set(src);
     return true;
   }
-  function features(style,spacing){
-    return (style.autoKern==="manual"?1:0)|(style.ligature===false||spacing?10:0)|(style.contextualLigatures===false?4:0);
+  function styledFace(font,style){
+    if(style.syntheticItalic&&font.postScriptName==="WildjessNormal"&&style.ligature!==false)
+      return window.TypeRFonts.get("WildjessItalic")||font;
+    return font;
+  }
+  function smallRatio(style,size,bytes){
+    return style.fontCaps==="smallCaps"?Math.max(1,Math.round(size*.7))/pixels(size,bytes):1;
+  }
+  function features(style,spacing,font){
+    const liga=style.ligature!==false,context=style.contextualLigatures!==false;
+    const kept=spacing&&liga&&font?.source!=="builtin"&&window.TypeRFonts?.variantOf(font,true,context,true)?.endsWith("-liga");
+    const small=style.fontCaps==="smallCaps"?(1<<14)|(style.textLanguage==="turkishLanguage"?1<<16:0):0;
+    const slant=style.syntheticItalic&&!font.italic?1<<15:0;
+    return small|slant|(style.autoKern==="manual"?1:0)|(!liga||spacing&&!kept?2:0)|(!context?4:0)|(!liga||spacing?8:0);
   }
   const contextual=/[\u0300-\u036f\u0590-\u1dff\u2060-\uffff]/;
   // A canvas resolves the font size to hundredths of a CSS pixel. Match
@@ -447,36 +460,38 @@ if(platform==="mac"||platform==="linux"){
       engine();
       if(!prepare(bytes,shown))return;
       const generation=spanning;
-      const em=api.prepare_spans(tracking,features(style,tracking));
+      const em=api.prepare_spans(tracking,features(style,tracking,font));
       if(!em)return;
       units.set(bytes,em);
       const px=pixels(size,bytes),extra=tracking?(size-px)*tracking:0;
       return (from,to)=>{
         if(generation!==spanning||active!==bytes)return NaN;
-        return api.span_width(from,to)*px+extra*(to-from);
+        return api.span_width(from,to,px,extra);
       };
     }catch{clearTimeout(expires);release();return;}
   };
   let layouts=new WeakMap(),measured=0;
   const cjkColumn=/^[\u0020-\u02ff\u2000-\u206f\u2e80-\u2fdf\u3000-\u312f\u3190-\u4dbf\u4e00-\u9fff\uf900-\ufaff\ufe30-\ufe6f\uff01-\uff9f\uffe0-\uffe6\u{1b000}-\u{1b16f}\u{20000}-\u{3ffff}]+$/u;
   desktop.measureGlyphs=(font,style,shown,size,tracking,column=false,vertical=false,lang)=>{
-    if(!module||!shown||style.syntheticItalic||style.fontCaps==="smallCaps")return;
+    if(!module||!shown)return;
+    font=styledFace(font,style);
     if(!column&&platform==="mac"&&asian.test(shown))column="horizontal";
     if(contextual.test(shown)&&(!column||!cjkColumn.test(shown)))return;
     const bytes=program(font);
     if(!bytes)return;
     const langCode=column?languageCode(lang):0;
-    const flags=features(style,tracking)|(vertical?16:0)|(langCode<<5)|(column?256:0);
+    const flags=features(style,tracking,font)|(vertical?16:0)|(langCode<<5)|(column?256:0);
     let recent=layouts.get(bytes);
     if(!recent)layouts.set(bytes,recent=new Map());
-    const key=flags+"/"+tracking+"/"+shown;
+    const small=smallRatio(style,size,bytes);
+    const key=flags+"/"+tracking+"/"+small+"/"+shown;
     let row=recent.get(key);
     if(row===undefined){
       try{
         engine();
         if(!prepare(bytes,shown))return;
-        const ptr=api.measure_text(tracking,flags);
-        row=ptr?new Float64Array(api.memory.buffer,ptr,8).slice():null;
+        const ptr=api.measure_text(tracking,flags,small);
+        row=ptr?new Float64Array(api.memory.buffer,ptr,10).slice():null;
         if(row)units.set(bytes,row[7]);
         recent.set(key,row);
         measured+=192+key.length*2;
@@ -489,9 +504,9 @@ if(platform==="mac"||platform==="linux"){
         try{
           engine();
           if(!prepare(bytes,shown)||!setRegional(backup))return;
-          const ptr=api.measure_text(tracking,flags|regionalFlags(font,lang));
+          const ptr=api.measure_text(tracking,flags|regionalFlags(font,lang),small);
           if(ptr){
-            row=new Float64Array(api.memory.buffer,ptr,8).slice();
+            row=new Float64Array(api.memory.buffer,ptr,10).slice();
             units.set(bytes,row[7]);
             recent.set(key,row);
           }
@@ -503,9 +518,9 @@ if(platform==="mac"||platform==="linux"){
     const left=fp(fp(row[1])*px),top=fp(fp(row[3])*px);
     const extra=tracking?(size-px)*tracking:0;
     return {
-      width:row[0]*px+extra*shown.length,
+      width:row[0]*px+extra*row[8],
       actualBoundingBoxLeft:left,
-      actualBoundingBoxRight:farEdge(-left,fp(fp(row[2])*px))+extra*(shown.length-1),
+      actualBoundingBoxRight:farEdge(-left,fp(fp(row[2])*px))+extra*row[9],
       actualBoundingBoxAscent:top,
       actualBoundingBoxDescent:farEdge(-top,fp(fp(row[4])*px)),
       fontBoundingBoxAscent:row[5]*px,fontBoundingBoxDescent:row[6]*px
@@ -513,30 +528,33 @@ if(platform==="mac"||platform==="linux"){
   };
   // The host's layout is authoritative. Shaping any unsupported run, a
   // missing glyph or an advance difference must leave the canvas untouched.
-  desktop.drawGlyphs=(ctx,lines,x0,y0,zoom,antiAlias,ink,stroke,resolve,weightOf,spacingOf,vertical=false,languageOf)=>{
+  desktop.drawGlyphs=(ctx,lines,x0,y0,zoom,antiAlias,ink,stroke,resolve,weightOf,spacingOf,vertical=false,languageOf,stemWidthOf)=>{
     if(!module||!ink||!supported(ink)||(stroke&&!supported(stroke.color)))return false;
     const {width:w,height:h}=ctx.canvas;
     if(!w||!h||w*h>2097152)return false;
     try{
       engine();
-      if(!api.begin_text(w,h))return false;
+      const thicken=lines.some(line=>line.m.placed.some(item=>item.run.style.syntheticBold&&weightOf(item.run.style,item.size,antiAlias).right>0));
+      if(!api.begin_text(w,h,thicken))return false;
       let current;
       for(const line of lines){
         for(const item of line.m.placed){
           if(!item.shown)continue;
           const style=item.run.style;
           const east=asian.test(item.shown);
-          if(style.syntheticItalic||style.syntheticBold||style.fontCaps==="smallCaps"||
-            item.scaleX!==1||item.scaleY!==1||
-            (contextual.test(item.shown)&&(!(vertical||east)||!cjkColumn.test(item.shown))))return false;
-          const font=resolve(style),bytes=program(font);
+          if(contextual.test(item.shown)&&(!(vertical||east)||!cjkColumn.test(item.shown)))return false;
+          const font=styledFace(resolve(style),style),bytes=program(font);
           // Separate typefaces can use opposite winding conventions.
           if(current&&current!==bytes||!prepare(bytes,item.shown))return false;
           current=bytes;
           const weight=weightOf(style,item.size,antiAlias);
-          const {upright:g,size}=item;
+          const {upright:g,size,scaleX,scaleY}=item;
           const spacing=g?0:spacingOf(style)*size;
-          let flags=features(style,spacing);
+          let flags=features(style,spacing,font);
+          if(weight.around)flags|=4096;
+          const copies=weight.right||weight.down;
+          if(copies&&weight.right+weight.page>.35*stemWidthOf(style)*size)flags|=1<<17;
+          const edge=copies?0:weight.around+weight.page/Math.max(scaleX,scaleY);
           let x=line.x+item.x,y=line.baseline-item.shift;
           if(vertical||east){
             const lang=languageOf?.(style);
@@ -552,14 +570,14 @@ if(platform==="mac"||platform==="linux"){
           }
           if(vertical){
             if(g){
-              x+=(g.base+g.dy)*size;
-              y+=(.5-g.base+g.w/2-g.dx)*size;
+              x+=(g.base+g.dy)*size*scaleY;
+              y+=(.5-g.base)*size+(g.w/2-g.dx)*size*scaleX;
             }else flags|=2048;
             [x,y]=[-y,x];
           }
-          const expected=g?g.w*size:!vertical&&line.m.placed.length===1?line.m.advance:0;
+          const expected=g?g.w*size:!vertical&&line.m.placed.length===1?line.m.advance/scaleX:0;
           if(!api.add_text(x0+x,y0+y,pixels(size,bytes),zoom,expected,spacing,
-              weight.page,stroke?.size||0,flags))return false;
+              edge,stroke?.size||0,flags,smallRatio(style,size,bytes),scaleX,scaleY,weight.right,weight.down,weight.page))return false;
         }
       }
       const ptr=api.finish_text(zoom===1?0:.75,packed(ink),stroke?packed(stroke.color):0);

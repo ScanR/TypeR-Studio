@@ -198,7 +198,7 @@
         const exact = instanceSettings(ps, known?.style || style, bytes);
         const pinned = await instance(bytes, exact);
         inkBytes = pinned || bytes;
-        if (!pinned && window.TypeRDesktop?.preferFontFile?.(ps, bytes)) {
+        if (!pinned && window.TypeRDesktop?.preferFontFile?.(bytes, installedData.get(ps))) {
           try {
             face = await new FontFace(css, bytes, descriptors).load();
             src = bytes;

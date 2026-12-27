@@ -34,6 +34,8 @@ struct Face {
     id: String,
     index: u32,
     revision: String,
+    #[cfg(target_os = "macos")]
+    map_by_name: bool,
 }
 
 fn font_dirs() -> Vec<PathBuf> {
@@ -150,6 +152,8 @@ fn labels(data: &[u8], id: &str, rev: &str, index: u32) -> Option<Face> {
         id: id.into(),
         index,
         revision: rev.into(),
+        #[cfg(target_os = "macos")]
+        map_by_name: false,
     })
 }
 fn enumerate(path: &Path, id: &str, rev: &str) -> Result<Vec<Face>> {
