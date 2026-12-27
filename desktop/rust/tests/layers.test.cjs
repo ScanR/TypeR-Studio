@@ -123,7 +123,12 @@ test("Opacity, RGB components and layer stacks",async t=>{
     const clip={left:0,top:84,right:246,bottom:336};
     await compare(null);
     await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
-    await compare(clip);
+    const patches=TypeRDesktop.paintPatches;
+    let readbacks=0;
+    TypeRDesktop.paintPatches=(...args)=>{readbacks++;return patches(...args);};
+    try{await compare(clip);}
+    finally{TypeRDesktop.paintPatches=patches;}
+    if(readbacks)throw Error("Read back a matching static stack");
     rows.push({canvas:make("#8c47d9"),x:0,y:0,alpha:.4,blend:"soft-light",static:true});
     await compare(null);
     rows[2].alpha=.71;await compare(null);
@@ -142,10 +147,24 @@ test("Opacity, RGB components and layer stacks",async t=>{
       active.fillStyle=ink;active.fillRect(20,100,124,145);
       await compare(clip);
     }
+    // A formerly immutable bitmap used for a live preview can subsequently
+    // become the committed static layer again. No cached texture, partial
+    // redraw, prefix or final snapshot can survive that transition.
+    rows[1].static=true;
+    await compare(null);
+    rows.push({canvas:make("#8c47d9"),x:0,y:0,alpha:.4,blend:"soft-light",static:true});
+    await compare(null);
+    rows[1].static=false;
+    active.fillStyle="#f42";active.fillRect(54,130,68,31);
+    await compare(clip);
+    rows[1].static=true;
+    await compare(null);
+    rows.pop();
+    rows[1].static=false;
     await compare(null,true);
     rows.reverse();await compare(null);
     return checks;
-  }),19);
+  }),23);
   });
   if(warm==="ready")await t.test("the edit preview can repaint the same canvas between renders",async()=>{
     assert.deepEqual(await app.evaluate(async()=>{

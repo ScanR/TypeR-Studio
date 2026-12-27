@@ -48,6 +48,28 @@
       return r.static&&e.image.deref()===r.canvas&&e.w===r.canvas.width&&e.h===r.canvas.height&&
         e.mode===r.mode&&e.opacity===r.opacity&&e.x===r.x&&e.y===r.y&&e.software===r.software&&e.base===r.base;
     });
+    // A formerly static source can become a mutable edit preview and
+    // later be committed again without changing its canvas identity.
+    // Even a small software patch must invalidate its previous GPU data.
+    function invalidate(rows){
+      if(!(retained.length||snapshot||prefix)||!rows.some(r=>!r.static))return;
+      const mutable=new Set(rows.filter(r=>!r.static).map(r=>r.canvas));
+      const outdated=e=>mutable.has(e.image.deref());
+      if(snapshot?.some(outdated))snapshot=null;
+      if(prefix?.rows.some(outdated))prefix=null;
+      for(let i=retained.length-1;i>=0;i--){
+        const e=retained[i];
+        if(!mutable.has(e.ref.deref()))continue;
+        gl.deleteTexture(e.texture);
+        used-=e.w*e.h;
+        retained.splice(i,1);
+      }
+    }
+    const retainedFrame=(width,height)=>snapshot&&width===w&&height===h;
+    function cached(width,height,rows){
+      return retainedFrame(width,height)&&snapshot.length===rows.length&&
+        matches(snapshot,rows)&&!gl.isContextLost()?surface:null;
+    }
     function drop(){
       for(const entry of retained)gl.deleteTexture(entry.texture);
       if(scratch)gl.deleteTexture(scratch);
@@ -116,7 +138,7 @@
       // Only a completely drawn stack of immutable page images is
       // reusable. A dirty area or a live brush must never poison the next
       // full repaint. Changing dimensions, order or opacity invalidates it.
-      if(snapshot&&rows.length===snapshot.length&&matches(snapshot,rows))return surface;
+      if(cached(width,height,rows))return surface;
       if(prefix&&(prefix.rows.length!==rows.length-1||!matches(prefix.rows,rows)))prefix=null;
       snapshot=null;
       gl.disable(gl.SCISSOR_TEST);
@@ -174,13 +196,29 @@
       if(!rect&&rows.every(r=>r.static))snapshot=record(rows);
       return surface;
     }
-    return {render,drop};
+    return {render,drop,invalidate,cached,retainedFrame};
   }
   let gpu,release,disabled=false;
+  function show(ctx,canvas,left,top,right,bottom){
+    const w=right-left,h=bottom-top;
+    ctx.save();
+    try{
+      ctx.globalAlpha=1;
+      ctx.globalCompositeOperation="source-over";
+      ctx.clearRect(left,top,w,h);
+      ctx.drawImage(canvas,left,top,w,h,left,top,w,h);
+    }finally{ctx.restore();}
+    return true;
+  }
   desktop.paintStack=(ctx,rows,keep,rect)=>{
-    if(desktop.paintPatches(ctx,rows,keep,rect))return true;
-    if(platform!=="mac"||disabled)return false;
+    if(gpu&&!disabled)gpu.invalidate(rows);
+    // Redrawing part of a static stack (e.g. behind a text caret) can
+    // replay the already rounded frame. Check before reading each source
+    // back to the CPU. Live brush pixels still take the sparse path.
     const {width:w,height:h}=ctx.canvas;
+    const reuse=!!(rect&&!keep&&!disabled&&gpu?.retainedFrame(w,h)&&rows.every(r=>r.static));
+    if(!reuse&&desktop.paintPatches(ctx,rows,keep,rect))return true;
+    if(platform!=="mac"||disabled)return false;
     if(w*h<262144||w*h>budget/4||w>16384||h>16384)return false;
     const left=Math.max(0,rect?.left??0),right=Math.min(w,rect?.right??w);
     const top=Math.max(0,rect?.top??0),bottom=Math.min(h,rect?.bottom??h);
@@ -200,23 +238,18 @@
       commands.push({canvas,mode,opacity:Math.round(alpha*255),software:sw&&softwareBlend(canvas.getContext("2d")),
         x,y,static:row.static});
     }
-    if(!cost)return false;
+    if(!cost)return reuse&&desktop.paintPatches(ctx,rows,keep,rect);
     const base=commands[0];
     if(!keep&&base.mode===0&&base.opacity===255&&base.x===0&&base.y===0&&base.canvas.width===w&&base.canvas.height===h&&base.static)base.base=true;
     else if(keep)commands.unshift({canvas:ctx.canvas,x:0,y:0,base:true,static:false});
     try{
+      let canvas=reuse&&gpu.cached(w,h,commands);
+      if(reuse&&!canvas&&desktop.paintPatches(ctx,rows,keep,rect))return true;
       gpu ||= compositor();
       clearTimeout(release);
       release=setTimeout(()=>gpu?.drop(),2600);
-      const canvas=gpu.render(w,h,commands,rect&&{left,right,top,bottom});
-      if(!canvas)return false;
-      ctx.save();
-      ctx.globalAlpha=1;
-      ctx.globalCompositeOperation="source-over";
-      ctx.clearRect(left,top,right-left,bottom-top);
-      ctx.drawImage(canvas,left,top,right-left,bottom-top,left,top,right-left,bottom-top);
-      ctx.restore();
-      return true;
+      canvas ||= gpu.render(w,h,commands,rect&&{left,right,top,bottom});
+      return canvas?show(ctx,canvas,left,top,right,bottom):false;
     }catch{
       disabled=true;
       gpu?.drop();
