@@ -989,9 +989,14 @@
         setRunFont(measureCtx, style, size);
         measureCtx.textAlign = "left";
       }
+      const spans = single && spanMeter(text, style, size);
+      const advance = (s) => runMetrics(shownText({ text: s, style }), style, size).width * scale;
       const measure = (from, to, mode) => {
         if (single) {
-          const advance = (s) => runMetrics(shownText({ text: s, style }), style, size).width * scale;
+          if (!mode && spans) {
+            const width = spans(from, to);
+            if (Number.isFinite(width)) return width * scale - tracking;
+          }
           if (mode === 2) return advance(text.slice(from, to + 1)) - advance(text[to]) - tracking;
           if (from === to) return 0;
           return advance(text.slice(from, to) + (mode ? "-" : "")) - tracking;
@@ -12546,6 +12551,15 @@
   };
 
   // The width of some of those characters, for the window's automatic line counts
+  // Keep the shaper's offsets when casing and ligatures leave the text
+  // unchanged. A transformed run is measured separately at each cut.
+  const spanMeter = (text, style, size) => {
+    if (style.ligature === false) return null;
+    const shown = shownText({ text, style });
+    if (shown.length !== text.length) return null;
+    return window.TypeRDesktop?.glyphSpans?.(Fonts.resolve(style), style, shown, size, spacingOf(style));
+  };
+
   // Widths for the automatic breaks of one uniformly styled speech balloon.
   // Keep the text whole while picking line boundaries. A grapheme need not
   // be one UTF-16 unit, so build the actual start offsets once.
@@ -12562,8 +12576,13 @@
     const scale = (style.horizontalScale || 100) / 100;
     setRunFont(measureCtx, style, size);
     measureCtx.textAlign = "left";
+    const measure = spanMeter(text, style, size);
     return (from, to) => {
       if (from === to) return 0;
+      if (measure) {
+        const width = measure(offsets[from], offsets[to]);
+        if (Number.isFinite(width)) return width * scale;
+      }
       const shown = shownText({ text: text.slice(offsets[from], offsets[to]), style });
       return runMetrics(shown, style, size).width * scale;
     };

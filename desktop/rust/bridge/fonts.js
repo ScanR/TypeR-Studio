@@ -188,6 +188,7 @@ if(platform==="mac"||platform==="linux"){
   function prepare(bytes,text){
     if(!bytes||!text||text.length>16384)return false;
     if(active!==bytes){
+      spanning++;
       const dst=api.font_bytes(bytes.length);
       if(!dst)return false;
       new Uint8Array(api.memory.buffer,dst,bytes.length).set(bytes);
@@ -231,6 +232,30 @@ if(platform==="mac"||platform==="linux"){
     if(extent[0]>0 && fp(start+extent[0])!==end)bits[0]++;
     return fp(start+extent[0]);
   }
+  // A run can serve hundreds of candidate widths while finding a
+  // balanced arrangement. Re-shape just the boundaries marked unsafe
+  // by the font. Invalidate the handle on re-entry and on a font change.
+  let spanning=0;
+  desktop.glyphSpans=(font,style,shown,size,tracking)=>{
+    if(!module||shown.length<8||style.syntheticItalic||style.fontCaps==="smallCaps"||
+        !/^[\u0020-\u007e\u00a0-\u024f\u2000-\u206f]+$/.test(shown))return;
+    const bytes=program(font);
+    if(!bytes)return;
+    ++spanning;
+    try{
+      engine();
+      if(!prepare(bytes,shown))return;
+      const generation=spanning;
+      const em=api.prepare_spans(tracking,features(style,tracking));
+      if(!em)return;
+      units.set(bytes,em);
+      const px=pixels(size,bytes),extra=tracking?(size-px)*tracking:0;
+      return (from,to)=>{
+        if(generation!==spanning||active!==bytes)return NaN;
+        return api.span_width(from,to)*px+extra*(to-from);
+      };
+    }catch{clearTimeout(expires);release();return;}
+  };
   let layouts=new WeakMap(),measured=0;
   desktop.measureGlyphs=(font,style,shown,size,tracking)=>{
     if(!module||!shown||style.syntheticItalic||style.fontCaps==="smallCaps"||contextual.test(shown))return;

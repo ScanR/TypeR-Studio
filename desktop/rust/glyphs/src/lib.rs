@@ -3,6 +3,7 @@
 //! when the editor stops lettering or when the last font is released.
 use rustybuzz::Face;
 mod shaping;
+mod spans;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use tiny_skia_path::Path;
@@ -12,6 +13,8 @@ use mask::Mask;
 
 #[derive(Default)]
 struct Workspace {
+    shape: shaping::Plans,
+    spans: spans::Spans,
     font: Vec<u8>,
     alternate: Vec<u8>,
     data: Vec<u8>,
@@ -43,6 +46,8 @@ pub extern "C" fn font_bytes(n: usize) -> *mut u8 {
         s.paths.clear();
         s.strokes.clear();
         s.alternate.clear();
+        s.spans.reset();
+        s.shape.invalidate();
         s.font.resize(n, 0);
         s.font.as_mut_ptr()
     })
@@ -85,6 +90,7 @@ pub extern "C" fn fallback_bytes(n: usize) -> *mut u8 {
     }
     GLYPHS.with_borrow_mut(|s| {
         s.alternate.resize(n, 0);
+        s.shape.invalidate();
         s.alternate.as_mut_ptr()
     })
 }
@@ -106,17 +112,25 @@ pub extern "C" fn measure_text(tracking: f64, options: u32) -> *const f64 {
             let mut right = f64::NEG_INFINITY;
             let mut top = f64::NEG_INFINITY;
             let mut bottom = f64::INFINITY;
-            let advance = shaping::walk(&font, text, options, &s.alternate, tracking, |g| {
-                if let Some(b) = g.face.glyph_bounding_box(g.id) {
-                    let bearing = g.face.glyph_hor_side_bearing(g.id).unwrap_or(b.x_min);
-                    let x = g.x + f64::from(bearing) / g.em;
-                    left = left.min(x);
-                    right = right.max(x + (f64::from(b.x_max) - f64::from(b.x_min)) / g.em);
-                    top = top.max(g.y + f64::from(b.y_max) / g.em);
-                    bottom = bottom.min(g.y + f64::from(b.y_min) / g.em);
-                }
-                Some(())
-            })?;
+            let advance = shaping::walk(
+                &mut s.shape,
+                &font,
+                text,
+                options,
+                &s.alternate,
+                tracking,
+                |g| {
+                    if let Some(b) = g.face.glyph_bounding_box(g.id) {
+                        let bearing = g.face.glyph_hor_side_bearing(g.id).unwrap_or(b.x_min);
+                        let x = g.x + f64::from(bearing) / g.em;
+                        left = left.min(x);
+                        right = right.max(x + (f64::from(b.x_max) - f64::from(b.x_min)) / g.em);
+                        top = top.max(g.y + f64::from(b.y_max) / g.em);
+                        bottom = bottom.min(g.y + f64::from(b.y_min) / g.em);
+                    }
+                    Some(())
+                },
+            )?;
             let visible = |v: f64| if v.is_finite() { v } else { 0. };
             s.metrics = [
                 advance,
@@ -162,81 +176,92 @@ pub extern "C" fn add_text(
             }
             let font = Face::from_slice(&s.font, 0)?;
             let text = std::str::from_utf8(&s.data).ok()?;
-            let advance = shaping::walk(&font, text, options, &s.alternate, spacing / size, |g| {
-                let (font, id) = (g.face, g.id);
-                let k = size / g.em;
-                let mut dx = x + size * g.x;
-                let dy = y - size * g.y;
-                let Some(b) = font.glyph_bounding_box(id) else {
-                    return Some(());
-                };
-                let offset = i32::from(font.glyph_hor_side_bearing(id).unwrap_or(b.x_min))
-                    - i32::from(b.x_min);
-                dx += k * f64::from(offset);
-                if let std::collections::btree_map::Entry::Vacant(slot) = s.paths.entry(g.key) {
-                    let mut shape = path::Shape::default();
-                    font.outline_glyph(id, &mut shape)?;
-                    slot.insert(shape.path()?);
-                }
-                let p = &s.paths[&g.key];
-                s.drawn += p.len();
-                if s.drawn > 500_000 {
-                    return None;
-                }
-                s.ink.paint(p, dx, dy, k)?;
-                let dots = stroke > 0. && text.contains(['.', '…', ':', ';', '!', '?', '·', '。']);
-                let steps = if dots {
-                    (((stroke * 2. + edge) / (size * 0.075)).ceil() as usize).clamp(1, 20)
-                } else {
-                    1
-                };
-                // At a radius larger than a complete dot a stroker can
-                // fold the inner contour back over the outside. Sweep
-                // through the same intermediate radii as the editor.
-                for step in 0..=steps {
-                    let band = step != 0;
-                    let width = if band {
-                        if stroke == 0. {
-                            continue;
-                        }
-                        (stroke * 2. + edge) * step as f64 / steps as f64
-                    } else {
-                        edge
+            let advance = shaping::walk(
+                &mut s.shape,
+                &font,
+                text,
+                options,
+                &s.alternate,
+                spacing / size,
+                |g| {
+                    let (font, id) = (g.face, g.id);
+                    let k = size / g.em;
+                    let mut dx = x + size * g.x;
+                    let dy = y - size * g.y;
+                    let Some(b) = font.glyph_bounding_box(id) else {
+                        return Some(());
                     };
-                    if width <= 0. {
-                        continue;
+                    let offset = i32::from(font.glyph_hor_side_bearing(id).unwrap_or(b.x_min))
+                        - i32::from(b.x_min);
+                    dx += k * f64::from(offset);
+                    if let std::collections::btree_map::Entry::Vacant(slot) = s.paths.entry(g.key) {
+                        let mut shape = path::Shape::default();
+                        font.outline_glyph(id, &mut shape)?;
+                        slot.insert(shape.path()?);
                     }
-                    let join = !band && options & 16 != 0;
-                    let width = (width / k) as f32;
-                    let res = (zoom * k) as f32;
-                    let key = (g.key, width.to_bits(), res.to_bits(), join, band);
-                    if let std::collections::btree_map::Entry::Vacant(slot) = s.strokes.entry(key) {
-                        let path = path::expand(p, width, res, join, band)?;
-                        if path.len() > 65536 {
-                            return None;
-                        }
-                        slot.insert(path);
-                    }
-                    let (mask, initialized) = if band && step < steps {
-                        (&mut s.interior, &mut s.swept)
-                    } else if band {
-                        (&mut s.backing, &mut s.outlined)
-                    } else {
-                        (&mut s.edge, &mut s.edged)
-                    };
-                    if !*initialized {
-                        mask.reset(s.width, s.height);
-                        *initialized = true;
-                    }
-                    let path = &s.strokes[&key];
-                    s.drawn += path.len();
+                    let p = &s.paths[&g.key];
+                    s.drawn += p.len();
                     if s.drawn > 500_000 {
                         return None;
                     }
-                    mask.paint(path, dx, dy, k)?;
-                }
-                Some(())
-            })?;
+                    s.ink.paint(p, dx, dy, k)?;
+                    let dots =
+                        stroke > 0. && text.contains(['.', '…', ':', ';', '!', '?', '·', '。']);
+                    let steps = if dots {
+                        (((stroke * 2. + edge) / (size * 0.075)).ceil() as usize).clamp(1, 20)
+                    } else {
+                        1
+                    };
+                    // At a radius larger than a complete dot a stroker can
+                    // fold the inner contour back over the outside. Sweep
+                    // through the same intermediate radii as the editor.
+                    for step in 0..=steps {
+                        let band = step != 0;
+                        let width = if band {
+                            if stroke == 0. {
+                                continue;
+                            }
+                            (stroke * 2. + edge) * step as f64 / steps as f64
+                        } else {
+                            edge
+                        };
+                        if width <= 0. {
+                            continue;
+                        }
+                        let join = !band && options & 16 != 0;
+                        let width = (width / k) as f32;
+                        let res = (zoom * k) as f32;
+                        let key = (g.key, width.to_bits(), res.to_bits(), join, band);
+                        if let std::collections::btree_map::Entry::Vacant(slot) =
+                            s.strokes.entry(key)
+                        {
+                            let path = path::expand(p, width, res, join, band)?;
+                            if path.len() > 65536 {
+                                return None;
+                            }
+                            slot.insert(path);
+                        }
+                        let (mask, initialized) = if band && step < steps {
+                            (&mut s.interior, &mut s.swept)
+                        } else if band {
+                            (&mut s.backing, &mut s.outlined)
+                        } else {
+                            (&mut s.edge, &mut s.edged)
+                        };
+                        if !*initialized {
+                            mask.reset(s.width, s.height);
+                            *initialized = true;
+                        }
+                        let path = &s.strokes[&key];
+                        s.drawn += path.len();
+                        if s.drawn > 500_000 {
+                            return None;
+                        }
+                        mask.paint(path, dx, dy, k)?;
+                    }
+                    Some(())
+                },
+            )?;
             if expected > 0.0 && (advance * size - expected).abs() > 0.03 {
                 return None;
             }

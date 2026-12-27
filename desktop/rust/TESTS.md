@@ -24,7 +24,8 @@ La compilation `--features automation` accepte des commandes de test dans deux t
 | `engine`, `selection`, `patch`, `inpaint`, `healing`, `screentone`, `tones`, `detail`, `align` | Comparaison des pixels, des masques, des transformations et des états intermédiaires avec les workers et les algorithmes existants. Pour le bruit non déterministe, vérification des contraintes statistiques. |
 | `sfx` | Placement des lettres, tracés manuels, arcs, cercles, sens de lecture, ancrages, réédition, relecture des calques, mouvement collectif et retouches séparées. |
 | `range`, `rings` | Plages de couleurs RVB et Lab, points localisés, contours, limites des tracés Photoshop et annulation. Avec `--large`, le test passe sur les 16 777 216 couleurs et les 65 536 masques binaires 4 × 4. |
-| `layout` | Coupures de paragraphes sur 19 textes, tabulations, retrait de première ligne, césures, colonnes, équilibrage, ordre de lecture et cases du curseur, y compris les groupes d’émojis. |
+| `spans` | Compare chaque largeur réutilisée avec une composition indépendante. Vérifie les paires crénées, les ligatures, les accents et l’invalidation à la mesure suivante. |
+| `layout` | Coupures de paragraphes sur 20 textes, tabulations, retrait de première ligne, césures, colonnes, équilibrage, ordre de lecture et cases du curseur, y compris les groupes d’émojis. |
 | `screen` | Trames copiées à six pas et trois angles, dégradés, pinceau sur papier et encre seule, pixels verrouillés et masques. |
 | `bubble` | Détection des contours, pointes, doubles traits, couleurs, halos et fonds de page. Comparaison des coordonnées et pixels pendant le déplacement des poignées, avec angle, changement de forme et tractions successives. |
 | `rooms`, `leak`, `clean` | Position du texte et marges des bulles simples et doubles, bords ouverts, restauration du papier au clic, au rectangle et au lasso, historique et conservation du dessin. |

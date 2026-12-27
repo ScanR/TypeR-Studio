@@ -20,6 +20,7 @@ module.exports=function paragraphs(){
     ["englishLanguage","!?!  "],
     ["englishLanguage","a\u0301\u0302…"],
     ["standardFrenchLanguage",""],
+    ["germanLanguageReformed1996","Weiße Straße, WER zuerst ankommt, kauft zwölf süße Klöße."],
   ];
   const each=(index,variant)=>{
     const [language,text]=examples[index];

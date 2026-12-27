@@ -84,7 +84,7 @@ test("Paragraphs, dictionary hyphenation, caret boxes and line balance",async t=
       const PS=TypeRPhotoshop,doc={resolution:144};
       const segmenter=new Intl.Segmenter(undefined,{granularity:"grapheme"});
       let checked=0;
-      for(let i=0;i<paragraphs.examples.length;i++)for(let j of [0,1,3,5,9,10]){
+      for(let i=0;i<paragraphs.examples.length;i++)for(let j of [0,1,3,5,9,10,13,21]){
         const {rows,text}=paragraphs.each(i,j);
         const style=rows[0].style;
         const chars=Array.from(segmenter.segment(text),({segment})=>({ch:segment,style}));
