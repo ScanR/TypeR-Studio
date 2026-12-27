@@ -25166,7 +25166,7 @@
         ? { label: "Download the Photoshop Plugin", action: () => window.open(EXTENSION_ZIP, "_blank", "noopener") }
         : { label: "Download…", action: () => showDownloads() }]),
       { label: "Send Feedback…", action: () => window.TypeRFeedback && window.TypeRFeedback.show() },
-      { label: "Report a Problem", action: () => window.open("https://github.com/ScanR/TypeR/issues/new", "_blank", "noopener") },
+      { label: "Report a Problem", action: () => window.open("https://github.com/ScanR/TypeR-Studio/issues/new", "_blank", "noopener") },
       // The desktop app's log, to send with a problem (an app too old to keep one doesn't offer it)
       ...(DESKTOP && window.TypeRDesktop.showLog ? [{ label: "Show Log File", action: () => window.TypeRDesktop.showLog() }] : []),
       { label: "Discord Server", action: () => window.open(DISCORD, "_blank", "noopener") },
