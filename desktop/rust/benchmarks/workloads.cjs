@@ -176,6 +176,8 @@ module.exports={
   range:"("+require("./range.cjs")+")("+require("../tests/range-fixture.cjs")+")",
   asian:"("+require("./asian.cjs")+")("+require("../tests/asian-fixture.cjs")+")",
   feather:"("+require("./feather.cjs")+")()",
+  upscaled:"("+require("./upscaled.cjs")+")()",
+  upscaler:"("+require("../tests/tile-io.cjs")+")({benchmark:true})",
   vision:"("+require("./vision.cjs")+")("+require("../tests/prediction.cjs")+")",
   pen:"("+require("./pen.cjs")+")("+require("../tests/pen-fixture.cjs")+")",
   outline:"("+require("./outline.cjs")+")()",

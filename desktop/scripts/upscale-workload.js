@@ -1,7 +1,8 @@
 // Runs in either the Electron renderer or the Rust webview. Keep identical
 // model selection, tile, color, resize and alpha checks on the two paths.
 module.exports = async function run(source, paths) {
-  const worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
+  const worker = (!paths && TypeRDesktop.createUpscaleWorker?.()) ||
+    new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
   const read = key => paths ? new Uint8Array(require("fs").readFileSync(paths[key])) : TypeRDesktop.upscale.read(key);
   let device, tiles, count;
   function call(message) {
@@ -10,8 +11,10 @@ module.exports = async function run(source, paths) {
       worker.onmessage = ({ data }) => {
         if (data.done) { device = data.device; tiles = data.done; count = data.count; }
         else if (data.error) reject(Error(data.error));
+        else if (data.value?.pixels) resolve(TypeRDesktop.upscale.encodeCanvas(data.value));
         else resolve(data.value);
       };
+      if (message.file && !message.scan && !paths && TypeRDesktop.upscale.encodeCanvas) message.rawOutput = true;
       worker.postMessage(message);
     });
   }
@@ -22,6 +25,20 @@ module.exports = async function run(source, paths) {
     const scan = await call({ file: await page.convertToBlob(), scan: true });
     if (scan.key !== String(expected)) throw Error("Wrong model for " + height);
   }
+  // CoreGraphics may dither a grayscale texture when drawing it back in
+  // RGB. Check the samples stored in the PNG using the desktop reader.
+  async function open(blob) {
+    if (!paths && TypeRDesktop.readPicture) {
+      const file = new File([blob], "scaled.png", { type: blob.type });
+      const decoded = await TypeRDesktop.readPicture(file);
+      if (!decoded) throw Error("Cannot reopen UpscaleR output");
+      const canvas = new OffscreenCanvas(decoded.width, decoded.height);
+      canvas.getContext("2d").putImageData(decoded.image, 0, 0);
+      canvas.close = () => { canvas.width = 0; };
+      return canvas;
+    }
+    return createImageBitmap(blob);
+  }
   const results = [];
   for (const fill of ["#bbbbbb", "#e05c30"]) {
     const canvas = new OffscreenCanvas(29, 401);
@@ -31,7 +48,7 @@ module.exports = async function run(source, paths) {
     const file = await canvas.convertToBlob();
     const { key } = await call({ file, scan: true });
     await call({ model: await read(key) });
-    const output = await createImageBitmap(await call({ file, mono: key !== "color" }));
+    const output = await open(await call({ file, mono: key !== "color" }));
     // Sample the bottom strip, where a short final tile must reflect earlier rows.
     ctx.drawImage(output, 0, -798);
     if (tiles !== count) throw Error("Incomplete progress");
@@ -53,7 +70,7 @@ module.exports = async function run(source, paths) {
     const metadata = await call({ model: Uint8Array.fromBase64(encoded), imported: true });
     if (metadata.scale !== scale) throw Error("Wrong native scale");
     for (const target of [scale, 1.5]) {
-      const output = await createImageBitmap(await call({ file, target }));
+      const output = await open(await call({ file, target }));
       if (output.width !== Math.round(43 * target) || output.height !== Math.round(107 * target)) throw Error("Wrong output size");
       context.drawImage(output, 0, 0);
       const [r, g, b, a] = context.getImageData(5, 5, 1, 1).data;

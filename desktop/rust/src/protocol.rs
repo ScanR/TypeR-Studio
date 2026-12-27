@@ -263,7 +263,7 @@ impl Studio {
                 Err(error) => json!({"ok":false,"message":error.to_string()}),
             },
             op if op.starts_with("upscale/") => {
-                return self.upscale.call(self, &op[8..], args, body);
+                return self.upscale.call(self, &op[8..], args, bytes);
             }
             op if op.starts_with("local/") => {
                 return self.local_ai.call(self, &op[6..], args, body);

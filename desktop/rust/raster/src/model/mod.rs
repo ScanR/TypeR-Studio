@@ -6,6 +6,7 @@ mod input;
 mod merge;
 mod project;
 mod screen;
+mod upscale;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Tile {

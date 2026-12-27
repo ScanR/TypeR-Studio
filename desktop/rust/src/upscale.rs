@@ -286,7 +286,13 @@ impl Upscale {
         self.cancel();
         *self.output.lock().unwrap() = None;
     }
-    pub fn call(&self, studio: &Studio, action: &str, args: &Value, body: &[u8]) -> Result<Output> {
+    pub fn call(
+        &self,
+        studio: &Studio,
+        action: &str,
+        args: &Value,
+        body: Vec<u8>,
+    ) -> Result<Output> {
         if action == "status" {
             self.hardware.refresh();
             return Ok(Output::Json(self.describe()?));
@@ -306,7 +312,7 @@ impl Upscale {
         studio: &Studio,
         action: &str,
         args: &Value,
-        body: &[u8],
+        body: Vec<u8>,
         cancel: &Cancel,
     ) -> Result<Output> {
         let dir = self.dir();
@@ -339,7 +345,7 @@ impl Upscale {
                 *self.output.lock().unwrap() = Some(OutputFolder { id, path });
                 return Ok(Output::Json(result));
             }
-            "save-png" => {
+            "save-png" | "save-canvas" => {
                 let dir = self
                     .output
                     .lock()
@@ -350,9 +356,18 @@ impl Upscale {
                     .path
                     .clone();
                 let name = args["name"].as_str().context("Invalid PNG output")?;
-                return Ok(Output::Json(json!(save_png(&dir, name, body, cancel)?)));
+                let png = if action == "save-canvas" {
+                    let w = args["width"].as_u64().context("width")?;
+                    let h = args["height"].as_u64().context("height")?;
+                    cancel.check()?;
+                    crate::export::from_canvas(body, w as usize, h as usize, false, 100)
+                        .context("Invalid PNG output")?
+                } else {
+                    body
+                };
+                return Ok(Output::Json(json!(save_png(&dir, name, &png, cancel)?)));
             }
-            "cuda-tile" => return Ok(Output::Bytes(self.hardware.tile(args, body)?)),
+            "cuda-tile" => return Ok(Output::Bytes(self.hardware.tile(args, &body)?)),
             "cuda-load" | "trt-load" => {
                 let file = resource()?;
                 ensure!(file.name.ends_with(".onnx"), "Model");

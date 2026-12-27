@@ -3,6 +3,12 @@ const upscaleAction=(action,key)=>call("upscale/"+action,{key});
 desktop.upscale={
   output:()=>upscaleAction("output"),
   savePng:(id,name,bytes)=>call("upscale/save-png",{id,name},bytes),
+  saveCanvas:(id,name,{width,height,pixels})=>call("upscale/save-canvas",{id,name,width,height},pixels),
+  async encodeCanvas({width,height,pixels},signal){
+    const png=await call("encode/canvas",{width,height},pixels,signal);
+    if(!png?.byteLength)throw new DOMException("Invalid PNG output","DataError");
+    return new Blob([png],{type:"image/png"});
+  },
   closeOutput:id=>send("close-output",id),
   status:()=>upscaleAction("status"),
   choose:()=>upscaleAction("choose"),

@@ -88,4 +88,5 @@ test("UpscaleR real ONNX, scan models, RGB, grayscale, alpha and tiles",{skip:!p
     assert.ok(pixel[0]>100 && pixel[3]===255);
     assert.ok(key==="color"?pixel[0]>pixel[2]+50:pixel[0]===pixel[2]);
   }
+  await t.test("Real mixed chapter in the UpscaleR dialog",()=>require("./upscale-dialog.cjs")(page,work,t));
 });

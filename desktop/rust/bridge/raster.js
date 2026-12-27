@@ -64,6 +64,7 @@
     }catch{ /* A canvas may have been discarded. */ }
   };
   desktop.createPsdWorker=()=>rasterWorker("psd-worker.js");
+  desktop.createUpscaleWorker=()=>rasterWorker("upscale-worker.js");
   desktop.createMaterialWorker=()=>{
     const worker=rasterWorker("csp-worker.js");
     // A nested pack only supplies bytes. The worker has no file grants
