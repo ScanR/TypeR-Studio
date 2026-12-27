@@ -557,6 +557,34 @@
   };
   // Chunk the SIMD input so an 11 MP page never pins an extra page in
   // WebAssembly memory. Keep the original data until all chunks agree.
+  desktop.psdFilterData=(data,stride,left,top,width,height,gray)=>{
+    if(![stride,left,top,width,height].every(x=>Number.isSafeInteger(x)&&Math.abs(x)<0x40000000))return;
+    if(!(stride>0&&width>0&&height>0&&width<=300000&&height<=300000))return;
+    const count=data.length/4;
+    if(!raster||data.BYTES_PER_ELEMENT!==1||count%stride||count>32*1024*1024||width*height>128*1024*1024)return;
+    const api=planes(Math.max(count,Math.min(width*height,262144)));
+    if(!api?.psd_filter)return;
+    const src=api.plane(0,count);
+    if(!src)return;
+    bytes(api,src,data.length).set(data);
+    const n=api.psd_filter(width,height,left,top,stride,gray?1:0);
+    if(!n)return;
+    const encoded=bytes(api,api.psd_channel_data(),n).slice();
+    const lengths=new DataView(encoded.buffer);
+    let at=(gray?3:5)*4,offset=0;
+    function plane(){
+      const len=lengths.getUint32(offset,true);
+      offset+=4;
+      at+=len;
+      return {compressionMode:1,data:encoded.subarray(at-len,at)};
+    }
+    const channels=new Array(26);
+    channels[0]=plane();
+    if(!gray){channels[1]=plane();channels[2]=plane();}
+    channels[25]=plane();
+    const extra=Object.assign({top:0,left:0,bottom:height,right:width},plane());
+    if(at===encoded.length)return {channels,extra};
+  };
   desktop.psdHasColour=(data,levels)=>{
     if(!raster||data.length<65536||data.length%4||data.BYTES_PER_ELEMENT!==1||!(levels>0&&levels<=255))return;
     const block=65536;

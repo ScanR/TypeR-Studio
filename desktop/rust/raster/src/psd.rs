@@ -1,6 +1,7 @@
 //! Interleave uncompressed PSD planes in the worker that owns the input
 //! bytes. Bounded scratch space avoids a second full-file read and sending
 //! an uncompressed page through the host.
+mod filter;
 use std::cell::RefCell;
 const TILE: usize = 64 * 1024;
 thread_local! {static BLOCK:RefCell<Vec<u8>>=RefCell::new(vec![0;TILE*8]);}

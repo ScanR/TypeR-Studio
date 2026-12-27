@@ -1121,6 +1121,8 @@
     const H = doc.height;
     const pw = picture.width;
     const data = picture.getContext("2d").getImageData(0, 0, pw, picture.height).data;
+    const packed = window.TypeRDesktop?.psdFilterData?.(data, pw, left, top, W, H, colorMode === 1);
+    if (packed) return { id, top: 0, left: 0, bottom: H, right: W, depth: 8, ...packed };
     const x0 = Math.max(0, left);
     const x1 = Math.min(W, left + pw);
     const y0 = Math.max(0, top);
