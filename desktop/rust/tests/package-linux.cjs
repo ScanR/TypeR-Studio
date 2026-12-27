@@ -37,7 +37,13 @@ async function launch(root,bin,args,kind,image,notices){
   fs.writeFileSync(path.join(stage,"manifest.json"),JSON.stringify({version:1,rows:[],settings:settings.length,
     local:[[1,part.length,hash(part)]]}));
   run(bin,[...args,"--import-electron"],{...options,env:{...env,TYPER_TRANSFER_STAGE:stage}});
-  const receipt=JSON.parse(fs.readFileSync(path.join(stage,"receipt.json")));
+  const receiptPath=path.join(stage,"receipt.json");
+  const elapsed=Math.round(Date.now()-fs.statSync(receiptPath).mtimeMs);
+  // One second to persist localStorage. A previously blocked GTK loop
+  // would only close on unrelated activity, usually after ten seconds.
+  console.log("import exit after receipt",elapsed+"ms");
+  assert.ok(elapsed>=900&&elapsed<7000,"Import failed to honour its deadline");
+  const receipt=JSON.parse(fs.readFileSync(receiptPath));
   assert.ok(receipt.ok&&receipt.settings===settings.length,JSON.stringify(receipt));
   const child=spawn(bin,args,{...options,detached:true,stdio:["ignore","ignore","pipe"]});
   let output="",exit;

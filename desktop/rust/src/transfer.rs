@@ -155,6 +155,8 @@ pub fn run() -> Result<()> {
     let view = view.build(&window)?;
     let mut exit = None;
     let limit = Instant::now() + Duration::from_secs(30 * 60);
+    #[cfg(target_os = "linux")]
+    let mut wakeup = crate::wakeup::Wakeup::default();
     events.run(move |e, _, flow| {
         let _keep = (&view, &window, &context, &lock);
         if let Event::UserEvent(result) = e
@@ -177,6 +179,8 @@ pub fn run() -> Result<()> {
         } else {
             ControlFlow::WaitUntil(deadline)
         };
+        #[cfg(target_os = "linux")]
+        wakeup.schedule(flow);
     })
 }
 

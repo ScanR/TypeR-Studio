@@ -40,6 +40,8 @@ mod transfer;
 mod updates;
 mod upscale;
 mod util;
+#[cfg(target_os = "linux")]
+mod wakeup;
 mod window;
 
 use anyhow::Result;
@@ -223,6 +225,8 @@ fn run() -> Result<()> {
     #[cfg(not(windows))]
     let mut board = None;
     let mut accounts = accounts::Accounts::new(&studio);
+    #[cfg(target_os = "linux")]
+    let mut wakeup = wakeup::Wakeup::default();
     events.run(move |event, target, flow| {
         let _keep = &context;
         #[cfg(target_os = "macos")]
@@ -616,5 +620,7 @@ fn run() -> Result<()> {
         } else {
             ControlFlow::Wait
         };
+        #[cfg(target_os = "linux")]
+        wakeup.schedule(flow);
     })
 }
