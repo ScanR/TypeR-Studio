@@ -146,13 +146,14 @@ window.TypeRLettering = function (host) {
     const before = textOf(layer), lt = layer.params.layerText;
     const old = [...before.matchAll(/\S+/gu)], words = value.match(/\S+/gu) || [];
     if (!value.includes("\r") && old.length <= 256 && old.length === words.length && !/-\r/.test(before)) {
-      let next = layer;
-      for (let i=words.length-1;i>=0;i--) {
+      const hits = [], changes = [];
+      for (let i=0;i<words.length;i++) {
         if (words[i] === old[i][0]) continue;
         const start = old[i].index;
-        next = host.replaced(next,[{start,end:start+old[i][0].length}],words[i]);
+        hits.push({start,end:start+old[i][0].length});
+        changes.push(words[i]);
       }
-      return {...next};
+      return hits.length ? host.replaced(layer,hits,changes) : {...layer};
     }
     if (before.includes("\r") && !value.includes("\r") && !lt.textShape?.[0]?.box) {
       const vertical = lt.orientation === "vertical";

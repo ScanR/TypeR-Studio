@@ -161,6 +161,7 @@ module.exports={
   clean:"("+require("./clean.cjs")+")("+require("../tests/clean-fixture.cjs")+")",
   folders:"("+require("./folders.cjs")+")()",
   drop:"("+require("./drop.cjs")+")()",
+  edits:require("./edits.cjs"),
   history:require("./history.cjs"),
   actions:require("./actions.cjs"),
   hit:"("+require("./hit.cjs")+")()",

@@ -364,11 +364,14 @@ window.TypeRStudioTools = function (host) {
     if (issue) await moveTo(issue.item,issue.index);
   }
   function replaced(layer, hits, replacement) {
-    const lt = { ...layer.params.layerText };
-    for (const {start,end} of hits.slice().reverse()) {
-      const after = lt.textKey.slice(0,start)+replacement+lt.textKey.slice(end);
+    const changed = window.TypeRDesktop?.replaceText?.(layer.params.layerText,hits,replacement);
+    const lt = changed || { ...layer.params.layerText };
+    if (!changed) for (let i=hits.length-1;i>=0;i--) {
+      const {start,end} = hits[i];
+      const word = Array.isArray(replacement) ? replacement[i] : replacement;
+      const after = lt.textKey.slice(0,start)+word+lt.textKey.slice(end);
       lt.textStyleRange = PS.rangesAfterEdit(lt,after,[start,end]);
-      const move = (at) => at <= start ? at : at < end ? start + replacement.length : at + replacement.length - (end-start);
+      const move = (at) => at <= start ? at : at < end ? start + word.length : at + word.length - (end-start);
       if (lt.paragraphStyleRange) lt.paragraphStyleRange = lt.paragraphStyleRange.map((r) => ({...r,from:move(r.from),to:move(r.to)}));
       lt.textKey = after;
     }

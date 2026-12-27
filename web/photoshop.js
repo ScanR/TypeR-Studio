@@ -12511,18 +12511,22 @@
         return style;
       };
       if (patch && range) {
-        const before = lt.textStyleRange;
-        const made = new Map();
-        const styles = [];
-        for (let at = 0; at < lt.textKey.length; at++) {
-          const source = (before.find((item) => at >= item.from && at < item.to) || before[before.length - 1]).textStyle;
-          if (at < range[0] || at >= range[1]) styles.push(source);
-          else {
-            if (!made.has(source)) made.set(source, patched(clone(source)));
-            styles.push(made.get(source));
+        const result = window.TypeRDesktop?.patchStyles?.(lt, range, patched);
+        if (result) lt.textStyleRange = result;
+        else {
+          const before = lt.textStyleRange;
+          const made = new Map();
+          const styles = [];
+          for (let at = 0; at < lt.textKey.length; at++) {
+            const source = (before.find((item) => at >= item.from && at < item.to) || before[before.length - 1]).textStyle;
+            if (at < range[0] || at >= range[1]) styles.push(source);
+            else {
+              if (!made.has(source)) made.set(source, patched(clone(source)));
+              styles.push(made.get(source));
+            }
           }
+          lt.textStyleRange = rangesFromStyles(styles, before[0].textStyle);
         }
-        lt.textStyleRange = rangesFromStyles(styles, before[0].textStyle);
       } else if (patch) lt.textStyleRange.forEach((item) => patched(item.textStyle));
       if (paragraphPatch) lt.paragraphStyleRange.forEach((range) => Object.assign(range.paragraphStyle, paragraphPatch));
       const next = Object.assign({}, layer, { params, raster: null });
@@ -19681,15 +19685,21 @@
         const params = clone(shared);
         const set = params.layerText;
         set.textKey = chars.map((c) => c.ch).join("");
-        set.textStyleRange = rangesFromStyles(chars.map((c) => styleAt(c.at)), styles[0].textStyle);
-        const ranges = [];
-        chars.forEach((c, k) => {
-          const range = paragraphAt(c.at);
-          const last = ranges[ranges.length - 1];
-          if (last && last.range === range) last.to = k + 1;
-          else ranges.push({ range, from: k, to: k + 1 });
-        });
-        set.paragraphStyleRange = ranges.map((item) => Object.assign(clone(item.range), { from: item.from, to: item.to }));
+        const selected = window.TypeRDesktop?.copyStyles?.(lt, chars);
+        if (selected) {
+          set.textStyleRange = selected.text;
+          set.paragraphStyleRange = selected.paras;
+        } else {
+          set.textStyleRange = rangesFromStyles(chars.map((c) => styleAt(c.at)), styles[0].textStyle);
+          const ranges = [];
+          chars.forEach((c, k) => {
+            const range = paragraphAt(c.at);
+            const last = ranges[ranges.length - 1];
+            if (last && last.range === range) last.to = k + 1;
+            else ranges.push({ range, from: k, to: k + 1 });
+          });
+          set.paragraphStyleRange = ranges.map((item) => Object.assign(clone(item.range), { from: item.from, to: item.to }));
+        }
         if (!said && (firstStrongOf(set.textKey) || "ltr") !== direction) set.paragraphStyleRange.forEach((range) => { range.paragraphStyle = Object.assign({}, range.paragraphStyle, { directionType: direction === "rtl" ? "dirRightToLeft" : "dirLeftToRight" }); });
         if (point) set.textShape = [{ textType: "point", orientation: verticalOf(lt) ? "vertical" : "horizontal" }];
         else if (fit) boxShape(set).box.fit = fit;
@@ -21348,6 +21358,8 @@
   };
   // A selected range also tells identical letters on either side of the edit apart.
   const rangesAfterEdit = (lt, after, selection) => {
+    const result = window.TypeRDesktop?.editText?.(lt, after, selection);
+    if (result) return result;
     const before = String(lt.textKey || "");
     const ranges = lt.textStyleRange;
     const styleAt = (index) => (ranges.find((range) => index >= range.from && index < range.to) || ranges[index < 0 ? 0 : ranges.length - 1]).textStyle;

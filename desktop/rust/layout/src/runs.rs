@@ -1,11 +1,13 @@
 //! Map Photoshop's possibly overlapping style ranges to flat display
 //! runs. Styles are referred to by identity. The first covering range
 //! always wins, with the final style used for gaps and the trailing end.
+mod edit;
 use std::cell::RefCell;
 const MAX: usize = 1024 * 1024;
 #[derive(Default)]
 struct Workspace {
     mask: Vec<u8>,
+    edit: edit::Edit,
     ranges: Vec<[u32; 3]>,
     owners: Vec<u32>,
     next: Vec<usize>,
@@ -22,8 +24,7 @@ fn next_open(links: &mut [usize], mut i: usize) -> usize {
 }
 
 impl Workspace {
-    fn assign(&mut self) {
-        let n = self.mask.len();
+    fn assign(&mut self, n: usize) {
         self.owners.clear();
         let fallback = self.ranges.last().map_or(u32::MAX, |q| q[2]);
         self.owners.resize(n, fallback);
@@ -58,7 +59,7 @@ impl Workspace {
     }
     fn parse(&mut self) {
         self.results.clear();
-        self.assign();
+        self.assign(self.mask.len());
         let mut line = 0;
         let mut current = None;
         let mut i = 0;
@@ -135,7 +136,7 @@ mod tests {
             for id in 0..n {
                 s.ranges.push([step(), step(), id % 13]);
             }
-            s.assign();
+            s.assign(s.mask.len());
             for (i, &v) in s.owners.iter().enumerate() {
                 let at = i as u32;
                 let expect = s

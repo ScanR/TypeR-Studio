@@ -219,6 +219,147 @@
       slot.current=slot.cuts=null;
     }
   }
+  // Style objects can contain fields from Photoshop unknown to this
+  // version. Rust operates on their indices, not a whitelist of fields.
+  const textLimit=1048576;
+  function editInput(api,lt,ranges,units,changes,markers,paragraphs=false){
+    const n=lt.textKey.length;
+    if(n>textLimit||!ranges?.length||ranges.length>textLimit||units>2*textLimit||changes>textLimit||markers>textLimit)return;
+    const ptr=api.edit_input(n,ranges.length,units,changes,markers);
+    if(!ptr)return;
+    const records=new Uint32Array(api.memory.buffer,api.runs_styles(),ranges.length*3);
+    for(let i=0;i<ranges.length;i++){
+      const {from,to,textStyle}=ranges[i];
+      if(!Number.isInteger(from)||!Number.isInteger(to)||from>0xffffffff||to>0xffffffff||(!textStyle&&!paragraphs))return;
+      records[i*3]=Math.max(0,from);
+      records[i*3+1]=Math.max(0,to);
+      records[i*3+2]=i|(!paragraphs&&textStyle.kerning?0x80000000:0);
+    }
+    return ptr;
+  }
+  function putText(chars,pos,text){
+    for(let i=0;i<text.length;i++)chars[pos+i]=text.charCodeAt(i);
+    return pos+text.length;
+  }
+  function editOutput(api,count,ranges,patch){
+    if(!count)return;
+    const data=new Uint32Array(api.memory.buffer,api.runs_data(),count*4);
+    const list=[],changed=patch&&new Map();
+    let previous;
+    for(let i=0;i<data.length;i+=4){
+      const fix=data[i+3];
+      let style=ranges[data[i+2]].textStyle;
+      if(fix===0xfffffffe){
+        if(!changed.has(style))changed.set(style,patch(JSON.parse(JSON.stringify(style))));
+        style=changed.get(style);
+      }else if(fix){
+        style={...style};
+        delete style.kerning;
+        const auto=fix!==0xffffffff&&ranges[fix-1].textStyle.autoKern;
+        if(auto)style.autoKern=auto;
+        else delete style.autoKern;
+      }
+      // As in the web editor, equal adjacent styles become one deep
+      // copy. Never share a mutable colour or stroke with a past state.
+      const key=JSON.stringify(style);
+      if(key===previous)list[list.length-1].to=data[i+1];
+      else list.push({from:data[i],to:data[i+1],textStyle:JSON.parse(key)});
+      previous=key;
+    }
+    return list;
+  }
+  desktop.editText=(lt,after,selection)=>engine(null,api=>{
+    const before=lt.textKey;
+    if(typeof before!=="string"||typeof after!=="string"||after.length>textLimit)return;
+    const [a,b]=selection||[0xffffffff,0xffffffff];
+    if(!Number.isInteger(a)||!Number.isInteger(b)||a<0||b<a||selection&&b>before.length)return;
+    const units=before.length+after.length;
+    const ptr=editInput(api,lt,lt.textStyleRange,units,0,0);
+    if(!ptr)return;
+    const chars=new Uint16Array(api.memory.buffer,ptr,units);
+    putText(chars,putText(chars,0,before),after);
+    return editOutput(api,api.edit_apply(0,a,b),lt.textStyleRange);
+  });
+  desktop.replaceText=(lt,hits,replacement)=>engine(null,api=>{
+    if(typeof lt.textKey!=="string"||!hits?.length||hits.length>textLimit)return;
+    const variable=Array.isArray(replacement);
+    const paragraphs=lt.paragraphStyleRange||[];
+    const n=lt.textKey.length;
+    if(variable?replacement.length!==hits.length:typeof replacement!=="string")return;
+    let units=n;
+    if(variable){
+      for(const value of replacement){
+        if(typeof value!=="string")return;
+        units+=value.length;
+        if(units>2*textLimit)return;
+      }
+    }else units+=replacement.length;
+    const ptr=editInput(api,lt,lt.textStyleRange,units,hits.length,paragraphs.length*2);
+    if(!ptr)return;
+    const chars=new Uint16Array(api.memory.buffer,ptr,units);
+    const jobs=new Uint32Array(api.memory.buffer,api.edit_changes(),hits.length*4);
+    const markers=new Uint32Array(api.memory.buffer,api.edit_markers(),paragraphs.length*2);
+    let at=putText(chars,0,lt.textKey);
+    if(!variable)putText(chars,n,replacement);
+    for(let i=0;i<hits.length;i++){
+      const {start,end}=hits[i];
+      if(!Number.isInteger(start)||!Number.isInteger(end)||start<0||end<start||end>n)return;
+      const text=variable?replacement[i]:replacement;
+      jobs[i*4]=start;jobs[i*4+1]=end;
+      jobs[i*4+2]=at;jobs[i*4+3]=text.length;
+      if(variable)at=putText(chars,at,text);
+    }
+    for(let i=0;i<paragraphs.length;i++){
+      const {from,to}=paragraphs[i];
+      if(!Number.isInteger(from)||!Number.isInteger(to)||from<0||to<0||from>0xffffffff||to>0xffffffff)return;
+      markers[i*2]=from;markers[i*2+1]=to;
+    }
+    const styles=editOutput(api,api.edit_apply(1,0,0),lt.textStyleRange);
+    if(!styles)return;
+    const result=new Uint16Array(api.memory.buffer,api.edit_text(),api.edit_size());
+    let textKey="";
+    for(let i=0;i<result.length;i+=8192)textKey+=String.fromCharCode(...result.subarray(i,i+8192));
+    const out={...lt,textKey,textStyleRange:styles};
+    if(lt.paragraphStyleRange){
+      const edges=new Uint32Array(api.memory.buffer,api.edit_markers(),paragraphs.length*2);
+      out.paragraphStyleRange=paragraphs.map((p,i)=>({...p,from:edges[2*i],to:edges[2*i+1]}));
+    }
+    return out;
+  });
+  desktop.patchStyles=(lt,range,patch)=>engine(null,api=>{
+    const [a,b]=range;
+    if(!Number.isInteger(a)||!Number.isInteger(b)||a<0||b<0||a>0xffffffff||b>0xffffffff||typeof lt.textKey!=="string")return;
+    if(!editInput(api,lt,lt.textStyleRange,0,0,0))return;
+    return editOutput(api,api.edit_apply(2,a,b),lt.textStyleRange,patch);
+  });
+  desktop.copyStyles=(lt,letters)=>engine(null,api=>{
+    if(typeof lt.textKey!=="string"||!letters.length)return;
+    const n=letters.length;
+    const extract=(ranges,paragraph)=>{
+      if(!editInput(api,lt,ranges,0,0,n,paragraph))return;
+      const points=new Uint32Array(api.memory.buffer,api.edit_markers(),n);
+      for(let i=0;i<n;i++){
+        const at=letters[i].at;
+        if(!Number.isInteger(at)||at<0||at>=lt.textKey.length)return;
+        points[i]=at;
+      }
+      const count=api.edit_apply(3,0,0);
+      if(!count)return;
+      if(!paragraph)return editOutput(api,count,ranges);
+      const data=new Uint32Array(api.memory.buffer,api.runs_data(),count*4);
+      const result=[];
+      let previous;
+      for(let i=0;i<count*4;i+=4){
+        const source=ranges[data[i+2]];
+        if(source===previous)result[result.length-1].to=data[i+1];
+        else result.push({...JSON.parse(JSON.stringify(source)),from:data[i],to:data[i+1]});
+        previous=source;
+      }
+      return result;
+    };
+    const text=extract(lt.textStyleRange,false),paras=extract(lt.paragraphStyleRange,true);
+    if(text&&paras)return {text,paras};
+  });
   // Keys can be either Photoshop's four-character codes or string IDs.
   // Let ATN resolve those aliases before passing typed values to Rust.
   function actionUnit(v){
