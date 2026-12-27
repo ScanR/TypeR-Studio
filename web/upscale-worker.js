@@ -2,6 +2,9 @@
 // context on each side. Multiples of 16 preserve the 2x model's pixel phase.
 "use strict";
 const BORDER = 24, GPU_STEP = 400, SMALL_STEP = 144;
+// Models trimming their output (waifu2x) need tiles of 48n + 16 px, and more
+// context than the 28 px the widest of them removes.
+const CROP_BORDER = 32, CROP_STEP = 48;
 let raster;
 const Half = self.Float16Array || Uint16Array;
 const raw = data => new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
@@ -42,13 +45,17 @@ function outputNumber(tensor, index) {
 let gpuStep = GPU_STEP;
 let scale = 2, custom = null;
 function grid(width, height, limit) {
-  const plan = raster?.upscale_grid?.(width, height, limit, custom?.width || 0, custom?.height || 0, custom?.border ?? BORDER);
+  const align = custom?.crop ? CROP_STEP : 16;
+  limit -= limit % align;
+  const border = custom?.border ?? BORDER;
+  const step = length => align * Math.ceil(length / Math.ceil(length / limit) / align);
+  // The compiled grid only knows steps of 16: give it the size of these tiles.
+  const side = (length, fixed) => fixed || (custom?.crop ? step(length) + 2 * border : 0);
+  const plan = raster?.upscale_grid?.(width, height, limit, side(width, custom?.width), side(height, custom?.height), border);
   if (plan) {
     const [dx, dy, w, h, border, count] = new Uint32Array(raster.memory.buffer, plan, 6);
     return { dx, dy, w, h, border, count, work: w * h * count, compiled: true };
   }
-  const step = length => 16 * Math.ceil(length / Math.ceil(length / limit) / 16);
-  const border = custom?.border ?? BORDER;
   const dx = custom?.width ? custom.width - 2 * border : step(width);
   const dy = custom?.height ? custom.height - 2 * border : step(height);
   const w = dx + 2 * border, h = dy + 2 * border;
@@ -109,6 +116,8 @@ async function cpu() {
   device = "CPU";
 }
 // Probe an actual tile. Many ONNX exporters leave output sizes symbolic.
+// waifu2x models also trim the edges of their output. Two tile sizes tell the
+// trim apart from the scale: a 4x model turns 64 px into 192, not 256.
 async function inspect() {
   const [input] = session.inputMetadata;
   const [output] = session.outputMetadata;
@@ -128,10 +137,18 @@ async function inspect() {
   const [n, a, b, d] = result.dims;
   const interleaved = [1, 3, 4].includes(d);
   const colors = interleaved ? d : a;
-  const factor = (interleaved ? b : d) / w;
+  const across = interleaved ? b : d;
+  let factor = across / w, crop = 0;
+  if (!width && !height) {
+    const wider = await runModel(allocate((w + CROP_STEP) * h), w + CROP_STEP, h);
+    factor = (wider.dims[interleaved ? 2 : 3] - across) / CROP_STEP;
+    crop = (w * factor - across) / 2;
+  }
   if (result.dims.length !== 4 || n !== 1 || ![1, 3, 4].includes(colors) ||
-      !Number.isInteger(factor) || factor < 1 || factor > 8 || (interleaved ? a : b) !== h * factor) throw Error("ONNX scale");
-  Object.assign(custom, { colors, interleaved });
+      !Number.isInteger(factor) || factor < 1 || factor > 8 || (interleaved ? a : b) !== h * factor - 2 * crop ||
+      !Number.isInteger(crop) || crop < 0 || crop > CROP_BORDER * factor) throw Error("ONNX scale");
+  Object.assign(custom, { colors, interleaved, crop });
+  if (crop) custom.border = CROP_BORDER;
   scale = factor;
 }
 function allocate(plane) {
@@ -158,9 +175,25 @@ async function infer(pixels, w, h) {
   }
   const { data, dims, type } = await runModel(pixels, w, h);
   const colors = custom?.colors || 3;
-  const expected = custom?.interleaved ? [1, h * scale, w * scale, colors] : [1, colors, h * scale, w * scale];
+  const crop = custom?.crop || 0;
+  const tw = w * scale - 2 * crop, th = h * scale - 2 * crop;
+  const expected = custom?.interleaved ? [1, th, tw, colors] : [1, colors, th, tw];
   if (dims.join() !== expected.join()) throw Error("ONNX output");
-  return type === "float32" ? data : new Half(data.buffer, data.byteOffset, data.length);
+  const result = type === "float32" ? data : new Half(data.buffer, data.byteOffset, data.length);
+  return crop ? untrim(result, tw, th, crop, colors) : result;
+}
+// Put a trimmed output back at its place in a full tile. The missing edges
+// always fall in the discarded border.
+let full;
+function untrim(result, tw, th, crop, colors) {
+  const w = tw + 2 * crop, h = th + 2 * crop;
+  const planes = custom.interleaved ? 1 : colors, lane = custom.interleaved ? colors : 1;
+  if (full?.length !== w * h * colors || full.constructor !== result.constructor) full = new result.constructor(w * h * colors);
+  for (let p = 0; p < planes; p++) for (let y = 0; y < th; y++) {
+    const from = (p * th + y) * tw * lane;
+    full.set(result.subarray(from, from + tw * lane), ((p * h + y + crop) * w + crop) * lane);
+  }
+  return full;
 }
 function classify(bitmap) {
   const { width, height } = bitmap;

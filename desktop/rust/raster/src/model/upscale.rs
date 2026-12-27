@@ -27,7 +27,7 @@ impl Grid {
         if !(1..=32767).contains(&width)
             || !(1..=32767).contains(&height)
             || !(1..=2048).contains(&limit)
-            || border > 24
+            || border > 32
         {
             return None;
         }
@@ -527,6 +527,10 @@ mod tests {
                 assert_eq!(g.offset(x, 0), Some(0));
             }
         }
+        // Tiles of waifu2x models: 48n + 16 px, with a wider border.
+        let g = Grid::new(700, 530, 384, 448, 352, 32).unwrap();
+        assert_eq!([g.dx, g.dy, g.count()], [384, 288, 4]);
+        assert!(Grid::new(700, 530, 384, 448, 352, 33).is_none());
         assert!(Grid::new(1, 1, 0, 0, 0, 1).is_none());
         assert!(Grid::new(1024, 500, 144, 48, 20, 24).is_none());
         assert!(Grid::new(usize::MAX, 1, 208, 0, 0, 0).is_none());
