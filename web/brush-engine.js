@@ -381,6 +381,14 @@
     // What was read of a tip at a point: its alpha, and its share of the second colour (or its
     // red, with green and blue in g2 and g3)
     const sample = { a: 0, g: 0, g2: 0, g3: 0 };
+    // A colored tip stores RGB directly. A monochrome one stores the mix
+    // of the current colors, even when it follows a colored tip.
+    const tipInk = (tile, i, d, level) => {
+      if (tile.c && !level.rgb) {
+        const f = sample.g;
+        lay(tile, i, d, color[0] + (sub[0] - color[0]) * f, color[1] + (sub[1] - color[1]) * f, color[2] + (sub[2] - color[2]) * f);
+      } else lay(tile, i, d, sample.g, sample.g2, sample.g3);
+    };
     // A tip's level for a dab `across` pixels wide: the smallest one still as large. Without
     // anti-aliasing a pixel is one pixel of the tip, read from a level twice as fine: averaged
     // down, the small marks of a tip would all fall under the half that makes a pixel.
@@ -522,7 +530,7 @@
               if (texture) d = papered(texture, d, px + 0.5, py + 0.5, density);
               if (!(d > 0)) continue;
               if (!tile) tile = tileAt(tx, ty);
-              lay(tile, (py - ty * TILE) * TILE + (px - tx * TILE), d, sample.g, sample.g2, sample.g3);
+              tipInk(tile, (py - ty * TILE) * TILE + (px - tx * TILE), d, level);
             }
           }
         }
@@ -595,7 +603,7 @@
               if (texture) d = papered(texture, d, x, y, density);
               if (!(d > 0)) continue;
               if (!tile) tile = tileAt(tx, ty);
-              lay(tile, (py - ty * TILE) * TILE + (px - tx * TILE), d, sample.g, sample.g2, sample.g3);
+              tipInk(tile, (py - ty * TILE) * TILE + (px - tx * TILE), d, level);
             }
           }
         }
