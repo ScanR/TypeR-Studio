@@ -74,6 +74,7 @@ test("Grouped undo for long actions",async t=>{
   await t.test("the History panel displays the action name even for a single command",async()=>{
     const report=await app.evaluate(async()=>{
       const PS=TypeRPhotoshop,{ops}=PS,A=TypeRActions,M=TypeRATN.make,ATN=TypeRATN;
+      const other=ops.newDocument({name:"Not active.psd",width:160,height:80,resolution:72,background:"#ffffff"});
       const doc=ops.newDocument({name:"One.psd",width:160,height:80,resolution:72,background:"#ffffff"});
       ops.newLayer("Draft");
       const rows=()=>({expected:doc.history[doc.historyIndex].name,shown:document.querySelector("#history li.is-on .history__name")?.textContent});
@@ -86,7 +87,7 @@ test("Grouped undo for long actions",async t=>{
       }
       ops.undo();names.push(rows());
       ops.redo();names.push(rows());
-      ops.closeDoc(doc);
+      ops.closeDoc(doc);ops.closeDoc(other);
       return names;
     });
     for(const {expected,shown} of report)assert.equal(shown,expected);

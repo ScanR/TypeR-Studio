@@ -1368,12 +1368,16 @@
   const groupHistory = (marks, action, only) => {
     if (!playback.single) return;
     const name = fill(T("Action: {name}"), { name: ATN.displayName(action.name) });
-    app.docs.forEach((d) => {
+    // A history event refreshes the front page. Group it first, before any
+    // other page can trigger a refresh with its intermediate steps.
+    const group = (d) => {
       if (only && d !== only && marks.has(d)) return;
       const prefix = marks.get(d) || [d.openStep || d.history[0]];
       const from = prefix[prefix.length - 1]?.id;
-      if (from) ops.groupHistory(d, from, name, prefix);
-    });
+      if (from && from !== d.history[d.historyIndex]?.id) ops.groupHistory(d, from, name, prefix);
+    };
+    if (app.doc) group(app.doc);
+    for (const d of app.docs) if (d !== app.doc) group(d);
   };
 
   const newSummary = () => ({ played: 0, disabled: 0, errors: [] });
