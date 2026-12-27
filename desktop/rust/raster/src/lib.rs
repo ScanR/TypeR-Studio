@@ -1,5 +1,5 @@
 //! Synchronous raster operations, one WebAssembly instance per live stroke.
-//! The stylus, pressure curves and stabilizer stay in the shared editor.
+//! Input dynamics and the stabilizer are shared across live ink and previews.
 mod blend;
 mod blur;
 mod brush;
@@ -24,11 +24,12 @@ mod scale;
 mod sfx;
 mod stencil;
 mod styles;
+mod stylus;
 mod textmask;
 mod wand;
 mod warp;
 
-use brush::{Box2, Brush, Point};
+use brush::{Box2, Brush};
 use sample::{Level, Paper};
 use std::cell::RefCell;
 
@@ -100,10 +101,6 @@ pub extern "C" fn brush_begin(channels: usize, hard: u32, darken: u32, inner: f6
     })
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn brush_clear() {
-    with(|s| s.brush.reset());
-}
-#[unsafe(no_mangle)]
 pub extern "C" fn brush_tip(w: usize, h: usize, c: usize) -> *mut u8 {
     with(|s| {
         let Some(mut level) = Level::new(w, h, c) else {
@@ -112,134 +109,6 @@ pub extern "C" fn brush_tip(w: usize, h: usize, c: usize) -> *mut u8 {
         let p = level.data.as_mut_ptr();
         s.levels.push(level);
         p
-    })
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn brush_paper(
-    width: usize,
-    height: usize,
-    scale: f64,
-    cos: f64,
-    sin: f64,
-    density: f64,
-    mode: u32,
-    per_dab: u32,
-) -> *mut f32 {
-    with(|s| {
-        let Some(n) = area(width, height) else {
-            return std::ptr::null_mut();
-        };
-        let mut light = vec![0.; n];
-        let p = light.as_mut_ptr();
-        s.paper = Some(Paper {
-            width,
-            height,
-            scale,
-            cos,
-            sin,
-            density,
-            mode,
-            per_dab: per_dab != 0,
-            light,
-        });
-        p
-    })
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn brush_dab(
-    tip: usize,
-    x: i32,
-    y: i32,
-    right: i32,
-    bottom: i32,
-    cx: f64,
-    cy: f64,
-    w: f64,
-    h: f64,
-    cos: f64,
-    sin: f64,
-    flow: f64,
-    flip: u32,
-    density: f64,
-) {
-    with(|s| {
-        let level = s.levels.get(tip.wrapping_sub(1));
-        s.brush.dab(
-            level,
-            Box2 {
-                x,
-                y,
-                right,
-                bottom,
-            },
-            cx,
-            cy,
-            w,
-            h,
-            cos,
-            sin,
-            flow,
-            flip,
-            density,
-            s.paper.as_ref().filter(|v| v.per_dab),
-        );
-    })
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn brush_band(
-    tip: usize,
-    x: i32,
-    y: i32,
-    right: i32,
-    bottom: i32,
-    fx: f64,
-    fy: f64,
-    fnx: f64,
-    fny: f64,
-    fh: f64,
-    fu: f64,
-    tx: f64,
-    ty: f64,
-    tnx: f64,
-    tny: f64,
-    th: f64,
-    tu: f64,
-    flow: f64,
-    density: f64,
-    quarter: u32,
-) {
-    let from = Point {
-        x: fx,
-        y: fy,
-        nx: fnx,
-        ny: fny,
-        half: fh,
-        u: fu,
-    };
-    let to = Point {
-        x: tx,
-        y: ty,
-        nx: tnx,
-        ny: tny,
-        half: th,
-        u: tu,
-    };
-    with(|s| {
-        s.brush.band(
-            s.levels.get(tip.wrapping_sub(1)),
-            Box2 {
-                x,
-                y,
-                right,
-                bottom,
-            },
-            from,
-            to,
-            flow,
-            density,
-            quarter,
-            s.paper.as_ref().filter(|v| v.per_dab),
-        )
     })
 }
 #[unsafe(no_mangle)]

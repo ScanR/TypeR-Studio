@@ -5160,6 +5160,7 @@
   const endPreset = (doc, live) => {
     const pt = live.preset;
     ptShow(pt, live, unionOf(pt.pending, pt.stroke.end()));
+    pt.stroke.dispose?.();
     const box = live.box;
     const found = box ? ptEntry(pt) : null;
     const pieces = [];

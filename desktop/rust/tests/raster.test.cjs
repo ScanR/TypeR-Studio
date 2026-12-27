@@ -16,7 +16,7 @@ test("Synchronous Rust brush against the web editor",async t=>{
       const dyn={size:{pressure:{min:.22},tilt:{min:.55}},flow:{random:{min:.63},velocity:{min:.71}}};
       const settings={size:span,hardness:kind==="round"?.67:1,opacity:.73,thickness:.87,gap:.17,flow:.51,angle,angleBy:{line:!ribbon,random:.41},
         dyn,antialias:hard?0:1,tipOrder:order??1,darken,ribbon,flipX:2,flipY:2};
-      if(spray)settings.spray={size:11,bias:.27,density:5,angleBy:{center:true,random:.34}};
+      if(spray)settings.spray={size:11,bias:.27,density:5,angle:0,angleBy:{center:true,random:.34}};
       if(edge)settings.edge={width:edge===true?3.3:edge,darkness:.43,opacity:.84};
       if(taper)settings.taper={type:1,inRatio:.19,outRatio:.44,targets:{size:.29,flow:.21}};
       let seed=1057;

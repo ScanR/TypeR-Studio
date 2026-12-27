@@ -43,6 +43,7 @@ impl Box2 {
         (y - self.y) as usize * self.width() + (x - self.x) as usize
     }
 }
+#[derive(Clone, Copy, Default)]
 pub struct Point {
     pub x: f64,
     pub y: f64,
@@ -87,6 +88,7 @@ impl Tile {
 #[derive(Default)]
 pub struct Brush {
     pub channels: usize,
+    pub colors: [[f64; 3]; 2],
     pub hard: bool,
     pub darken: bool,
     pub inner: f64,
@@ -94,6 +96,20 @@ pub struct Brush {
 }
 #[allow(clippy::too_many_arguments)]
 impl Brush {
+    fn mixed(&self, level: Option<&Level>) -> Option<[[f64; 3]; 2]> {
+        (self.channels == 3 && level.is_some_and(|plane| plane.channels != 3))
+            .then_some(self.colors)
+    }
+    #[inline]
+    fn tip_ink(colors: Option<[[f64; 3]; 2]>, mut ink: [f64; 4]) -> [f64; 4] {
+        if let Some([a, b]) = colors {
+            let f = ink[1];
+            for i in 0..3 {
+                ink[i + 1] = a[i] + (b[i] - a[i]) * f;
+            }
+        }
+        ink
+    }
     pub fn reset(&mut self) {
         self.tiles.clear();
     }
@@ -114,6 +130,7 @@ impl Brush {
     ) {
         let (hw, hh) = (w * 0.5, h * 0.5);
         let (sx, sy) = level.map_or((0., 0.), |t| (t.w as f64 / w, t.h as f64 / h));
+        let mixed = self.mixed(level);
         let radius = hw.min(hh);
         let thin = w.min(1.) * h.min(1.);
         let (inv_x, inv_y) = (1. / hw.max(0.5), 1. / hh.max(0.5));
@@ -175,7 +192,7 @@ impl Brush {
                         let tile = slot.get_or_insert_with(|| {
                             entry.take().unwrap().or_insert_with(|| Tile::new(channels))
                         });
-                        tile.put(index(x, y), channels, darken, d, ink);
+                        tile.put(index(x, y), channels, darken, d, Self::tip_ink(mixed, ink));
                     }
                 }
             }
@@ -193,6 +210,7 @@ impl Brush {
         turn: u32,
         paper: Option<&Paper>,
     ) {
+        let mixed = self.mixed(level);
         let hard = self.hard;
         let channels = self.channels;
         let darken = self.darken;
@@ -256,7 +274,13 @@ impl Brush {
                     let tile = slot.get_or_insert_with(|| {
                         entry.take().unwrap().or_insert_with(|| Tile::new(channels))
                     });
-                    tile.put(index(px, py), channels, darken, d, ink);
+                    tile.put(
+                        index(px, py),
+                        channels,
+                        darken,
+                        d,
+                        Self::tip_ink(mixed, ink),
+                    );
                 }
             }
         });

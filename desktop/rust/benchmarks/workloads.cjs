@@ -159,6 +159,7 @@ module.exports={
   clean:"("+require("./clean.cjs")+")("+require("../tests/clean-fixture.cjs")+")",
   hit:"("+require("./hit.cjs")+")()",
   rooms:"("+require("./rooms.cjs")+")()",
+  stylus:require("./stylus.cjs"),
   get catalog(){return require("./catalog.cjs");},
   get materials(){return require("./materials.cjs");},
   layout:"("+require("./layout.cjs")+")("+JSON.stringify(pagePng())+")",

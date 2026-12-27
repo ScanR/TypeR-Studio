@@ -3,7 +3,7 @@ type Ink = [f64; 4];
 pub struct Level {
     pub w: usize,
     pub h: usize,
-    channels: usize,
+    pub channels: usize,
     pub data: Vec<u8>,
 }
 impl Level {
@@ -18,6 +18,79 @@ impl Level {
             channels,
             data: vec![0; n * (1 + channels)],
         })
+    }
+    pub fn pyramid(mut self) -> Vec<Self> {
+        // Premultiply once before downsampling. Ignoring the last row or
+        // column of an odd plane is intentional, including the alpha plane.
+        let (a, ink) = self.data.split_at_mut(self.w * self.h);
+        if self.channels != 0 {
+            for (pixel, &opacity) in ink.chunks_exact_mut(self.channels).zip(a.iter()) {
+                for v in pixel {
+                    *v = ((u16::from(*v) * u16::from(opacity) + 127) / 255) as u8;
+                }
+            }
+        }
+        let mut levels = vec![self];
+        while let Some(prev) = levels.last().filter(|p| p.w > 2 && p.h > 2) {
+            let mut small = Self::new(prev.w / 2, prev.h / 2, prev.channels).unwrap();
+            let (src, colors) = prev.data.split_at(prev.w * prev.h);
+            let (dst, out) = small.data.split_at_mut(small.w * small.h);
+            let halve = |src: &[u8], dst: &mut [u8], n: usize| {
+                let stride = prev.w * n;
+                for y in 0..small.h {
+                    for x in 0..small.w {
+                        for c in 0..n {
+                            let i = (2 * y * prev.w + 2 * x) * n + c;
+                            let sum = u16::from(src[i])
+                                + u16::from(src[i + n])
+                                + u16::from(src[i + stride])
+                                + u16::from(src[i + stride + n]);
+                            dst[(y * small.w + x) * n + c] = ((sum + 2) >> 2) as u8;
+                        }
+                    }
+                }
+            };
+            halve(src, dst, 1);
+            if small.channels != 0 {
+                halve(colors, out, small.channels);
+            }
+            levels.push(small);
+        }
+        levels
+    }
+    pub fn luminance(
+        &self,
+        brightness: f64,
+        contrast: f64,
+        emphasize: bool,
+        invert: bool,
+    ) -> Vec<f32> {
+        let (a, ink) = self.data.split_at(self.w * self.h);
+        a.iter()
+            .enumerate()
+            .map(|(i, &opacity)| {
+                let lum = match self.channels {
+                    1 => f64::from(ink[i]) / 255.,
+                    3 => {
+                        (0.299 * f64::from(ink[i * 3])
+                            + 0.587 * f64::from(ink[i * 3 + 1])
+                            + 0.114 * f64::from(ink[i * 3 + 2]))
+                            / 255.
+                    }
+                    _ => 0.,
+                };
+                let lum = (lum + brightness).clamp(0., 1.);
+                let lum = (0.5 + (lum - 0.5) * (1. + contrast)).clamp(0., 1.);
+                let mut value = (1. - lum) * (f64::from(opacity) / 255.);
+                if emphasize {
+                    value = (0.5 + (value - 0.5) * 2.).clamp(0., 1.);
+                }
+                if invert {
+                    value = 1. - value;
+                }
+                value as f32
+            })
+            .collect()
     }
     fn pixel(&self, x: i32, y: i32) -> Ink {
         if x < 0 || y < 0 || x as usize >= self.w || y as usize >= self.h {

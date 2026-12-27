@@ -67,7 +67,23 @@
     return worker;
   };
 
-  desktop.beginBrush=args=>window.TypeRBrushEngine?.beginNative?.(raster,args);
+  // Reuse only a stroke the editor has explicitly finished *reading*.
+  // Concurrent tools or previews must keep their own pen state and pixels.
+  let idleInk,inkTimer;
+  const inkCache={
+    take(){
+      const api=idleInk;
+      idleInk=null;
+      clearTimeout(inkTimer);
+      return api;
+    },
+    put(api){
+      if(idleInk||api.memory.buffer.byteLength>16*1024*1024)return;
+      idleInk=api;
+      inkTimer=setTimeout(()=>{idleInk=null;},1800);
+    }
+  };
+  desktop.beginBrush=args=>window.TypeRBrushEngine?.beginNative?.(raster,args,null,inkCache);
   // Pixel transfers here must finish within the current compositing pass.
   // Never retain an ArrayBuffer view across an allocation in WebAssembly.
   const blendNames = ["normal","linear burn","linear light","vivid light","pin light","hard mix",

@@ -261,14 +261,16 @@
 
   const begin = (brush, options = {}) => {
     const s = brush.settings;
-    const ready = prepare(brush);
-    const mode = ready.mode;
     const scale = options.size > 0 ? options.size / s.size : 1;
     const baseSize = s.size * scale;
     const opacity = options.opacity === undefined ? s.opacity : options.opacity;
     const color = options.color || [0, 0, 0];
     const sub = options.sub || [255, 255, 255];
     const seed = options.seed === undefined ? (Math.random() * 4294967296) >>> 0 : options.seed;
+    const native = globalThis.TypeRDesktop?.beginBrush?.({ brush, options, scale, seed, ink: color, sub, opacity });
+    if (native) return native;
+    const ready = prepare(brush);
+    const mode = ready.mode;
     const hard = s.antialias === 0;
     const perDabPaper = ready.texture && ready.texture.perDab;
     const lineTurned = Boolean(s.angleBy && s.angleBy.line);
@@ -303,7 +305,6 @@
     let dirty = null;
     // A watercolor edge is read from around each pixel: what changes reaches that far
     const rim = s.edge ? Math.max(1, Math.round(s.edge.width * scale)) : 0;
-    const native = globalThis.TypeRDesktop?.beginBrush?.({ brush, ready, hard, inner: s.hardness, ink: color, sub, opacity, rim });
     const touched = (left, top, right, bottom) => {
       dirty = grow(dirty, left - rim, top - rim, right + rim, bottom + rim);
       bounds = grow(bounds, left - rim, top - rim, right + rim, bottom + rim);
@@ -472,10 +473,6 @@
       const bottom = Math.ceil(cy + ey);
       const round = tip === ROUND;
       const level = round ? null : levelFor(tip, w);
-      if (native) {
-        native.dab(level, left, top, right, bottom, cx, cy, w, h, cos, sin, flow, flipX, flipY, density);
-        return touched(left, top, right, bottom);
-      }
       const sx = round ? 0 : level.width / w;
       const sy = round ? 0 : level.height / h;
       // A round tip's edge: one pixel wide when hard, else from its hardness out
@@ -551,10 +548,6 @@
       const across = (from.half + to.half);
       // Turned a quarter, the tip's height is what goes across the stroke
       const level = round ? null : levelFor(tip, quarter & 1 ? (across * tip.width) / tip.height : across);
-      if (native) {
-        native.band(level, left, top, right, bottom, from, to, flow, density, quarter);
-        return touched(left, top, right, bottom);
-      }
       const texture = perDabPaper ? ready.texture : null;
       for (let ty = Math.floor(top / TILE); ty * TILE < bottom; ty++) {
         for (let tx = Math.floor(left / TILE); tx * TILE < right; tx++) {
@@ -843,7 +836,6 @@
     const steadiness = Math.max(s.stabilize || 0, options.smoothing || 0);
     steady = steadier(steadiness);
     const reset = () => {
-      native?.reset();
       tiles = new Map();
       random = mulberry(seed);
       last = null;
@@ -925,10 +917,7 @@
       },
       // The stroke's pixels over a rectangle of the page: r, g, b (0 to 255) and a (0 to 1);
       // `plain`: without the stroke's opacity
-      composite: native?.composite,
-      preview: native?.preview,
       read(left, top, width, height, out, plain) {
-        if (native) return native.read(left, top, width, height, out, plain);
         const texture = ready.texture && !ready.texture.perDab ? ready.texture : null;
         const edge = s.edge && !plain && bounds ? edgeOver(left, top, width, height) : null;
         out.fill(0, 0, width * height * 4);
@@ -989,35 +978,71 @@
   // grants or native session and can be used inside the import worker.
   const modes=["normal","erase","replace","compare","multiply","screen","overlay","darken","lighten",
     "color dodge","color burn","linear dodge","linear burn","subtract","hard light","difference","exclusion"];
-  const channels=mode=>mode==="gray"?1:mode==="rgb"?3:0;
-  const beginNative = (raster, {brush,ready,hard,inner,ink,sub,opacity,rim}, preview)=>{
-    if(!raster || brush.paperAt || brush.toneBackground || !Number.isFinite(inner) ||
-      !Number.isFinite(rim) || rim>4096 || ready.tips.some(t=>t.width*t.height>32*1024*1024))return;
-    if(ready.texture?.light.length>32*1024*1024)return;
-    const edge=brush.settings.edge;
-    const api=preview || new WebAssembly.Instance(raster,{math:Math}).exports;
-    api.brush_begin(channels(ready.mode),+hard,+!!brush.settings.darken,inner);
-    if(ready.texture){
-      const t=ready.texture;
-      const style=t.mode==="compare"?2:t.mode==="subtract"||t.mode==="outline"?1:0;
-      const out=api.brush_paper(t.width,t.height,t.scale,t.cos,t.sin,t.density,style,+t.perDab);
-      if(!out)return;
-      new Float32Array(api.memory.buffer,out,t.width*t.height).set(t.light);
+  // Setting indices are read by stylus/recipe.rs. Send the original tips
+  // once, before pressure curves, downsampling or a dab has been computed.
+  const beginNative = (raster, {brush, options, scale, seed, ink, sub, opacity}, preview, cache) => {
+    if (!raster || !options || brush.paperAt || brush.toneBackground) return;
+    const s = brush.settings;
+    const edge = s.edge;
+    const rim = edge ? Math.max(1, Math.round(edge.width * scale)) : 0;
+    const tips = (brush.tips || []).filter(tip => tip?.alpha && tip.width > 0 && tip.height > 0);
+    const t = brush.texture?.alpha && brush.texture.width > 0 ? brush.texture : null;
+    const pictures = t ? [...tips, t] : tips;
+    if (pictures.length > 4096 || pictures.reduce((total, p) => total + p.width * p.height, 0) > 32 * 1024 * 1024) return;
+    const taper = s.taper;
+    const spray = s.spray;
+    const by = spray?.angleBy;
+    const style = t?.mode === "compare" ? 2 : t?.mode === "subtract" || t?.mode === "outline" ? 1 : 0;
+    const data = [
+      s.size, scale, s.flow ?? 1, s.thickness ?? 1, s.gap ?? 0.1, s.angle || 0,
+      Math.max(s.stabilize || 0, options.smoothing || 0), s.tipOrder || 0, s.flipH || 0, s.flipV || 0,
+      +!!s.angleBy?.line, s.angleBy?.random || 0, +!!s.ribbon, +!!s.thicknessAlong, +!!s.atLeast1,
+      seed >>> 0, rim, taper?.type || 0, (taper?.type === 1 ? taper.inRatio : taper?.in) || 0,
+      (taper?.type === 1 ? taper.outRatio : taper?.out) || 0, +!!spray, spray?.size || 0,
+      +!!spray?.linked, spray?.density || 0, spray?.bias || 0, spray?.angle || 0,
+      +!!(by?.line || by?.spray), +!!by?.center, by?.random || 0, +!!t, style, +!!t?.perDab,
+      t?.density || 0, t?.scale || 1, t?.rotate || 0, t?.brightness || 0, t?.contrast || 0,
+      +!!t?.emphasize, +!!t?.invert, ink[0], ink[1], ink[2], sub[0], sub[1], sub[2],
+    ];
+    for (const name of ["size", "flow", "opacity", "thickness", "texture", "spraySize", "sprayDensity", "gap"]) {
+      const fx = s.dyn?.[name];
+      const min = taper?.targets?.[name];
+      let flags = (fx?.random ? 8 : 0) | (min === undefined ? 0 : 16);
+      const at = data.length;
+      data.push(0, min ?? 0, fx?.random?.min ?? 0);
+      if (fx) for (const [index, control] of [fx.pressure, fx.tilt, fx.velocity].entries()) {
+        if (!control) continue;
+        flags |= 1 << index;
+        const knots = control.curve || [];
+        if (knots.length > 8192) return;
+        data.push(control.min, knots.length);
+        for (const point of knots) data.push(point[0], point[1]);
+      }
+      data[at] = flags;
     }
-    const ids=new Map();
-    function tip(plane){
-      if(!plane)return 0;
-      const existing=ids.get(plane);
-      if(existing)return existing;
-      const {width,height,alpha,rgb,gray}=plane;
-      const n=width*height,c=gray?1:rgb?3:0;
-      const out=api.brush_tip(width,height,c);
-      const data=new Uint8Array(api.memory.buffer,out,n*(1+c));
-      data.set(alpha.subarray(0,n));
-      if(c)data.set((gray||rgb).subarray(0,n*c),n);
-      ids.set(plane,ids.size+1);
-      return ids.size;
+    let api = preview || cache?.take() || new WebAssembly.Instance(raster, {math:Math}).exports;
+    const params = api.stroke_settings?.(data.length);
+    if (!params || !Number.isFinite(s.hardness)) return;
+    new Float64Array(api.memory.buffer, params, data.length).set(data);
+    const channels = tips.some(tip => tip.rgb) ? 3 : tips.some(tip => tip.gray) ? 1 : 0;
+    api.brush_begin(channels, +(s.antialias === 0), +!!s.darken, s.hardness);
+    for (const {width, height, alpha, gray, rgb} of pictures) {
+      const n = width * height, c = gray ? 1 : rgb ? 3 : 0;
+      const out = api.brush_tip(width, height, c);
+      if (!out) return;
+      const pixels = new Uint8Array(api.memory.buffer, out, n * (1 + c));
+      pixels.set(alpha.subarray(0, n));
+      if (c) pixels.set((gray || rgb).subarray(0, n * c), n);
     }
+    if (!api.stroke_start()) return;
+    let bounds = null;
+    const sample = (x, y, pressure, time, tilt, end) => {
+      const out = api.stroke_sample(x, y, pressure, time, tilt ?? NaN, end);
+      const r = new Int32Array(api.memory.buffer, out, 10);
+      const rect = i => r[i] ? {left:r[i+1], top:r[i+2], right:r[i+3], bottom:r[i+4]} : null;
+      bounds = rect(5);
+      return rect(0);
+    };
     const paint=(x,y,w,h,plain)=>{
       const ptr=api.brush_paint(x,y,w,h,ink[0],ink[1],ink[2],sub[0],sub[1],sub[2],plain?1:opacity,
         plain?0:rim,edge?.darkness||0,edge?.opacity||0);
@@ -1064,11 +1089,16 @@
       return image;
     }
     return {
-      dab:(level,x,y,right,bottom,cx,cy,w,h,cos,sin,flow,flipX,flipY,density)=>
-        api.brush_dab(tip(level),x,y,right,bottom,cx,cy,w,h,cos,sin,flow,(flipX?1:0)|(flipY?2:0),density),
-      band:(level,x,y,right,bottom,a,b,flow,density,quarter)=>
-        api.brush_band(tip(level),x,y,right,bottom,a.x,a.y,a.nx,a.ny,a.half,a.u,b.x,b.y,b.nx,b.ny,b.half,b.u,flow,density,quarter),
-      reset:api.brush_clear,
+      brush,
+      get bounds() { return bounds; },
+      add(x, y, pressure = 1, time = 0, tilt = null) { return sample(x, y, pressure, time, tilt, false); },
+      end() { return sample(0, 0, 0, 0, null, true); },
+      dispose() {
+        if (api && cache) {
+          cache.put(api);
+          api = null;
+        }
+      },
       composite,
       preview: preview && api.brush_preview ? (w,h)=>{
         paint(0,0,w,h,true);
