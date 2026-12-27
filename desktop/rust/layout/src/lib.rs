@@ -13,6 +13,7 @@ mod paragraph;
 mod recover;
 mod row;
 mod runs;
+mod script;
 mod tree;
 use std::cell::RefCell;
 #[cfg(target_arch = "wasm32")]

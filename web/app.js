@@ -17814,13 +17814,20 @@
     const tabs = Array.isArray(storage.tabs) ? storage.tabs.filter((tab) => tab && typeof tab === "object") : [];
     const tab = tabs.find((one) => one.id === storage.currentTabId) || tabs[0] || storage;
     const text = typeof tab.text === "string" ? tab.text : "";
-    if (!text.trim()) return null;
     const at = typeof tab.currentLineIndex === "number" ? tab.currentLineIndex : 0;
     const skip = Array.isArray(storage.ignoreLinePrefixes) ? storage.ignoreLinePrefixes.filter(Boolean) : ["##"];
     const tags = (Array.isArray(storage.ignoreTags) ? storage.ignoreTags : []).filter(Boolean);
     const styles = Array.isArray(storage.styles) ? storage.styles : [];
     const prefixes = styles.flatMap((style) => (style && !style.prefixesDisabled && Array.isArray(style.prefixes) ? style.prefixes : [])).filter(Boolean).sort((a, b) => b.length - a.length);
     const restart = storage.resetLineCounterOnPage !== false;
+    const withStyle = (line) => {
+      if (!line || !line.number) return null;
+      const style = styles.find((one) => one && one.id === storage.currentStyleId);
+      return Object.assign(line, { style: style && style.name ? style.name : "" });
+    };
+    const position = window.TypeRDesktop?.scriptLine?.(text, at, skip, tags, prefixes, restart);
+    if (position !== undefined) return withStyle(position);
+    if (!text.trim()) return null;
     let counter = 0;
     let page = 0;
     let found = null;
@@ -17839,9 +17846,7 @@
       if (index === at) found = { number, page, text: shown };
       return index >= at;
     });
-    if (!found || !found.number) return null;
-    const style = styles.find((one) => one && one.id === storage.currentStyleId);
-    return Object.assign(found, { style: style && style.name ? style.name : "" });
+    return withStyle(found);
   };
   const statusTyper = $("status-typer");
   const renderTyperLine = () => {

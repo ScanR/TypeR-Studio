@@ -248,6 +248,50 @@
     for(let i=0;i<units.length;i+=8192)out+=String.fromCharCode(...units.subarray(i,i+8192));
     return out;
   }
+  // Number only the lines the lettering panel can paste. Keep a single
+  // tab warm between status changes. Release the script after inactivity.
+  let scriptView,scriptTimer;
+  function forgetScript(){
+    scriptView=null;
+    clearTimeout(scriptTimer);
+  }
+  desktop.scriptLine=(text,index,skip,tags,prefixes,restart)=>{
+    if(!module)return;
+    if(!text||text.length>4194304){forgetScript();return text?undefined:null;}
+    if(!Number.isInteger(index)||index<0||index>text.length)return null;
+    const groups=[skip,tags,prefixes];
+    const current=scriptView;
+    if(!current||text!==current.text||restart!==current.restart||!groups.every((g,i)=>
+      g.length===current.groups[i].length&&g.every((s,j)=>s===current.groups[i][j]))){
+      const count=skip.length+tags.length+prefixes.length;
+      let length=text.length;
+      for(const group of groups)for(const item of group){
+        if(typeof item!=="string"||!item)return;
+        length+=item.length;
+      }
+      const api=current?.api||instance({});
+      const ptr=api.script_input(length,count);
+      if(!ptr){forgetScript();return;}
+      const chars=new Uint16Array(api.memory.buffer,ptr,length);
+      const positions=new Uint32Array(api.memory.buffer,api.script_edges(),count);
+      let at=putText(chars,0,text),n=0;
+      for(const group of groups)for(const item of group){
+        positions[n++]=at=putText(chars,at,item);
+      }
+      if(!api.script_update(text.length,skip.length,tags.length,restart)){
+        forgetScript();return;
+      }
+      scriptView={api,text,restart,groups:groups.map(g=>g.slice())};
+    }
+    clearTimeout(scriptTimer);
+    scriptTimer=setTimeout(forgetScript,60000);
+    const {api}=scriptView;
+    const number=api.script_line(index);
+    if(number<0)return;
+    if(!number)return null;
+    const shown=stringOf(new Uint16Array(api.memory.buffer,api.script_text(),api.script_length()));
+    return {number,page:api.script_page(),text:shown};
+  };
   // A line panel indexes visible graphemes. Photoshop, the text cursor
   // and all range endpoints index code units instead.
   desktop.graphemes=text=>engine(null,api=>{
