@@ -797,16 +797,16 @@
   const xmpWithSfx = (xmp, list) => xmpWithList(xmp, "sfx", list);
   // Each saved SFX finds its folder again: by name, in order, else by the letters inside
   const attachSfx = (groups, layers, xmp) => {
-    const list = sfxOfXmp(xmp);
+    const list = sfxOfXmp(xmp).filter((entry) => entry && entry.recipe);
     if (!list.length) return;
+    const matched = window.TypeRDesktop?.psdAssignments?.(layers, list, "sfx", groups);
     const claimed = new Set();
     // The letters are stacked in any order: they are compared as a set
     const sorted = (text) => Array.from(String(text).replace(/\s/g, "")).sort().join("");
     const lettersOf = (group) => sorted(layers.filter((layer) => layer.group === group.id && layer.kind === "text").map((layer) => layer.params.layerText.textKey).join(""));
-    list.forEach((entry) => {
-      if (!entry || !entry.recipe) return;
-      let group = groups.find((item) => !claimed.has(item) && item.name === entry.name);
-      if (!group) group = groups.find((item) => !claimed.has(item) && entry.recipe.text && lettersOf(item) === sorted(entry.recipe.text));
+    list.forEach((entry, i) => {
+      let group = matched ? groups[matched[i] - 1] : groups.find((item) => !claimed.has(item) && item.name === entry.name);
+      if (!matched && !group) group = groups.find((item) => !claimed.has(item) && entry.recipe.text && lettersOf(item) === sorted(entry.recipe.text));
       if (!group) return;
       claimed.add(group);
       group.sfx = entry.recipe;
@@ -873,8 +873,10 @@
   };
   const attachOffSurface = (layers, xmp) => {
     const taken = new Set();
-    listOfXmp(xmp, "offsurface").forEach((entry) => {
-      const layer = entry && layers.find((item) => item.kind === "text" && !taken.has(item) && item.name === entry.name && item.params.layerText.textKey === entry.text);
+    const list = listOfXmp(xmp, "offsurface");
+    const matched = window.TypeRDesktop?.psdAssignments?.(layers, list, "offsurface");
+    list.forEach((entry, i) => {
+      const layer = matched ? layers[matched[i] - 1] : entry && layers.find((item) => item.kind === "text" && !taken.has(item) && item.name === entry.name && item.params.layerText.textKey === entry.text);
       if (!layer) return;
       layer.offSurface = true;
       taken.add(layer);
@@ -889,15 +891,20 @@
   });
   const attachAcross = (layers, xmp) => {
     const taken = new Set();
-    listOfXmp(xmp, "across").forEach((entry) => {
-      if (!entry || typeof entry.key !== "string" || (entry.part !== "top" && entry.part !== "bottom")) return;
+    const list = listOfXmp(xmp, "across").filter((entry) => entry && typeof entry.key === "string" && (entry.part === "top" || entry.part === "bottom"));
+    const matched = window.TypeRDesktop?.psdAssignments?.(layers, list, "across");
+    const closest = (entry) => {
       const alike = layers.filter((item) => item.kind === "text" && !taken.has(item) && item.name === entry.name && item.params.layerText.textKey === entry.text);
       if (!alike.length) return;
       const far = (item) => {
         const point = item.params.layerText.textClickPoint;
         return Array.isArray(entry.at) ? Math.hypot(point.horizontal - entry.at[0], point.vertical - entry.at[1]) : 0;
       };
-      const layer = alike.reduce((best, item) => (far(item) < far(best) ? item : best));
+      return alike.reduce((best, item) => (far(item) < far(best) ? item : best));
+    };
+    list.forEach((entry, i) => {
+      const layer = matched ? layers[matched[i] - 1] : closest(entry);
+      if (!layer) return;
       layer.across = { key: entry.key, part: entry.part, rev: entry.rev > 0 ? entry.rev : 0 };
       taken.add(layer);
     });
@@ -919,9 +926,10 @@
     }));
   const attachLetters = (layers, xmp) => {
     const taken = new Set();
-    listOfXmp(xmp, "letters").forEach((entry) => {
-      if (!entry || !Array.isArray(entry.runs) || typeof entry.text !== "string") return;
-      const layer = layers.find((item) => item.kind === "text" && !taken.has(item) && !saidByBlock.has(item.params.layerText.textStyleRange) && item.name === entry.name && item.params.layerText.textKey === entry.text);
+    const list = listOfXmp(xmp, "letters").filter((entry) => entry && Array.isArray(entry.runs) && typeof entry.text === "string");
+    const matched = window.TypeRDesktop?.psdAssignments?.(layers, list, "letters", saidByBlock);
+    list.forEach((entry, i) => {
+      const layer = matched ? layers[matched[i] - 1] : layers.find((item) => item.kind === "text" && !taken.has(item) && !saidByBlock.has(item.params.layerText.textStyleRange) && item.name === entry.name && item.params.layerText.textKey === entry.text);
       if (!layer) return;
       taken.add(layer);
       const runs = entry.runs.filter((run) => Array.isArray(run) && run[0] > 0).map((run) => ({ length: run[0], kerning: run[1] === 2 ? 2 : undefined, contextual: run[2] === 0 ? false : undefined, language: run[3] || undefined }));
@@ -942,9 +950,10 @@
   const attachStrokes = (layers, xmp) => {
     const taken = new Set();
     const sound = (color) => (color && [color.r, color.g, color.b].every((value) => value >= 0 && value <= 255) ? { r: color.r, g: color.g, b: color.b } : null);
-    listOfXmp(xmp, "strokes").forEach((entry) => {
-      if (!entry || !Array.isArray(entry.runs) || typeof entry.text !== "string") return;
-      const layer = layers.find((item) => item.kind === "text" && !taken.has(item) && item.name === entry.name && item.params.layerText.textKey === entry.text);
+    const list = listOfXmp(xmp, "strokes").filter((entry) => entry && Array.isArray(entry.runs) && typeof entry.text === "string");
+    const matched = window.TypeRDesktop?.psdAssignments?.(layers, list, "strokes");
+    list.forEach((entry, i) => {
+      const layer = matched ? layers[matched[i] - 1] : layers.find((item) => item.kind === "text" && !taken.has(item) && item.name === entry.name && item.params.layerText.textKey === entry.text);
       if (!layer) return;
       taken.add(layer);
       if (!layer.stroke) return;
@@ -968,13 +977,14 @@
     });
   };
   const attachWarps = (layers, xmp) => {
-    const list = listOfXmp(xmp, "warps");
+    const isSurface = (entry) => Boolean(entry.warp && Array.isArray(entry.warp.corners) && entry.warp.source);
+    const list = listOfXmp(xmp, "warps").filter((entry) => entry && (isSurface(entry) || PS().meshOk(entry.mesh) || PS().outlineOk(entry.outline)));
     if (!list.length) return;
+    const matched = window.TypeRDesktop?.psdAssignments?.(layers, list, "warps");
     const gone = new Set();
-    list.forEach((entry) => {
-      const surface = Boolean(entry && entry.warp && Array.isArray(entry.warp.corners) && entry.warp.source);
-      if (!surface && !(entry && (PS().meshOk(entry.mesh) || PS().outlineOk(entry.outline)))) return;
-      const at = layers.findIndex((layer, index) => {
+    list.forEach((entry, i) => {
+      const surface = isSurface(entry);
+      const at = matched ? matched[i] - 1 : layers.findIndex((layer, index) => {
         const shown = layers[index + 1];
         return layer.kind === "text" && !gone.has(layer) && layer.visible === false && layer.name === `${entry.name} (text)` && layer.params.layerText.textKey === entry.text
           && shown && shown.kind !== "text" && shown.kind !== "group" && !gone.has(shown) && shown.name === entry.name && shown.group === layer.group;
@@ -996,7 +1006,9 @@
       gone.add(shown);
     });
     const shownLayers = new Set(Array.from(gone).filter((layer) => layer.kind !== "text"));
-    for (let i = layers.length - 1; i >= 0; i--) if (shownLayers.has(layers[i])) layers.splice(i, 1);
+    let remaining = 0;
+    for (const layer of layers) if (!shownLayers.has(layer)) layers[remaining++] = layer;
+    layers.length = remaining;
   };
 
   /* ----------------------------- smart objects ----------------------------- */

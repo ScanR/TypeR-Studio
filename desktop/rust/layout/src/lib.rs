@@ -9,6 +9,7 @@ mod frame;
 mod history;
 mod hyphens;
 mod lines;
+mod metadata;
 mod paragraph;
 mod recover;
 mod row;

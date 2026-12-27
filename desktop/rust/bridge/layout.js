@@ -15,7 +15,7 @@
       width:(a,b,mode)=>slot.current.width(a,b,mode),
       margin:i=>slot.current.insets(i).total,
       surface_size:i=>slot.current.size(i),
-      tan:Math.tan,
+      tan:Math.tan,hypot:Math.hypot,
       row_end:(row,p,n,last,count,flags)=>slot.current.rowEnd(row,p,n,last,count,flags),
       join_line:(i,ptr,n,prev)=>slot.current.joinLine(i,ptr,n,prev),
       action_count:i=>slot.current.count(i),
@@ -221,6 +221,72 @@
       slot.current=slot.cuts=null;
     }
   }
+  // Match Photoshop's surviving layers to the settings in their XMP.
+  // Keep the original text/style objects and any unknown fields in place.
+  desktop.psdAssignments=(layers,entries,kind,optional)=>{
+    const groups=kind==="sfx",nearest=kind==="across",warp=kind==="warps";
+    const source=groups?optional:layers;
+    const n=source.length,m=entries.length;
+    if(!module||!m||!n||n+m>524288)return;
+    return engine(null,api=>{
+      const ptr=api.metadata_input(n+m);
+      if(!ptr)return;
+      const keys=new Uint32Array(api.memory.buffer,ptr,(n+m)*6);
+      const points=new Float64Array(api.memory.buffer,ptr,(n+m)*3);
+      const symbols=new Map();
+      function id(value){
+        let key=symbols.get(value);
+        if(!key){key=symbols.size+1;symbols.set(value,key);}
+        return key;
+      }
+      const letters=new Map();
+      const sorted=text=>Array.from(String(text).replace(/\s/g,"")).sort().join("");
+      if(groups)for(const layer of layers){
+        if(layer.kind==="text"){
+          let runs=letters.get(layer.group);
+          if(!runs)letters.set(layer.group,runs=[]);
+          runs.push(layer.params.layerText.textKey);
+        }
+      }
+      for(let i=0;i<n;i++){
+        const layer=source[i];
+        if(groups){
+          keys[i*6]=id(layer.name);
+          keys[i*6+1]=id(sorted(letters.get(layer.id)?.join("")||""));
+          continue;
+        }
+        if(layer.kind!=="text")continue;
+        const data=layer.params.layerText;
+        if(kind==="letters"&&optional.has(data.textStyleRange))continue;
+        let name=layer.name;
+        if(warp){
+          const shown=source[i+1];
+          if(layer.visible!==false||!shown||shown.kind==="text"||shown.kind==="group"||
+            shown.group!==layer.group||name!==String(shown.name)+" (text)")continue;
+          name=shown.name;
+        }
+        keys[i*6]=id(name);
+        keys[i*6+1]=id(data.textKey);
+        if(nearest){
+          const xy=data.textClickPoint;
+          if(!Number.isFinite(xy?.horizontal)||!Number.isFinite(xy.vertical))return;
+          points[i*3+1]=xy.horizontal;points[i*3+2]=xy.vertical;
+        }
+      }
+      for(let j=0;j<m;j++){
+        const entry=entries[j],i=n+j;
+        if(!entry)continue;
+        keys[i*6]=id(entry.name);
+        keys[i*6+1]=groups?(entry.recipe.text?id(sorted(entry.recipe.text)):0):id(entry.text);
+        if(nearest){
+          const at=Array.isArray(entry.at)?entry.at:null;
+          points[i*3+1]=at?Number(at[0]):NaN;points[i*3+2]=at?Number(at[1]):NaN;
+        }
+      }
+      const out=api.metadata_assign(n,nearest?1:groups?2:0);
+      if(out)return new Uint32Array(api.memory.buffer,out,m).slice();
+    });
+  };
   // Style objects can contain fields from Photoshop unknown to this
   // version. Rust operates on their indices, not a whitelist of fields.
   const textLimit=1048576;
