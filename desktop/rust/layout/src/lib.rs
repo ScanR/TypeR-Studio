@@ -5,6 +5,7 @@ pub use asian::column_pairs;
 mod balance;
 mod bidi;
 mod frame;
+mod history;
 mod hyphens;
 mod paragraph;
 mod recover;
@@ -18,6 +19,7 @@ mod host {
     unsafe extern "C" {
         pub safe fn width(from: usize, to: usize, mode: u32) -> f64;
         pub safe fn margin(index: usize) -> f64;
+        pub safe fn surface_size(index: u32) -> f64;
         pub safe fn candidates(start: usize, end: usize) -> usize;
         pub safe fn cut(index: usize) -> usize;
     }
@@ -25,6 +27,9 @@ mod host {
 #[cfg(not(target_arch = "wasm32"))]
 mod host {
     pub fn width(_a: usize, _b: usize, _mode: u32) -> f64 {
+        unreachable!()
+    }
+    pub fn surface_size(_i: u32) -> f64 {
         unreachable!()
     }
     pub fn margin(_i: usize) -> f64 {

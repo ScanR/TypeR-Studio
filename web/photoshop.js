@@ -9860,9 +9860,10 @@
   const sizeOf = (doc) => ({ width: doc.width, height: doc.height, resolution: doc.resolution });
 
   const pushHistory = (doc, name, coalesce) => {
+    const depth = window.TypeRDesktop?.historyDepth?.(doc, MAX_HISTORY);
     doc.history.length = doc.historyIndex + 1;
+    if (depth >= 0 ? doc.history.length > depth : doc.history.length >= MAX_HISTORY) doc.history.shift();
     doc.history.push({ id: newId(), name, state: doc.state, size: sizeOf(doc), coalesce: coalesce || null, time: Date.now() });
-    if (doc.history.length > MAX_HISTORY) doc.history.shift();
     doc.historyIndex = doc.history.length - 1;
     const before = doc.history[doc.historyIndex - 1];
     if (before && (before.state.layers !== doc.state.layers || before.state.selection !== doc.state.selection)) trimHistory(doc);
@@ -9935,6 +9936,8 @@
   // From newest to oldest, charge a canvas at the last step that uses
   // it. Once the budget is crossed, that step and everything older must go.
   const scanHistory = (doc, limit = Infinity) => {
+    const recorded = window.TypeRDesktop?.scanHistory?.(doc, limit, MIN_STEPS, pixelsOfState, bytesOf);
+    if (recorded !== undefined) return recorded;
     const held = new Set();
     const seen = new Set();
     pixelsOfState(doc.state, held, seen);
@@ -12383,9 +12386,12 @@
       rect = null;
     }
     const last = doc.history[doc.historyIndex];
-    if (coalesce && last.coalesce === coalesce && last.id !== doc.savedId && (coalesce.indexOf("gesture:") === 0 || Date.now() - last.time < 1500) && doc.historyIndex === doc.history.length - 1) {
+    const now = Date.now();
+    const merge = coalesce && (window.TypeRDesktop?.mergeEdits?.(doc, last, coalesce, now) ??
+      (last.coalesce === coalesce && last.id !== doc.savedId && (coalesce.indexOf("gesture:") === 0 || now - last.time < 1500) && doc.historyIndex === doc.history.length - 1));
+    if (merge) {
       last.state = doc.state;
-      last.time = Date.now();
+      last.time = now;
     } else pushHistory(doc, name, coalesce);
     emit("history");
     // Texts moved by their perspective zone: all the page

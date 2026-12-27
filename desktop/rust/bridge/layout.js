@@ -14,6 +14,7 @@
     return new WebAssembly.Instance(module,{measure:{
       width:(a,b,mode)=>slot.current.width(a,b,mode),
       margin:i=>slot.current.insets(i).total,
+      surface_size:i=>slot.current.size(i),
       candidates:(from,to)=>{
         slot.cuts=slot.current.cuts(from,to);
         return slot.cuts.length;
@@ -215,6 +216,95 @@
       slot.current=slot.cuts=null;
     }
   }
+  // Frames are immutable. Surface references are weak so the index
+  // cannot keep canvases alive after dropping edits or closing a page.
+  let ledger;
+  const fullIndex=new RangeError("History catalogue full");
+  function account(){
+    let sizes;
+    const ids=new WeakMap(),frames=new WeakMap(),objects=[];
+    const api=instance({current:{size:i=>{
+      const item=objects[i]?.deref();
+      return item?sizes(item):-1;
+    }}});
+    const collected=[];
+    const found={add(item){
+      let id=ids.get(item);
+      if(id===undefined){
+        if(objects.length>=131072)throw fullIndex;
+        id=objects.length;
+        objects.push(new WeakRef(item));
+        ids.set(item,id);
+      }
+      collected.push(id);
+    }};
+    function input(n){
+      const offset=api.history_input(n);
+      if(!offset)throw RangeError("History batch too large");
+      return new Uint32Array(api.memory.buffer,offset,n);
+    }
+    function frame(state,previous,visit){
+      let id=frames.get(state);
+      if(id)return id;
+      collected.length=0;
+      visit(state,found,new Set());
+      input(collected.length).set(collected);
+      id=api.history_frame(previous);
+      if(!id)throw fullIndex;
+      frames.set(state,id);
+      return id;
+    }
+    const idsByDate=new Uint32Array(4097);
+    function scan(doc,limit,minimum,visit,bytes){
+      const steps=doc.history;
+      if(steps.length>=idsByDate.length)return;
+      let previous=0;
+      for(let i=0;i<steps.length;i++){
+        previous=idsByDate[i]=frame(steps[i].state,previous,visit);
+      }
+      const n=steps.length;
+      idsByDate[n]=frame(doc.state,previous,visit);
+      input(n+1).set(idsByDate.subarray(0,n+1));
+      sizes=bytes;
+      const used=api.history_size(Math.max(0,Math.min(doc.historyIndex,n-minimum)),limit);
+      sizes=null;
+      if(used<0)throw Error("Invalid history");
+      const cut=api.history_discard();
+      if(cut){
+        steps.splice(0,cut);
+        doc.historyIndex-=cut;
+      }
+      return used;
+    }
+    return {api,scan};
+  }
+  desktop.scanHistory=(doc,limit,minimum,visit,bytes)=>{
+    if(!module)return;
+    try{
+      ledger??=account();
+      return ledger.scan(doc,limit,minimum,visit,bytes);
+    }catch(error){
+      // A long session can fill the catalogue with revisions that no
+      // longer exist. Try once with just this page's remaining frames.
+      ledger=undefined;
+      if(error===fullIndex){
+        try{
+          ledger=account();
+          return ledger.scan(doc,limit,minimum,visit,bytes);
+        }catch{ledger=undefined;}
+      }
+    }
+  };
+  desktop.mergeEdits=(doc,last,key,now)=>{
+    if(!module)return;
+    const api=(ledger??=account()).api;
+    return !!api.history_merge(doc.historyIndex,doc.history.length,!!key&&last.coalesce===key,
+      typeof key==="string"&&key.startsWith("gesture:"),now-last.time,last.id===doc.savedId);
+  };
+  desktop.historyDepth=(doc,max)=>{
+    if(!module)return;
+    return (ledger??=account()).api.history_push(doc.historyIndex,doc.history.length,max);
+  };
   function classes(api,n){
     const p=api.text_classes(n);
     if(p)return new Uint8Array(api.memory.buffer,p,n);
@@ -249,7 +339,7 @@
     const task=(async()=>{
       if(!await desktop.layoutReady)return;
       const bytes=await call("dictionary",{language});
-      const api=new WebAssembly.Instance(module,{measure:{width:()=>0,candidates:()=>0,margin:()=>0,cut:()=>0}}).exports;
+      const api=instance({});
       const ptr=api.language_bytes(bytes.length);
       if(!ptr)return;
       new Uint8Array(api.memory.buffer,ptr,bytes.length).set(bytes);
