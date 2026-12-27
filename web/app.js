@@ -18899,10 +18899,11 @@
     const savedId = doc.history[doc.historyIndex].id;
     const bytes = await window.TypeRPSD.write(doc, target, sink);
     if (sink?.file && sink.file === bytes) return { file: bytes, savedId };
+    if (sink?.storeBytes) return { file: await sink.storeBytes(bytes), savedId };
     return { blob: new Blob([bytes], { type: "image/vnd.adobe.photoshop" }), savedId };
   };
   const writePsdTo = async (doc, handle, target = handle.name) => {
-    const sink = window.TypeRDesktop?.psdWriter?.(handle);
+    const sink = doc.width * doc.height >= 262144 && window.TypeRDesktop?.psdWriter?.(handle);
     let built;
     try {
       built = await buildPsd(doc, target, sink);
@@ -20337,9 +20338,10 @@
     }
     const entries = [];
     // Written as soon as made: a chapter of PSDs doesn't fit in memory all at once
+    const destination = async (output) => (await folderOf(output.dir, true)).getFileHandle(output.name, { create: true });
     const keep = async (blob, output) => {
       if (root) {
-        const handle = await (await folderOf(output.dir, true)).getFileHandle(output.name, { create: true });
+        const handle = await destination(output);
         await writeTo(handle, blob);
         return handle;
       }
@@ -20372,7 +20374,8 @@
       let file = null;
       try {
         if (!doc) {
-          file = paged ? await chapterFile(paged) : item.file || (await item.handle.getFile());
+          const local = root && window.TypeRDesktop?.psdWriter;
+          file = paged ? await chapterFile(paged, !!local) : item.file || (local ? await openSource(item.handle) : await item.handle.getFile());
           doc = await ops.readDetached(file, item.name);
         }
         release = ops.holdForWrite(doc);
@@ -20387,7 +20390,20 @@
           if (format.id === "psd") {
             const savedId = shown ? doc.history[doc.historyIndex].id : null;
             // A PSD from the folder goes as it is: nothing in it has changed
-            const blob = file && !action && /\.ps[db]$/i.test(item.name) ? file : new Blob([await window.TypeRPSD.write(doc, output.name)], { type: "image/vnd.adobe.photoshop" });
+            const source = file && !action && /\.ps[db]$/i.test(item.name) ? file : null;
+            if (root && window.TypeRDesktop?.psdWriter) {
+              const handle = await destination(output);
+              if (source) {
+                if (!await window.TypeRDesktop.copyPsd?.(source, handle)) {
+                  await writeTo(handle, source.metadataOnly ? await window.TypeRDesktop.sourceBlob(source) : source);
+                }
+              } else {
+                const built = await writePsdTo(doc, handle, output.name);
+                if (shown) written.push({ doc, name: output.name, handle, savedId, onDisk: built.file || await handle.getFile() });
+              }
+              continue;
+            }
+            const blob = source || new Blob([await window.TypeRPSD.write(doc, output.name)], { type: "image/vnd.adobe.photoshop" });
             const handle = await keep(blob, output);
             if (shown) written.push({ doc, name: output.name, handle, savedId, onDisk: handle ? await handle.getFile() : null });
             continue;
@@ -20585,13 +20601,12 @@
       const note = savingNote(doc, false);
       try {
         const handle = await folder.getFileHandle(name, { create: true });
-        const built = await buildPsd(doc, name);
-        await writeTo(handle, built.blob);
+        const built = await writePsdTo(doc, handle, name);
         // An InDesign page stays one: its PSD is a copy
         if (!doc.idml) {
           doc.handle = handle;
           doc.name = handle.name;
-          ops.fileWritten(doc, await handle.getFile());
+          ops.fileWritten(doc, built.file || await handle.getFile());
           ops.markSaved(doc, built.savedId);
           Recent.add([handle]);
         }

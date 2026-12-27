@@ -71,6 +71,15 @@
     }));
   }
 
+  desktop.copyPsd=async(file,handle)=>{
+    const source=fileKeys.get(file);
+    if(!source?.stamp||!nativePsdTarget(handle)||
+        file.name.slice(-4).toLowerCase()!==handle.name.slice(-4).toLowerCase())return false;
+    await call("fs/copy-psd",{...source,other:handle.key});
+    snapshots.delete(handle);
+    return true;
+  };
+
   // Only for plain granted disk handles. Archives, custom writable streams
   // and export/download all retain their existing byte-oriented contracts.
   desktop.psdWriter=handle=>{
@@ -93,6 +102,20 @@
         writer.started=true;
         const id=await writer.reserve();
         const size=await call("encode/psd-file",{id},plan);
+        return writer.commit(id,size);
+      },
+      // A worker without the native codec can still finish on the same
+      // write lease. This keeps the original stamp while encoding.
+      async storeBytes(result){
+        writer.started=true;
+        const id=await writer.reserve();
+        const data=result instanceof Uint8Array?result:new Uint8Array(result);
+        for(let pos=0;pos<data.length;pos+=CHUNK){
+          await call("fs/write",{id,expected:pos,offset:pos},data.subarray(pos,pos+CHUNK));
+        }
+        return writer.commit(id,data.length);
+      },
+      async commit(id,size){
         const meta=await call("fs/commit",{id,size});
         closed=true;
         snapshots.delete(handle);

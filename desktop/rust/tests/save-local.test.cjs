@@ -50,6 +50,26 @@ test("Local PSD and PSB saves use the granted atomic writer",async t=>{
       assert.deepEqual(fs.readdirSync(folder),[]);
     });
   }
+  await t.test("the compatibility writer also keeps its initial lease for large files",async()=>{
+    const file=path.join(folder,"fallback.psd");
+    fs.writeFileSync(file,"old");
+    await app.pick(file);
+    const result=await app.evaluate(async()=>{
+      const dest=await showSaveFilePicker({suggestedName:"Save.psd"});
+      const writer=TypeRDesktop.psdWriter(dest);
+      const data=new Uint8Array(17*1024*1024+53);
+      data[0]=23;data[data.length-1]=91;
+      try{
+        const saved=await writer.storeBytes(data);
+        const first=await saved.slice(0,1).arrayBuffer();
+        const last=await saved.slice(data.length-1,data.length).arrayBuffer();
+        return [saved.size,new Uint8Array(first)[0],new Uint8Array(last)[0]];
+      }finally{await writer.abort();}
+    });
+    assert.deepEqual(result,[17*1024*1024+53,23,91]);
+    assert.equal(fs.statSync(file).size,result[0]);
+    fs.unlinkSync(file);
+  });
   const file=path.join(folder,"Conflicting save.psd");
   fs.writeFileSync(file,"before");
   await app.pick(file);

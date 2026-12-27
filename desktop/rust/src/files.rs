@@ -539,6 +539,57 @@ impl Files {
         }
     }
 
+    // A closed PSD already validated by the document reader can be kept
+    // byte-for-byte, including resources that the editor cannot interpret.
+    fn copy_psd(&self, source: &Key, expected: &str, dest: &Key) -> Result<Value> {
+        let kind = ext(&self.path(source, false, false)?);
+        ensure!(
+            matches!(kind.as_str(), "psd" | "psb") && ext(&self.path(dest, true, true)?) == kind,
+            "TypeMismatchError"
+        );
+        let (id, _) = self.start_write(dest, true, false)?;
+        let result = self.inspect(source, Some(expected), |mut input, size| {
+            let lease = self.photoshop_lease(&id)?;
+            let mut state = lease.lock().unwrap();
+            let mut magic = [0; 4];
+            input.read_exact(&mut magic)?;
+            ensure!(&magic == b"8BPS", "DataError");
+            // Duplicate the file only after checking both grants and the
+            // source stamp. On APFS, the two names do not share writes.
+            if let Some(copy) = clone_for_update(input, &state.path) {
+                if state.original.is_none() {
+                    copy.as_file()
+                        .set_permissions(state.temporary.as_file().metadata()?.permissions())?;
+                }
+                state.temporary = copy;
+            } else {
+                input.rewind()?;
+                let output = state.temporary.as_file_mut();
+                #[cfg(target_os = "linux")]
+                {
+                    use std::os::fd::AsRawFd;
+                    // SAFETY: both descriptors stay valid for the call.
+                    if unsafe { libc::ioctl(output.as_raw_fd(), libc::FICLONE, input.as_raw_fd()) }
+                        == 0
+                    {
+                        return Ok(size);
+                    }
+                }
+                ensure!(
+                    io::copy(&mut input.take(size), output)? == size,
+                    "NotReadableError"
+                );
+            }
+            Ok(size)
+        });
+        match result {
+            Ok(size) => self.commit(&id, size),
+            Err(e) => {
+                self.abort(&id);
+                Err(e)
+            }
+        }
+    }
     #[cfg(test)]
     fn begin(&self, key: &Key, exclusive: bool) -> Result<String> {
         Ok(self.start_write(key, exclusive, false)?.0)
@@ -719,6 +770,11 @@ impl Files {
         let id = || args["id"].as_str().context("InvalidStateError");
         Ok(match action {
             "stat" => self.stat(&key()?)?,
+            "copy-psd" => self.copy_psd(
+                &key()?,
+                args["stamp"].as_str().context("NotReadableError")?,
+                &other()?,
+            )?,
             "permission" => json!(self.access(&key()?, flag("write"))),
             "same" => json!(self.same(&key()?, &other()?)?),
             "list" => self.list(&key()?)?,
