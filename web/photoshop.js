@@ -13152,6 +13152,9 @@
     }
     // Dropped inside a clipping mask, a layer joins it; a clipped one dropped outside its
     // own is let go, as in Photoshop. A base moved with its clipped layers keeps them.
+    // A copy must have a parent outside the copied subtree. In a multiple
+    // selection even a drop just above the target may have a selected parent.
+    if (copy && family.has(parent)) return null;
     const same = (layer) => Boolean(layer) && (layer.group || null) === parent && layer.kind !== "group";
     const above = rest[at];
     const intoClip = same(above) && Boolean(above.clipping);

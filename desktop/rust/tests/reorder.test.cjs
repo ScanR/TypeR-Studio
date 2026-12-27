@@ -75,20 +75,7 @@ async function plans(big){
       const eq=(x,y)=>JSON.stringify(x)===JSON.stringify(y);
       if(!eq(a.movable,b.movable)||!eq(a.linked,b.linked))
         throw Error(JSON.stringify({trial,step,ids,move:a.movable,other:b.movable,links:a.linked,actual:b.linked}));
-      if(copy&&b.plan===null&&a.plan){
-        const byId=new Map(a.plan.rows.filter(x=>typeof x==="object").map(l=>[l.id,l]));
-        let cycle=false;
-        for(const row of byId.values()){
-          const seen=new Set();
-          for(let here=row;here;here=byId.get(here.group)){
-            if(seen.has(here.id)){cycle=true;break;}
-            seen.add(here.id);
-          }
-        }
-        if(!cycle)throw Error("Valid duplicate omitted at "+trial+" / "+step);
-        total.cycles++;
-        continue;
-      }
+      if(copy&&b.plan===null)total.cycles++;
       if(!eq(a.plan,b.plan)){
         const at=a.plan?.rows.findIndex((l,i)=>!eq(b.plan?.rows[i],l));
         throw Error(JSON.stringify({trial,step,at,ids,targetId:target.id,position,copy,
@@ -130,6 +117,14 @@ test("Multi-selection, linked moves, drag previews and duplication of folder tre
       const c=layer("Overlay",{group:null});
       ops.setLayers([doc.state.layers[0],a,b,folder,c],"Arrange",{activeIds:[folder.id]});
       const initial=doc.state.layers;
+      const engine=TypeRDesktop.layerTree;
+      for(const tree of [undefined,engine]){
+        TypeRDesktop.layerTree=tree;
+        try{
+          if(PS.reorderPlan(initial,[folder.id,a.id],a.id,"above",true))throw Error("recursive duplicate");
+          if(!PS.reorderPlan(initial,[a.id],a.id,"above",true))throw Error("no ordinary copy");
+        }finally{TypeRDesktop.layerTree=engine;}
+      }
       ops.previewOrder([folder.id],c.id,"above");
       const preview=doc.orderPreview;
       if(doc.state.layers!==initial||preview.at(-1).id!==folder.id)throw Error("preview");
