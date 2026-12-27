@@ -182,6 +182,14 @@ impl Assets {
         if file == "web/vendor/ag-psd.js" && req.uri().query() == Some("typer-rust=1") {
             data = psd_writer(data);
         }
+        // A cloned Blob has the prototype of the receiving worker.
+        // Append after its own script to preserve strict mode and line numbers.
+        #[cfg(not(windows))]
+        if file.starts_with("web/") && file.ends_with("-worker.js") {
+            data.to_mut().extend_from_slice(b"\n");
+            data.to_mut()
+                .extend_from_slice(include_bytes!("../bridge/large.js"));
+        }
         if file == "web/index.html" {
             data = String::from_utf8_lossy(&data)
                 .replacen("<head>", HEAD, 1)

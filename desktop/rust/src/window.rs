@@ -192,6 +192,8 @@ fn init(studio: &Studio) -> String {
     setup.push_str(include_str!("../bridge/local-ai.js"));
     setup.push_str(include_str!("../bridge/upscale.js"));
     setup.push_str(include_str!("../bridge/accounts.js"));
+    #[cfg(not(windows))]
+    setup.push_str(include_str!("../bridge/large.js"));
     setup.push_str(include_str!("../bridge/files.js"));
     setup.push_str(include_str!("../bridge/recovery.js"));
     setup.push_str(include_str!("../bridge/fonts.js"));

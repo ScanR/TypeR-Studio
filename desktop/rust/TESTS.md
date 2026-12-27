@@ -49,6 +49,7 @@ La compilation `--features automation` accepte des commandes de test dans deux t
 | `asian` | Règles des coupures japonaises et chinoises, chiffres côte à côte, styles mélangés et indices UTF-16. `--large` vérifie les 1 114 112 valeurs de code, y compris les paires et les unités isolées. |
 | `pixel-lines` | Reconstruction des lignes d’un calque de texte Photoshop à partir de la largeur de l’encre, blancs, débordements, césures, décalages et 20 000 lignes sans récursion. |
 | `frame` | Placement du texte, 20 écritures et échantillons, 1 660 compositions avec `--large`. Compare coordonnées, césures, justification, retraits, tabulations, rotation, alignement, sauts et coupures de cadre avec le moteur du site. |
+| `large` | Avec `--large`, lecture et clonage d’un PSD de 101 Mio, aperçu dans un worker, UTF-8 traversant des blocs de 16 Mio et lectures successives. |
 | `pen` | Plume sur 8 niveaux de zoom, déplacement et sélection de points, tracés ouverts, fermés, contours SVG, peinture, annulation et réouverture au format PSD. |
 | `layers` | Composition de 18 modes, décalages et opacités, zones partielles, sélection du fond, invalidation des textures et comparaison GPU avec le calcul Rust. |
 | `levels`, `blur`, `styles`, `mesh`, `warp`, `pixels` | Niveaux, histogrammes de la zone sélectionnée, luminosité et contraste, conversion en gris, flous de calques, styles, modes de fusion, transparence, déformation de texte, sélections et dégradés. Les contrôles portent sur le résultat en mémoire et sur la présence effective du chemin Rust. |
