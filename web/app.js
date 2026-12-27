@@ -14597,6 +14597,7 @@
       previous.selected = selected;
     } else {
       const byId = PS.layerIndex(doc);
+      const tree = window.TypeRDesktop?.layerHierarchy?.(byId);
       const links = new Map();
       for (const layer of layers) {
         if (layer.link) links.set(layer.link, (links.get(layer.link) || 0) + 1);
@@ -14609,9 +14610,9 @@
       // unless a neighbour or parent changed what belongs on this row.
       for (let i = layers.length - 1; i >= 0; i--) {
         const layer = layers[i];
-        if (filtered ? !foundLayer(layer) : hiddenByFolder(layer, byId)) continue;
-        const depth = filtered ? 0 : depthOf(layer, byId);
-        const dimmed = inHiddenFolder(layer, byId);
+        if (filtered ? !foundLayer(layer) : tree ? tree.folded(i) : hiddenByFolder(layer, byId)) continue;
+        const depth = filtered ? 0 : tree ? tree.depth(i) : depthOf(layer, byId);
+        const dimmed = tree ? tree.hidden(i) : inHiddenFolder(layer, byId);
         const clipped = clipping.clipped.has(layer.id);
         const base = bases.has(layer.id);
         const linked = links.get(layer.link) > 1;

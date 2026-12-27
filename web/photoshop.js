@@ -8521,18 +8521,26 @@
 
   // The screen, tools and panels use the same immutable stack. Keep an index
   // for the latest stack of each document, not one for every step of history.
+  const treeOf = (layers) => window.TypeRDesktop?.layerTree?.(layers, isStyledGroup);
+  const hierarchy = (byId) => window.TypeRDesktop?.layerHierarchy?.(byId);
   const layerIndexes = new WeakMap();
   const layerIndex = (doc, layers = doc.state.layers) => {
     const known = layerIndexes.get(doc);
     if (known?.layers === layers) return known.byId;
-    const byId = new Map();
-    for (const layer of layers) byId.set(layer.id, layer);
+    let byId = treeOf(layers)?.byId;
+    if (!byId) {
+      byId = new Map();
+      for (const layer of layers) byId.set(layer.id, layer);
+    }
     if (layers === doc.state.layers) layerIndexes.set(doc, { layers, byId });
     return byId;
   };
 
   // A layer is shown only if all its folders are, and takes their opacity
   const chainOf = (layer, byId) => {
+    if (!layer.group) return { visible: layer.visible !== false, opacity: 1 };
+    const chain = hierarchy(byId)?.chain(layer);
+    if (chain) return chain;
     let opacity = 1;
     for (let id = layer.group; id; ) {
       const parent = byId.get(id);
@@ -8552,6 +8560,11 @@
   const clippingOf = (layers) => {
     let info = clipInfos.get(layers);
     if (info) return info;
+    info = treeOf(layers)?.clip;
+    if (info) {
+      clipInfos.set(layers, info);
+      return info;
+    }
     info = { clipped: new Set(), bases: new Set(), baseOf: new Map() };
     for (let i = 1; i < layers.length; i++) {
       const layer = layers[i];
@@ -8693,6 +8706,9 @@
   };
   // The outermost styled folder a layer is in, if any
   const styledParentOf = (layer, byId, layers) => {
+    if (!layer.group) return null;
+    const outer = hierarchy(byId)?.styledParent(layer, true);
+    if (outer !== undefined) return outer;
     let found = null;
     for (let id = layer.group; id; ) {
       const parent = byId.get(id);
@@ -8704,6 +8720,9 @@
   };
   // The nearest one: a styled folder in a styled folder is drawn as one picture in it
   const nearestStyledOf = (layer, byId, layers) => {
+    if (!layer.group) return null;
+    const nearest = hierarchy(byId)?.styledParent(layer, false);
+    if (nearest !== undefined) return nearest;
     for (let id = layer.group; id; ) {
       const parent = byId.get(id);
       if (!parent) break;
@@ -8863,14 +8882,17 @@
   const groupVisual = (group, doc, still, skip) => {
     const layers = doc.orderPreview || doc.state.layers;
     const blendOf = (layer) => blendFor(doc, layer);
-    const byId = new Map(layers.map((layer) => [layer.id, layer]));
-    const members = familyOf(layers, group.id);
+    const byId = layerIndex(doc, layers);
+    const tree = hierarchy(byId);
+    const contents = tree?.contents(group);
+    const members = contents ? null : familyOf(layers, group.id);
     const clip = clippingOf(layers);
     const live = !still && doc.live ? doc.live : null;
     const parts = [];
     const partOf = new Map();
     // Its visibility inside the folder: the folder's own opacity is applied to the whole
     const inside = (layer) => {
+      if (contents) return tree.inside(layer);
       let visible = layer.visible !== false;
       let opacity = layer.opacity === undefined ? 1 : layer.opacity;
       for (let id = layer.group; id && id !== group.id; ) {
@@ -8895,9 +8917,9 @@
       if (visual.under) out.under = visual.under.map((item) => Object.assign({}, item, { x: item.x + dx, y: item.y + dy }));
       return out;
     };
-    layers.forEach((layer) => {
-      if (layer.id === group.id || !members.has(layer.id)) return;
-      const styled = nearestStyledOf(layer, byId, layers);
+    (contents || layers).forEach((layer) => {
+      if (members && (layer.id === group.id || !members.has(layer.id))) return;
+      const styled = contents ? group : nearestStyledOf(layer, byId, layers);
       if (layer.kind === "group") {
         if (styled === group && isStyledGroup(layer, layers) && chainOf(layer, byId).visible && inside(layer).visible) {
           const visual = groupVisual(layer, doc, still, skip);
@@ -9295,7 +9317,8 @@
       ctx.clip();
       if (!options.keep) ctx.clearRect(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top);
     } else if (!options.keep) ctx.clearRect(0, 0, doc.width, doc.height);
-    const anyStyled = layers.some((layer) => isStyledGroup(layer, layers));
+    const tree = hierarchy(byId);
+    const anyStyled = tree?.anyStyled ?? layers.some((layer) => isStyledGroup(layer, layers));
     // Keep an untransformed stack of pixel layers together for the GPU.
     // As in the undo history, only an original immutable bitmap may be
     // retained. A brush canvas can change while the layer stays the same.
@@ -9338,7 +9361,7 @@
     }
     for (let i = first; i < layers.length; i++) {
       const layer = layers[i];
-      const styledTop = anyStyled && layer.kind === "group" && isStyledGroup(layer, layers) && !styledParentOf(layer, byId, layers);
+      const styledTop = anyStyled && layer.kind === "group" && (tree ? tree.isolated(i) : isStyledGroup(layer, layers)) && !styledParentOf(layer, byId, layers);
       if (!styledTop) {
         if (layer.kind === "group" || clip.clipped.has(layer.id)) continue;
         if (options.skip && options.skip(layer)) continue;
@@ -12577,7 +12600,7 @@
   const strokeEnd = (doc, holder, live) => {
     const box = live.box;
     if (!box || holder.kind === "group" || rasterStrokeOf(holder)) return undefined;
-    if (holder.kind !== "quick" && nearestStyledOf(holder, new Map(doc.state.layers.map((item) => [item.id, item])), doc.state.layers)) return undefined;
+    if (holder.kind !== "quick" && holder.group && nearestStyledOf(holder, layerIndex(doc), doc.state.layers)) return undefined;
     return () => box;
   };
 
@@ -13064,6 +13087,10 @@
 
   // A layer and everything inside it, if it is a folder
   const familyOf = (layers, id) => {
+    const tree = treeOf(layers);
+    if (tree === null) return new Set([id]);
+    const family = tree?.family(id);
+    if (family) return family;
     const out = new Set([id]);
     let grew = true;
     while (grew) {

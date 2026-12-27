@@ -159,6 +159,7 @@ module.exports={
   blur:require("./blur.cjs"),
   detection:"("+require("./detection.cjs")+")("+require("../tests/textmask-fixture.cjs")+")",
   clean:"("+require("./clean.cjs")+")("+require("../tests/clean-fixture.cjs")+")",
+  folders:"("+require("./folders.cjs")+")()",
   hit:"("+require("./hit.cjs")+")()",
   rooms:"("+require("./rooms.cjs")+")()",
   stylus:require("./stylus.cjs"),

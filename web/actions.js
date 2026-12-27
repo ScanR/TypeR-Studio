@@ -193,6 +193,8 @@
   const slots = (d = doc()) => {
     const out = [];
     const layers = layersOf(d);
+    const tree = d && window.TypeRDesktop?.layerHierarchy?.(PS.layerIndex(d));
+    if (tree) return tree.actionSlots();
     const walk = (parent) => layers.forEach((layer) => {
       if ((layer.group || null) !== parent || layer.isBackground) return;
       if (layer.kind === "group") {

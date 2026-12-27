@@ -10,19 +10,152 @@
   desktop.layoutReady=call("layout").then(bytes=>WebAssembly.compile(bytes)).then(m=>{
     module=m;return true;
   }).catch(()=>false);
+  function instance(slot){
+    return new WebAssembly.Instance(module,{measure:{
+      width:(a,b,mode)=>slot.current.width(a,b,mode),
+      margin:i=>slot.current.insets(i).total,
+      candidates:(from,to)=>{
+        slot.cuts=slot.current.cuts(from,to);
+        return slot.cuts.length;
+      },
+      cut:i=>slot.cuts[i]
+    }}).exports;
+  }
+  // A layer's index in its version of the document is stable. Keep
+  // resolved rows with that document's current Map, but do not pin a
+  // tree for every revision that remains in undo history.
+  const trees=new WeakMap(),indexes=new WeakMap();
+  let documentApi,loaded,retire;
+  function bindTree(input){
+    if(!module)return;
+    const api=documentApi||=instance({});
+    if(loaded?.deref()===input)return api;
+    loaded=null;
+    const ptr=api.layer_input(input.byteLength/16);
+    if(!ptr)return;
+    new Uint8Array(api.memory.buffer,ptr,input.byteLength).set(new Uint8Array(input));
+    const result=api.layer_build();
+    if(!result)return;
+    if(api.memory.buffer.byteLength>4*1024*1024&&!retire)retire=setTimeout(()=>{
+      retire=loaded=documentApi=null;
+    },3000);
+    loaded=new WeakRef(input);
+    return {api,result};
+  }
+  desktop.layerHierarchy=byId=>indexes.get(byId);
+  desktop.layerTree=(layers,styled,full=false)=>{
+    if(!module||!layers?.length||layers.length>262144)return;
+    const ref=trees.get(layers);
+    const cached=ref?.deref();
+    if(cached)return cached;
+    // A flat stack has no descendants or clipping to resolve.
+    if(!full&&(ref===null||!layers.some(l=>l.group||l.kind==="group"||l.clipping))){
+      if(ref!==null)trees.set(layers,null);
+      return null;
+    }
+    const n=layers.length,byId=new Map(),index=new Map();
+    for(let i=0;i<n;i++){
+      const layer=layers[i];
+      if(!layer.id||index.has(layer.id))return;
+      byId.set(layer.id,layer);
+      index.set(layer.id,i);
+    }
+    const input=new ArrayBuffer(16*n),fields=new Uint32Array(input),alpha=new Float64Array(input);
+    for(let i=0;i<n;i++){
+      const layer=layers[i],folder=layer.kind==="group";
+      if(layer.group){
+        const owner=index.get(layer.group);
+        if(owner===undefined)return;
+        fields[4*i]=owner+1;
+      }
+      fields[4*i+1]=(folder?1:0)|(layer.visible===false?2:0)|(layer.open===false?4:0)|
+        (folder&&styled(layer)?8:0)|(layer.clipping?16:0)|(layer.isBackground?32:0);
+      alpha[2*i+1]=layer.opacity===undefined?1:layer.opacity;
+    }
+    const built=bindTree(input);
+    if(!built)return;
+    const words=new Uint32Array(built.api.memory.buffer,built.result,n*10).slice();
+    const values=new Float64Array(words.buffer);
+    const clip={clipped:new Set(),bases:new Set(),baseOf:new Map()};
+    let anyStyled=false,last=0;
+    for(let i=0;i<n;i++){
+      const flags=words[10*i+1],base=words[10*i+2];
+      if(flags&8)anyStyled=true;
+      if(flags&16)clip.bases.add(layers[i].id);
+      if(base){
+        clip.clipped.add(layers[i].id);
+        clip.baseOf.set(layers[i].id,layers[base-1]);
+      }
+      if(words[10*i+5]>last)last=words[10*i+5];
+    }
+    let slots,contents;
+    function selected(layer){
+      const i=index.get(layer.id);
+      if(i!==undefined&&layers[i].group===layer.group)return i;
+    }
+    function actionSlots(){
+      if(!slots){
+        slots=Array(last).fill(null);
+        for(let i=0;i<n;i++){
+          const slot=words[10*i+5];
+          if(slot)slots[slot-1]=layers[i].id;
+        }
+      }
+      return slots;
+    }
+    function family(id){
+      const i=index.get(id);
+      if(i===undefined||layers[i].kind!=="group")return new Set([id]);
+      const bound=bindTree(input);
+      if(!bound)return;
+      const api=bound.api||bound;
+      const addr=api.layer_family(i+1);
+      if(!addr)return;
+      const items=new Uint32Array(api.memory.buffer,addr),out=new Set();
+      for(let j=1;j<=items[0];j++)out.add(layers[items[j]-1].id);
+      return out;
+    }
+    const tree={
+      byId,clip,anyStyled,actionSlots,family,
+      depth:i=>words[10*i],
+      hidden:i=>!!(words[10*i+1]&1),
+      folded:i=>!!(words[10*i+1]&2),
+      isolated:i=>!!(words[10*i+1]&8),
+      chain(layer){
+        const i=selected(layer);
+        if(i!==undefined)return {visible:layer.visible!==false&&!(words[10*i+1]&1),opacity:values[5*i+3]};
+      },
+      styledParent(layer,outer){
+        const i=selected(layer);
+        if(i!==undefined)return layers[words[10*i+(outer?4:3)]-1]||null;
+      },
+      inside(layer){
+        const i=index.get(layer.id);
+        return {visible:layer.visible!==false&&!(words[10*i+1]&4),opacity:values[5*i+4]};
+      },
+      contents(folder){
+        if(byId.get(folder.id)!==folder||!(words[10*index.get(folder.id)+1]&8))return;
+        if(!contents){
+          contents=new Map();
+          for(let i=0;i<n;i++){
+            const nearest=words[10*i+3];
+            if(!nearest)continue;
+            let list=contents.get(nearest);
+            if(!list)contents.set(nearest,list=[]);
+            list.push(layers[i]);
+          }
+        }
+        return contents.get(index.get(folder.id)+1)||[];
+      }
+    };
+    indexes.set(byId,tree);trees.set(layers,new WeakRef(tree));
+    return tree;
+  };
   function engine(callbacks,work){
     if(!module)return;
     const slot=idle.pop()||{current:null};
     try{
-      slot.api??=new WebAssembly.Instance(module,{measure:{
-        width:(a,b,mode)=>slot.current.width(a,b,mode),
-        margin:i=>slot.current.insets(i).total,
-        candidates:(from,to)=>{
-          slot.cuts=slot.current.cuts(from,to);
-          return slot.cuts.length;
-        },
-        cut:i=>slot.cuts[i]
-      }}).exports;
+      slot.api??=instance(slot);
       slot.current=callbacks;
       const result=work(slot.api);
       if(idle.length<4&&slot.api.memory.buffer.byteLength<=4*1024*1024)idle.push(slot);
