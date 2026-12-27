@@ -13445,7 +13445,9 @@
   };
   const pixelExtents = (canvas) => {
     const { width, height } = canvas;
-    if (fillsItsPicture(canvas)) return { left: 0, top: 0, right: width, bottom: height };
+    const edges = window.TypeRDesktop?.frameEdges?.(canvas);
+    if (edges) return edges;
+    if (edges === undefined && fillsItsPicture(canvas)) return { left: 0, top: 0, right: width, bottom: height };
     const rgba = canvas.getContext("2d").getImageData(0, 0, width, height).data;
     const px = new Uint32Array(rgba.buffer, rgba.byteOffset, width * height);
     const rowHas = (y) => {

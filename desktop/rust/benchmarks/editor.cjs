@@ -92,6 +92,10 @@ async function measure(name,task,index) {
        Math.abs(img.previewInk-ref.previewInk)>ref.previewInk*.00002||
        ((k==="normal"||k==="multiply")&&img.digest!==ref.digest))throw Error("Blended page changed for "+k);
   }
+  const bounds=totals.filter(o=>o.task==="bounds"&&o.result).map(o=>o.result);
+  for(const sample of bounds)for(const [kind,row]of Object.entries(sample)){
+    if(!row.extents||row.extents!==bounds[0][kind].extents)throw Error("Transform handles differ for "+kind);
+  }
   const transforms=totals.filter(o=>o.task==="transform"&&o.result).map(o=>o.result);
   for(const item of transforms.slice(1))for(const [k,ref]of Object.entries(transforms[0])){
     const img=item[k];

@@ -838,6 +838,35 @@
     const [left,top,width,height]=new Uint32Array(api.memory.buffer,extent,4);
     return width?{left,top,right:left+width,bottom:top+height}:null;
   };
+  // A one-row drawImage in WebKit can copy the entire source. Probe
+  // thin bands directly, including a small transparent margin common
+  // around pasted art. Each result is conclusive only if the underlying
+  // pixels reach that band. Otherwise use the full-page scanner.
+  if(platform!=="windows")desktop.frameEdges=canvas=>{
+    if(!canvas?.getContext||!raster)return;
+    const {width:w,height:h}=canvas;
+    const ctx=canvas.getContext("2d");
+    if(!ctx||w*h<16384)return;
+    const band=(x,y,w,h)=>desktop.inkBounds(ctx.getImageData(x,y,w,h).data,w,h);
+    const rows=Math.min(8,h),cols=Math.min(8,w);
+    const first=band(0,0,w,rows);
+    if(!first)return null;
+    const end=h-rows;
+    const last=end?band(0,end,w,rows):first;
+    if(!last)return null;
+    let left=Math.min(first.left,last.left),right=Math.max(first.right,last.right);
+    if(left>0){
+      const edge=band(0,0,cols,h);
+      if(!edge)return null;
+      left=edge.left;
+    }
+    if(right<w){
+      const edge=band(w-cols,0,cols,h);
+      if(!edge)return null;
+      right=w-cols+edge.right;
+    }
+    return {left,top:first.top,right,bottom:end+last.bottom};
+  };
   // Match editable Photoshop text to the bitmap saved with its layer.
   desktop.inkRows=(data,width,first,lead,size,scale,dx,dy)=>{
     const n=data.length/4;

@@ -190,6 +190,7 @@ module.exports={
   screen:require("./screen.cjs"),
   paragraph:require("./paragraph.cjs"),
   layers:require("./layers.cjs"),
+  bounds:require("./bounds.cjs"),
   imported:require("./import-layers.cjs"),
   decoded:require("./decoded.cjs"),
   get hyphen(){return require("./hyphen.cjs");},
