@@ -2,7 +2,7 @@
 //! fast path leaves the original File and its normal decoder intact.
 mod jpeg;
 mod resolution;
-mod rgba;
+mod scanlines;
 
 use crate::files::{Files, Key};
 use anyhow::{Context, Result, ensure};
@@ -63,10 +63,20 @@ fn webp(bytes: &[u8]) -> Option<Vec<u8>> {
 
 fn png(data: &[u8], compact: bool) -> Option<Vec<u8>> {
     let (dpi, gamma) = resolution::png(data)?;
-    let mut pixels = if data.get(24..29) == Some(&[8, 6, 0, 0, 0][..]) {
-        rgba::rgba(data, dpi)?
-    } else {
-        read_png(data, dpi, compact && gamma.is_none())?
+    let compact = compact && gamma.is_none();
+    let mut pixels = match data.get(24..29)? {
+        [8, 6, 0, 0, 0] => scanlines::decode::<4>(data, dpi)?,
+        [8, kind @ (0 | 2 | 4), 0, 0, 0] if compact => {
+            // A colour key or an optional palette requires the regular
+            // PNG reader. Never drop transparency while reducing traffic.
+            match kind {
+                0 => scanlines::decode::<1>(data, dpi),
+                4 => scanlines::decode::<2>(data, dpi),
+                _ => scanlines::decode::<3>(data, dpi),
+            }
+            .or_else(|| read_png(data, dpi, true))?
+        }
+        _ => read_png(data, dpi, compact)?,
     };
     if let Some(gamma) = gamma {
         let table: [u8; 256] = std::array::from_fn(|value| {
@@ -220,6 +230,75 @@ mod tests {
                 invalid[at] ^= 1;
                 assert!(decode(&invalid).is_none());
             }
+        }
+    }
+    #[test]
+    fn png_scanlines_and_alpha_match_the_standard_decoder() {
+        let (w, h) = (623, 423);
+        for kind in [
+            ColorType::Grayscale,
+            ColorType::GrayscaleAlpha,
+            ColorType::Rgb,
+        ] {
+            let n = kind.samples();
+            let samples: Vec<_> = (0..w as usize * h as usize * n)
+                .map(|p| {
+                    let mut v = (p as u32).wrapping_mul(8918399);
+                    v ^= v >> 17;
+                    v.wrapping_mul(747796405).rotate_left(17) as u8
+                })
+                .collect();
+            for filter in [
+                Filter::NoFilter,
+                Filter::Sub,
+                Filter::Up,
+                Filter::Avg,
+                Filter::Paeth,
+                Filter::Adaptive,
+            ] {
+                let b = file(w, h, kind, BitDepth::Eight, filter, &samples);
+                let read = |b: &[u8]| match n {
+                    1 => scanlines::decode::<1>(b, 112.),
+                    2 => scanlines::decode::<2>(b, 112.),
+                    _ => scanlines::decode::<3>(b, 112.),
+                };
+                let bytes = read(&b).unwrap();
+                assert_eq!(&bytes[HEAD..], &samples);
+                assert_eq!(bytes, read_png(&b, 112., true).unwrap());
+                assert_eq!(decode_for_view(&b, true).unwrap()[HEAD..], samples);
+                let mut b = b;
+                let mid = b.len() / 2;
+                b[mid] ^= 1;
+                assert!(read(&b).is_none());
+            }
+        }
+        let mut b = Vec::new();
+        let mut writer = png::Encoder::new(&mut b, w, h);
+        writer.set_color(ColorType::Grayscale);
+        writer.set_trns(vec![0, 47]);
+        let mut writer = writer.write_header().unwrap();
+        writer
+            .write_image_data(&vec![47; (w * h) as usize])
+            .unwrap();
+        writer.finish().unwrap();
+        assert!(scanlines::decode::<1>(&b, 0.).is_none());
+        let img = decode_for_view(&b, true).unwrap();
+        assert_eq!(img.len(), HEAD + 2 * (w * h) as usize);
+        assert!(img[HEAD..].as_chunks::<2>().0.iter().all(|p| *p == [47, 0]));
+    }
+
+    #[test]
+    fn png_gray_sub_unfilters_all_tail_lengths_and_wrapping_sums() {
+        for width in 1..=97 {
+            let mut deltas: Vec<_> = (0..width)
+                .map(|i| (i * 74137 + width * 98307) as u8)
+                .collect();
+            let mut expected = deltas.clone();
+            for i in 1..width {
+                expected[i] = expected[i].wrapping_add(expected[i - 1]);
+            }
+            scanlines::sub::<1>(&mut deltas);
+            assert_eq!(deltas, expected);
         }
     }
     #[test]

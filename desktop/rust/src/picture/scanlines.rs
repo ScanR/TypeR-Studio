@@ -1,4 +1,4 @@
-//! Single allocation for non-interlaced RGBA8 scanned from the editor.
+//! Single allocation for non-interlaced 8-bit grayscale, RGB and alpha images.
 //! The samples start after the PNG filter bytes and move towards the
 //! beginning of the same allocation as the filters are undone.
 use libdeflater::{Decompressor, crc32};
@@ -6,9 +6,48 @@ use libdeflater::{Decompressor, crc32};
 fn be32(bytes: &[u8], at: usize) -> Option<usize> {
     Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize)
 }
-pub(super) fn rgba(bytes: &[u8], dpi: f64) -> Option<Vec<u8>> {
+// Inclusive sums for sixteen grayscale samples. LLVM can vectorize the
+// four shifts and additions then broadcast the carry from the previous block.
+pub(super) fn sub<const N: usize>(row: &mut [u8]) {
+    let mut left = [0; N];
+    let mut tail = &mut row[..];
+    if N == 1 {
+        let (blocks, rest) = tail.as_chunks_mut::<16>();
+        for block in blocks {
+            let mut v = *block;
+            let mut distance = 1;
+            while distance < 16 {
+                let prior = v;
+                for i in distance..16 {
+                    v[i] = v[i].wrapping_add(prior[i - distance]);
+                }
+                distance *= 2;
+            }
+            for i in 0..16 {
+                block[i] = v[i].wrapping_add(left[0]);
+            }
+            left[0] = block[15];
+        }
+        tail = rest;
+    }
+    for pixel in tail.as_chunks_mut::<N>().0 {
+        for (c, prev) in pixel.iter_mut().zip(&mut left) {
+            *c = c.wrapping_add(*prev);
+            *prev = *c;
+        }
+    }
+}
+pub(super) fn decode<const N: usize>(bytes: &[u8], dpi: f64) -> Option<Vec<u8>> {
     use super::{HEAD, MAX_PIXELS};
-    if bytes.get(..16)? != b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" || bytes.get(24..29)? != [8, 6, 0, 0, 0]
+    let format = match N {
+        1 => 0,
+        2 => 4,
+        3 => 2,
+        4 => 6,
+        _ => return None,
+    };
+    if bytes.get(..16)? != b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"
+        || bytes.get(24..29)? != [8, format, 0, 0, 0]
     {
         return None;
     }
@@ -17,7 +56,10 @@ pub(super) fn rgba(bytes: &[u8], dpi: f64) -> Option<Vec<u8>> {
     if !(1..=60000).contains(&w) || !(1..=60000).contains(&h) || w * h > MAX_PIXELS {
         return None;
     }
-    let step = 4 * w;
+    if N != 4 && w * h < 262144 {
+        return None;
+    }
+    let step = N * w;
     let size = (step + 1) * h;
     let mut at = 8;
     let mut first = None;
@@ -78,26 +120,18 @@ pub(super) fn rgba(bytes: &[u8], dpi: f64) -> Option<Vec<u8>> {
         let previous = if y > 0 { &top[at - step..] } else { &[] };
         match mode {
             0 => {}
-            1 => {
-                let mut left = [0u8; 4];
-                for pixel in row.as_chunks_mut::<4>().0 {
-                    for (c, prev) in pixel.iter_mut().zip(&mut left) {
-                        *c = c.wrapping_add(*prev);
-                        *prev = *c;
-                    }
-                }
-            }
+            1 => sub::<N>(row),
             2 => {
                 for (v, &up) in row.iter_mut().zip(previous) {
                     *v = v.wrapping_add(up);
                 }
             }
             3 | 4 => {
-                let mut left = [0; 4];
-                let mut above_left = [0; 4];
-                for (i, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                    let above = previous.get(i * 4..i * 4 + 4).unwrap_or(&[0; 4]);
-                    for c in 0..4 {
+                let mut left = [0; N];
+                let mut above_left = [0; N];
+                for (i, pixel) in row.as_chunks_mut::<N>().0.iter_mut().enumerate() {
+                    let above = previous.get(i * N..i * N + N).unwrap_or(&[0; N]);
+                    for c in 0..N {
                         let p = crate::export::predictor(mode, left[c], above[c], above_left[c]);
                         pixel[c] = pixel[c].wrapping_add(p);
                         left[c] = pixel[c];
