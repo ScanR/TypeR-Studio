@@ -38,7 +38,7 @@ impl Drop for Decoder {
     }
 }
 
-pub(super) fn decode(data: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn decode(data: &[u8], compact: bool) -> Option<Vec<u8>> {
     let size = data.len().try_into().ok()?;
     // SAFETY: no preconditions, check allocation before use.
     let handle = unsafe { tjInitDecompress() };
@@ -65,13 +65,30 @@ pub(super) fn decode(data: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let dpi = super::resolution::jpeg(data)?;
-    let mut out = super::packet(width.try_into().ok()?, height.try_into().ok()?, dpi)?;
+    const TJCS_GRAY: c_int = 2;
+    const TJPF_GRAY: c_int = 6;
+    const TJPF_RGB: c_int = 0;
     const TJPF_RGBA: c_int = 7;
+    let (channels, format) = if compact && i64::from(width) * i64::from(height) >= 262144 {
+        if space == TJCS_GRAY {
+            (1, TJPF_GRAY)
+        } else {
+            (3, TJPF_RGB)
+        }
+    } else {
+        (4, TJPF_RGBA)
+    };
+    let mut out = super::packet(
+        width.try_into().ok()?,
+        height.try_into().ok()?,
+        dpi,
+        channels,
+    )?;
     const TJFLAG_ACCURATEDCT: c_int = 4096;
     const TJFLAG_STOPONWARNING: c_int = 8192;
     const TJFLAG_LIMITSCANS: c_int = 32768;
     // SAFETY: width and height are the exact header dimensions, positive
-    // and bounded by packet. Pitch matches the RGBA row allocation. No
+    // and bounded by packet. Pitch matches the selected pixel format. No
     // scaling or output padding is requested.
     let status = unsafe {
         tjDecompress2(
@@ -80,9 +97,9 @@ pub(super) fn decode(data: &[u8]) -> Option<Vec<u8>> {
             size,
             out[super::HEAD..].as_mut_ptr(),
             width,
-            width * 4,
+            width * channels as i32,
             height,
-            TJPF_RGBA,
+            format,
             TJFLAG_ACCURATEDCT | TJFLAG_STOPONWARNING | TJFLAG_LIMITSCANS,
         )
     };

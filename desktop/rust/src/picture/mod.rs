@@ -13,11 +13,14 @@ const HEAD: usize = 16;
 const MAX_INPUT: usize = 64 * 1024 * 1024;
 const MAX_PIXELS: usize = 32 * 1024 * 1024;
 
-fn packet(w: usize, h: usize, dpi: f64) -> Option<Vec<u8>> {
+fn packet(w: usize, h: usize, dpi: f64, channels: usize) -> Option<Vec<u8>> {
+    if !(1..=4).contains(&channels) {
+        return None;
+    }
     if !(1..=60000).contains(&w) || !(1..=60000).contains(&h) || w * h > MAX_PIXELS {
         return None;
     }
-    let mut out = vec![0; HEAD + 4 * w * h];
+    let mut out = vec![0; HEAD + channels * w * h];
     out[..4].copy_from_slice(&(w as u32).to_le_bytes());
     out[4..8].copy_from_slice(&(h as u32).to_le_bytes());
     out[8..HEAD].copy_from_slice(&dpi.to_le_bytes());
@@ -51,19 +54,19 @@ fn webp(bytes: &[u8]) -> Option<Vec<u8>> {
     } else {
         0.
     };
-    let mut out = packet(picture.width() as usize, picture.height() as usize, dpi)?;
+    let mut out = packet(picture.width() as usize, picture.height() as usize, dpi, 4)?;
     picture
         .write_rgba8(&mut out[HEAD..], AlphaOutput::Straight)
         .ok()?;
     Some(out)
 }
 
-fn png(data: &[u8]) -> Option<Vec<u8>> {
+fn png(data: &[u8], compact: bool) -> Option<Vec<u8>> {
     let (dpi, gamma) = resolution::png(data)?;
     let mut pixels = if data.get(24..29) == Some(&[8, 6, 0, 0, 0][..]) {
         rgba::rgba(data, dpi)?
     } else {
-        read_png(data, dpi)?
+        read_png(data, dpi, compact && gamma.is_none())?
     };
     if let Some(gamma) = gamma {
         let table: [u8; 256] = std::array::from_fn(|value| {
@@ -83,7 +86,7 @@ fn png(data: &[u8]) -> Option<Vec<u8>> {
     }
     Some(pixels)
 }
-fn read_png(data: &[u8], dpi: f64) -> Option<Vec<u8>> {
+fn read_png(data: &[u8], dpi: f64, compact: bool) -> Option<Vec<u8>> {
     use png::{ColorType, Transformations};
     let mut decoder = png::Decoder::new(Cursor::new(data));
     decoder.set_limits(png::Limits {
@@ -95,7 +98,13 @@ fn read_png(data: &[u8], dpi: f64) -> Option<Vec<u8>> {
     if info.bit_depth == png::BitDepth::Sixteen || info.animation_control.is_some() {
         return None;
     }
-    let mut out = packet(info.width as usize, info.height as usize, dpi)?;
+    let count = u64::from(info.width) * u64::from(info.height);
+    let channels = if compact && count >= 262144 {
+        reader.output_color_type().0.samples()
+    } else {
+        4
+    };
+    let mut out = packet(info.width as usize, info.height as usize, dpi, channels)?;
     let n = reader.output_buffer_size()?;
     if n > out.len() - HEAD {
         return None;
@@ -104,6 +113,9 @@ fn read_png(data: &[u8], dpi: f64) -> Option<Vec<u8>> {
     reader.finish().ok()?;
     if image.buffer_size() != n || image.bit_depth != png::BitDepth::Eight {
         return None;
+    }
+    if channels != 4 {
+        return (image.color_type.samples() == channels && n == out.len() - HEAD).then_some(out);
     }
     let pixels = &mut out[HEAD..];
     if image.color_type != ColorType::Rgba {
@@ -125,20 +137,26 @@ fn read_png(data: &[u8], dpi: f64) -> Option<Vec<u8>> {
     }
     Some(out)
 }
-pub(super) fn decode(bytes: &[u8]) -> Option<Vec<u8>> {
+#[cfg(test)]
+fn decode(bytes: &[u8]) -> Option<Vec<u8>> {
+    decode_for_view(bytes, false)
+}
+
+fn decode_for_view(bytes: &[u8], compact: bool) -> Option<Vec<u8>> {
     if bytes.len() > MAX_INPUT {
         return None;
     }
     match bytes.get(..4)? {
-        b"\x89PNG" => png(bytes),
+        b"\x89PNG" => png(bytes, compact),
         b"RIFF" if bytes.get(8..12)? == b"WEBP" => webp(bytes),
-        [0xff, 0xd8, 0xff, _] => jpeg::decode(bytes),
+        [0xff, 0xd8, 0xff, _] => jpeg::decode(bytes, compact),
         _ => None,
     }
 }
 pub fn read(files: &Files, args: &Value, body: &[u8]) -> Result<Vec<u8>> {
+    let compact = args["compact"] == true;
     if !body.is_empty() {
-        return decode(body).context("NotSupportedError");
+        return decode_for_view(body, compact).context("NotSupportedError");
     }
     let key: Key = serde_json::from_value(args["key"].clone())?;
     let expected = args["stamp"].as_str().context("NotReadableError")?;
@@ -146,7 +164,7 @@ pub fn read(files: &Files, args: &Value, body: &[u8]) -> Result<Vec<u8>> {
         ensure!(len <= MAX_INPUT as u64, "NotSupportedError");
         let mut bytes = vec![0; len as usize];
         file.read_exact(&mut bytes)?;
-        decode(&bytes).context("NotSupportedError")
+        decode_for_view(&bytes, compact).context("NotSupportedError")
     })
 }
 #[cfg(test)]
@@ -196,7 +214,7 @@ mod tests {
                 let b = file(w, h, ColorType::Rgba, BitDepth::Eight, filter, &source);
                 let actual = decode(&b).unwrap();
                 assert_eq!(&actual[HEAD..], &source[..]);
-                assert_eq!(actual, read_png(&b, 0.).unwrap());
+                assert_eq!(actual, read_png(&b, 0., false).unwrap());
                 let mut invalid = b;
                 let at = invalid.len() / 2;
                 invalid[at] ^= 1;
@@ -251,6 +269,56 @@ mod tests {
         assert!(decode(&high).is_none());
     }
     #[test]
+    fn large_gray_and_srgb_images_can_travel_without_redundant_components() {
+        let (w, h) = (621, 449);
+        for channels in 1..=4 {
+            let original: Vec<_> = (0..w * h)
+                .map(|i| {
+                    let r = (i * 111 / 39) as u8;
+                    let g = if channels < 3 { r } else { (i % 135) as u8 };
+                    let a = if channels == 1 || channels == 3 {
+                        255
+                    } else {
+                        (i * 5 / 3) as u8
+                    };
+                    [r, g, r, a]
+                })
+                .collect();
+            for jpeg in [false, true] {
+                let image =
+                    crate::export::from_canvas(original.as_flattened().to_vec(), w, h, jpeg, 92)
+                        .unwrap();
+                let full = decode(&image).unwrap();
+                let short = decode_for_view(&image, true).unwrap();
+                let expected = if jpeg {
+                    if channels < 3 { 1 } else { 3 }
+                } else {
+                    channels
+                };
+                assert_eq!(&short[..HEAD], &full[..HEAD]);
+                assert_eq!(short.len(), HEAD + w * h * expected);
+                for (p, s) in full[HEAD..]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(short[HEAD..].chunks_exact(expected))
+                {
+                    if expected == 2 {
+                        assert_eq!(s, &[p[0], p[3]]);
+                    } else {
+                        assert_eq!(s, &p[..expected]);
+                    }
+                    if expected < 3 {
+                        assert_eq!([p[1], p[2]], [p[0]; 2]);
+                    }
+                    if expected % 2 == 1 {
+                        assert_eq!(p[3], 255);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
     fn rejects_missing_truncated_or_oversized_input() {
         let raw = vec![183; 6 * 23 * 4];
         let png = file(6, 23, ColorType::Rgba, BitDepth::Eight, Filter::Sub, &raw);
@@ -266,7 +334,7 @@ mod tests {
             }
         }
         for size in [[usize::MAX, 0], [1, 60001], [32 * 1024, 32768], [0, 9]] {
-            assert!(packet(size[0], size[1], 0.).is_none());
+            assert!(packet(size[0], size[1], 0., 4).is_none());
         }
     }
 }

@@ -369,6 +369,45 @@
     if(!release&&(n>=262144||api.memory.buffer.byteLength>4*1024*1024))release=setTimeout(collect,2000);
     return api;
   }
+  // Chunk the SIMD input so an 11 MP page never pins an extra page in
+  // WebAssembly memory. Keep the original data until all chunks agree.
+  compactCanvas=(data)=>{
+    const count=data.byteLength/4;
+    if(count<262144||count>32*1024*1024||!Number.isInteger(count)||data.BYTES_PER_ELEMENT!==1)return;
+    const block=65536,api=planes(block);
+    if(!api?.transfer_pack)return;
+    const src=api.plane(0,block),dst=api.plane(1,block);
+    if(!src||!dst)return;
+    const pixels=bytes(api,src,block*4);
+    let channels=0,packed;
+    for(let i=0;i<count;i+=block){
+      const size=Math.min(block,count-i);
+      pixels.set(data.subarray(i*4,(i+size)*4));
+      channels=api.transfer_pack(size,channels);
+      if(!channels)return;
+      if(!packed)packed=new Uint8Array(count*channels);
+      packed.set(bytes(api,dst,size*channels),i*channels);
+    }
+    return {channels,data:packed};
+  };
+  expandPicture=(data,count)=>{
+    const channels=data.length/count;
+    if(!raster||!Number.isInteger(channels)||channels<1||channels>3||count>32*1024*1024)return;
+    const block=Math.min(65536,count),api=planes(block);
+    if(!api?.transfer_unpack)return;
+    const src=api.plane(0,block),dst=api.plane(1,block);
+    if(!src||!dst)return;
+    const input=bytes(api,src,block*4);
+    const rgba=new Uint8ClampedArray(count*4);
+    for(let i=0;i<count;i+=block){
+      const size=Math.min(block,count-i);
+      input.set(data.subarray(i*channels,(i+size)*channels));
+      if(!api.transfer_unpack(size,channels))return;
+      rgba.set(bytes(api,dst,size*4),i*4);
+    }
+    return rgba;
+  };
+  supportsCompactPicture=()=>!!raster;
   // Pixels are already in RGBA order in the editor. The same visible
   // rectangle must be used for gradient origins and for the saved layer.
   desktop.inkBounds=(data,w,h)=>{

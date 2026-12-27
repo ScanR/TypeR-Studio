@@ -411,8 +411,12 @@ impl Studio {
                 let width = args["width"].as_u64().context("width")? as usize;
                 let height = args["height"].as_u64().context("height")? as usize;
                 let quality = args["quality"].as_u64().unwrap_or(92).clamp(1, 100) as u8;
-                let out =
-                    crate::export::from_canvas(bytes, width, height, args["jpeg"] == true, quality);
+                let out = if let Some(channels) = args["channels"].as_u64() {
+                    ensure!(args["jpeg"] != true, "Unexpected JPEG components");
+                    crate::export::from_planes(bytes, width, height, channels as usize)
+                } else {
+                    crate::export::from_canvas(bytes, width, height, args["jpeg"] == true, quality)
+                };
                 return Ok(out.map_or(Output::Json(Value::Null), Output::Bytes));
             }
             "encode/webp" => {

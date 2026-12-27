@@ -29,13 +29,19 @@ desktop.createFilterWorker=()=>{
     terminate(){controller.abort();}
   };
 };
+let compactCanvas,expandPicture,supportsCompactPicture;
+function sendCanvas(method,args,pixels,signal){
+  const packed=args.jpeg?null:compactCanvas?.(pixels);
+  if(packed)args.channels=packed.channels;
+  return call(method,args,packed?.data||pixels,signal);
+}
 desktop.encodeImage=async(canvas,type,quality)=>{
   const {width,height}=canvas;
   if((type!=="image/png" && type!=="image/jpeg") || !width || !height || width>60000 ||
       height>60000 || width*height>32*1024*1024)return null;
   try{
     const {data}=canvas.getContext("2d").getImageData(0,0,width,height);
-    const bytes=await call("encode/canvas",{width,height,quality,jpeg:type==="image/jpeg"},data);
+    const bytes=await sendCanvas("encode/canvas",{width,height,quality,jpeg:type==="image/jpeg"},data);
     return bytes&&new Blob([bytes],{type});
   }catch{return null;}
 };

@@ -243,12 +243,13 @@ struct Format {
 }
 
 fn rgba(pixel: &[u8]) -> [u8; 4] {
-    [
-        pixel[0],
-        pixel[1],
-        pixel[2],
-        pixel.get(3).copied().unwrap_or(255),
-    ]
+    match *pixel {
+        [g] => [g, g, g, 255],
+        [g, a] => [g, g, g, a],
+        [r, g, b] => [r, g, b, 255],
+        [r, g, b, a] => [r, g, b, a],
+        _ => unreachable!("one to four image components"),
+    }
 }
 
 // A 1, 2 or 4 bit grayscale sample occupies a repeated bit pattern when
@@ -258,9 +259,11 @@ fn facts<const N: usize>(data: &[u8], stride: usize) -> (bool, bool, u8) {
     for row in data.chunks_exact(stride) {
         for p in row[1..].as_chunks::<N>().0 {
             let r = p[0];
-            color |= (r ^ p[1]) | (r ^ p[2]);
-            if N == 4 {
-                opacity &= p[3];
+            if N >= 3 {
+                color |= (r ^ p[1]) | (r ^ p[2]);
+            }
+            if N == 4 || N == 2 {
+                opacity &= p[N - 1];
             }
             one |= r ^ r.rotate_left(1);
             two |= r ^ r.rotate_left(2);
@@ -317,10 +320,11 @@ fn compact<const FROM: usize, const TO: usize>(data: &mut Vec<u8>, stride: usize
 
 impl Format {
     fn select(raw: &[u8], stride: usize, channels: usize, gray_allowed: bool) -> Self {
-        let (is_gray, opaque, depth) = if channels == 4 {
-            facts::<4>(raw, stride)
-        } else {
-            facts::<3>(raw, stride)
+        let (is_gray, opaque, depth) = match channels {
+            1 => facts::<1>(raw, stride),
+            2 => facts::<2>(raw, stride),
+            3 => facts::<3>(raw, stride),
+            _ => facts::<4>(raw, stride),
         };
         let gray = gray_allowed && is_gray;
         let pixels = || {
@@ -393,6 +397,7 @@ impl Format {
             (4, 8, 0) => return compact::<4, 1>(data, stride),
             (4, 8, 4) => return compact::<4, 2>(data, stride),
             (3, 8, 0) => return compact::<3, 1>(data, stride),
+            (2, 8, 0) => return compact::<2, 1>(data, stride),
             _ => {}
         }
         let mut pos = 0;
@@ -554,7 +559,24 @@ pub fn from_canvas(
         stream.write_scanlines(&pixels).ok()?;
         return stream.finish().ok();
     }
-    let stride = width * 4;
+    from_planes(pixels, width, height, 4)
+}
+
+pub fn from_planes(
+    mut pixels: Vec<u8>,
+    width: usize,
+    height: usize,
+    channels: usize,
+) -> Option<Vec<u8>> {
+    if !(1..=4).contains(&channels)
+        || !(1..=60_000).contains(&width)
+        || !(1..=60_000).contains(&height)
+        || width.checked_mul(height)?.checked_mul(4)? > LIMIT
+        || width * height * channels != pixels.len()
+    {
+        return None;
+    }
+    let stride = width * channels;
     pixels.reserve_exact(height);
     pixels.resize(pixels.len() + height, 0);
     for y in (0..height).rev() {
@@ -565,7 +587,7 @@ pub fn from_canvas(
     }
     let mut extra = Vec::new();
     chunk(&mut extra, b"sRGB", &[0]);
-    write_png(pixels, [width, height], 4, true, extra)
+    write_png(pixels, [width, height], channels, true, extra)
 }
 
 fn write_png(
@@ -821,6 +843,55 @@ mod tests {
         }
     }
 
+    #[test]
+    fn narrower_canvas_transfers_match_full_png_files() {
+        for n in [1, 255, 262141, 513951] {
+            let w = if n > 1000 { 307 } else { n };
+            let h = (n / w).max(1);
+            for mode in 0..=6 {
+                let mut pixels = Vec::new();
+                let mut encoded = Vec::new();
+                let channels = match mode {
+                    0..=2 => 1,
+                    3..=4 => 2,
+                    _ => 3,
+                };
+                for i in 0..w * h {
+                    let v = if mode == 0 {
+                        ((i % 2) * 255) as u8
+                    } else if mode == 1 {
+                        ((i % 16) * 17) as u8
+                    } else {
+                        (i % 241) as u8
+                    };
+                    let p = match mode {
+                        3 => [v, v, v, v.wrapping_mul(3)],
+                        4 => [v, v, v, (i / 17) as u8],
+                        5 => [v, v | 2, 15, 255],
+                        6 => [v, 251, (i / 11) as u8, 255],
+                        _ => [v, v, v, 255],
+                    };
+                    pixels.extend_from_slice(&p);
+                    if channels == 2 {
+                        encoded.extend_from_slice(&[v, p[3]]);
+                    } else {
+                        encoded.extend_from_slice(&p[..channels]);
+                    }
+                }
+                let base = from_canvas(pixels, w, h, false, 100).unwrap();
+                let fast = from_planes(encoded, w, h, channels).unwrap();
+                assert!(
+                    base == fast,
+                    "{n} mode {mode}: {} vs {}",
+                    base.len(),
+                    fast.len()
+                );
+            }
+        }
+        for channels in 0..=8 {
+            assert!(from_planes(vec![0; 5], 3, 1, channels).is_none());
+        }
+    }
     #[test]
     fn all_predictors_rgb_gray_alpha_and_rgba() {
         for kind in [2, 4, 6] {

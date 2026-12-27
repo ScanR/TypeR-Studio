@@ -360,7 +360,8 @@ impl Upscale {
                     let w = args["width"].as_u64().context("width")?;
                     let h = args["height"].as_u64().context("height")?;
                     cancel.check()?;
-                    crate::export::from_canvas(body, w as usize, h as usize, false, 100)
+                    let channels = args["channels"].as_u64().unwrap_or(4);
+                    crate::export::from_planes(body, w as usize, h as usize, channels as usize)
                         .context("Invalid PNG output")?
                 } else {
                     body

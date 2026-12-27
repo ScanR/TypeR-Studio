@@ -256,12 +256,15 @@ desktop.readPicture=async file=>{
   try{
     const grant=fileKeys.get(file);
     const raw=grant?null:new Uint8Array(await file.arrayBuffer());
-    const bytes=await call("decode/picture",grant||{},raw);
+    const bytes=await call("decode/picture",{...grant,compact:!!supportsCompactPicture?.()},raw);
     if(!bytes||bytes.length<20)return;
     const view=new DataView(bytes.buffer,bytes.byteOffset,16);
     const width=view.getUint32(0,true),height=view.getUint32(4,true);
-    if(bytes.length!==16+width*height*4)return;
-    const pixels=new Uint8ClampedArray(bytes.buffer,bytes.byteOffset+16,width*height*4);
+    if(!width||!height||width*height>32*1024*1024)return;
+    const pixels=bytes.length===16+width*height*4?
+      new Uint8ClampedArray(bytes.buffer,bytes.byteOffset+16,width*height*4):
+      expandPicture?.(bytes.subarray(16),width*height);
+    if(!pixels)return;
     return {image:new ImageData(pixels,width,height),width,height,resolution:view.getFloat64(8,true)||null};
   }catch{return;}
 };

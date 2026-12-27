@@ -32,6 +32,7 @@ mod styles;
 mod stylus;
 mod textmask;
 mod tone;
+mod transfer;
 mod wand;
 mod warp;
 
