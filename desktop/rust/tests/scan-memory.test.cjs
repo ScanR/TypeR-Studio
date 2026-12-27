@@ -126,3 +126,47 @@ test("An autosaved scan does not become a software brush on reopening",async t=>
   assert.deepEqual(await app.evaluate(inspect),before);
   assert.deepEqual(app.problems,[]);
 });
+test("Large scan bands reproduce the full decoded PNG without an RGBA staging copy",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const D=TypeRDesktop,PS=TypeRPhotoshop;
+    await D.rasterReady;
+    const cases=[];
+    for(const n of [1,2,3,4]){
+      const width=1403,height=803,pixels=new Uint8ClampedArray(width*height*4);
+      for(let i=0;i<width*height;i++){
+        const red=i*101%247;
+        pixels[i*4]=red;pixels[i*4+1]=n<3?red:i*11%173;
+        pixels[i*4+2]=n<3?red:i*91%141;
+        pixels[i*4+3]=n%2?255:i*17%251;
+      }
+      const raw=await __typerTestCall("encode/canvas",{width,height},pixels);
+      const file=new File([raw],"alpha.png",{type:"image/png"});
+      const decoded=await D.readPicture(file,{layer:true});
+      const canvas=PS.pixelCanvas(width,height),ctx=canvas.getContext("2d");
+      const writes=[];
+      const put=ctx.putImageData.bind(ctx);
+      ctx.putImageData=(p,x,y)=>{writes.push([x,y,p.width,p.height]);put(p,x,y);};
+      if(decoded.draw){
+        if(!decoded.draw(canvas))throw Error("Direct copy failed");
+      }else ctx.putImageData(decoded.image,0,0);
+      const output=ctx.getImageData(0,0,width,height).data;
+      put(new ImageData(pixels,width,height),0,0);
+      const reference=ctx.getImageData(0,0,width,height).data;
+      let y=0;
+      for(const [x,top,w,h]of writes){
+        if(x||y!==top||w!==width||h<=0)throw Error("Discontinuous band");
+        if(decoded.draw&&w*h>524288)throw Error("Backing store too large");
+        y+=h;
+      }
+      if(y!==height||!output.every((v,i)=>v===reference[i]))throw Error("Changed samples "+n);
+      cases.push([!!decoded.draw,!!decoded.image,writes.length]);
+      canvas.width=0;
+    }
+    return {cases,mac:D.platform==="mac"};
+  },null,90000);
+  const single=[false,true,1],bands=report.mac?[true,false,3]:single;
+  assert.deepEqual(report.cases,[bands,bands,bands,single]);
+  assert.deepEqual(app.problems,[]);
+});

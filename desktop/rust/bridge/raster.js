@@ -774,22 +774,31 @@
     }
     return {channels,data:packed};
   };
-  expandPicture=(data,count)=>{
+  // A full RGBA staging buffer would hold another 32 MiB for an 8 MP
+  // scan. Put about 2 MiB at a time straight from Wasm onto the page.
+  expandPicture=(data,count,canvas)=>{
     const channels=data.length/count;
     if(!raster||!Number.isInteger(channels)||channels<1||channels>3||count>32*1024*1024)return;
-    const block=Math.min(65536,count),api=planes(block);
+    const w=canvas?.width;
+    if(canvas&&(!w||w*canvas.height!==count))return;
+    const block=Math.min(count,canvas?Math.max(1,Math.floor(524288/w))*w:65536),api=planes(block);
     if(!api?.transfer_unpack)return;
     const src=api.plane(0,block),dst=api.plane(1,block);
     if(!src||!dst)return;
+    const ctx=canvas?.getContext("2d");
+    if(canvas&&!ctx)return;
     const input=bytes(api,src,block*4);
-    const rgba=new Uint8ClampedArray(count*4);
+    const rgba=canvas?null:new Uint8ClampedArray(count*4);
     for(let i=0;i<count;i+=block){
       const size=Math.min(block,count-i);
       input.set(data.subarray(i*channels,(i+size)*channels));
       if(!api.transfer_unpack(size,channels))return;
-      rgba.set(bytes(api,dst,size*4),i*4);
+      if(canvas){
+        const pixels=new Uint8ClampedArray(api.memory.buffer,dst,size*4);
+        ctx.putImageData(new ImageData(pixels,w,size/w),0,i/w);
+      }else rgba.set(bytes(api,dst,size*4),i*4);
     }
-    return rgba;
+    return canvas||rgba;
   };
   supportsCompactPicture=()=>!!raster;
   // Pixels are already in RGBA order in the editor. The same visible

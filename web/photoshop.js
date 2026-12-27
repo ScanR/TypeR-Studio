@@ -10060,14 +10060,16 @@
   // Browsers limit a canvas's size and don't say so: past it, it stays blank. iPhones and
   // iPads stop at about 16.7 million pixels. A pixel in its far corner tells.
   const fitting = new Map();
-  const canvasFits = (width, height) => {
+  const canvasFits = (width, height, target) => {
     const key = `${width}x${height}`;
     if (!fitting.has(key)) {
-      const canvas = document.createElement("canvas");
+      const canvas = target || document.createElement("canvas");
       let fits = false;
       try {
-        canvas.width = width;
-        canvas.height = height;
+        if (!target) {
+          canvas.width = width;
+          canvas.height = height;
+        }
         const ctx = canvas.width === width && canvas.height === height && canvas.getContext("2d", { willReadFrequently: true });
         if (ctx) {
           ctx.fillRect(width - 1, height - 1, 1, 1);
@@ -10076,14 +10078,16 @@
       } catch (error) {
         fits = false;
       }
-      canvas.width = 0;
-      canvas.height = 0;
+      if (!target || !fits) {
+        canvas.width = 0;
+        canvas.height = 0;
+      } else canvas.getContext("2d").clearRect(width - 1, height - 1, 1, 1);
       fitting.set(key, fits);
     }
     return fitting.get(key);
   };
-  const refuseIfTooLarge = (width, height) => {
-    if (!canvasFits(width, height)) throw Object.assign(new Error(`The page is too large for this browser: ${width} x ${height}`), { tooLarge: { width, height } });
+  const refuseIfTooLarge = (width, height, target) => {
+    if (!canvasFits(width, height, target)) throw Object.assign(new Error(`The page is too large for this browser: ${width} x ${height}`), { tooLarge: { width, height } });
   };
 
   const identities = new WeakMap();
@@ -16381,12 +16385,18 @@
     }
   };
   const nativePicture = async (file) => {
-    const decoded = await window.TypeRDesktop?.readPicture?.(file);
+    const decoded = await window.TypeRDesktop?.readPicture?.(file, { layer: true });
     if (!decoded) return;
-    const { width, height, image, resolution } = decoded;
-    refuseIfTooLarge(width, height);
+    const { width, height, image, resolution, draw } = decoded;
     const bitmap = pixelCanvas(width, height);
-    bitmap.getContext("2d").putImageData(image, 0, 0);
+    // A CPU layer can double as the size check before its first pixels.
+    refuseIfTooLarge(width, height, readOften.has(bitmap) ? bitmap : null);
+    if (draw) {
+      if (!draw(bitmap)) {
+        bitmap.width = 0;
+        return;
+      }
+    } else bitmap.getContext("2d").putImageData(image, 0, 0);
     const layer = newRaster(app.names?.background || "Background", { bitmap, isBackground: true });
     return { width, height, resolution, layers: [layer] };
   };
