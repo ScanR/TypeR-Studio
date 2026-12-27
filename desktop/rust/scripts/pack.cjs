@@ -67,7 +67,9 @@ async function bundleAssets() {
   const builtAt = process.env.SOURCE_DATE_EPOCH ? Number(process.env.SOURCE_DATE_EPOCH) * 1000 : Date.now();
   fs.writeFileSync(path.join(out, "assets.brpack"), Buffer.concat(pieces));
   cache.finish();
-  fs.writeFileSync(path.join(out, "assets.json"), JSON.stringify({ id, builtAt, files, minShell: pkg.minContentShell }));
+  const index=Buffer.from(JSON.stringify({ id, builtAt, files, minShell: pkg.minContentShell }));
+  fs.writeFileSync(path.join(out, "assets.json"),index);
+  packed("index.br",index);
 }
 bundleAssets().catch(error=>{console.error(error);process.exitCode=1;});
 // Pin the same wheel set and revision as the Electron GPU backend. Include
@@ -97,4 +99,31 @@ for (const [service,modules] of Object.entries({
   ].join("\n");
   new Function("provider","nonce","origin",source);
   fs.writeFileSync(path.join(out,service+".js"),source);
+  packed(service+".br",Buffer.from(source));
 }
+// Keep the entry point, per-launch secrets and test driver in the host.
+// The invariant code is one Brotli stream for that platform. Do not mix
+// the panel or remote provider code into this privileged closure.
+function packed(name,raw){
+  const length=Buffer.alloc(4);
+  length.writeUInt32LE(raw.length);
+  previous.store(out,name,process.env.PROFILE==="release"?11:6,raw,length);
+}
+const loadSource=name=>fs.readFileSync(path.join(__dirname,"..",name),"utf8");
+const bridge=name=>loadSource("bridge/"+name+".js");
+const desktop=[bridge("runtime")];
+if(platform!=="win32")desktop.push(bridge("clipboard"));
+desktop.push(bridge("engine"),bridge("raster"));
+if(platform==="darwin"){
+  desktop.push("{const VERTEX="+JSON.stringify(loadSource("raster/src/styles/layers.vert"))+
+    ",FRAGMENT="+JSON.stringify(loadSource("raster/src/styles/layers.frag"))+";",bridge("layers"),"}");
+}
+desktop.push(...["layout","tiles","psd","local-ai","upscale","accounts"].map(bridge));
+if(platform!=="win32")desktop.push(bridge("large"));
+desktop.push(...["files","recovery","fonts","photoshop"].map(bridge));
+const setup=desktop.join("\n")+"\n";
+new Function("platform","credential","menuKey","nativeInstaller","origin",'"use strict";\n'+setup);
+packed("editor.br",Buffer.from(setup));
+const layout=fs.readFileSync(path.join(out,"wasm/wasm32-unknown-unknown/production/typer_layout.wasm"));
+if(!WebAssembly.validate(layout))throw Error("Invalid WebAssembly layout engine");
+packed("layout.br",layout);

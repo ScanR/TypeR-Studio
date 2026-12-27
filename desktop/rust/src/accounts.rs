@@ -63,11 +63,12 @@ impl Provider {
             Self::Firefly => "https://firefly.adobe.com/generate/image?view=edit",
         }
     }
-    fn script(self) -> &'static str {
-        match self {
-            Self::Gemini => include_str!(concat!(env!("OUT_DIR"), "/gemini.js")),
-            Self::Firefly => include_str!(concat!(env!("OUT_DIR"), "/firefly.js")),
-        }
+    fn script(self) -> Result<String> {
+        let packed: &[u8] = match self {
+            Self::Gemini => include_bytes!(concat!(env!("OUT_DIR"), "/gemini.br")),
+            Self::Firefly => include_bytes!(concat!(env!("OUT_DIR"), "/firefly.br")),
+        };
+        Ok(String::from_utf8(crate::assets::unpack(packed)?)?)
     }
     fn allows(self, address: &str) -> bool {
         let Ok(url) = Url::parse(address) else {
@@ -152,7 +153,7 @@ impl Login {
         let nonce = token();
         let origin = service.origin().to_owned();
         let url = service.home(connect).to_owned();
-        let source = service.script();
+        let source = service.script()?;
         #[cfg(feature = "automation")]
         let (origin, url, source) = if _testing {
             let port = std::env::var("TYPER_TEST_ACCOUNT_PORT")
@@ -166,7 +167,7 @@ impl Login {
                 source,
             )
         } else {
-            (origin, url, source.to_owned())
+            (origin, url, source)
         };
         let script = format!(
             r#"(()=>{{"use strict";const origin={},nonce={},provider={};

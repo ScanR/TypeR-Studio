@@ -116,13 +116,9 @@ impl Studio {
                 )?));
             }
             "layout" => {
-                return Ok(Output::Bytes(
-                    include_bytes!(concat!(
-                        env!("OUT_DIR"),
-                        "/wasm/wasm32-unknown-unknown/production/typer_layout.wasm"
-                    ))
-                    .to_vec(),
-                ));
+                return Ok(Output::Bytes(crate::assets::unpack(include_bytes!(
+                    concat!(env!("OUT_DIR"), "/layout.br")
+                ))?));
             }
             "raster" => return Ok(Output::Bytes(raster(args["scalar"] == true)?)),
             "flow" => return crate::flow::inspect(&self.files, args),

@@ -145,7 +145,7 @@ fn outside(link: &str) {
     }
 }
 
-fn init(studio: &Studio) -> String {
+pub fn init(studio: &Studio) -> Result<String> {
     let platform = if cfg!(target_os = "macos") {
         "mac"
     } else if cfg!(target_os = "windows") {
@@ -167,37 +167,9 @@ fn init(studio: &Studio) -> String {
         menu_key = studio.menu_key,
         installer = json!(studio.updates.native.installer)
     );
-    setup.push_str(include_str!("../bridge/runtime.js"));
-    #[cfg(not(windows))]
-    setup.push_str(include_str!("../bridge/clipboard.js"));
-    setup.push_str(include_str!("../bridge/engine.js"));
-    setup.push_str(include_str!("../bridge/raster.js"));
-    #[cfg(target_os = "macos")]
-    {
-        setup.push_str("{const VERTEX=");
-        setup.push_str(
-            &serde_json::to_string(include_str!("../raster/src/styles/layers.vert")).unwrap(),
-        );
-        setup.push_str(",FRAGMENT=");
-        setup.push_str(
-            &serde_json::to_string(include_str!("../raster/src/styles/layers.frag")).unwrap(),
-        );
-        setup.push_str(";\n");
-        setup.push_str(include_str!("../bridge/layers.js"));
-        setup.push_str("\n}\n");
-    }
-    setup.push_str(include_str!("../bridge/layout.js"));
-    setup.push_str(include_str!("../bridge/tiles.js"));
-    setup.push_str(include_str!("../bridge/psd.js"));
-    setup.push_str(include_str!("../bridge/local-ai.js"));
-    setup.push_str(include_str!("../bridge/upscale.js"));
-    setup.push_str(include_str!("../bridge/accounts.js"));
-    #[cfg(not(windows))]
-    setup.push_str(include_str!("../bridge/large.js"));
-    setup.push_str(include_str!("../bridge/files.js"));
-    setup.push_str(include_str!("../bridge/recovery.js"));
-    setup.push_str(include_str!("../bridge/fonts.js"));
-    setup.push_str(include_str!("../bridge/photoshop.js"));
+    let code = crate::assets::unpack(include_bytes!(concat!(env!("OUT_DIR"), "/editor.br")))?;
+    setup.reserve_exact(code.len() + 8);
+    setup.push_str(std::str::from_utf8(&code)?);
     #[cfg(feature = "automation")]
     if studio.testing {
         let options = crate::automation::options();
@@ -209,7 +181,7 @@ fn init(studio: &Studio) -> String {
         setup.push_str(include_str!("../bridge/automation.js"));
     }
     setup.push_str("})();");
-    setup
+    Ok(setup)
 }
 
 #[cfg(target_os = "macos")]
@@ -224,6 +196,7 @@ pub fn build_view(
     studio: &Arc<Studio>,
     window: &Window,
     context: &mut WebContext,
+    setup: String,
 ) -> Result<WebView> {
     let ipc = studio.proxy.clone();
     let secret = studio.credential.clone();
@@ -262,7 +235,7 @@ pub fn build_view(
         .with_background_throttling(wry::BackgroundThrottlingPolicy::Disabled)
         .with_devtools(cfg!(debug_assertions))
         .with_asynchronous_custom_protocol("typer".into(), studio.protocol())
-        .with_initialization_script(init(studio))
+        .with_initialization_script(setup)
         .with_initialization_script_for_main_only(
             format!(
                 "(()=>{{const origin={};{}}})();",

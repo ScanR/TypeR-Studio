@@ -66,7 +66,7 @@ fn main() {
         "../src/firefly-client.js",
         "../src/firefly-credits.js",
         "../src/firefly-session-context.js",
-        "bridge/provider.js",
+        "bridge",
     ] {
         println!("cargo:rerun-if-changed={name}");
     }

@@ -181,6 +181,11 @@ fn run() -> Result<()> {
     }
     instance.forward(events.create_proxy())?;
     let studio = Studio::new(profile, events.create_proxy(), testing)?;
+    // Prepare the renderer in parallel with constructing the native window.
+    let setup = {
+        let studio = studio.clone();
+        std::thread::spawn(move || window::init(&studio))
+    };
     studio.fonts.watch(events.create_proxy());
     let mut context = WebContext::new(Some(studio.profile.join("WebView")));
     #[cfg(target_os = "macos")]
@@ -189,7 +194,10 @@ fn run() -> Result<()> {
         menu::install(&Value::Null, "Quit")?
     };
     let window = window::build_window(&events, &studio)?;
-    let view = std::rc::Rc::new(window::build_view(&studio, &window, &mut context)?);
+    let setup = setup
+        .join()
+        .map_err(|_| anyhow::anyhow!("Could not prepare the editor"))??;
+    let view = std::rc::Rc::new(window::build_view(&studio, &window, &mut context, setup)?);
     #[cfg(target_os = "macos")]
     let scroll_monitor = scroll::monitor(&view);
     let mut ready = false;

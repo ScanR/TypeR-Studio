@@ -15,7 +15,7 @@ use std::{
 use wry::http::{Request, Response};
 
 const PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/assets.brpack"));
-const INDEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/assets.json"));
+const INDEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/index.br"));
 static SEED: std::sync::LazyLock<Assets> = std::sync::LazyLock::new(Assets::embedded);
 const HEAD: &str = r#"<head>
   <script src="desktop.js"></script>
@@ -77,7 +77,8 @@ pub fn check_bytes(entry: &Asset, bytes: &[u8]) -> Result<()> {
 impl Assets {
     pub fn embedded() -> Self {
         Self {
-            info: serde_json::from_slice(INDEX).expect("pack index"),
+            info: serde_json::from_slice(&unpack(INDEX).expect("unpack index"))
+                .expect("pack index"),
             folder: None,
         }
     }
@@ -353,5 +354,66 @@ mod tests {
         assert_eq!(send("/web/%2e%2e/i18n.js", "bytes=0-").status(), 403);
         assert_eq!(send("/web/%5c..%2fi18n.js", "bytes=0-").status(), 403);
         assert_eq!(send("/web/unknown", "bytes=0-").status(), 404);
+    }
+}
+/// Read an immutable build-time resource. The prefix is also the exact
+/// allocation size, so this never grows a partial buffer during startup.
+pub fn unpack(data: &[u8]) -> Result<Vec<u8>> {
+    let (size, body) = data.split_at_checked(4).context("Resource is missing")?;
+    let size = u32::from_le_bytes(size.try_into()?) as usize;
+    ensure!(size <= 8 * 1024 * 1024, "Unexpected resource size");
+    let mut output = vec![0; size];
+    let mut stream = brotli_decompressor::Decompressor::new(body, 32 * 1024);
+    stream.read_exact(&mut output)?;
+    ensure!(stream.read(&mut [0])? == 0, "Unexpected trailing data");
+    Ok(output)
+}
+
+#[test]
+fn packed_resources_match_their_inputs() {
+    macro_rules! same {
+        ($name:literal,$original:literal) => {
+            assert_eq!(
+                unpack(include_bytes!(concat!(env!("OUT_DIR"), "/", $name))).unwrap(),
+                include_bytes!(concat!(env!("OUT_DIR"), "/", $original)).as_slice()
+            )
+        };
+    }
+    same!(
+        "layout.br",
+        "wasm/wasm32-unknown-unknown/production/typer_layout.wasm"
+    );
+    same!("firefly.br", "firefly.js");
+    same!("gemini.br", "gemini.js");
+    same!("index.br", "assets.json");
+    let script =
+        String::from_utf8(unpack(include_bytes!(concat!(env!("OUT_DIR"), "/editor.br"))).unwrap())
+            .unwrap();
+    assert!(script.contains(include_str!("../bridge/runtime.js")));
+    assert!(script.contains(include_str!("../bridge/fonts.js")));
+    assert!(script.contains(include_str!("../bridge/photoshop.js")));
+    assert_eq!(
+        script.contains(include_str!("../bridge/layers.js")),
+        cfg!(target_os = "macos")
+    );
+    assert_eq!(
+        script.contains(include_str!("../bridge/clipboard.js")),
+        cfg!(not(windows))
+    );
+    for inner in [
+        include_str!("../bridge/automation.js"),
+        include_str!("../bridge/provider.js"),
+        include_str!("../bridge/panel.js"),
+    ] {
+        assert!(!script.contains(inner));
+    }
+    let valid = include_bytes!(concat!(env!("OUT_DIR"), "/layout.br"));
+    for length in [0, 1, 2, 3, 4, 5, 8, 128, valid.len() / 2] {
+        assert!(unpack(&valid[..length]).is_err());
+    }
+    for n in [0, 1, 8, 10_000_000, u32::MAX] {
+        let mut malformed = valid.to_vec();
+        malformed[..4].copy_from_slice(&n.to_le_bytes());
+        assert!(unpack(&malformed).is_err());
     }
 }
