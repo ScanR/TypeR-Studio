@@ -3124,6 +3124,7 @@ dependencies = [
  "hmac",
  "libc",
  "libdeflater",
+ "lzma-rust2",
  "mozjpeg",
  "mozjpeg-sys",
  "muda",

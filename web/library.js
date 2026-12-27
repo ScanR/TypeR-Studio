@@ -596,7 +596,10 @@
       };
       for (const file of files) {
         if (PICTURE.test(file.name)) await picture(file);
-        else payload.push({ name: file.name, bytes: await file.arrayBuffer() });
+        else {
+          const pack = /\.(zip|7z)$/i.test(file.name) && await window.TypeRDesktop?.readPackage?.(file, "materials");
+          payload.push(pack ? { name: file.name, ...pack } : { name: file.name, bytes: await file.arrayBuffer() });
+        }
       }
       if (payload.length) await ask({ op: "import", files: payload }, payload.map((item) => item.bytes), (data) => {
         if (data.type === "progress") task.say(fill(T("Importing {name}…"), { name: data.name }));

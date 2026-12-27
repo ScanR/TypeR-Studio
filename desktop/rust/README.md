@@ -28,7 +28,7 @@ sudo apt-get install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-d
   libssl-dev libxdo-dev libayatana-appindicator3-dev xdg-utils ca-certificates \
   desktop-file-utils squashfs-tools curl fonts-liberation fontconfig
 # Pour les tests sans écran
-sudo apt-get install xvfb xauth dbus-x11 libgl1-mesa-dri
+sudo apt-get install xvfb xauth dbus-x11 libgl1-mesa-dri libarchive-tools
 ```
 
 Sur Linux, `--no-appimage` évite le téléchargement du [lanceur AppImage](https://github.com/AppImage/type2-runtime). Sa version et son empreinte sont fixées dans `scripts/appimage.cjs`. Un cache local est accepté via `TYPER_RUNTIME_DIR`. Sur Mac, `--plain` génère un DMG classique sans la dépendance de mise en page. Sans `TYPER_CODESIGN_IDENTITY`, la signature Mac est locale. La notarisation et la publication sont des opérations distinctes.

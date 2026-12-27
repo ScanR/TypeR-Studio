@@ -16670,7 +16670,7 @@
         await openChapter(book.entries);
         if (book.archive.target?.kind === "file") Recent.add([book.archive.target]).then(renderStartRecent);
       } else if (/\.zip$/i.test(file.name) && book.names.some((name) => /\.(sut|clip|7z)$/i.test(name))) {
-        if (file.metadataOnly) entry = { file: await entry.handle.getFile(), handle: entry.handle };
+        if (file.metadataOnly && !file.arrayBuffer) entry = { file: await entry.handle.getFile(), handle: entry.handle };
         window.TypeRLibrary?.importFiles([entry]);
       } else if (/\.zip$/i.test(file.name) && book.names.some((name) => /\.(json|ttf|otf|ttc|otc|woff2?)$/i.test(name))) {
         await importKits([file.metadataOnly && !file.arrayBuffer ? await entry.handle.getFile() : file]);

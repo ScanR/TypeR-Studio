@@ -20,12 +20,12 @@ desktop.fileInfo = (handle, listed) => {
 // of MiB. Keep a strong disk stamp, and materialise the full File only for
 // non-page archives, an explicit download, or the compatibility reader.
 desktop.openSource=async handle=>{
-  if(handle?.typerRustHandle!==1||!/\.(?:zip|tiff?|ps[db]|png|jpe?g|webp|atn|asl|aco|ase|idml|docx)$/i.test(handle.name))return handle.getFile();
+  if(handle?.typerRustHandle!==1||!/\.(?:zip|tiff?|ps[db]|png|jpe?g|webp|atn|asl|aco|ase|idml|docx|7z)$/i.test(handle.name))return handle.getFile();
   const meta=await call("fs/stat",{key:handle.key});
   const result={metadataOnly:true,name:meta.name,lastModified:meta.modified,size:meta.size,type:meta.type};
   const grant={key:handle.key,stamp:meta.stamp};
   fileKeys.set(result,grant);
-  if(/\.(atn|asl|aco|ase|idml|docx|zip)$/i.test(handle.name)){
+  if(/\.(atn|asl|aco|ase|idml|docx|zip|7z)$/i.test(handle.name)){
     Object.defineProperty(result,"arrayBuffer",{value:async()=>(await desktop.sourceBlob(result)).arrayBuffer()});
   }
   if(/\.ps[db]$/i.test(handle.name))return desktop.psdSource?.(result,grant)||handle.getFile();
@@ -58,10 +58,12 @@ desktop.readPackage=async(file,format,marks=false)=>{
         const name=path.split(/[\\/]/).pop();
         if(/\.json$/i.test(name))json.push({name,text:decoder.decode(data)});
         else fonts.push({name,buffer:data.slice().buffer});
-      }else files.push([path,data.slice()]);
+      }else if(format==="materials")files.push({name:path,bytes:data});
+      else files.push([path,data.slice()]);
       at+=size;
     }
     if(at!==packet.byteLength)return;
+    if(format==="materials")return {bytes:packet.buffer,unpacked:files};
     return format==="kit"?{json,fonts}:Object.fromEntries(files);
   }catch{ /* The browser also accepts converted or unusual ZIP variants. */ }
 };

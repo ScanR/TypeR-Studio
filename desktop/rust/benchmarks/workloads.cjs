@@ -154,6 +154,7 @@ module.exports={
   detection:"("+require("./detection.cjs")+")("+require("../tests/textmask-fixture.cjs")+")",
   clean:"("+require("./clean.cjs")+")("+require("../tests/clean-fixture.cjs")+")",
   rooms:"("+require("./rooms.cjs")+")()",
+  get materials(){return require("./materials.cjs");},
   layout:"("+require("./layout.cjs")+")("+JSON.stringify(pagePng())+")",
   paper:"("+require("./paper.cjs")+")("+require("../tests/paper-fixture.cjs")+")",
   ground:"("+require("./ground.cjs")+")("+JSON.stringify(extract("web/photoshop.js","  const mul3 =","  const matchLevels ="))+")",

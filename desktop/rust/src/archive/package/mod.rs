@@ -1,5 +1,6 @@
 //! ZIP packages made from uncompressed entries (IDML, style kits)
 //! and selected reads. No archive member name is used as a host path.
+mod seven;
 mod word;
 use super::{Directory, Files, MAX_COUNT, Page, Payload, grant, safe_name, short, word};
 use crate::protocol::Output;
@@ -29,6 +30,17 @@ pub fn request(files: &Files, args: &Value, body: &[u8]) -> Result<Output> {
     }
 }
 
+fn material(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        [
+            "sut", "clip", "zip", "7z", "png", "jpg", "jpeg", "webp", "tif", "tiff", "psd", "psb",
+        ]
+        .iter()
+        .any(|x| x.eq_ignore_ascii_case(ext))
+    }) && !name
+        .split('/')
+        .any(|prefix| prefix.starts_with('.') || prefix.starts_with("__MACOSX"))
+}
 fn kit(name: &str) -> bool {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
     !name.starts_with("__MACOSX/")
@@ -40,6 +52,14 @@ fn kit(name: &str) -> bool {
         })
 }
 fn unpack(mut file: impl Read + Seek, len: u64, format: &str, marks: bool) -> Result<Output> {
+    if format == "materials" {
+        let mut magic = [0; 6];
+        file.read_exact(&mut magic)?;
+        if magic == seven::MAGIC {
+            return Ok(Output::Bytes(seven::read(file, len)?));
+        }
+        ensure!(magic.starts_with(b"PK"), "NotSupportedError");
+    }
     let book = Directory::parse(&mut file, len, false)?;
     match format {
         "word" => {
@@ -57,13 +77,17 @@ fn unpack(mut file: impl Read + Seek, len: u64, format: &str, marks: bool) -> Re
             book.entries.iter().any(|r| r.name == "designmap.xml"),
             "DataError"
         ),
-        "kit" => {}
+        "kit" | "materials" => {}
         _ => bail!("DataError"),
     }
     let entries: Vec<_> = book
         .entries
         .iter()
-        .filter(|r| format != "kit" || kit(&r.name))
+        .filter(|r| match format {
+            "kit" => kit(&r.name),
+            "materials" => material(&r.name),
+            _ => true,
+        })
         .collect();
     let size = 8 + entries
         .iter()

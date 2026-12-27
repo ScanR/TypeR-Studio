@@ -51,7 +51,24 @@
     }catch{ /* A canvas may have been discarded. */ }
   };
   desktop.createPsdWorker=()=>rasterWorker("psd-worker.js");
-  desktop.createMaterialWorker=()=>rasterWorker("csp-worker.js");
+  desktop.createMaterialWorker=()=>{
+    const worker=rasterWorker("csp-worker.js");
+    // A nested pack only supplies bytes. The worker has no file grants
+    // and does not receive the native session credential.
+    worker.addEventListener("message",async event=>{
+      if(event.data?.type!=="archive-bytes")return;
+      const reply=event.ports[0];
+      if(!reply)return;
+      try{
+        const data=event.data.bytes;
+        const pack=data instanceof Uint8Array&&await desktop.readPackage(data,"materials");
+        reply.postMessage(pack?.unpacked||null,pack?[pack.bytes]:[]);
+      }catch{reply.postMessage(null);}
+      finally{reply.close();}
+    });
+    worker.postMessage({type:"archive-reader"});
+    return worker;
+  };
 
   desktop.beginBrush=({brush,ready,hard,inner,ink,sub,opacity,rim})=>{
     if(!raster || brush.paperAt || brush.toneBackground || !Number.isFinite(inner) ||

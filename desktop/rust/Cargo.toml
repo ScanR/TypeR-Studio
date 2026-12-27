@@ -39,6 +39,7 @@ zip = { version = "8.6", default-features = false, features = ["deflate-flate2"]
 hmac = "0.12"
 libc = "0.2"
 libdeflater = "1.27"
+lzma-rust2 = { version = "0.16", default-features = false, features = ["std", "optimization"] }
 rayon = "1.11"
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 fax = "0.3"

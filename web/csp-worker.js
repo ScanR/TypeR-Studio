@@ -165,9 +165,23 @@ const folderOf = (path) => {
 };
 const stem = (name) => baseName(name).replace(/\.[^.]+$/, "");
 
+let nativeArchives = false;
+const nestedArchive = (bytes) => new Promise((resolve) => {
+  const { port1, port2 } = new MessageChannel();
+  const finish = (data) => {
+    clearTimeout(deadline);
+    port1.close();
+    resolve(data);
+  };
+  const deadline = setTimeout(() => finish(null), 30000);
+  port1.onmessage = ({ data }) => finish(data);
+  // Sibling entries may still refer to the same parent archive.
+  const copy = bytes.slice();
+  self.postMessage({ type: "archive-bytes", bytes: copy }, [copy.buffer, port2]);
+});
 const importFiles = async (id, files) => {
   // Archives are opened as they are met: what they hold joins the list
-  const queue = files.map((file) => ({ name: file.name, bytes: new Uint8Array(file.bytes), group: "" }));
+  const queue = files.map((file) => ({ name: file.name, bytes: new Uint8Array(file.bytes), group: "", unpacked: file.unpacked }));
   let done = 0;
   const send = (message, transfer) => self.postMessage(Object.assign({ id }, message), transfer || []);
   while (queue.length) {
@@ -176,11 +190,12 @@ const importFiles = async (id, files) => {
     const kind = CSP.kindOf(entry.bytes);
     send({ type: "progress", done, total: done + queue.length + 1, name });
     try {
-      if ((kind === "zip" && /\.zip$/i.test(name)) || kind === "7z") {
+      if (entry.unpacked || (kind === "zip" && /\.zip$/i.test(name)) || kind === "7z") {
         // A pack: each folder of it is a group; a set of brushes in an archive of its own, one too
-        const inside = (kind === "7z" ? CSP.un7z(entry.bytes) : CSP.unzip(entry.bytes)).filter((file) => /\.(sut|clip|zip|7z|png|jpe?g|webp|tiff?|ps[db])$/i.test(file.name) && !/(^|\/)(__MACOSX|\.)/.test(file.name));
+        const direct = entry.unpacked || (nativeArchives && entry.bytes.length <= 64 * 1024 * 1024 && await nestedArchive(entry.bytes));
+        const inside = direct || (kind === "7z" ? CSP.un7z(entry.bytes) : CSP.unzip(entry.bytes)).filter((file) => /\.(sut|clip|zip|7z|png|jpe?g|webp|tiff?|ps[db])$/i.test(file.name) && !/(^|\/)(__MACOSX|\.)/.test(file.name));
         if (!inside.length) send({ type: "skipped", name, why: "empty" });
-        inside.forEach((file) => queue.push({ name: file.name, bytes: file.bytes(), group: folderOf(file.name) || entry.group || stem(name) }));
+        inside.forEach((file) => queue.push({ name: file.name, bytes: direct ? file.bytes : file.bytes(), group: folderOf(file.name) || entry.group || stem(name) }));
       } else if (/\.(png|jpe?g|webp|tiff?|ps[db])$/i.test(name)) {
         send({ type: "picture", name, group: entry.group, file: new File([entry.bytes], name) });
       } else if (kind === "sut") {
@@ -268,6 +283,10 @@ const materialReader = (payload) => {
 };
 self.onmessage = (event) => {
   const message = event.data || {};
+  if (message.type === "archive-reader") {
+    nativeArchives = true;
+    return;
+  }
   if (message.type === "raster") {
     try { self.TypeRMaterial = materialReader(message.payload); }
     catch { self.TypeRMaterial = null; }
