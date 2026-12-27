@@ -13,8 +13,8 @@
 
   // This descriptor is private to the editor. A user-visible getFile()
   // remains a real, immutable File with the browser's slice/clone semantics.
-  desktop.psdSource=(file,grant)=>{
-    if(!window.TypeRPSD?.readIndexed||file.size<1048576||typeof FinalizationRegistry!=="function")return;
+  desktop.psdSource=(file,grant,saved=false)=>{
+    if(!window.TypeRPSD?.readIndexed||(!saved&&file.size<1048576)||typeof FinalizationRegistry!=="function")return;
     Object.defineProperties(file,{
       arrayBuffer:{value:async()=>(await desktop.sourceBlob(file)).arrayBuffer()},
       slice:{value:(start,end)=>({arrayBuffer:async()=>{
@@ -27,6 +27,98 @@
   };
   const dispose=id=>call("decode/psd-release",{snapshot:id}).catch(()=>{});
   const originals=typeof FinalizationRegistry==="function"?new FinalizationRegistry(dispose):null;
+  const sourceParts=new WeakMap();
+  function pinnedOriginal(snapshot){
+    const original={
+      snapshot,
+      slice(start,end){
+        // Keep the original open for as long as any layer refers to an
+        // untouched compressed channel, even after an atomic Save As.
+        const pinned=this;
+        const part={async arrayBuffer(){
+          const bytes=await call("decode/psd-range",{snapshot:pinned.snapshot,start,end});
+          return bytes.buffer;
+        }};
+        sourceParts.set(part,{pinned,start,end});
+        return part;
+      }
+    };
+    originals.register(original,snapshot,original);
+    fileKeys.set(original,{snapshot});
+    return original;
+  }
+
+  // A local Save can refer to an untouched original without downloading
+  // its channels and uploading them back into the same process.
+  async function borrowChannels(id,parts){
+    if(!parts.fromFile||!parts.channels.length)return;
+    const ranges=[],refs=[];
+    let snapshot;
+    for(const {part,compression} of parts.channels){
+      if(!part){refs.push(null);continue;}
+      const ref=sourceParts.get(part);
+      if(!ref||!(compression>=0&&compression<=3)||
+          (snapshot&&ref.pinned.snapshot!==snapshot))return;
+      snapshot=ref.pinned.snapshot;
+      refs.push(ref);
+      ranges.push([ref.start,ref.end]);
+    }
+    if(!snapshot||ranges.length>64)return;
+    let slot;
+    try{slot=await call("encode/psd-pin",{id,snapshot,ranges});}catch{return;}
+    return parts.channels.map(({id,compression},i)=>({
+      id,compression,data:refs[i]?{slot:slot++,start:0,length:refs[i].end-refs[i].start}:undefined
+    }));
+  }
+
+  // Only for plain granted disk handles. Archives, custom writable streams
+  // and export/download all retain their existing byte-oriented contracts.
+  desktop.psdWriter=handle=>{
+    if(!originals||!nativePsdTarget(handle))return;
+    const key=handle.key;
+    // Capture the destination stamp before the first asynchronous readback.
+    const reservation=call("fs/begin",{key,exclusive:true}).then(
+      result=>({id:result.id}),error=>({error})
+    );
+    let closed=false;
+    const writer={
+      started:false,
+      async reserve(){
+        const {id,error}=await reservation;
+        if(error)throw error;
+        if(closed)throw new DOMException("PSD","InvalidStateError");
+        return id;
+      },
+      async store(plan){
+        writer.started=true;
+        const id=await writer.reserve();
+        const size=await call("encode/psd-file",{id},plan);
+        const meta=await call("fs/commit",{id,size});
+        closed=true;
+        snapshots.delete(handle);
+        const info={metadataOnly:true,name:meta.name,lastModified:meta.modified,size:meta.size,type:meta.type};
+        const grant={key,stamp:meta.stamp};
+        fileKeys.set(info,grant);
+        // Keep even a small saved file as a stamped source. The public
+        // handle's getFile() still creates a true immutable File.
+        desktop.psdSource(info,grant,true);
+        writer.file=info;
+        return info;
+      },
+      async snapshot(){
+        if(!writer.file)return;
+        try{return pinnedOriginal(await call("decode/psd-pin",fileKeys.get(writer.file)));}
+        catch{return;}
+      },
+      async abort(){
+        if(closed)return;
+        closed=true;
+        const {id}=await reservation;
+        if(id)await call("fs/abort",{id}).catch(()=>{});
+      }
+    };
+    return writer;
+  };
   desktop.psdIndex=async file=>{
     const ref=fileKeys.get(file);
     if(!originals||!file.metadataOnly||!ref?.stamp)return;
@@ -35,20 +127,7 @@
     const offset=bytes.length-32;
     const snapshot=new TextDecoder().decode(bytes.subarray(offset));
     const buffer=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+offset);
-    const original={
-      snapshot,
-      slice(start,end){
-        // Keep the original open for as long as any layer refers to an
-        // untouched compressed channel, even after an atomic Save As.
-        const pinned=this;
-        return {async arrayBuffer(){
-          const bytes=await call("decode/psd-range",{snapshot:pinned.snapshot,start,end});
-          return bytes.buffer;
-        }};
-      }
-    };
-    originals.register(original,snapshot,original);
-    fileKeys.set(original,{snapshot});
+    const original=pinnedOriginal(snapshot);
     return {buffer,original,abort(){originals.unregister(original);dispose(snapshot);}};
   };
 
@@ -66,7 +145,7 @@
     };
     return {port:port2,close:()=>port1.close()};
   };
-  desktop.preparePsd=(psd,options,features)=>{
+  desktop.preparePsd=(psd,options,features,writer)=>{
     const mode=psd.colorMode??3;
     if((psd.bitsPerChannel??8)!==8||(mode!==1&&mode!==3))return;
     const large=!!options.psb,gray=mode===1,trim=!!options.trimImageData;
@@ -79,7 +158,7 @@
       try{
         const compact=compactCanvas?.(data,true);
         const shared=!!compact&&!gray&&features?.sharedGray===true;
-        const request={width,height,target,large,gray,trim,channels:compact?.channels,shared};
+        const request={width,height,target,large,gray,trim,channels:compact?.channels,shared,writer};
         packet=await call("encode/psd",request,compact?.data||data);
       }
       catch{ /* Send the original snapshot to the worker for compression. */ }
@@ -97,6 +176,8 @@
     }
     const outstanding=()=>Array.from(tasks,job=>job.pending);
     return {
+      direct:!!writer,
+      borrow:writer?parts=>borrowChannels(writer,parts):undefined,
       // Let the PSD worker compress its own small layers while the host
       // finishes the last scanned page or composite. At most two packets
       // can remain pending when the tree leaves the editor.

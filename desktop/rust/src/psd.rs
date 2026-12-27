@@ -3,6 +3,7 @@
 pub mod metadata;
 pub mod snapshot;
 pub mod text;
+pub mod write;
 use crate::files::{Files, Key};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;

@@ -2527,9 +2527,10 @@
     delete node.typerRaw;
     if (node.mask) node.mask = Object.assign({}, node.mask);
     if (node.realMask) node.realMask = Object.assign({}, node.realMask);
-    const raw = parts && parts.bitsPerChannel === 8 && parts.colorMode === colorMode && parts.large === psb ? await rawChannels(parts) : null;
+    const raw = parts && parts.bitsPerChannel === 8 && parts.colorMode === colorMode && parts.large === psb
+      ? (await job.codec?.borrow?.(parts)) || await rawChannels(parts) : null;
     if (raw) {
-      raw.forEach(({ data }) => { if (data) transfer.push(data.buffer); });
+      raw.forEach(({ data }) => { if (data?.buffer) transfer.push(data.buffer); });
       node.rawData = { colorMode, bitsPerChannel: 8, large: psb, channels: raw };
       if (parts.storedBounds) Object.assign(node, parts.storedBounds);
       delete node.canvas;
@@ -2623,9 +2624,13 @@
 
   // A PSD's tree into its bytes, in the worker when there is one. `composite`: the picture its
   // thumbnail is made of (none for the PSD a smart object holds).
-  const encode = async (root, options, composite, readPixels) => {
+  const encode = async (root, options, composite, readPixels, sink) => {
     if (await startWorker()) {
       const transfer = [];
+      const writer = sink && workerFeatures.diskPlan === 1 && workerFeatures.nativeCodec &&
+        workerFeatures.channelBlocks === 1 && !options.compress && composite &&
+        root.width * root.height >= 262144 && (root.bitsPerChannel ?? 8) === 8 &&
+        [1, 3].includes(root.colorMode ?? 3) ? await sink.reserve() : null;
       try {
         const thumbnail = composite ? thumbnailOf(composite, root.width, root.height) : undefined;
         const scans = new Map();
@@ -2644,14 +2649,17 @@
           });
         }
         const remember = refresh ? Array.from(scans.keys()) : [];
-        const codec = workerFeatures.nativeCodec && workerFeatures.channelBlocks === 1 && window.TypeRDesktop?.preparePsd?.(root, options, workerFeatures);
+        const codec = workerFeatures.nativeCodec && workerFeatures.channelBlocks === 1 && window.TypeRDesktop?.preparePsd?.(root, options, workerFeatures, writer);
         const psd = await nodeForWorker(root, transfer, { psb: Boolean(options.psb), colorMode: root.colorMode, readPixels, codec, until: performance.now() + 8 }, -1);
         const pending = workerFeatures.channelStream && codec?.stream?.(transfer);
         if (codec && !pending) await codec.finish();
-        const result = await askWorker("write", { psd, options, thumbnail, remember, pending }, transfer);
-        if (!remember.length) return result;
-        // Hold at most one export's worth of compressed channels. Detached
-        // copies keep neither the rest of the PSD nor its original file alive.
+        const direct = !!(writer && codec?.direct);
+        const result = await askWorker("write", { psd, options, thumbnail, remember, pending, direct }, transfer);
+        const file = direct && result?.plan ? await sink.store(result.bytes) : null;
+        if (!remember.length) return file || result;
+        // A disk save pins its compressed scans in the native host.
+        // An export only keeps detached slices from the last document.
+        const source = file ? await sink.snapshot() : result.bytes;
         const next = new WeakMap();
         for (const [index, layer] of scans) {
           const raw = result.scans[index];
@@ -2660,14 +2668,19 @@
             next.set(layer, root.children[index].typerRaw);
             continue;
           }
+          if (!source) continue;
           const bitmap = root.children[index].canvas;
-          next.set(layer, { ...channelParts(raw, result.bytes, false), index, background: !options.noBackground,
+          next.set(layer, { ...channelParts(raw, source, !!file), index, background: !options.noBackground,
             x: root.children[index].left, y: root.children[index].top, bitmap, width: bitmap.width, height: bitmap.height });
         }
         lastScans = next;
-        return result.bytes;
+        return file || result.bytes;
       } catch (error) {
         for (const item of transfer) item.close?.();
+        // Encoding can be retried from the held canvases. Once the file
+        // transaction starts, propagate I/O and conflict errors unchanged.
+        if (sink?.started) throw error;
+        if (writer) return encode(root, options, composite, readPixels);
         console.warn("TypeR web: saving without the worker", error);
       }
     }
@@ -2681,7 +2694,7 @@
   const yieldToEditor = () => window.scheduler?.yield ? window.scheduler.yield() : new Promise(resolve => setTimeout(resolve, 0));
 
   // A PSB when the file's name says so, or when the page is too large for a PSD
-  const write = async (doc, target = doc.name) => {
+  const write = async (doc, target = doc.name, sink) => {
     // The tab, its latest history step and its screen previews can change
     // between slices. Use the same committed state for the layers, XMP and
     // composite, and keep its canvases alive even if the tab closes.
@@ -2689,13 +2702,13 @@
     const release = engine.app.docs.includes(doc) ? engine.ops.holdForWrite(doc) : null;
     try {
       return await writeSnapshot({ ...doc, live: null, liveStroke: null, liveTransform: null, preview: null,
-        orderPreview: null, stylePreview: null, blendPreview: null, levels: null, maskView: null }, target);
+        orderPreview: null, stylePreview: null, blendPreview: null, levels: null, maskView: null }, target, sink);
     } finally {
       if (release) release();
     }
   };
 
-  const writeSnapshot = async (doc, target) => {
+  const writeSnapshot = async (doc, target, sink) => {
     startWorker();
     await PS().nextPaint();
     // Each font goes into the file under the name Photoshop knows it by, which its file says
@@ -2866,7 +2879,7 @@
     const block = nativeBlock ?? textBlockOut(root, flags.written);
     const options = { psb, invalidateTextLayers: flags.editedText && !block, trimImageData: true, noBackground: !(bottom && bottom.isBackground), logMissingFeatures: false };
     try {
-      return await encode(root, options, composite, readPixels);
+      return await encode(root, options, composite, readPixels, sink);
     } finally {
       composite.width = 0;
       composite.height = 0;

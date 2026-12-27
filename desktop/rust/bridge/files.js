@@ -509,6 +509,9 @@ for (const proto of [FileSystemHandle.prototype, FileSystemFileHandle.prototype,
     });
   }
 }
+const originalWriter=FileSystemFileHandle.prototype.createWritable;
+const nativePsdTarget=handle=>handle instanceof FileSystemFileHandle&&
+  handle.createWritable===originalWriter&&/\.ps[db]$/i.test(handle.name);
 const reviveHandle = entry => entry.kind === "file" ? new FileSystemFileHandle(entry) : new FileSystemDirectoryHandle(entry);
 const revive = (obj, depth=0) => {
   if (!obj || typeof obj !== "object" || depth>6) return;

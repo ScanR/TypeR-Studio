@@ -200,6 +200,7 @@ struct PendingFile {
     exclusive: bool,
     last_used: Instant,
     temporary: NamedTempFile,
+    parts: crate::psd::write::Parts,
 }
 type Lease = Arc<Mutex<PendingFile>>;
 
@@ -599,6 +600,7 @@ impl Files {
                 path,
                 original,
                 temporary,
+                parts: crate::psd::write::Parts::default(),
                 last_used: Instant::now(),
                 exclusive,
             })),
@@ -639,6 +641,34 @@ impl Files {
         }
         write.last_used = Instant::now();
         Ok(())
+    }
+    fn photoshop_lease(&self, id: &str) -> Result<Lease> {
+        let active = self.active.lock().unwrap();
+        active.writes.get(id).cloned().context("InvalidStateError")
+    }
+    pub fn hold_psd(&self, id: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
+        let lease = self.photoshop_lease(id)?;
+        let mut pending = lease.lock().unwrap();
+        pending.last_used = Instant::now();
+        Ok(pending.parts.hold(bytes))
+    }
+    pub fn pin_psd(&self, id: &str, spans: Vec<crate::psd::snapshot::Span>) -> Result<usize> {
+        let lease = self.photoshop_lease(id)?;
+        let mut pending = lease.lock().unwrap();
+        pending.last_used = Instant::now();
+        pending.parts.pin(spans)
+    }
+    pub fn assemble_psd(&self, id: &str, mut packet: Vec<u8>) -> Result<u64> {
+        let lease = self.photoshop_lease(id)?;
+        let mut pending = lease.lock().unwrap();
+        let parts = std::mem::take(&mut pending.parts);
+        let file = pending.temporary.as_file_mut();
+        ensure!(file.metadata()?.len() == 0, "InvalidStateError");
+        file.rewind()?;
+        let size = parts.write(&mut *file, &mut packet)?;
+        ensure!(file.metadata()?.len() == size, "InvalidStateError");
+        pending.last_used = Instant::now();
+        Ok(size)
     }
     pub fn abort(&self, id: &str) {
         self.active.lock().unwrap().writes.remove(id);

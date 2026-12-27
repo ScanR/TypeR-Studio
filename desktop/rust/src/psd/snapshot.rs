@@ -44,11 +44,8 @@ impl Book {
                 index,
             ))
         })?;
-        let mut active = self.0.lock().unwrap();
-        ensure!(active.len() < 128, "NotSupportedError");
-        let id = token();
+        let id = self.insert(source)?;
         index.extend_from_slice(id.as_bytes());
-        active.insert(id, Arc::new(source));
         Ok(index)
     }
     pub(super) fn inspect<T>(
@@ -123,5 +120,84 @@ impl Book {
         if let Some(id) = args["snapshot"].as_str() {
             self.0.lock().unwrap().remove(id);
         }
+    }
+}
+// A write may outlive the editor's last reference to the source file.
+// Hold the verified snapshot itself until that write ends.
+pub struct Span {
+    source: Arc<Source>,
+    start: u64,
+    length: usize,
+}
+impl Span {
+    pub(super) fn len(&self) -> usize {
+        self.length
+    }
+    pub(super) fn copy_to(&self, out: &mut impl std::io::Write) -> Result<()> {
+        let mut file = self.source.file.lock().unwrap();
+        ensure!(
+            stamp(&file.metadata()?) == self.source.stamp,
+            "NotReadableError"
+        );
+        file.seek(SeekFrom::Start(self.start))?;
+        let n = std::io::copy(&mut (&*file).take(self.length as u64), out)?;
+        ensure!(
+            n == self.length as u64 && stamp(&file.metadata()?) == self.source.stamp,
+            "NotReadableError"
+        );
+        Ok(())
+    }
+}
+impl Book {
+    fn insert(&self, source: Source) -> Result<String> {
+        let mut active = self.0.lock().unwrap();
+        ensure!(active.len() < 128, "NotSupportedError");
+        let id = token();
+        active.insert(id.clone(), Arc::new(source));
+        Ok(id)
+    }
+    pub fn pin(&self, files: &Files, args: &Value) -> Result<String> {
+        let key: Key = serde_json::from_value(args["key"].clone())?;
+        let expected = args["stamp"].as_str().context("NotReadableError")?;
+        let source = files.inspect(&key, Some(expected), |input, _| {
+            let file = pinned_copy(input)?;
+            let stamp = stamp(&file.metadata()?);
+            Ok(Source {
+                file: Mutex::new(file),
+                stamp,
+                merged: u64::MAX,
+            })
+        })?;
+        self.insert(source)
+    }
+    pub fn spans(&self, args: &Value) -> Result<Vec<Span>> {
+        let id = args["snapshot"].as_str().context("NotAllowedError")?;
+        let source = self
+            .0
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .context("NotAllowedError")?;
+        let ranges = args["ranges"].as_array().context("DataError")?;
+        ensure!(!ranges.is_empty() && ranges.len() <= 64, "DataError");
+        let meta = source.file.lock().unwrap().metadata()?;
+        ensure!(stamp(&meta) == source.stamp, "NotReadableError");
+        ranges
+            .iter()
+            .map(|range| {
+                let start = range[0].as_u64().context("DataError")?;
+                let end = range[1].as_u64().context("DataError")?;
+                ensure!(
+                    start < end && end <= meta.len() && end - start <= i32::MAX as u64,
+                    "DataError"
+                );
+                Ok(Span {
+                    source: source.clone(),
+                    start,
+                    length: (end - start) as usize,
+                })
+            })
+            .collect()
     }
 }

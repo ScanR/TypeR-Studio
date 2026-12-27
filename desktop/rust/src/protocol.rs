@@ -156,6 +156,16 @@ impl Studio {
                     body,
                 )?));
             }
+            "decode/psd-pin" => Value::String(self.psd_sources.pin(&self.files, args)?),
+            "encode/psd-pin" => {
+                let id = args["id"].as_str().context("InvalidStateError")?;
+                let spans = self.psd_sources.spans(args)?;
+                Value::from(self.files.pin_psd(id, spans)?)
+            }
+            "encode/psd-file" => {
+                let id = args["id"].as_str().context("InvalidStateError")?;
+                Value::from(self.files.assemble_psd(id, bytes)?)
+            }
             "decode/psd-merged" => return Ok(Output::Bytes(self.psd_sources.merged(args)?)),
             "decode/psd-index" => {
                 return Ok(Output::Bytes(self.psd_sources.begin(&self.files, args)?));
@@ -399,7 +409,13 @@ impl Studio {
                     let mut rgba = bytes;
                     encode(w, h, &mut rgba, settings)
                 };
-                return Ok(Output::Bytes(result.context("DataError")?));
+                let data = result.context("DataError")?;
+                let packet = if let Some(id) = args["writer"].as_str() {
+                    self.files.hold_psd(id, data)?
+                } else {
+                    data
+                };
+                return Ok(Output::Bytes(packet));
             }
             "encode/png" => {
                 return Ok(match crate::export::png(body) {

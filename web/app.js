@@ -9807,8 +9807,7 @@
         if (await folder.getFileHandle(name).catch((error) => { if (error.name !== "NotFoundError") throw error; return null; })) return false;
         handle = await folder.getFileHandle(name, { create: true });
       }
-      built = await buildPsd(doc, handle.name);
-      await writeTo(handle, built.blob);
+      built = await writePsdTo(doc, handle);
       return true;
     })();
     savingDocs.set(doc, going);
@@ -9824,7 +9823,7 @@
       if (!quiet) toast(fill(T("{name} stays open: it couldn't be saved in its folder."), { name: doc.name }), true);
       return false;
     }
-    const file = await handle.getFile();
+    const file = built.file || await handle.getFile();
     doc.handle = handle;
     doc.name = handle.name;
     ops.fileWritten(doc, file);
@@ -18896,9 +18895,22 @@
 
   // The page as it is now, as a PSD. The page stays free meanwhile: an edit made during the
   // write stays unsaved.
-  const buildPsd = async (doc, target) => {
+  const buildPsd = async (doc, target, sink) => {
     const savedId = doc.history[doc.historyIndex].id;
-    return { blob: new Blob([await window.TypeRPSD.write(doc, target)], { type: "image/vnd.adobe.photoshop" }), savedId };
+    const bytes = await window.TypeRPSD.write(doc, target, sink);
+    if (sink?.file && sink.file === bytes) return { file: bytes, savedId };
+    return { blob: new Blob([bytes], { type: "image/vnd.adobe.photoshop" }), savedId };
+  };
+  const writePsdTo = async (doc, handle, target = handle.name) => {
+    const sink = window.TypeRDesktop?.psdWriter?.(handle);
+    let built;
+    try {
+      built = await buildPsd(doc, target, sink);
+    } finally {
+      if (sink) await sink.abort();
+    }
+    if (!built.file) await writeTo(handle, built.blob);
+    return built;
   };
   // While a PSD is made and written: a note that stops nothing, or the screen that waits when
   // something comes right after (closing the page)
@@ -18952,16 +18964,16 @@
           return false;
         }
         const note = savingNote(doc, block);
+        let built;
         try {
-          const built = await buildPsd(doc, handle.name);
+          built = await writePsdTo(doc, handle);
           savedId = built.savedId;
-          await writeTo(handle, built.blob);
         } finally {
           note.done();
         }
         doc.handle = handle;
         doc.name = handle.name;
-        ops.fileWritten(doc, await handle.getFile());
+        ops.fileWritten(doc, built.file || await handle.getFile());
         Recent.add([handle]);
       } else {
         const note = savingNote(doc, block);
@@ -19060,8 +19072,7 @@
     try {
       const note = savingNote(doc, block);
       try {
-        built = await buildPsd(doc, handle.name);
-        await writeTo(handle, built.blob);
+        built = await writePsdTo(doc, handle);
       } finally {
         note.done();
       }
@@ -19076,7 +19087,7 @@
     doc.handle = handle;
     doc.name = handle.name;
     doc.home = null;
-    ops.fileWritten(doc, await handle.getFile());
+    ops.fileWritten(doc, built.file || await handle.getFile());
     Recent.add([handle]);
     ops.markSaved(doc, built.savedId);
     // The files it replaces. One open in a tab stays.
@@ -19171,12 +19182,11 @@
         const note = savingNote(doc, block);
         let built;
         try {
-          built = await buildPsd(doc, doc.name);
-          await writeTo(handle, built.blob);
+          built = await writePsdTo(doc, handle, doc.name);
         } finally {
           note.done();
         }
-        ops.fileWritten(doc, await handle.getFile());
+        ops.fileWritten(doc, built.file || await handle.getFile());
         ops.markSaved(doc, built.savedId);
         toast(fill(T("Saved {name}."), { name: doc.name }));
         return true;
