@@ -75,17 +75,17 @@ desktop.recoveryV1=(()=>{
     const refs=await blocks(h*row,(at,n)=>ctx.getImageData(0,at/row,w,n/row).data,rows*row,true);
     // A CPU and a GPU surface can unpremultiply a semitransparent
     // pixel differently. Preserve the layer's original surface setting.
-    return {w,h,refs,cpu:!!ctx.getContextAttributes?.().willReadFrequently};
+    return {w,h,refs,cpu:!!ctx.getContextAttributes?.().willReadFrequently,scan:cachedScans.has(source)};
   }
-  async function loadPixels({type,refs,w,h,cpu}){
+  async function loadPixels({type,refs,w,h,cpu,scan}){
     if(type){
       const buffer=await readArray(refs);
       return view(type,buffer,0,buffer.byteLength);
     }
     requireValid(Number.isSafeInteger(w)&&Number.isSafeInteger(h)&&w>=0&&h>=0&&sumParts(refs)===w*h*4);
-    const canvas=TypeRPhotoshop.newCanvas(w,h);
+    const canvas=scan&&TypeRPhotoshop.pixelCanvas?TypeRPhotoshop.pixelCanvas(w,h):TypeRPhotoshop.newCanvas(w,h);
     if(w&&h){
-      const ctx=canvas.getContext("2d",cpu?{willReadFrequently:true}:undefined);
+      const ctx=canvas.getContext("2d",cpu&&!scan?{willReadFrequently:true}:undefined);
       await fetchBlocks(refs,(at,b)=>{
         requireValid(b.length%(w*4)===0);
         const data=new Uint8ClampedArray(b.buffer,b.byteOffset,b.byteLength);

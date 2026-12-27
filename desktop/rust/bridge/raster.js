@@ -226,7 +226,7 @@
     const first=rows[0];
     const base=!keep&&first.blend==="source-over"&&first.x===0&&first.y===0&&first.alpha===1&&
       first.canvas.width===w&&first.canvas.height===h&&first.canvas.getContext?.("2d");
-    const sw=!!ctx.getContextAttributes?.().willReadFrequently;
+    const sw=softwareBlend(ctx);
     const passes=[];
     let left=x1,right=x0,top=y1,bottom=y0,count=0,area=0;
     for(let i=base?1:0;i<rows.length;i++){
@@ -257,7 +257,7 @@
       const from=api.plane(0,size);
       bytes(api,from,size*4).set(part.data);
       const offset=(p.dy-top)*width+(p.dx-left);
-      const cpu=sw&&p.src.getContextAttributes?.().willReadFrequently;
+      const cpu=sw&&softwareBlend(p.src);
       if(!api.composite_patch(width,offset,p.width,p.mode,Math.round(p.alpha*255),!!cpu))return false;
     }
     image.data.set(bytes(api,dst,n*4));
@@ -289,7 +289,7 @@
     if(w>32767||![w,h,left+e,top+f].every(Number.isInteger))return false;
     const src=canvas.getContext("2d");
     if(!src||src===ctx)return false;
-    const sw=!!(src.getContextAttributes?.().willReadFrequently&&ctx.getContextAttributes?.().willReadFrequently);
+    const sw=softwareBlend(src)&&softwareBlend(ctx);
     const step=Math.max(1,Math.floor(524288/w));
     for(let i=0;i<h;i+=step){
       const size=Math.min(step,h-i);

@@ -69,6 +69,8 @@ async function measure(name,task,index) {
   for(const out of strokes.slice(1))for(const [k,ref]of Object.entries(strokes[0])){
     if(Math.abs(out[k].mass-ref.mass)>ref.mass*.005)throw Error("Round brush coverage changed for "+k);
   }
+  const scans=totals.filter(o=>o.task==="resizeFile"&&o.result).map(o=>o.result.hash);
+  if(scans.some(hash=>!hash||hash!==scans[0]))throw Error("Resized scan changed");
   const stacks=totals.filter(o=>o.task==="layers"&&o.result).map(o=>o.result);
   for(const out of stacks.slice(1))for(const [k,ref]of Object.entries(stacks[0])){
     const img=out[k];

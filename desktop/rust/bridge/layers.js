@@ -186,7 +186,7 @@
     const top=Math.max(0,rect?.top??0),bottom=Math.min(h,rect?.bottom??h);
     if(right<=left||bottom<=top||![left,right,top,bottom].every(Number.isInteger))return false;
     if(!gpu&&(bottom-top)*(right-left)<131072)return false;
-    const sw=!!ctx.getContextAttributes?.().willReadFrequently;
+    const sw=softwareBlend(ctx);
     const commands=[];
     let cost=0;
     for(const row of rows){
@@ -197,7 +197,7 @@
       if(heavy.has(blend))cost+=3;
       else if(alpha<1||["multiply","exclusion","difference","hard-light"].includes(blend))cost+=2;
       if(rect&&!row.static&&canvas.width*canvas.height>8*(right-left)*(bottom-top))return false;
-      commands.push({canvas,mode,opacity:Math.round(alpha*255),software:sw&&canvas.getContext("2d").getContextAttributes?.().willReadFrequently,
+      commands.push({canvas,mode,opacity:Math.round(alpha*255),software:sw&&softwareBlend(canvas.getContext("2d")),
         x,y,static:row.static});
     }
     if(!cost)return false;

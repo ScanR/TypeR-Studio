@@ -27,11 +27,24 @@ const call = async (method,args={},binary,signal) => {
   if (result.headers.get("content-type")==="application/octet-stream") return new Uint8Array(await result.arrayBuffer());
   return result.json();
 };
+// On macOS reading a large accelerated surface can cost more than the
+// whole resize. A scan is still a regular image layer in the document,
+// including the original compositor's alpha quantization. Only brushes
+// and other explicitly software layers should use the software rounding.
+const cachedScans=new WeakSet();
+const softwareBlend=ctx=>!!ctx.getContextAttributes?.().willReadFrequently&&!cachedScans.has(ctx.canvas);
+const cacheScan=canvas=>{
+  if(platform!=="mac"||canvas.width*canvas.height<1024*1024)return false;
+  canvas.getContext("2d",{willReadFrequently:true});
+  cachedScans.add(canvas);
+  return true;
+};
 const desktop = {
   platform,
   nativePickers:true,
   preloadWorkspace:true,
   stageDirtyPixels:platform!=="windows",
+  cacheScan,
   tiledStrokeReplay:true,
   coalesceDabs:platform==="mac",
   softwarePaint:platform==="linux",

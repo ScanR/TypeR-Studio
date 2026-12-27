@@ -13,6 +13,17 @@ function pagePng(){
   }
   return PNG.sync.write(png).toString("base64");
 }
+function scanPng(){
+  const {PNG}=require(path.resolve(path.dirname(require.resolve("playwright-core/package.json")),"lib/utilsBundle.js"));
+  const width=2400,height=3500;
+  const png=new PNG({width,height});
+  const p=new Uint32Array(png.data.buffer,png.data.byteOffset,width*height);
+  for(let y=0,d=0;y<height;y++)for(let x=0;x<width;x++){
+    const v=x%701<3||y%617<3?0:y%617<310&&x%701<355?(x*17+y*103)%256:((x+3*y)%7<2?27:251);
+    p[d++]=v*65793|0xff000000;
+  }
+  return PNG.sync.write(png,{colorType:0}).toString("base64");
+}
 function extract(file,start,end){
   const source=fs.readFileSync(path.resolve(__dirname,"../../../"+file),"utf8");
   const a=source.indexOf(start),b=source.indexOf(end,a);
@@ -196,6 +207,7 @@ module.exports={
   pen:"("+require("./pen.cjs")+")("+require("../tests/pen-fixture.cjs")+")",
   outline:"("+require("./outline.cjs")+")()",
   round:"("+require("./round.cjs")+")()",
+  get resizeFile(){return "("+require("./scan-size.cjs")+")("+JSON.stringify(scanPng())+")";},
   scale:"("+require("./scale.cjs")+")()",
   transform:"("+require("./transform.cjs")+")()",
   sfx:"("+require("./sfx.cjs")+")("+require("../tests/sfx-fixture.cjs")+")",

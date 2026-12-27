@@ -102,7 +102,8 @@
     // From the worker an image comes as its pixels and its size (psd-worker.js): it is made an
     // image again around them, without a copy
     if (pixels.typerImage) pixels = new ImageData(pixels.data, pixels.width, pixels.height);
-    const canvas = PS().newCanvas(pixels.width, pixels.height);
+    const engine = PS();
+    const canvas = (read || !engine.pixelCanvas ? engine.newCanvas : engine.pixelCanvas)(pixels.width, pixels.height);
     const ctx = canvas.getContext("2d", read ? { willReadFrequently: true } : undefined);
     if (pixels instanceof ImageData) ctx.putImageData(pixels, 0, 0);
     else {

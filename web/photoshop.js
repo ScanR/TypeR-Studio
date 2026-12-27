@@ -3010,6 +3010,13 @@
   // Preset brushes read and write pixels on every move. Keep their layer
   // and its thumbnail on the same side to avoid uploading a full page.
   const readOften = new WeakSet();
+  // Pixel layers received as bytes can stay in main memory. The host
+  // remembers that these still use the normal page blend rounding.
+  const pixelCanvas = (width, height) => {
+    const canvas = newCanvas(width, height);
+    if (window.TypeRDesktop?.cacheScan?.(canvas)) readOften.add(canvas);
+    return canvas;
+  };
   const offCard = (canvas) => {
     if (readOften.has(canvas)) return true;
     if (!gpuSide) {
@@ -16347,7 +16354,7 @@
     if (direct) {
       const { image, width, height, resolution, hasAlpha } = direct;
       refuseIfTooLarge(width, height);
-      const bitmap = newCanvas(width, height);
+      const bitmap = pixelCanvas(width, height);
       bitmap.getContext("2d").putImageData(image, 0, 0);
       return { bitmap, width, height, hasAlpha, resolution: sensiblePpi(resolution) };
     }
@@ -16363,7 +16370,7 @@
       const { width, height } = image;
       try {
         refuseIfTooLarge(width, height);
-        const bitmap = newCanvas(width, height);
+        const bitmap = pixelCanvas(width, height);
         bitmap.getContext("2d").drawImage(image, 0, 0);
         return { bitmap, width, height, hasAlpha, resolution: sensiblePpi(resolution) };
       } finally {
@@ -16378,7 +16385,7 @@
     if (!decoded) return;
     const { width, height, image, resolution } = decoded;
     refuseIfTooLarge(width, height);
-    const bitmap = newCanvas(width, height);
+    const bitmap = pixelCanvas(width, height);
     bitmap.getContext("2d").putImageData(image, 0, 0);
     const layer = newRaster(app.names?.background || "Background", { bitmap, isBackground: true });
     return { width, height, resolution, layers: [layer] };
@@ -21035,7 +21042,7 @@
       refuseIfTooLarge(image.naturalWidth || image.width, image.naturalHeight || image.height);
       const width = image.naturalWidth || image.width;
       const height = image.naturalHeight || image.height;
-      const bitmap = newCanvas(width, height);
+      const bitmap = pixelCanvas(width, height);
       bitmap.getContext("2d").drawImage(image, 0, 0);
       const layer = newRaster((app.names && app.names.background) || "Background", { bitmap, isBackground: true });
       return ops.addDoc({ name, path, width, height, resolution, layers: [layer], handle });
@@ -21143,7 +21150,7 @@
         const width = image.naturalWidth;
         const height = image.naturalHeight;
         refuseIfTooLarge(width, height);
-        const bitmap = newCanvas(width, height);
+        const bitmap = pixelCanvas(width, height);
         bitmap.getContext("2d").drawImage(image, 0, 0);
         const layer = newRaster((app.names && app.names.background) || "Background", { bitmap, isBackground: true });
         return createDoc({ name, path: "batch://" + newId(), width, height, resolution: await imageResolution(file), layers: [layer] });
@@ -22770,6 +22777,7 @@
     newId,
     nextPaint,
     newCanvas,
+    pixelCanvas,
     isTiff,
     decodeTiff,
     clipOf,
