@@ -9,6 +9,44 @@ pub(super) const REVERSE: u32 = 1 << 20;
 pub(super) const SCRIPT: u32 = 1 << 21;
 pub(super) const JOINED: u32 = 1 << 22;
 pub(super) const RETAIN: u32 = 1 << 23;
+// Word-by-word shaping isolates a neutral word between two pieces
+// of Arabic. A face that kerns a space with the previous or next glyph
+// must instead keep the complete joined run.
+pub(super) fn kerns_space(face: &super::programs::Face<'_>) -> bool {
+    use ttf_parser::gpos::{PairAdjustment as Pairs, PositioningSubtable as Sub};
+    let (Some(space), Some(positions)) = (face.glyph_index(' '), face.tables().gpos) else {
+        return false;
+    };
+    let mut budget = 16_384usize;
+    for lookup in positions.lookups.into_iter().take(256) {
+        for rule in lookup.subtables.into_iter::<Sub>().take(256) {
+            if budget == 0 {
+                return true;
+            }
+            budget -= 1;
+            let Sub::Pair(pair) = rule else { continue };
+            if pair.coverage().contains(space) {
+                return true;
+            }
+            match pair {
+                Pairs::Format1 { sets, .. } => {
+                    if usize::from(sets.len()) > budget {
+                        return true;
+                    }
+                    budget -= usize::from(sets.len());
+                    if (0..sets.len()).any(|i| sets.get(i).and_then(|set| set.get(space)).is_some())
+                    {
+                        return true;
+                    }
+                }
+                Pairs::Format2 { classes, .. } if classes.1.get(space) != 0 => return true,
+                _ => {}
+            }
+        }
+    }
+    false
+}
+pub(super) const WORDS: u32 = 1 << 27;
 pub(super) fn segments(
     text: &str,
     options: u32,
@@ -52,6 +90,16 @@ pub(super) fn segments(
         for part in &groups {
             let mut config = flags;
             if rtl && part.chars().any(|c| c.script() == Script::Arabic) {
+                if flags & WORDS != 0 && part.contains(' ') {
+                    // Spaces follow a word in logical order, so reverse
+                    // the groups before shaping each of them right-to-left.
+                    for word in part.split_inclusive(' ').rev() {
+                        let linked = word.starts_with(['،', '؛', '؟'])
+                            || word.chars().any(|c| c.script() == Script::Arabic);
+                        visit(word, if linked { flags | JOINED } else { flags })?;
+                    }
+                    continue;
+                }
                 config |= JOINED;
             }
             visit(part, config)?;
@@ -60,13 +108,56 @@ pub(super) fn segments(
     Some(())
 }
 pub(super) fn track(c: char, options: u32) -> bool {
+    // A standalone inherited mark has no neighbouring letter. Its
+    // cluster still receives a caret and a spacing stop.
+    if c.script() == Script::Inherited && !matches!(c, '\u{200c}' | '\u{200d}') {
+        return true;
+    }
     if options & JOINED != 0 {
         return c.is_whitespace();
     }
     !matches!(c,'\u{0600}'..='\u{06ff}'|'\u{0700}'..='\u{074f}'|'\u{0750}'..='\u{077f}'|'\u{08a0}'..='\u{08ff}'|'\u{200c}'|'\u{200d}')
 }
+// Never separate a combining mark from a base of a different
+// script. If none of the available faces covers this cluster, keep
+// the original face's missing-glyph advance for the whole cluster.
+// A lone unsupported character (emoji, icon, new script) must still
+// use the platform font cascade.
+pub(super) fn keep_cluster(section: &str) -> bool {
+    let mut chars = section.chars();
+    let Some(c) = chars.next() else {
+        return false;
+    };
+    let script = c.script();
+    !matches!(script, Script::Common | Script::Unknown | Script::Inherited)
+        && chars.any(|mark| {
+            mark.script() == Script::Inherited
+                && unicode_bidi::bidi_class(mark) == unicode_bidi::BidiClass::NSM
+                && !mark.script_extension().contains_script(script)
+        })
+}
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_mark_outside_the_base_script_can_retain_a_missing_advance() {
+        assert!(!super::keep_cluster("نَ"));
+        assert!(!super::keep_cluster("שָׁ"));
+        assert!(!super::keep_cluster("e\u{301}"));
+        assert!(!super::keep_cluster("🖋\u{fe0f}"));
+        assert!(super::keep_cluster("עَ"));
+    }
+    #[test]
+    fn spaces_split_neutral_words_only_when_the_face_allows_it() {
+        for flag in [0, super::WORDS] {
+            let mut active = 0;
+            super::segments("لا - لا", flag, |part, f| {
+                active += part.chars().filter(|&c| super::track(c, f)).count();
+                Some(())
+            })
+            .unwrap();
+            assert_eq!(active, if flag == 0 { 2 } else { 3 });
+        }
+    }
     #[test]
     fn digits_inside_rtl_script_keep_their_order() {
         let mut runs = Vec::new();

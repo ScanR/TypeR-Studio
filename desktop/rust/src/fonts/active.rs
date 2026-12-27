@@ -2,11 +2,13 @@
 //! process registrations and named variable faces. Keep the path private
 //! and use the same file ids and revision checks as for an installed font.
 use super::{Entry, Face, Inventory, ext, revision};
-use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFURL};
+use objc2_core_foundation::{
+    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL,
+};
 use objc2_core_text::{
     CTFont, CTFontCollection, CTFontDescriptor, kCTFontCollectionRemoveDuplicatesOption,
     kCTFontDisplayNameAttribute, kCTFontFamilyNameAttribute, kCTFontNameAttribute,
-    kCTFontStyleNameAttribute, kCTFontURLAttribute,
+    kCTFontStyleNameAttribute, kCTFontSymbolicTrait, kCTFontTraitsAttribute, kCTFontURLAttribute,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -17,6 +19,7 @@ pub(super) struct Active {
     family: String,
     style: String,
     display: String,
+    serif: bool,
 }
 impl Active {
     fn read(d: &CTFontDescriptor) -> Option<Self> {
@@ -45,7 +48,23 @@ impl Active {
                 .and_then(|v| v.downcast::<CFString>().ok())
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| name.clone());
+            // CSS fallback starts from the actual writing style. Serif
+            // faces have a different system substitute for Hebrew and
+            // Devanagari, even when both lack a nominal Latin glyph.
+            let serif = d
+                .attribute(kCTFontTraitsAttribute)
+                .and_then(|v| v.downcast::<CFDictionary>().ok())
+                // Core Text supplies CFString keys and retained CF
+                // values. Check the actual number type separately.
+                .and_then(|traits| {
+                    CFRetained::cast_unchecked::<CFDictionary<CFString, CFType>>(traits)
+                        .get(kCTFontSymbolicTrait)
+                })
+                .and_then(|v| v.downcast::<CFNumber>().ok())
+                .and_then(|n| n.as_i64())
+                .is_some_and(|n| matches!((n as u32) >> 28, 1..=5 | 7));
             Some(Self {
+                serif,
                 path,
                 name,
                 family,
@@ -89,6 +108,12 @@ pub(super) fn fallback(name: &str) -> Option<PathBuf> {
             | "Helvetica-Bold"
             | "Helvetica-Oblique"
             | "Helvetica-BoldOblique"
+            | "TimesNewRomanPSMT"
+            | "TimesNewRomanPS-BoldMT"
+            | "TimesNewRomanPS-ItalicMT"
+            | "TimesNewRomanPS-BoldItalicMT"
+            | "ITFDevanagari-Book"
+            | "ITFDevanagari-Bold"
     ) {
         return None;
     }
@@ -168,6 +193,7 @@ pub(super) fn resolve(active: Vec<Active>, entries: &BTreeMap<String, Entry>) ->
             Some(Face {
                 map_by_name: file.path.starts_with("/System/Library")
                     && !item.name.starts_with("PingFang"),
+                serif: item.serif,
                 postscript_name: item.name,
                 family: item.family,
                 style: item.style,

@@ -1,5 +1,5 @@
 use super::directions;
-use super::programs::{Face, Program};
+use super::programs::{Alternatives, Face};
 use harfrust::{Buffer, Direction, Feature, Script, ShapeOptions, ShapePlan, ShaperFont, Tag};
 use ttf_parser::GlyphId;
 
@@ -25,7 +25,7 @@ impl harfrust::FontFuncs for Slanted<'_, '_> {
 }
 struct Plan {
     options: u32,
-    alternate: bool,
+    slot: u8,
     direction: Direction,
     script: Option<Script>,
     plan: ShapePlan,
@@ -35,12 +35,14 @@ struct Plan {
 pub(super) struct Plans {
     items: Vec<Plan>,
     scratch: Option<Buffer>,
+    kerns_space: Option<bool>,
 }
 impl Plans {
     // Plans contain resolved OpenType lookups and are only valid for the
     // current face, including its alternate program for accented letters.
     pub fn invalidate(&mut self) {
         self.items.clear();
+        self.kerns_space = None;
     }
     pub(super) fn recycle(&mut self, mut buffer: Buffer) {
         buffer.clear();
@@ -51,8 +53,9 @@ impl Plans {
         font: &Face<'_>,
         text: &str,
         options: u32,
-        alternate: bool,
+        slot: u8,
     ) -> Option<Buffer> {
+        let alternate = slot != 0;
         let mut input = self.scratch.take().unwrap_or_default();
         input.push_str(text);
         if options & 0xe0 != 0 {
@@ -129,7 +132,7 @@ impl Plans {
         let pos = self.items.iter().position(|p| {
             ranges.is_empty()
                 && p.options == options
-                && p.alternate == alternate
+                && p.slot == slot
                 && p.direction == direction
                 && p.script == script
         });
@@ -169,7 +172,7 @@ impl Plans {
             let index = self.items.len();
             self.items.push(Plan {
                 options,
-                alternate,
+                slot,
                 direction,
                 script,
                 plan,
@@ -225,7 +228,7 @@ pub(super) fn walk(
     font: &Face<'_>,
     text: &str,
     options: u32,
-    alternate: &Program,
+    alternate: Alternatives<'_>,
     geometry: [f64; 2],
     mut emit: impl FnMut(Glyph<'_, '_>) -> Option<()>,
 ) -> Option<f64> {
@@ -234,6 +237,18 @@ pub(super) fn walk(
         if options & CAPS != 0 {
             return None;
         }
+        let split = tracking != 0.
+            && text.contains(' ')
+            && text.chars().any(|c| matches!(c as u32, 0x600..=0x8ff))
+            && (options & 1 != 0
+                || !*cache
+                    .kerns_space
+                    .get_or_insert_with(|| directions::kerns_space(font)));
+        let options = if split {
+            options | directions::WORDS
+        } else {
+            options
+        };
         let mut advance = 0.;
         directions::segments(text, options, |part, features| {
             advance = run(
@@ -311,16 +326,20 @@ fn run(
     font: &Face<'_>,
     text: &str,
     options: u32,
-    alternate: &Program,
+    alternate: Alternatives<'_>,
     geometry: [f64; 3],
     mut emit: impl FnMut(Glyph<'_, '_>) -> Option<()>,
 ) -> Option<f64> {
     let [tracking, scale, mut advance] = geometry;
-    let mut visit = |face: &Face<'_>, mut shaped: Buffer, alt: bool, part: &str| {
+    let mut visit = |face: &Face<'_>, mut shaped: Buffer, slot: u8, part: &str| {
         let em = f64::from(face.units_per_em()) / scale;
         let glyphs = shaped.glyph_infos();
         for (i, (glyph, pos)) in glyphs.iter().zip(shaped.glyph_positions()).enumerate() {
-            if glyph.glyph_id == 0 {
+            if glyph.glyph_id == 0
+                && !(slot == 0
+                    && options & directions::SCRIPT != 0
+                    && directions::keep_cluster(part))
+            {
                 return None;
             }
             let step = if tracking != 0. && options & directions::MIXED != 0 {
@@ -342,7 +361,9 @@ fn run(
                 step,
                 face,
                 id: GlyphId(glyph.glyph_id as u16),
-                key: glyph.glyph_id | (u32::from(alt) << 16),
+                key: glyph.glyph_id
+                    | (u32::from(slot != 0) << 16)
+                    | (u32::from(slot.saturating_sub(1)) << 20),
                 x: advance + f64::from(pos.x_offset) / em,
                 y: f64::from(pos.y_offset) / em,
                 em,
@@ -352,23 +373,22 @@ fn run(
         shaped.clear();
         Some(shaped)
     };
-    let whole = cache.shape(font, text, options, false)?;
+    let whole = cache.shape(font, text, options, 0)?;
     if whole.glyph_infos().iter().all(|v| v.glyph_id != 0) {
-        cache.scratch = Some(visit(font, whole, false, text)?);
+        cache.scratch = Some(visit(font, whole, 0, text)?);
     } else {
         // HarfBuzz can compose or decompose a letter from outlines in a
         // face that lacks its nominal codepoint. Split only where shaping
         // actually produced .notdef and keep each such cluster intact.
-        let alt = alternate.face()?;
-        let mut cuts: Vec<(usize, bool)> = Vec::new();
+        let mut cuts: Vec<(usize, u8)> = Vec::new();
         for glyph in whole.glyph_infos() {
             let at = glyph.cluster as usize;
-            if let Some((start, missing)) = cuts.last_mut()
+            if let Some((start, slot)) = cuts.last_mut()
                 && *start == at
             {
-                *missing |= glyph.glyph_id == 0;
+                *slot |= u8::from(glyph.glyph_id == 0);
             } else {
-                cuts.push((at, glyph.glyph_id == 0));
+                cuts.push((at, u8::from(glyph.glyph_id == 0)));
             }
         }
         cache.recycle(whole);
@@ -379,27 +399,72 @@ fn run(
         if cuts.first()?.0 != 0 {
             return None;
         }
-        cuts.dedup_by_key(|v| v.1);
-        let mut part = |index: usize| -> Option<()> {
-            let (start, missing) = cuts[index];
+        let mut programs = alternate.iter();
+        let first = programs.next()?.face()?;
+        // Parse the rest only if the first fallback does not cover the
+        // whole cluster. This is common for punctuation between scripts
+        // or Latin digits printed inside right-to-left speech bubbles.
+        let mut further = Vec::new();
+        for index in 0..cuts.len() {
+            let (start, slot) = cuts[index];
+            if slot == 0 {
+                continue;
+            }
             let end = cuts.get(index + 1).map_or(text.len(), |x| x.0);
             let section = text.get(start..end)?;
-            let face = if missing { &alt } else { font };
-            let flags = if missing && options & directions::SCRIPT == 0 {
+            let has = |p: &Face<'_>| {
+                section.chars().all(|c| {
+                    matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}')
+                        || p.glyph_index(c).is_some()
+                })
+            };
+            if !has(&first) {
+                let mut i = 0;
+                loop {
+                    if i == further.len() {
+                        let Some(next) = programs.next() else {
+                            if options & directions::SCRIPT != 0
+                                && directions::keep_cluster(section)
+                            {
+                                cuts[index].1 = 0;
+                            }
+                            break;
+                        };
+                        further.push(next.face()?);
+                    }
+                    if has(&further[i]) {
+                        cuts[index].1 = (i + 2) as u8;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+        }
+        cuts.dedup_by_key(|v| v.1);
+        let mut part = |index: usize| -> Option<()> {
+            let (start, slot) = cuts[index];
+            let end = cuts.get(index + 1).map_or(text.len(), |x| x.0);
+            let section = text.get(start..end)?;
+            let face = match slot {
+                0 => font,
+                1 => &first,
+                x => further.get((x - 2) as usize)?,
+            };
+            let flags = if slot != 0 && options & directions::SCRIPT == 0 {
                 options & !16
             } else {
                 options
             };
             let flags = super::han::edge(
                 face,
-                if missing { font } else { &alt },
+                if slot != 0 { font } else { &first },
                 text,
                 start,
                 end,
                 flags,
             )?;
-            let shape = cache.shape(face, section, flags, missing)?;
-            cache.scratch = Some(visit(face, shape, missing, section)?);
+            let shape = cache.shape(face, section, flags, slot)?;
+            cache.scratch = Some(visit(face, shape, slot, section)?);
             Some(())
         };
         if reverse {

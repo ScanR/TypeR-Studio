@@ -52,7 +52,33 @@ impl<'a> Deref for Face<'a> {
 
 const MAX_FILE: usize = 24 * 1024 * 1024;
 const BUDGET: usize = 32 * 1024 * 1024;
-const SLOTS: usize = 8;
+const SLOTS: usize = CHAIN + 2;
+pub(super) const CHAIN: usize = 6;
+#[derive(Clone, Copy)]
+pub(super) enum Alternatives<'a> {
+    Base(&'a Program),
+    Ordered(&'a Programs),
+}
+impl<'a> Alternatives<'a> {
+    pub fn first(self) -> &'a Program {
+        match self {
+            Self::Ordered(set) => set.fallback(),
+            Self::Base(alt) => alt,
+        }
+    }
+    pub fn iter(self) -> impl Iterator<Item = &'a Program> {
+        let mut start = Some(self.first());
+        let remaining = match self {
+            Self::Ordered(set) => Some(set),
+            _ => None,
+        };
+        std::iter::from_fn(move || start.take()).chain(
+            remaining
+                .into_iter()
+                .flat_map(|set| set.extra[..set.count].iter().map(move |&id| set.get(id))),
+        )
+    }
+}
 pub(super) const PRESENT: usize = 1;
 #[derive(Default)]
 pub(super) struct Programs {
@@ -60,6 +86,8 @@ pub(super) struct Programs {
     empty: Program,
     primary: u32,
     substitute: u32,
+    extra: [u32; CHAIN],
+    count: usize,
     occupied: usize,
 }
 
@@ -78,6 +106,54 @@ impl Programs {
         self.get(self.substitute)
     }
 
+    pub fn ordered(&self) -> Alternatives<'_> {
+        Alternatives::Ordered(self)
+    }
+    // A logical run may require multiple fallback faces. Keep the primary
+    // and all previous faces alive until the run is complete. For several
+    // large programs the WebView's font stack handles the whole run.
+    pub fn extend(&mut self, index: usize, key: u32, len: usize) -> usize {
+        if index == 0
+            || index > CHAIN
+            || index != self.count + 1
+            || self.substitute == 0
+            || key == self.primary
+            || key == self.substitute
+            || self.extra[..self.count].contains(&key)
+            || key == 0
+            || !(12..=MAX_FILE).contains(&len)
+        {
+            return 0;
+        }
+        let address = if let Some(i) = self.entries.iter().position(|(id, _)| *id == key) {
+            if self.entries[i].1.len() != len {
+                return 0;
+            }
+            let used = self.entries.remove(i).unwrap();
+            self.entries.push_back(used);
+            PRESENT
+        } else {
+            while self.occupied + len > BUDGET || self.entries.len() >= SLOTS {
+                let Some(i) = self.entries.iter().position(|(id, _)| {
+                    *id != self.primary
+                        && *id != self.substitute
+                        && !self.extra[..self.count].contains(id)
+                }) else {
+                    return 0;
+                };
+                let (_, evicted) = self.entries.remove(i).unwrap();
+                self.occupied -= evicted.len();
+            }
+            let mut data = Program::default();
+            let dst = data.allocate(len) as usize;
+            self.occupied += len;
+            self.entries.push_back((key, data));
+            dst
+        };
+        self.extra[self.count] = key;
+        self.count += 1;
+        address
+    }
     // Return the address to populate (always outside the null page),
     // PRESENT for an immutable hit, or zero to use native Canvas instead.
     pub fn activate(&mut self, key: u32, len: usize, regional: bool) -> usize {
@@ -125,6 +201,7 @@ impl Programs {
             self.entries.push_back((key, data));
             dst
         };
+        self.count = 0;
         if regional {
             self.substitute = key;
         } else {
@@ -138,6 +215,33 @@ impl Programs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fallback_priority_does_not_depend_on_file_recency() {
+        let mut p = Programs::default();
+        for n in 1..=8 {
+            assert!(p.activate(n, 12, false) > 1);
+            Arc::get_mut(&mut p.entries.back_mut().unwrap().1.bytes).unwrap()[0] = n as u8;
+        }
+        assert_eq!(p.activate(2, 12, false), PRESENT);
+        assert_eq!(p.activate(6, 12, true), PRESENT);
+        assert_eq!(p.extend(1, 2, 12), 0);
+        assert_eq!(p.extend(2, 4, 12), 0);
+        assert_eq!(p.extend(1, 4, 12), PRESENT);
+        assert_eq!(p.extend(2, 4, 12), 0);
+        assert_eq!(p.extend(2, 7, 12), PRESENT);
+        assert_eq!(p.extend(3, 3, 12), PRESENT);
+        assert_eq!(p.extend(4, 8, 12), PRESENT);
+        assert_eq!(p.extend(5, 1, 12), PRESENT);
+        assert!(p.extend(6, 9, 12) > 1);
+        assert_eq!(p.extend(7, 10, 12), 0);
+        assert_eq!(
+            p.ordered().iter().map(|x| x[0]).collect::<Vec<_>>(),
+            [6, 4, 7, 3, 8, 1, 0]
+        );
+        assert_eq!(p.primary()[0], 2);
+        assert_eq!(p.activate(3, 12, true), PRESENT);
+        assert_eq!(p.ordered().iter().count(), 1);
+    }
     #[test]
     fn a_face_can_switch_roles_without_copying() {
         let mut p = Programs::default();

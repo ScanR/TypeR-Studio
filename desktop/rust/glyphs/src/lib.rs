@@ -138,12 +138,16 @@ pub extern "C" fn fallback_bytes(n: usize) -> *mut u8 {
 // A fallback CJK face can represent several MiB. Keep a separate slot so
 // adjacent Latin and kana letters do not copy it back and forth every time.
 #[unsafe(no_mangle)]
-pub extern "C" fn regional_bytes(id: u32, n: usize) -> usize {
+pub extern "C" fn regional_bytes(id: u32, n: usize, index: usize) -> usize {
     GLYPHS.with_borrow_mut(|s| {
         s.paths.retain(|key, _| *key & 0x4_0000 == 0);
         s.strokes.retain(|key, _| key.0 & 0x4_0000 == 0);
         s.regional_shape.invalidate();
-        s.programs.activate(id, n, true)
+        if index == 0 {
+            s.programs.activate(id, n, true)
+        } else {
+            s.programs.extend(index, id, n)
+        }
     })
 }
 
@@ -167,9 +171,9 @@ pub extern "C" fn measure_text(tracking: f64, options: u32, small: f64) -> *cons
             let mut steps = 0.;
             let mut end_step = 0.;
             let (shape, secondary) = if options & 512 != 0 {
-                (&mut s.regional_shape, s.programs.fallback())
+                (&mut s.regional_shape, s.programs.ordered())
             } else {
-                (&mut s.shape, &s.alternate)
+                (&mut s.shape, programs::Alternatives::Base(&s.alternate))
             };
             let advance = shaping::walk(
                 shape,
@@ -281,9 +285,9 @@ pub extern "C" fn add_text(
                 [scale_x, scale_y]
             };
             let (shape, secondary) = if regional {
-                (&mut s.regional_shape, s.programs.fallback())
+                (&mut s.regional_shape, s.programs.ordered())
             } else {
-                (&mut s.shape, &s.alternate)
+                (&mut s.shape, programs::Alternatives::Base(&s.alternate))
             };
             let advance = shaping::walk(
                 shape,

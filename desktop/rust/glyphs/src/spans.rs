@@ -35,7 +35,7 @@ impl Spans {
         let mut byte = 0;
         let mut index = 0;
         let em = f64::from(font.units_per_em());
-        let shaped = cache.shape(font, text, flags, false)?;
+        let shaped = cache.shape(font, text, flags, 0)?;
         if tracking != 0. {
             self.tracked.push(0);
         }
