@@ -33,6 +33,8 @@ mod recovery;
 #[cfg(all(target_os = "macos", feature = "high-refresh"))]
 mod refresh;
 mod release;
+#[cfg(not(windows))]
+mod sampler;
 #[cfg(target_os = "macos")]
 mod scroll;
 mod tiff;
@@ -67,6 +69,8 @@ enum Message {
         clipboard::Operation,
         crossbeam_channel::Sender<Result<protocol::Output>>,
     ),
+    #[cfg(not(windows))]
+    Sample(sampler::Request),
     Launch(instance::Launch),
     Pick(Value, crossbeam_channel::Sender<Vec<PathBuf>>),
     Drag(wry::DragDropEvent),
@@ -153,6 +157,8 @@ fn run() -> Result<()> {
     }
     #[cfg(feature = "automation")]
     let mut picks = std::collections::VecDeque::<Vec<PathBuf>>::new();
+    #[cfg(all(feature = "automation", not(windows)))]
+    let mut samples = std::collections::VecDeque::new();
     let profile = profile()?;
     let initial = instance::Launch::args();
     let Some(instance) = instance::Instance::claim(&profile, &initial)? else {
@@ -290,6 +296,17 @@ fn run() -> Result<()> {
                     .get_or_insert_with(|| clipboard::Board::new(testing))
                     .request(op, tx);
             }
+            #[cfg(not(windows))]
+            Event::UserEvent(Message::Sample(request)) => {
+                #[cfg(feature = "automation")]
+                if testing {
+                    request.simulate(samples.pop_front().flatten());
+                } else {
+                    request.open();
+                }
+                #[cfg(not(feature = "automation"))]
+                request.open();
+            }
             Event::UserEvent(Message::Pick(args, tx)) => {
                 #[cfg(feature = "automation")]
                 let paths = if testing {
@@ -377,6 +394,11 @@ fn run() -> Result<()> {
                         &view,
                         cmd["altKey"] == true,
                     );
+                    automation::report("test-result", &json!({"id":cmd["id"],"value":true}));
+                }
+                #[cfg(not(windows))]
+                Some("sample") => {
+                    samples.push_back(serde_json::from_value(cmd["rgb"].clone()).ok());
                     automation::report("test-result", &json!({"id":cmd["id"],"value":true}));
                 }
                 Some("pick") => {

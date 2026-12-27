@@ -93,6 +93,8 @@ impl Studio {
         let body = bytes.as_slice();
         let result = match method {
             #[cfg(not(windows))]
+            "sample" => json!(crate::sampler::pick(&self.proxy)?),
+            #[cfg(not(windows))]
             name if name.starts_with("clipboard/") => {
                 let op = crate::clipboard::Operation::parse(&name[10..], args, bytes)?;
                 let (tx, rx) = crossbeam_channel::bounded(1);

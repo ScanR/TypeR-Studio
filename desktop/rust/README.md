@@ -58,7 +58,7 @@ Les deux éditions comprennent le même lien `typer-studio:` et le même protoco
 
 | Partie | Rôle |
 | --- | --- |
-| `src/main.rs`, `window.rs`, `menu.rs`, `scroll.rs`, `clipboard.rs` | Fenêtre, clavier, menus, défilement, presse-papiers, glisser-déposer et fermeture avec sauvegarde. |
+| `src/main.rs`, `window.rs`, `menu.rs`, `scroll.rs`, `clipboard.rs`, `sampler/` | Fenêtre, clavier, menus, défilement, presse-papiers, pipette système, glisser-déposer et fermeture avec sauvegarde. |
 | `src/assets.rs`, `src/protocol.rs`, `bridge/` | Fichiers embarqués, requêtes locales authentifiées, autorisations, échanges binaires et adaptation aux interfaces de l’éditeur. Aucun serveur local n’est nécessaire pour ouvrir Studio. |
 | `src/files.rs`, `src/archive/`, `src/flow.rs`, `src/psd/`, `src/picture/`, `src/tiff/`, `src/export.rs` | Fichiers, sauvegardes atomiques, ZIP, [RAR](https://www.rarlab.com/technote.htm), aperçus et analyses partielles de PSD et PSB, TIFF, PNG, JPEG, WebP. |
 | `engine/` | Calculs natifs sur CPU avec Rayon. Filtres, alignement, trames, sélection rapide, correcteur, reconstruction du fond, correspondance des tons et détail. |
@@ -86,6 +86,8 @@ Lors d’une recompilation, le dossier Cargo contient deux versions du moteur de
 Sur Linux, TypeR surveille aussi les répertoires fournis par [Fontconfig](https://fontconfig.pages.freedesktop.org/fontconfig/fontconfig-devel/). L’ajout, le remplacement ou le retrait d’une police déclenche une nouvelle lecture des noms. Un fichier déjà remplacé ne peut plus être lu avec l’ancien identifiant de révision.
 
 Sur Windows, le relevé des deux dossiers de polices est complété par la [collection locale de DirectWrite](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_3/nf-dwrite_3-idwritefactory3-getsystemfontcollection). L’actualisation explicite redemande la liste au système, y compris si la notification d’installation n’est pas encore arrivée. Seules les références locales sont consultées.
+
+La commande de prélèvement à l’écran utilise [NSColorSampler](https://developer.apple.com/documentation/appkit/nscolorsampler) sur Mac et [PickColor](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Screenshot.html#pickcolor) sous Linux. Sur X11 sans portail, la sélection peut aussi être faite directement avec le curseur. L’éditeur ne reçoit que la couleur choisie en sRGB. Sous Windows, le bouton utilise la pipette du moteur WebView2 lorsqu’elle est disponible.
 
 ### Options de fonctionnement
 

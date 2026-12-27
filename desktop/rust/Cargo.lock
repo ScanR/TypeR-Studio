@@ -3175,6 +3175,8 @@ dependencies = [
  "fax",
  "flate2",
  "fs4",
+ "futures-channel",
+ "futures-util",
  "getrandom 0.4.4",
  "gtk",
  "hmac",
