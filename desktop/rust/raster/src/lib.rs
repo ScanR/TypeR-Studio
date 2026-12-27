@@ -32,6 +32,7 @@ mod stencil;
 mod styles;
 mod stylus;
 mod textmask;
+mod thumbnail;
 mod tone;
 mod transfer;
 mod wand;

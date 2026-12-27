@@ -35,6 +35,7 @@ const desktop = {
   tiledStrokeReplay:true,
   coalesceDabs:platform==="mac",
   softwarePaint:platform==="linux",
+  pixelUndo:platform!=="windows",
   alive:()=>send("alive"),
   ready:()=>{
     // AppKit selects the first enabled form control when the window opens.

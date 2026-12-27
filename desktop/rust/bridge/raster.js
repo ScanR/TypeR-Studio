@@ -486,9 +486,71 @@
   }
   // A preview paints the new bounds once. Rebuild coverage over the
   // original pixels there, so this frame and a later replay are identical.
+  // A replay can contain hundreds of strokes over a small part of the
+  // same layer. Keep these pixels in Rust until the next checkpoint,
+  // always flushing before a different kind of edit needs the canvas.
+  function paperRead(api,ctx,x,y,w,h,cache){
+    const offset=api.round_paper(w*h);
+    if(!offset)throw Error("Invalid paint surface");
+    const buffer=bytes(api,offset,4*w*h);
+    if(cache&&!cache.before&&!cache.canvas)buffer.fill(0);
+    else buffer.set((cache?.before||ctx.getImageData(x,y,w,h)).data);
+    return {api,offset,x,y,w,h};
+  }
+  function paperWrite(ctx,{api,offset,x,y,w,h}){
+    const data=new Uint8ClampedArray(api.memory.buffer,offset,4*w*h);
+    ctx.putImageData(new ImageData(data,w,h),x,y);
+  }
+  desktop.strokeReplay=(ctx,draw)=>{
+    if(!raster||!desktop.pixelUndo||!ctx.getContextAttributes?.().willReadFrequently)return;
+    let left,top,right,bottom,painted=0;
+    const queue=[];
+    const submit=()=>{
+      if(!queue.length)return;
+      if(queue.length>1){
+        try{
+          const w=right-left,h=bottom-top;
+          const paper=paperRead(planes(w*h),ctx,left,top,w,h);
+          for(const [,render] of queue)render(null,true,paper);
+          paperWrite(ctx,paper);
+          queue.length=0;
+        }catch{/* Retry individually. Nothing touched the layer yet. */}
+      }
+      for(const [op]of queue)draw(ctx,op);
+      queue.length=painted=0;
+    };
+    return (op,box,checkpoint)=>{
+      // The soft sampler also filters the outer half pixel of a
+      // one-pixel tip. Include this halo in the batch, even at edges.
+      if(box&&op.size<2&&op.hardness<100)box={
+        left:Math.max(0,box.left-1),top:Math.max(0,box.top-1),right:box.right,bottom:box.bottom};
+      const area=box&&(box.right-box.left)*(box.bottom-box.top);
+      const render=area>0&&area<=1024*1024&&box.left<box.right&&box.top<box.bottom&&
+          op.t==="stroke"&&op.points.length&&desktop.roundPath(ctx,op);
+      if(!render){
+        submit();
+        draw(ctx,op);
+        return;
+      }
+      if(queue.length){
+        const pixels=(Math.max(box.right,right)-Math.min(box.left,left))*(Math.max(box.bottom,bottom)-Math.min(box.top,top));
+        if(pixels>1024*1024||pixels>2*(painted+area)||queue.length>=1024)submit();
+      }
+      if(!queue.length)({left,top,right,bottom}=box);
+      else{
+        left=Math.min(box.left,left);top=Math.min(box.top,top);
+        right=Math.max(box.right,right);bottom=Math.max(box.bottom,bottom);
+      }
+      painted+=area;
+      queue.push([op,render]);
+      if(checkpoint)submit();
+    };
+  };
   desktop.roundPath=(ctx,op,canvasLike,mask=false)=>{
     const soft=op.hardness<100;
     if(!raster||op.source||!(op.hardness>=0)||!(op.size>=1&&op.size<=(soft?4096:131072)))return;
+    if(op.opacity!=null&&!(Number.isFinite(op.opacity)&&op.opacity>=0&&op.opacity<=1))return;
+    const direct=desktop.pixelUndo&&!mask&&ctx.getContextAttributes?.().willReadFrequently;
     const stencil=op.clip?.canvas;
     const clip=stencil?{x:op.clip.x,y:op.clip.y,width:stencil.width,height:stencil.height}:op.clip;
     if(clip&&![clip.x,clip.y,clip.width,clip.height].every(Number.isInteger))return;
@@ -500,7 +562,7 @@
     const radius=op.size*.5;
     const reach=soft?radius+1:radius;
     let sent=0;
-    return (live,done=true)=>{
+    return (live,done=true,paper=null)=>{
       const points=op.points,n=points.length;
       if(sent===n)return;
       let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
@@ -516,12 +578,13 @@
       bottom=Math.min(ctx.canvas.height,m.f+Math.min(Math.ceil(bottom+reach),clip?clip.y+clip.height:Infinity));
       if(!(right>left&&bottom>top))return;
       const width=Math.min(right-left,512),height=Math.min(bottom-top,512);
-      const api=planes(width*height);
-      const tile=inkBuffer(ctx,width,height);
-      ctx.save();
+      const api=paper?.api||planes(width*height);
+      const tile=(direct||paper)?null:inkBuffer(ctx,width,height);
+      const save=!!tile||!!(live&&(!done||live.fade));
+      if(save)ctx.save();
       try{
-        ctx.setTransform(1,0,0,1,0,0);
-        if(live)inkRestore(ctx,live,left,top,right,bottom,done,canvasLike);
+        if(save)ctx.setTransform(1,0,0,1,0,0);
+        if(live&&save)inkRestore(ctx,live,left,top,right,bottom,done,canvasLike);
         const mode=mask||op.erase?"destination-out":op.atop?"source-atop":"source-over";
         const copy=(i,count)=>{
           const ptr=api.round_points(count);
@@ -543,6 +606,18 @@
             if(i+count===n)break;
             i+=count-1;
           }
+          if(direct||paper){
+            let base=paper;
+            if(!base){
+              const cache=live?.savedTiles?.get(-1);
+              base=cache&&x>=cache.x&&y>=cache.y&&x+w<=cache.x+cache.w&&y+h<=cache.y+cache.h?
+                paperRead(api,ctx,cache.x,cache.y,cache.w,cache.h,cache):paperRead(api,ctx,x,y,w,h);
+            }
+            if(!api.round_apply(base.w,x-base.x,y-base.y,w,h,op.opacity??1,op.erase?2:op.atop?1:0))
+              throw Error("Inconsistent ink rectangle");
+            if(!paper)paperWrite(ctx,base);
+            continue;
+          }
           ctx.globalCompositeOperation=mode;
           ctx.globalAlpha=op.opacity??1;
           inkDraw(ctx,tile,api,ptr,x,y,w,h);
@@ -552,7 +627,7 @@
             ctx.drawImage(tile.canvas,0,0,w,h,x,y,w,h);
           }
         }
-      }finally{ctx.restore();}
+      }finally{if(save)ctx.restore();}
     };
   };
   // Chunk the SIMD input so an 11 MP page never pins an extra page in
@@ -687,6 +762,36 @@
   };
 
   const bytes=(api,ptr,n)=>new Uint8Array(api.memory.buffer,ptr,n);
+  // Use one area integral for both the initial image and a later
+  // thumbnail patch. Every band reads at most two MiB from the layer.
+  desktop.layerThumb=(target,canvas,vx,vy,long,pixels,dirty)=>{
+    if(!canvas||!desktop.pixelUndo||!Number.isInteger(vx)||!Number.isInteger(vy))return false;
+    const source=canvas.getContext("2d");
+    if(!source.getContextAttributes?.().willReadFrequently)return false;
+    const api=planes(512*1024);
+    if(!api?.thumb_start)return false;
+    const {width:w,height:h}=canvas;
+    const {left,top,right,bottom}=dirty||{left:0,top:0,right:w,bottom:h};
+    if(left>=right||top>=bottom)return true;
+    try{
+      const ptr=api.thumb_start(long,pixels,w,h,vx,vy,target.width,target.height,left,top,right,bottom);
+      if(!ptr)return false;
+      const [x,y,sw,sh,dx,dy,dw,dh]=new Uint32Array(api.memory.buffer,ptr,8);
+      const rows=Math.floor(512*1024/sw);
+      for(let j=0;j<sh;j+=rows){
+        const n=Math.min(rows,sh-j),amount=n*sw;
+        const dest=api.plane(0,amount);
+        const block=source.getImageData(x,y+j,sw,n);
+        bytes(api,dest,4*amount).set(block.data);
+        if(!api.thumb_rows())return false;
+      }
+      const result=api.thumb_pixels();
+      if(!result)return false;
+      const data=new Uint8ClampedArray(api.memory.buffer,result,dw*dh*4);
+      target.getContext("2d",{willReadFrequently:true}).putImageData(new ImageData(data,dw,dh),dx,dy);
+      return true;
+    }catch{return false;}
+  };
   // Page-sized canvases would otherwise need two additional full copies
   // in WebAssembly. A strip includes its own filter halo. On an accelerated
   // source extract the pixels once, to avoid a GPU sync at every boundary.

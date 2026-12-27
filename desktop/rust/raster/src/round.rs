@@ -1,6 +1,7 @@
 //! Round brush segments. At pixel centres the coverage ramp spans one
 //! pixel, measured normal to the segment rather than along a scan line.
 //! Fill the solid interior with a span and only shade its two fringes.
+mod paint;
 mod soft;
 use crate::pixels;
 type Pixel = [u8; 4];

@@ -86,5 +86,58 @@ test("The layer list follows each edit and its history",async t=>{
       eval(body);check(label);
     },{body,label});
   });
+  await t.test("Rapid brush edits keep the row and display the latest layer on the next frame",
+      {skip:process.platform==="win32"},async t=>{
+    const result=await app.evaluate(async()=>{
+      const PS=TypeRPhotoshop,{ops}=PS;
+      const frame=()=>new Promise(requestAnimationFrame);
+      const doc=ops.newDocument({name:"Ink",width:1700,height:2400,resolution:72,background:"#ffffff"});
+      const layer=PS.newRaster("Ink");
+      PS.commitEdit(doc,"Layer",{layers:doc.state.layers.concat(layer),activeIds:[layer.id]});
+      try{
+        const {row,check}=layerFixture;
+        const initial=row(layer.id);
+        const thumb=()=>row(layer.id).querySelector(".layer__thumb canvas");
+        const read=()=>{
+          const c=thumb();
+          return Array.from(new Uint32Array(c.getContext("2d").getImageData(0,0,c.width,c.height).data.buffer));
+        };
+        const empty=read();
+        const stroke=(x,y,n)=>{
+          ops.beginStroke(layer.id,{size:113,hardness:100,color:{red:71,green:99,blue:173}});
+          for(let i=0;i<n;i++)ops.extendStroke(x+i*7,y+i*9);
+          ops.endStroke();
+        };
+        for(let i=0;i<80;i++)stroke(86+i*14,270+i*21,11);
+        const retained=row(layer.id)===initial;
+        await frame();
+        const a=read();
+        stroke(1380,206,16);
+        await frame();
+        const b=read();
+        const same=(first,second)=>first.every((v,i)=>v===second[i]);
+        ops.undo();await frame();
+        const undo=read();
+        ops.redo();await frame();
+        const redo=read();
+        const later=row(layer.id)===initial;
+        // A structural change can replace the pending row before the next
+        // frame. Its callback cannot take a thumbnail from the replacement.
+        stroke(148,1857,9);
+        const eye=initial.querySelector(".layer__eye");
+        eye.click();
+        await frame();await frame();
+        const visible=row(layer.id).querySelector(".layer__eye").getAttribute("aria-pressed");
+        const hidden=doc.state.layers.at(-1).visible;
+        const changed=read();
+        check("hidden after ink");
+        return {retained,later,hidden,visible,
+          newPixels:!same(empty,a)&&!same(a,b)&&!same(b,changed),
+          undo:same(a,undo),redo:same(b,redo),afterRebuild:same(changed,read())};
+      }finally{ops.closeDoc(doc);}
+    });
+    t.diagnostic(JSON.stringify(result));
+    assert.deepEqual(result,{retained:true,later:true,hidden:false,visible:"false",newPixels:true,undo:true,redo:true,afterRebuild:true});
+  });
   assert.deepEqual(app.problems,[]);
 });

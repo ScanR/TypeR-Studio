@@ -4140,6 +4140,10 @@
   let undoScratch = null;
   const copyBeforeStroke = (entry, canvas, x, y, w, h) => {
     const c = canvas.getContext("2d");
+    if (window.TypeRDesktop?.pixelUndo && readOften.has(entry.canvas)) {
+      c.putImageData(entry.ctx.getImageData(x, y, w, h), 0, 0);
+      return;
+    }
     c.globalCompositeOperation = "copy";
     if (window.TypeRDesktop?.stageDirtyPixels && entry.canvas.width * entry.canvas.height > 2e6 && !readOften.has(entry.canvas)) {
       if (!undoScratch) undoScratch = newCanvas(UNDO_TILE, UNDO_TILE).getContext("2d");
@@ -4176,9 +4180,14 @@
     }
     let canvas = null;
     if (!blank) {
+      live.savedBytes = w * h * 4;
+      if (window.TypeRDesktop?.pixelUndo && readOften.has(entry.canvas)) {
+        const before = entry.ctx.getImageData(x, y, w, h);
+        live.savedTiles.set(-1, { x, y, w, h, before, empty });
+        return;
+      }
       canvas = canvasLike(entry.canvas, w, h);
       copyBeforeStroke(entry, canvas, x, y, w, h);
-      live.savedBytes = w * h * 4;
     }
     live.savedTiles.set(-1, { x, y, w, h, canvas, empty });
   };
@@ -4329,7 +4338,9 @@
       const canvas = newCanvas(cx1 - cx0, cy1 - cy0);
       // WebKitGTK switches backing stores after repeated pixel reads.
       // Mixing the two changes edge antialiasing when replaying pen history.
-      const cpu = forPreset || window.TypeRDesktop?.softwarePaint || (entry && readOften.has(entry.canvas));
+      const round = (doc.liveStroke?.layerId === layer.id && doc.liveStroke.op) || paint[0];
+      const cpu = forPreset || window.TypeRDesktop?.softwarePaint || (entry && readOften.has(entry.canvas)) ||
+        (window.TypeRDesktop?.pixelUndo && round?.t === "stroke" && !round.source);
       const ctx = canvas.getContext("2d", cpu ? { willReadFrequently: true } : undefined);
       if (cpu) readOften.add(canvas);
       // Undo starts from the nearest picture saved along the way, not from the first stroke
@@ -4364,12 +4375,13 @@
       // allocate dozens of full-page canvases or a prefix for every stroke.
       const oldestMark = (Math.floor(paint.length / MARK_EVERY) - 1) * MARK_EVERY;
       let bounded = true;
+      const replay = !trackUndo && window.TypeRDesktop?.strokeReplay?.(entry.ctx, drawOp);
       for (let i = entry.paint.length; i < paint.length; i++) {
         const op = paint[i];
         const opRect = paintOpRect(op);
-        let tempLive = null;
+        let tempLive = null, onC;
         if (opRect) {
-          const onC = withinCanvas({ left: opRect.left - entry.cx0, top: opRect.top - entry.cy0, right: opRect.right - entry.cx0, bottom: opRect.bottom - entry.cy0 }, entry.canvas);
+          onC = withinCanvas({ left: opRect.left - entry.cx0, top: opRect.top - entry.cy0, right: opRect.right - entry.cx0, bottom: opRect.bottom - entry.cy0 }, entry.canvas);
           if (trackUndo) {
             tempLive = { savedTiles: new Map(), savedBytes: 0 };
             captureBeforeStroke(entry, tempLive, onC);
@@ -4381,8 +4393,9 @@
           bounded = false;
           dirty = null;
         }
-        drawOp(entry.ctx, op);
         const checkpoint = i + 1 >= oldestMark && (i + 1) % MARK_EVERY === 0;
+        if (replay) replay(op, onC, checkpoint || i + 1 === paint.length);
+        else drawOp(entry.ctx, op);
         if (checkpoint || tempLive?.savedTiles?.size) {
           const nextSlice = i === paint.length - 1 ? paint : paint.slice(0, i + 1);
           if (tempLive?.savedTiles?.size) {
@@ -13387,7 +13400,8 @@
     const cx0 = Math.min(0, -dx, layer.bitmap ? left : 0);
     const cy0 = Math.min(0, -dy, layer.bitmap ? top : 0);
     const canvas = newCanvas(Math.max(doc.width, doc.width - dx, left + w) - cx0, Math.max(doc.height, doc.height - dy, top + h) - cy0);
-    const ctx = canvas.getContext("2d");
+    const cpu = window.TypeRDesktop?.pixelUndo && paint[0]?.t === "stroke" && !paint[0].source;
+    const ctx = canvas.getContext("2d", cpu ? { willReadFrequently: true } : undefined);
     ctx.translate(-cx0, -cy0);
     if (layer.bitmap) ctx.drawImage(asCanvas(layer.bitmap), left, top);
     paint.forEach((op) => drawOp(ctx, op));

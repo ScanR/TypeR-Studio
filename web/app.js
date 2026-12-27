@@ -14196,7 +14196,8 @@
       }
       const dirty = vCanvas && PS.touchedSince ? PS.touchedSince(vCanvas, kept.vVersion, vVersion) : null;
       if (dirty) {
-        if (dirty.right > dirty.left && dirty.bottom > dirty.top) {
+        if (dirty.right > dirty.left && dirty.bottom > dirty.top &&
+            !window.TypeRDesktop?.layerThumb?.(kept.canvas, vCanvas, vx, vy, Math.max(doc.width, doc.height), pixels, dirty)) {
           const scale = pixels / Math.max(doc.width, doc.height);
           const tx0 = Math.max(0, Math.floor((vx + dirty.left) * scale) - 1);
           const ty0 = Math.max(0, Math.floor((vy + dirty.top) * scale) - 1);
@@ -14238,14 +14239,15 @@
       // the processor, where it is: sent whole to the card, it holds up the end of each stroke
       const ctx = canvas.getContext("2d", cpu ? { willReadFrequently: true } : undefined);
       const only = !layer.bitmap && vVersion > 0 && PS.touchedSince ? PS.touchedSince(visual.canvas, 0, vVersion) : null;
-      if (only && only.right > only.left && only.bottom > only.top) {
+      const drawn = window.TypeRDesktop?.layerThumb?.(canvas, vCanvas, vx, vy, Math.max(doc.width, doc.height), pixels, only);
+      if (!drawn && only && only.right > only.left && only.bottom > only.top) {
         const sx = only.left;
         const sy = only.top;
         const sw = only.right - sx;
         const sh = only.bottom - sy;
         ctx.imageSmoothingQuality = sw * sh > 4e6 ? "medium" : "high";
         ctx.drawImage(visual.canvas, sx, sy, sw, sh, (visual.x + sx) * scale, (visual.y + sy) * scale, sw * scale, sh * scale);
-      } else {
+      } else if (!drawn) {
         ctx.imageSmoothingQuality = visual.canvas.width * visual.canvas.height > 4e6 ? "medium" : "high";
         ctx.drawImage(visual.canvas, visual.x * scale, visual.y * scale, visual.canvas.width * scale, visual.canvas.height * scale);
       }
@@ -14494,13 +14496,23 @@
   // leaves the row structure intact. Other decorations take the full path.
   const plainTextRow = (layer) => layer.kind === "text" && !layer.mask && !layer.vectorMask && !layer.embedded &&
     !layer.adjustment && !layer.locked && !layer.locks && !layer.isBackground && !hasFx(layer) && !ops.isSmart(layer);
-  const sameTextRows = (previous, layers) => {
+  const paintChangedAlone = (old, next) => {
+    if (old.paint === next.paint) return false;
+    for (const key of Object.keys(old)) if (key !== "paint" && old[key] !== next[key]) return false;
+    for (const key of Object.keys(next)) if (key !== "paint" && next[key] !== old[key]) return false;
+    return true;
+  };
+  const sameLayerRows = (previous, layers) => {
     if (previous?.layers.length !== layers.length || finding() || dragIds || maskDrag || fxDrag) return false;
     const changed = [];
     for (let i = 0; i < layers.length; i++) {
       const old = previous.layers[i], next = layers[i];
       if (old === next) continue;
       const entry = previous.rows.get(next.id);
+      if (entry?.syncPaint && entry.layer === old && paintChangedAlone(old, next)) {
+        changed.push([entry, next]);
+        continue;
+      }
       if (old.id !== next.id || old.group !== next.group || old.clipping !== next.clipping || old.link !== next.link ||
           old.color !== next.color || old.clean !== next.clean || !entry?.syncText || entry.layer !== old || !plainTextRow(next) ||
           old.params.layerText.textStyleRange[0].textStyle.fontPostScriptName !== next.params.layerText.textStyleRange[0].textStyle.fontPostScriptName) return false;
@@ -14508,7 +14520,7 @@
     }
     // Validate the entire stack before mutating any row. Its listeners
     // must keep the original snapshot if a neighbour also changed.
-    for (const [entry, next] of changed) entry.syncText(next);
+    for (const [entry, next] of changed) (entry.syncPaint || entry.syncText)(next);
     previous.layers = layers;
     return true;
   };
@@ -14579,7 +14591,7 @@
         entry.row.querySelector(".layer__thumb").classList.toggle("is-target", single === id && target?.id !== id);
       }
     };
-    if (previous?.layers === layers || sameTextRows(previous, layers)) {
+    if (previous?.layers === layers || sameLayerRows(previous, layers)) {
       for (const id of previous.selected) mark(previous.rows.get(id), id);
       for (const id of selected) if (!previous.selected.has(id)) mark(previous.rows.get(id), id);
       previous.selected = selected;
@@ -15102,6 +15114,24 @@
       maskDrag = null;
       fxDrag = null;
     });
+    if (!filtered && layer.kind === "raster" && window.TypeRDesktop?.pixelUndo) {
+      // Preserve the actual row and its handlers through rapid strokes.
+      // Reading the thumbnail more than once per screen refresh forces
+      // unnecessary synchronisation, especially during a long replay.
+      let pending = false;
+      const present = () => {
+        pending = false;
+        if (app.doc !== doc || layerList?.rows.get(layer.id) !== entry) return;
+        const canvas = thumbOf(layer, doc);
+        if (canvas.parentNode !== thumb) thumb.replaceChildren(canvas);
+      };
+      entry.syncPaint = (next) => {
+        layer = entry.layer = next;
+        if (pending) return;
+        pending = true;
+        requestAnimationFrame(present);
+      };
+    }
     if (!filtered && plainTextRow(layer)) {
       entry.syncText = (next) => {
         if (layer.name !== next.name || name.firstElementChild) {
