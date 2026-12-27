@@ -2644,7 +2644,7 @@
           });
         }
         const remember = refresh ? Array.from(scans.keys()) : [];
-        const codec = workerFeatures.nativeCodec && workerFeatures.channelBlocks === 1 && window.TypeRDesktop?.preparePsd?.(root, options);
+        const codec = workerFeatures.nativeCodec && workerFeatures.channelBlocks === 1 && window.TypeRDesktop?.preparePsd?.(root, options, workerFeatures);
         const psd = await nodeForWorker(root, transfer, { psb: Boolean(options.psb), colorMode: root.colorMode, readPixels, codec, until: performance.now() + 8 }, -1);
         const pending = workerFeatures.channelStream && codec?.stream?.(transfer);
         if (codec && !pending) await codec.finish();

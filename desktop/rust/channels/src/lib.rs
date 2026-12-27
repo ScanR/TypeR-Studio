@@ -371,7 +371,13 @@ fn container(ordered: &[&Plane], bounds: [usize; 4], composite: bool) -> Vec<u8>
 // An opaque grey canvas is simultaneously an RGB document's three
 // identical colour planes. Encode it just once. The flattened image
 // stores every length table first; layers put a table before each plane.
-pub fn opaque_gray(w: usize, h: usize, gray: &[u8], settings: Settings) -> Option<Vec<u8>> {
+pub fn opaque_gray(
+    w: usize,
+    h: usize,
+    gray: &[u8],
+    settings: Settings,
+    share: bool,
+) -> Option<Vec<u8>> {
     if w == 0
         || h == 0
         || w > 300000
@@ -409,7 +415,7 @@ pub fn opaque_gray(w: usize, h: usize, gray: &[u8], settings: Settings) -> Optio
     } else {
         None
     };
-    let n = if mono || mask { 1 } else { 3 };
+    let n = if mono || mask || share { 1 } else { 3 };
     let ordered = alpha
         .iter()
         .chain(std::iter::repeat_n(&base, n))
@@ -444,7 +450,7 @@ mod tests {
                             gray,
                             trim: true,
                         };
-                        let compact = opaque_gray(w, h, &source, settings).unwrap();
+                        let compact = opaque_gray(w, h, &source, settings, false).unwrap();
                         let expected = encode(w, h, raw.as_flattened_mut(), settings).unwrap();
                         assert!(compact == expected, "{w} {target:?} {large} {gray}");
                     }

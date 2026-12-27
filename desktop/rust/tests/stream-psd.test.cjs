@@ -122,3 +122,70 @@ test("An opaque grey scan and a colour scan that changes on its last pixel",asyn
   assert.equal(values.length,9);
   assert.deepEqual(app.problems,[]);
 });
+test("One compressed grey stream is restored into each RGB plane in saved files",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    await TypeRDesktop.rasterReady;
+    const run=(worker,payload,transfer)=>new Promise((yes,no)=>{
+      worker.onerror=e=>no(Error(e.message));
+      worker.onmessage=({data})=>data.error?no(Error(data.error)):yes(data);
+      worker.postMessage({id:1,type:"write",payload},transfer);
+    });
+    const create=worker=>new Promise((yes,no)=>{
+      worker.onerror=e=>no(Error(e.message));
+      worker.onmessage=({data})=>data.ready&&yes(data);
+    });
+    const a=TypeRDesktop.createPsdWorker(),b=new Worker("psd-worker.js");
+    const [features]=await Promise.all([create(a),create(b)]);
+    if(!features.sharedGray)throw Error("missing colour plane negotiation");
+    let bytes=0,transfers=0,regular=0,saved=0;
+    try{
+      for(const large of [true,false])for(const simple of [false,true])for(const noBackground of [false,true]){
+        const width=690,height=533;
+        const picture=()=>{
+          const data=new Uint8ClampedArray(width*height*4);
+          for(let i=0;i<width*height;i++){
+            const v=simple?177:((i*37^(i>>3))>>>0)%255;
+            data[i*4]=v;data[i*4+1]=v;data[i*4+2]=v;data[i*4+3]=255;
+          }
+          return {width,height,data,typerImage:true};
+        };
+        const psd={width,height,colorMode:3,bitsPerChannel:8,imageData:picture(),
+          children:[{name:"Papier",imageData:picture()},{name:"Scan",imageData:picture(),top:7,left:-3}]};
+        const options={trimImageData:true,noBackground,psb:large};
+        const reference=await run(b,{psd,options},[]);
+        const codec=TypeRDesktop.preparePsd(psd,options,features),list=[];
+        await codec.add(psd,list,-1);
+        for(let i=0;i<psd.children.length;i++)await codec.add(psd.children[i],list,i);
+        await codec.finish();
+        const nodes=[psd,...psd.children];
+        if(nodes.some((row,i)=>row.typerChannels?.[0]!==([1,noBackground?2:1,2][i])))throw Error("not compacted");
+        for(const node of nodes){
+          const v=node.typerChannels;
+          transfers+=v.byteLength;
+          saved+=new DataView(v.buffer,v.byteOffset,v.byteLength).getUint32(v[0]*4,true)*2;
+        }
+        const result=await run(a,{psd,options,remember:[0,1]},list);
+        if(simple===result.assembled)throw Error("unexpected writer");
+        const output=result.result.bytes;
+        if(!result.assembled)regular++;
+        const length=output.byteLength;
+        if(length!==reference.result.byteLength||!output.every((v,i)=>v===reference.result[i]))throw Error("channel layout "+[large,simple,noBackground]);
+        bytes+=length;
+        if(!simple){
+          for(let i=0;i<2;i++){
+            const parts=result.result.scans[i].channels;
+            const colors=parts.filter(c=>c.id>=0);
+            if(colors.length!==3||colors[0].end>colors[1].start||colors[1].end>colors[2].start)throw Error("scan offsets");
+          }
+        }
+      }
+      return {bytes,transfers,saved,regular};
+    }finally{a.terminate();b.terminate();}
+  },null,60000);
+  t.diagnostic(JSON.stringify(report));
+  assert.equal(report.regular,4);
+  assert.ok(report.saved>report.transfers);
+  assert.deepEqual(app.problems,[]);
+});

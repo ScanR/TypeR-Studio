@@ -388,7 +388,13 @@ impl Studio {
                 };
                 let (w, h) = (w as usize, h as usize);
                 let result = if args["channels"] == 1 {
-                    typer_engine::packbits::opaque_gray(w, h, &bytes, settings)
+                    typer_engine::packbits::opaque_gray(
+                        w,
+                        h,
+                        &bytes,
+                        settings,
+                        args["shared"] == true,
+                    )
                 } else {
                     let mut rgba = bytes;
                     encode(w, h, &mut rgba, settings)

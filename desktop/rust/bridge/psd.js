@@ -66,7 +66,7 @@
     };
     return {port:port2,close:()=>port1.close()};
   };
-  desktop.preparePsd=(psd,options)=>{
+  desktop.preparePsd=(psd,options,features)=>{
     const mode=psd.colorMode??3;
     if((psd.bitsPerChannel??8)!==8||(mode!==1&&mode!==3))return;
     const large=!!options.psb,gray=mode===1,trim=!!options.trimImageData;
@@ -78,7 +78,8 @@
       let packet;
       try{
         const compact=compactCanvas?.(data,true);
-        const request={width,height,target,large,gray,trim,channels:compact?.channels};
+        const shared=!!compact&&!gray&&features?.sharedGray===true;
+        const request={width,height,target,large,gray,trim,channels:compact?.channels,shared};
         packet=await call("encode/psd",request,compact?.data||data);
       }
       catch{ /* Send the original snapshot to the worker for compression. */ }
