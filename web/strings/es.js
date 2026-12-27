@@ -1627,6 +1627,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "No pixels are more than 50% selected: the selection stays as it was.": "Ningún píxel está seleccionado más del 50 %: la selección no cambia.",
     "About TypeR Studio…": "Acerca de TypeR Studio…",
     "About TypeR Studio": "Acerca de TypeR Studio",
+    "Source code on GitHub": "Código fuente en GitHub",
     "Thanks": "Agradecimientos",
     "Developed by {name}": "Desarrollado por {name}",
     "Miller, for the help and the API behind automatic text detection.": "Miller, por su ayuda y la API detrás de la detección automática de texto.",
