@@ -13,7 +13,8 @@ function notices(triple){
   delete env.CARGO_MAKEFLAGS;
   delete env.MAKEFLAGS;
   const metadata=JSON.parse(execFileSync(cargo,
-    ["metadata","--format-version","1","--filter-platform",triple,"--offline","--locked"],
+    ["metadata","--format-version","1","--filter-platform",triple,"--offline","--locked",
+      ...(triple.includes("-linux-")?["--features","typer-glyphs/hinted"]:[])],
     {env,encoding:"utf8",maxBuffer:24*1024*1024}));
   const crates=metadata.packages.filter(p=>p.source);
   const documents=new Map();

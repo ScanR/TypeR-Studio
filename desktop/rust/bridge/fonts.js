@@ -726,9 +726,9 @@ if(platform==="mac"||platform==="linux"){
   // amplified on circular SFX when negative tracking closes the entire path.
   const fp=Math.fround;
   const units=new WeakMap();
-  function pixels(size,bytes){
+  function pixels(size,bytes,flags=0){
     const em=platform==="linux"&&units.get(bytes);
-    if(em)return (api||engine()).type_pixels(size,em);
+    if(em)return (api||engine()).strike_pixels(size,em,!!(flags&(1<<15)));
     return fp(Math.floor(fp(fp(size)*100))/100);
   }
   const extent=new Float32Array(1),bits=new Uint32Array(extent.buffer);
@@ -778,7 +778,7 @@ if(platform==="mac"||platform==="linux"){
     let recent=layouts.get(bytes);
     if(!recent)layouts.set(bytes,recent=new Map());
     const small=smallRatio(style,size,bytes);
-    const responsive=column||systemSlots.has(bytes.buffer);
+    const responsive=platform==="linux"||column||systemSlots.has(bytes.buffer);
     // Apple tracking uses the specified point size. Glyphs themselves
     // are drawn at the WebView's rounded hundredth of a pixel.
     const key=flags+"/"+tracking+"/"+small+"/"+(responsive?size+"/":"")+shown;
@@ -844,7 +844,7 @@ if(platform==="mac"||platform==="linux"){
       }
     }
     if(!row)return;
-    const px=pixels(size,bytes);
+    const px=pixels(size,bytes,flags);
     const left=fp(fp(row[1])*px),top=fp(fp(row[3])*px);
     const extra=tracking?(size-px)*tracking:0;
     return {
@@ -990,7 +990,7 @@ if(platform==="mac"||platform==="linux"){
             [x,y]=[-y,x];
           }
           const expected=g?g.w*size:!vertical&&line.m.placed.length===1?line.m.advance/scaleX:0;
-          if(!api.add_text(x0+x,y0+y,pixels(size,bytes),zoom,expected,spacing,
+          if(!api.add_text(x0+x,y0+y,pixels(size,bytes,flags),zoom,expected,spacing,
               edge,stroke?.size||0,flags,smallRatio(style,size,bytes),scaleX,scaleY,weight.right,weight.down,weight.page))return false;
         }
       }

@@ -12,12 +12,18 @@ use std::{cell::OnceCell, ops::Deref, sync::Arc};
 #[derive(Default)]
 pub(super) struct Program {
     bytes: Arc<Vec<u8>>,
+    #[cfg(feature = "hinted")]
+    pub hint: std::cell::RefCell<super::hinted::Hinting>,
     system: u8,
     font: OnceCell<Option<harfrust::Font>>,
 }
 impl Program {
     pub fn allocate(&mut self, len: usize) -> *mut u8 {
         self.font.take();
+        #[cfg(feature = "hinted")]
+        {
+            *self.hint.get_mut() = Default::default();
+        }
         let data = Arc::make_mut(&mut self.bytes);
         data.resize(len, 0);
         data.as_mut_ptr()
@@ -33,6 +39,8 @@ impl Program {
             .as_ref()?;
         Some(Face {
             parsed,
+            #[cfg(feature = "hinted")]
+            program: self,
             font,
             system: self.system,
         })
@@ -46,6 +54,8 @@ impl Deref for Program {
 }
 pub(super) struct Face<'a> {
     parsed: ttf_parser::Face<'a>,
+    #[cfg(feature = "hinted")]
+    pub program: &'a Program,
     pub font: &'a harfrust::Font,
     pub system: u8,
 }

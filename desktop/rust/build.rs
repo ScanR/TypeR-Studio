@@ -117,6 +117,9 @@ fn main() {
         cargo.args(["build", "--lib", "--locked", "--package", "typer-raster"]);
         if !simd {
             cargo.args(["--package", "typer-glyphs", "--package", "typer-layout"]);
+            if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+                cargo.args(["--features", "typer-glyphs/hinted"]);
+            }
         }
         let stack = "-Clink-arg=-zstack-size=262144";
         let flags = if simd {

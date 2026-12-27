@@ -3,6 +3,8 @@
 //! when the editor stops lettering or when the last font is released.
 mod directions;
 mod han;
+#[cfg(feature = "hinted")]
+mod hinted;
 mod metadata;
 mod outline;
 mod overlay;
@@ -190,10 +192,14 @@ pub extern "C" fn measure_text(tracking: f64, options: u32, small: f64, size: f6
                 secondary,
                 [tracking, small],
                 |g| {
-                    if let Some(b) = g.face.ink_box(g.id) {
-                        let (lo, hi) = if (options & shaping::OBLIQUE != 0 && !g.face.is_italic())
-                            || options & 1024 != 0 && g.key >= 0x1_0000
-                        {
+                    let slant = (options & shaping::OBLIQUE != 0 && !g.face.is_italic())
+                        || options & 1024 != 0 && g.key >= 0x1_0000;
+                    #[cfg(feature = "hinted")]
+                    let hinted = g.face.hinted_box(g.id, size, g.em, slant);
+                    #[cfg(not(feature = "hinted"))]
+                    let hinted = None;
+                    if let Some(b) = hinted.or_else(|| g.face.ink_box(g.id)) {
+                        let (lo, hi) = if slant && hinted.is_none() {
                             path::slanted(g.face, g.id)?
                         } else {
                             (b.min_x, b.max_x)

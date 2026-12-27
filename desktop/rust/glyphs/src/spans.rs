@@ -102,15 +102,26 @@ impl Spans {
 // scale. Sizes above 256 px are drawn from a 64 px base.
 #[unsafe(no_mangle)]
 pub extern "C" fn type_pixels(size: f64, linux_em: u32) -> f64 {
+    strike_pixels(size, linux_em, false)
+}
+
+// The vertical basis of a skewed glyph has length sqrt(1 + 0.25²).
+pub(super) fn large_strike(px: f64, skew: bool) -> bool {
+    px > 256. || (skew && px * px * 1.0625 > 256. * 256.)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn strike_pixels(size: f64, linux_em: u32, skew: bool) -> f64 {
     let sx = (size as f32) * 100.;
     let px = f64::from((f64::from(sx.floor()) / 100.) as f32);
     if linux_em == 0 {
         return px;
     }
     let em = f64::from(linux_em);
-    let hint = if px > 256. { 64. } else { px };
+    let large = large_strike(px, skew);
+    let hint = if large { 64. } else { px };
     let quantized = ((hint * 64.).floor() * 65536. / em).round() * em / 4194304.;
-    if px > 256. {
+    if large {
         quantized * (px / 64.)
     } else {
         quantized
@@ -155,6 +166,10 @@ mod tests {
     use super::*;
     #[test]
     fn rounding_is_bounded_even_across_fixed_point_transitions() {
+        assert!(!large_strike(248.35, true));
+        assert!(large_strike(248.36, true));
+        assert!(!large_strike(256., false));
+        assert!(large_strike(256.01, false));
         assert_eq!(type_pixels(32.317, 0), f64::from(32.31f32));
         assert_eq!(type_pixels(16., 2048), 16.);
         assert_eq!(type_pixels(16., 1000), 67_109_000.0 / 4_194_304.0);

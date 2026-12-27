@@ -12,12 +12,13 @@ if (flags.some(flag => !["--large","--kernels","--app","--no-build"].includes(fl
 const run = (binary, args) => execFileSync(binary, args, { cwd, stdio: "inherit", env: process.env });
 const cargo = (...args) => run("cargo", args);
 const node = (...args) => run(process.execPath, args);
+const features = process.platform === "linux" ? "automation,typer-glyphs/hinted" : "automation";
 if (!flags.includes("--app")) {
   if (!flags.includes("--no-build")) {
     cargo("fmt", "--all", "--check");
-    cargo("clippy", "--locked", "--workspace", "--all-targets", "--features", "automation", "--", "-D", "warnings");
+    cargo("clippy", "--locked", "--workspace", "--all-targets", "--features", features, "--", "-D", "warnings");
   }
-  cargo("test", "--workspace", "--locked", "--features", "automation");
+  cargo("test", "--workspace", "--locked", "--features", features);
 }
 if (!flags.includes("--kernels")) {
   if (!flags.includes("--no-build")) cargo("build", "--locked", "--bin", "typer-studio", "--features", "automation");
