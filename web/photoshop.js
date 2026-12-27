@@ -3318,12 +3318,14 @@
     }
     state.rest = length - (at - state.spacing);
   };
+  const hardStroke = (ctx, op, points) => {
+    if (window.TypeRDesktop?.roundStroke?.(ctx, op, points)) return;
+    traceStroke(ctx, op, points);
+    ctx.stroke();
+  };
   const paintStroke = (ctx, op, points, like) => {
     if (op.hardness < 100) softStroke(ctx, op, points, like);
-    else {
-      traceStroke(ctx, op, points);
-      ctx.stroke();
-    }
+    else hardStroke(ctx, op, points);
   };
 
   /* ---- gradients ---- */
@@ -3614,8 +3616,7 @@
         for (let i = 0; i < dabCount; i += 2) c.drawImage(tip, d[i] - half, d[i + 1] - half);
       } else {
         c.strokeStyle = fade.css;
-        traceStroke(c, op, points);
-        c.stroke();
+        hardStroke(c, op, points);
       }
       c.globalCompositeOperation = "destination-in";
       c.drawImage(op.clip.canvas, op.clip.x, op.clip.y);
@@ -3678,8 +3679,7 @@
           } else {
             cc.setTransform(1, 0, 0, 1, -(x0 + tile.x), -(y0 + tile.y));
             cc.strokeStyle = fade.css;
-            traceStroke(cc, op, points);
-            cc.stroke();
+            hardStroke(cc, op, points);
             cc.setTransform(1, 0, 0, 1, 0, 0);
           }
           if (needClip) cc.restore();
@@ -3820,11 +3820,11 @@
         c.strokeStyle = "#000";
         op.points.forEach((point, index) => paintStroke(c, op, index ? [op.points[index - 1], point] : [point]));
       });
-    } else if (op.t === "stroke" && !points && op.opacity < 1) {
-      drawFaded(ctx, op, false);
     } else if (op.t === "stroke" && !points) {
-      // Redrawn the way it was painted, segment by segment: its edges come out the same
-      op.points.forEach((point, index) => drawOp(ctx, op, index ? [op.points[index - 1], point] : [point]));
+      const round = window.TypeRDesktop?.roundPath?.(ctx, op);
+      if (round) round();
+      else if (op.opacity < 1) drawFaded(ctx, op, false);
+      else op.points.forEach((point, index) => drawOp(ctx, op, index ? [op.points[index - 1], point] : [point]));
     } else if (op.t === "stroke") {
       const list = points;
       if (op.clip) {
@@ -4137,6 +4137,50 @@
   // A tile must not hold on to the full previous revision of the GPU image.
   // Route the copy through one small shared surface, without a CPU readback.
   let undoScratch = null;
+  const copyBeforeStroke = (entry, canvas, x, y, w, h) => {
+    const c = canvas.getContext("2d");
+    c.globalCompositeOperation = "copy";
+    if (window.TypeRDesktop?.stageDirtyPixels && entry.canvas.width * entry.canvas.height > 2e6 && !readOften.has(entry.canvas)) {
+      if (!undoScratch) undoScratch = newCanvas(UNDO_TILE, UNDO_TILE).getContext("2d");
+      undoScratch.globalCompositeOperation = "copy";
+      undoScratch.drawImage(entry.canvas, x, y, w, h, 0, 0, w, h);
+      c.drawImage(undoScratch.canvas, 0, 0, w, h, 0, 0, w, h);
+    } else c.drawImage(entry.canvas, x, y, w, h, 0, 0, w, h);
+  };
+  // A hard stroke completed between two paints only needs its exact
+  // rectangle for Undo. Live previews keep using tile checkpoints.
+  const captureRound = (entry, live, done) => {
+    const rect = live.roundDirty;
+    if (!rect || !entry || emptyRect(rect)) return;
+    live.roundDirty = null;
+    const { left: x, top: y, right, bottom } = rect;
+    const w = right - x, h = bottom - y;
+    if (!done || live.fade || !live.savedTiles || w > UNDO_TILE || h > UNDO_TILE) {
+      captureBeforeStroke(entry, live, rect);
+      return;
+    }
+    const empty = [];
+    let blank = Boolean(entry.paintedTiles);
+    if (blank) {
+      for (let ty = Math.floor(y / UNDO_TILE); ty * UNDO_TILE < bottom; ty++) {
+        for (let tx = Math.floor(x / UNDO_TILE); tx * UNDO_TILE < right; tx++) {
+          const key = ty * 65536 + tx;
+          if (entry.paintedTiles.has(key)) blank = false;
+          else {
+            entry.paintedTiles.add(key);
+            empty.push(key);
+          }
+        }
+      }
+    }
+    let canvas = null;
+    if (!blank) {
+      canvas = canvasLike(entry.canvas, w, h);
+      copyBeforeStroke(entry, canvas, x, y, w, h);
+      live.savedBytes = w * h * 4;
+    }
+    live.savedTiles.set(-1, { x, y, w, h, canvas, empty });
+  };
   const captureBeforeStroke = (entry, live, rect) => {
     if (!live || !live.savedTiles || emptyRect(rect)) return;
     const tx0 = Math.floor(rect.left / UNDO_TILE);
@@ -4165,14 +4209,7 @@
           return;
         }
         const canvas = canvasLike(entry.canvas, w, h);
-        const c = canvas.getContext("2d");
-        c.globalCompositeOperation = "copy";
-        if (window.TypeRDesktop?.stageDirtyPixels && entry.canvas.width * entry.canvas.height > 2e6 && !readOften.has(entry.canvas)) {
-          if (!undoScratch) undoScratch = newCanvas(UNDO_TILE, UNDO_TILE).getContext("2d");
-          undoScratch.globalCompositeOperation = "copy";
-          undoScratch.drawImage(entry.canvas, x, y, w, h, 0, 0, w, h);
-          c.drawImage(undoScratch.canvas, 0, 0);
-        } else c.drawImage(entry.canvas, x, y, w, h, 0, 0, w, h);
+        copyBeforeStroke(entry, canvas, x, y, w, h);
         live.savedTiles.set(key, { x, y, w, h, key, canvas });
         live.savedBytes += bytes;
       }
@@ -4264,9 +4301,10 @@
             } else if (tile.canvas) {
               entry.ctx.drawImage(tile.canvas, tile.x, tile.y);
               releaseCanvas(tile.canvas);
-            } else if (entry.paintedTiles) {
+            } else if (entry.paintedTiles && !tile.empty) {
               entry.paintedTiles.delete(tile.key);
             }
+            if (entry.paintedTiles && tile.empty) for (const key of tile.empty) entry.paintedTiles.delete(key);
             dirty = unionOf(dirty, { left: tile.x, top: tile.y, right: tile.x + tile.w, bottom: tile.y + tile.h });
           }
           entry.bytes -= patch.bytes;
@@ -4370,7 +4408,12 @@
       return layer.bitmap ? { canvas: asCanvas(layer.bitmap), x: (layer.left || 0) + dx, y: (layer.top || 0) + dy } : null;
     }
     const entry = rasterEntry(layer, doc);
-    if (live) flushFade(entry, doc.liveStroke);
+    if (live) {
+      if (doc.liveStroke.round) {
+        captureRound(entry, doc.liveStroke, false);
+        doc.liveStroke.round(doc.liveStroke, false);
+      } else flushFade(entry, doc.liveStroke);
+    }
     return { canvas: entry.canvas, x: entry.cx0 + dx, y: entry.cy0 + dy, version: entry.version };
   };
 
@@ -18183,7 +18226,8 @@
       }
       if (selection) op.clip = clipOf(selection, dx, dy);
       doc.liveStroke = { layerId, op, dx, dy, savedTiles: new Map(), savedBytes: 0, steady: steadyOf(fields) };
-      rasterEntry(layer, doc);
+      const entry = rasterEntry(layer, doc);
+      doc.liveStroke.round = window.TypeRDesktop?.roundPath?.(entry.ctx, op, canvasLike);
       // Painted, a layer shows its canvas over all the page, not only where its picture was:
       // the parts of the page drawn again during the stroke find it there
       visualBoxes.delete(layer);
@@ -18230,12 +18274,16 @@
         const layer = doc.state.layers.find((item) => item.id === live.layerId);
         const entry = rasterEntry(layer, doc);
         const onC = onCanvas(entry, entry.cx0, entry.cy0);
-        captureBeforeStroke(entry, live, onC);
-        if (live.op.source) cloneSegment(entry, live, segment);
-        else if (live.op.opacity < 1) {
-          live.defer = live.op.hardness < 100 && Boolean(window.TypeRDesktop?.coalesceDabs);
-          if (!fadeSegment(entry, live, segment, entry.cx0, entry.cy0, false)) return;
-        } else drawOp(entry.ctx, live.op, segment);
+        // A round brush batches all new points until the next preview.
+        if (live.round) live.roundDirty = unionOf(live.roundDirty, onC);
+        else {
+          captureBeforeStroke(entry, live, onC);
+          if (live.op.source) cloneSegment(entry, live, segment);
+          else if (live.op.opacity < 1) {
+            live.defer = live.op.hardness < 100 && Boolean(window.TypeRDesktop?.coalesceDabs);
+            if (!fadeSegment(entry, live, segment, entry.cx0, entry.cy0, false)) return;
+          } else drawOp(entry.ctx, live.op, segment);
+        }
         entry.version++;
         touched(entry.canvas, entry.version - 1, entry.version, onC);
       }
@@ -18250,7 +18298,10 @@
       // Smoothing: the stroke ends where the pointer was let go
       if (live.steady) live.steady.end(extendSteadied);
       doc.liveStroke = null;
-      if (live.defer) flushFade(rasterCache.get(live.layerId), live);
+      if (live.round) {
+        captureRound(rasterCache.get(live.layerId), live, true);
+        live.round(live);
+      } else if (live.defer) flushFade(rasterCache.get(live.layerId), live);
       dropFade(live);
       if (live.retouch) {
         endRetouch(doc, live);
@@ -18290,7 +18341,7 @@
           pushUndoPatch(entry, paint, prevPaint, Array.from(live.savedTiles.values()), live.savedBytes);
           live.savedTiles = null;
         } else dropSavedTiles(live);
-        if (paint.length % MARK_EVERY === 0) markRaster(entry, paint);
+        if (paint.length % (live.round ? 4 * MARK_EVERY : MARK_EVERY) === 0) markRaster(entry, paint);
       } else dropSavedTiles(live);
       if (effectsOn(layer)) settleEffects(doc, layer.id);
       commitState(doc, live.op.restore ? "History Brush" : live.op.source ? "Clone Stamp" : live.op.erase ? "Eraser" : "Brush", { layers: replaceLayer(doc, layer, { paint }) }, undefined, strokeEnd(doc, layer, live));

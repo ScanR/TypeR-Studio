@@ -1,0 +1,88 @@
+"use strict";
+const assert=require("node:assert/strict"),test=require("node:test");
+const {launch,workspace}=require("./driver.cjs");
+test("Round brush coverage in previews, history and replayed paint",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const fixture=async spec=>{
+    const PS=TypeRPhotoshop,{ops}=PS,w=spec.width||779,h=spec.height||519;
+    const run=step=>{
+      const doc=ops.newDocument({name:"Round",width:w,height:h,resolution:72});
+      try{
+        const layer=PS.newRaster("Ink",{dx:spec.layerOrigin?-77:0,dy:spec.layerOrigin?28:0});
+        if(spec.base){
+          const c=PS.newCanvas(w,h),ctx=c.getContext("2d");
+          const paint=ctx.createImageData(w,h);
+          for(let i=0;i<paint.data.length;i+=4){
+            const k=i>>>2;
+            paint.data[i]=k%111;
+            paint.data[i+1]=k%37;
+            paint.data[i+2]=193;
+            paint.data[i+3]=k%255;
+          }
+          ctx.putImageData(paint,0,0);
+          layer.bitmap=c;
+        }
+        PS.commitEdit(doc,"Layer",{layers:doc.state.layers.concat(layer),activeIds:[layer.id]});
+        if(spec.clip==="rect")ops.rectangle(101,38,w-131,h-97);
+        if(spec.clip==="fence"){
+          const m=new Uint8Array(w*h);
+          for(let y=0;y<h;y++)m.fill(1,y*w+11+y%81,y*w+w-107+y%21);
+          ops.quietSelection(ops.maskSelection(m,w,h,0,0),"Fence");
+        }
+        const shot=l=>{
+          const v=PS.visualOf(l,doc);
+          if(!v)return new Uint32Array(w*h);
+          return new Uint32Array(v.canvas.getContext("2d").getImageData(-v.x,-v.y,w,h).data.buffer);
+        };
+        const before=shot(layer);
+        if(!ops.beginStroke(layer.id,{color:{red:185,green:225,blue:83},size:spec.size,opacity:spec.opacity,hardness:100,erase:spec.erase}))throw Error("begin");
+        const native=!!doc.liveStroke.round;
+        for(let i=0;i<(spec.points||96);i++){
+          const x=w*.5+Math.sin(.21*i)*w*.45,y=h*.5+Math.cos(.17*i)*h*.47;
+          ops.extendStroke(x,y,{time:i*3});
+          if(step&&i%step===0){
+            const art=PS.visualOf(layer,doc);
+            art.canvas.getContext("2d").getImageData(Math.round(x)-art.x,Math.round(y)-art.y,1,1);
+          }
+        }
+        ops.endStroke();
+        const final=doc.state.layers.at(-1),image=shot(final);
+        const redo=shot(PS.newRaster("Replay",{...final,id:PS.newId()}));
+        const first=(x,y)=>x.findIndex((v,i)=>y[i]!==v);
+        let at=first(image,redo);
+        if(at>=0)throw Error("replayed "+JSON.stringify([at,image[at],redo[at]]));
+        ops.undo();
+        if(first(before,shot(doc.state.layers.at(-1)))>=0)throw Error("undo");
+        ops.redo();
+        if(first(image,shot(doc.state.layers.at(-1)))>=0)throw Error("redo");
+        return {image,native};
+      }finally{ops.closeDoc(doc);}
+    };
+    const a=run(0),b=run(spec.step||11);
+    const i=a.image.findIndex((v,i)=>b.image[i]!==v);
+    if(i>=0)throw Error("coalesced "+JSON.stringify([i,a.image[i],b.image[i]]));
+    return {native:a.native&&b.native,pixels:a.image.length};
+  };
+  assert.ok(await app.evaluate(()=>TypeRDesktop.rasterReady));
+  for(const size of [1,5,21.5,118]){
+    for(const clip of [null,"rect","fence"]){
+      for(const opacity of [1,.51]){
+        const spec={size,clip,opacity,layerOrigin:size!==5,erase:size===118,base:size>10};
+        await t.test(JSON.stringify(spec),async()=>{
+          const result=await app.evaluate(fixture,spec,45000);
+          assert.equal(result.native,clip!=="fence");
+        });
+      }
+    }
+  }
+  if(process.env.TYPER_LARGE_TESTS==="1"){
+    for(const spec of [{size:337,width:2801,height:2561,opacity:.46,base:true,layerOrigin:true,points:155,step:16},
+        {size:1033,width:2240,height:1646,opacity:1,base:false,points:24,step:2}]){
+      await t.test(JSON.stringify(spec),async()=>{
+        assert.ok((await app.evaluate(fixture,spec,120000)).native);
+      });
+    }
+  }
+  assert.deepEqual(app.problems,[]);
+});

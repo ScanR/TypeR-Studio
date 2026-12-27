@@ -24,6 +24,7 @@ mod psd;
 mod range;
 mod retouch;
 mod rings;
+mod round;
 mod sample;
 mod scale;
 mod sfx;

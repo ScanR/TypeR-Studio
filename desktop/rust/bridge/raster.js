@@ -369,6 +369,150 @@
     if(!release&&(n>=262144||api.memory.buffer.byteLength>4*1024*1024))release=setTimeout(collect,2000);
     return api;
   }
+  // Paint complete-coverage segments with round ends. Only translation
+  // is supported here. The original path still handles scaled previews.
+  let inkTile,inkTileCtx,lastInk,inkNumber;
+  desktop.roundStroke=(ctx,op,points)=>{
+    if(!raster||!points?.length||points.length>2)return false;
+    const r=op.size*.5;
+    if(!(r>=.5&&r<=65536))return false;
+    const [a,b]=points;
+    const ax=a[0],ay=a[1],bx=b?b[0]:ax+.01,by=b?b[1]:ay;
+    if(!(Math.abs(ax)<1e8&&Math.abs(ay)<1e8&&Math.abs(bx)<1e8&&Math.abs(by)<1e8))return false;
+    const m=ctx.getTransform();
+    if(m.a!==1||m.b||m.c||m.d!==1||!Number.isInteger(m.e)||!Number.isInteger(m.f))return false;
+    const left=Math.max(-m.e,Math.floor(Math.min(ax,bx)-r));
+    const top=Math.max(-m.f,Math.floor(Math.min(ay,by)-r));
+    const right=Math.min(ctx.canvas.width-m.e,Math.ceil(Math.max(ax,bx)+r));
+    const bottom=Math.min(ctx.canvas.height-m.f,Math.ceil(Math.max(ay,by)+r));
+    if(left>=right||top>=bottom)return true;
+    const style=ctx.strokeStyle;
+    if(lastInk!==style){
+      if(typeof style!=="string"||!/^#[0-9a-f]{6}$/i.test(style))return false;
+      inkNumber=parseInt(style.slice(1),16);lastInk=style;
+    }
+    const width=Math.min(right-left,512),height=Math.min(bottom-top,512);
+    const api=planes(width*height);
+    if(!api?.round_ink)return false;
+    inkBuffer(width,height);
+    for(let y=top;y<bottom;y+=height){
+      const h=Math.min(height,bottom-y);
+      for(let x=left;x<right;x+=width){
+        const w=Math.min(width,right-x);
+        const address=api.round_ink(w,h,ax-x,ay-y,bx-x,by-y,r,inkNumber);
+        if(!address)return false;
+        inkDraw(ctx,api,address,x,y,w,h);
+      }
+    }
+    return true;
+  };
+  function inkBuffer(width,height){
+    if(!inkTile||inkTile.width<width||inkTile.height<height){
+      if(!inkTile){
+        inkTile=document.createElement("canvas");
+        inkTile.width=inkTile.height=32;
+      }
+      inkTile.width=Math.max(inkTile.width,2**Math.ceil(Math.log2(width)));
+      inkTile.height=Math.max(inkTile.height,2**Math.ceil(Math.log2(height)));
+      inkTileCtx=inkTile.getContext("2d",desktop.softwarePaint?{willReadFrequently:true}:undefined);
+    }
+  }
+  function inkDraw(ctx,api,address,x,y,w,h){
+    const pixels=new Uint8ClampedArray(api.memory.buffer,address,4*w*h);
+    // WebKit can reuse the previous GPU snapshot across putImageData
+    // calls. A draw into the same allocation invalidates that snapshot.
+    inkTileCtx.clearRect(0,0,w,h);
+    inkTileCtx.putImageData(new ImageData(pixels,w,h),0,0);
+    ctx.drawImage(inkTile,0,0,w,h,x,y,w,h);
+  }
+  // For a live preview, restore only tiles already exposed in an earlier
+  // frame. The first update borrows the same snapshots as Undo. If the
+  // stroke exhausted the undo budget the preview keeps its own copy.
+  function inkRestore(ctx,live,left,top,right,bottom,done,canvasLike){
+    if(done&&!live.fade)return;
+    const {tiles}=live.fade||={tiles:new Map()};
+    ctx.globalCompositeOperation="source-over";ctx.globalAlpha=1;
+    for(let ty=top>>8;ty*256<bottom;ty++)for(let tx=left>>8;tx*256<right;tx++){
+      const key=ty*65536+tx;
+      const x=tx*256,y=ty*256;
+      const tile=tiles.get(key);
+      if(tile){
+        const l=Math.max(x,left),t=Math.max(y,top);
+        const w=Math.min(x+256,right)-l,h=Math.min(y+256,bottom)-t;
+        ctx.clearRect(l,t,w,h);
+        if(tile.base)ctx.drawImage(tile.base,l-x,t-y,w,h,l,t,w,h);
+      }else if(!done){
+        const saved=live.savedTiles?.get(key);
+        if(saved)tiles.set(key,{base:saved.canvas,sharedBase:!!saved.canvas});
+        else{
+          const base=canvasLike(ctx.canvas,Math.min(256,ctx.canvas.width-x),Math.min(256,ctx.canvas.height-y));
+          const c=base.getContext("2d");
+          c.drawImage(ctx.canvas,x,y,base.width,base.height,0,0,base.width,base.height);
+          tiles.set(key,{base});
+        }
+      }
+    }
+  }
+  // A preview paints the new bounds once. Rebuild coverage over the
+  // original pixels there, so this frame and a later replay are identical.
+  desktop.roundPath=(ctx,op,canvasLike)=>{
+    if(!raster||op.source||op.clip?.canvas||!(op.hardness>=100)||!(op.size>=1&&op.size<=131072))return;
+    if(op.clip&&![op.clip.x,op.clip.y,op.clip.width,op.clip.height].every(Number.isInteger))return;
+    const m=ctx.getTransform();
+    if(m.a!==1||m.b||m.c||m.d!==1||!Number.isInteger(m.e)||!Number.isInteger(m.f))return;
+    const color=op.erase?null:op.color;
+    const channel=v=>Math.max(0,Math.min(255,Math.round(v||0)));
+    const rgb=color?(channel(color.red??color.r)<<16)|(channel(color.green??color.g)<<8)|channel(color.blue??color.b):0;
+    const radius=op.size*.5;
+    let sent=0;
+    return (live,done=true)=>{
+      const points=op.points,n=points.length;
+      if(sent===n)return;
+      let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+      for(let i=sent?sent-1:0;i<n;i++){
+        const [x,y]=points[i];
+        if(x<left)left=x;if(y<top)top=y;
+        if(x>right)right=x;if(y>bottom)bottom=y;
+      }
+      sent=n;
+      const clip=op.clip;
+      left=Math.max(0,m.e+Math.max(Math.floor(left-radius),clip?clip.x:-Infinity));
+      top=Math.max(0,m.f+Math.max(Math.floor(top-radius),clip?clip.y:-Infinity));
+      right=Math.min(ctx.canvas.width,m.e+Math.min(Math.ceil(right+radius+.01),clip?clip.x+clip.width:Infinity));
+      bottom=Math.min(ctx.canvas.height,m.f+Math.min(Math.ceil(bottom+radius),clip?clip.y+clip.height:Infinity));
+      if(!(right>left&&bottom>top))return;
+      const width=Math.min(right-left,512),height=Math.min(bottom-top,512);
+      const api=planes(width*height);
+      inkBuffer(width,height);
+      ctx.save();
+      try{
+        ctx.setTransform(1,0,0,1,0,0);
+        if(live)inkRestore(ctx,live,left,top,right,bottom,done,canvasLike);
+        ctx.globalCompositeOperation=op.erase?"destination-out":op.atop?"source-atop":"source-over";
+        ctx.globalAlpha=op.opacity??1;
+        const copy=(i,count)=>{
+          const ptr=api.round_points(count);
+          const values=new Float64Array(api.memory.buffer,ptr,count*2);
+          for(let k=0;k<count;k++){
+            values[k*2]=points[i+k][0];values[k*2+1]=points[i+k][1];
+          }
+        };
+        if(n<=65536)copy(0,n);
+        for(let y=top;y<bottom;y+=height)for(let x=left;x<right;x+=width){
+          const h=Math.min(height,bottom-y),w=Math.min(width,right-x);
+          let ptr;
+          for(let i=0;i<n;){
+            const count=Math.min(65536,n-i);
+            if(n>65536)copy(i,count);
+            ptr=api.round_layer(w,h,x-m.e,y-m.f,radius,rgb,!i);
+            if(i+count===n)break;
+            i+=count-1;
+          }
+          inkDraw(ctx,api,ptr,x,y,w,h);
+        }
+      }finally{ctx.restore();}
+    };
+  };
   // Chunk the SIMD input so an 11 MP page never pins an extra page in
   // WebAssembly memory. Keep the original data until all chunks agree.
   compactCanvas=(data,grayOnly=false)=>{
