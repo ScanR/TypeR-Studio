@@ -74,6 +74,11 @@ async function measure(name,task,index) {
     entry.some((v,i)=>!Number.isFinite(v)||Math.abs(v-heights[0][i])>.00016))throw Error("Cap height or stem width changed");
   const scans=totals.filter(o=>o.task==="resizeFile"&&o.result).map(o=>o.result.hash);
   if(scans.some(hash=>!hash||hash!==scans[0]))throw Error("Resized scan changed");
+  const decoded=totals.filter(o=>o.task==="decoded"&&o.result);
+  for(const sample of decoded)for(const [kind,layer]of Object.entries(sample.result)){
+    if(layer.hash!==decoded[0].result[kind].hash||layer.bytes!==decoded[0].result[kind].bytes||
+        (sample.name==="rust"&&layer.accelerated!==4))throw Error("Worker channel decode changed for "+kind);
+  }
   const imported=totals.filter(o=>o.task==="imported"&&o.result).map(o=>o.result);
   for(const item of imported)for(const run of [item.first,item.second]){
     const ref=imported[0];

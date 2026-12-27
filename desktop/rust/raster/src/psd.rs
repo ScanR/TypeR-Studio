@@ -1,7 +1,10 @@
-//! Interleave uncompressed PSD planes in the worker that owns the input
+//! Interleave raw and PackBits PSD planes in the worker that owns the input
 //! bytes. Bounded scratch space avoids a second full-file read and sending
 //! an uncompressed page through the host.
 mod filter;
+mod runs;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod vector;
 use std::cell::RefCell;
 const TILE: usize = 64 * 1024;
 thread_local! {static BLOCK:RefCell<Vec<u8>>=RefCell::new(vec![0;TILE*8]);}
@@ -30,14 +33,13 @@ pub extern "C" fn psd_rgba(count: usize, gray: u32, alpha: u32) -> *const u8 {
         };
         let a = &input[3 * TILE..3 * TILE + count];
         let dest = &mut output[..count * 4];
-        if alpha != 0 {
-            for (i, p) in dest.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                p.copy_from_slice(&[r[i], g[i], b[i], a[i]]);
-            }
-        } else {
-            for (i, p) in dest.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                p.copy_from_slice(&[r[i], g[i], b[i], 255]);
-            }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        let processed = vector::write(dest, r, g, b, (alpha != 0).then_some(a));
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        let processed = 0;
+        for i in processed..count {
+            let value = if alpha != 0 { a[i] } else { 255 };
+            dest[4 * i..4 * i + 4].copy_from_slice(&[r[i], g[i], b[i], value]);
         }
         dest.as_ptr()
     })

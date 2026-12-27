@@ -61,34 +61,58 @@ const channelSlices = (raw, bytes) => {
   }
   return { colorMode: raw.colorMode, bitsPerChannel: raw.bitsPerChannel, large: Boolean(raw.large), channels };
 };
-// Raw channels are already in this worker. Interleave them in small
-// blocks, without asking the host to read and return the entire page.
+// Decode and interleave a stripe in the worker that already owns the
+// file. A local file with large compressed ranges uses the host instead.
 let raster;
-const readRaw = (node) => {
+const readRaw = (node, allowRuns, stats) => {
   if (!raster || node.mask || node.realMask) return false;
-  const { bitsPerChannel, colorMode, channels } = node.rawData;
+  const { bitsPerChannel, colorMode, channels, large } = node.rawData;
   const width = node.right - node.left, height = node.bottom - node.top, n = width * height;
   if (bitsPerChannel !== 8 || ![1, 3].includes(colorMode) || !(width > 0 && height > 0) ||
       !(n >= 32768 && n <= 32 * 1024 * 1024)) return false;
-  const gray = colorMode === 1;
+  const gray = colorMode === 1, step = large ? 4 : 2;
   const planes = [];
+  let packed = false;
   for (const { id, data, compression } of channels) {
     const index = id === -1 ? 3 : id;
-    if (compression !== 0 || data?.length !== n || planes[index] || index < 0 || index > 3) return false;
-    planes[index] = data;
+    if (!data || planes[index] || index < 0 || index > 3 || (gray && index !== 0 && index !== 3)) return false;
+    if (compression === 0) {
+      if (data.length !== n) return false;
+      planes[index] = { data, offset: 0 };
+    } else if (compression === 1 && allowRuns && raster.psd_runs && data.length >= height * step) {
+      packed = true;
+      planes[index] = { data, offset: height * step, runs: true };
+    } else return false;
   }
   if (!planes[0] || (!gray && !(planes[1] && planes[2]))) return false;
-  const tile = 65536, block = raster.psd_block();
+  const tile = 65536, block = raster.psd_block(), tmp = block + 4 * tile;
+  const rows = Math.min(tile / 2, Math.floor(tile / width));
+  if (!rows) return false;
   const scratch = new Uint8Array(raster.memory.buffer);
   const image = new ImageData(width, height);
-  for (let i = 0; i < n; i += tile) {
-    const end = Math.min(n, i + tile);
+  for (let y = 0; y < height; y += rows) {
+    const count = Math.min(rows, height - y), pixels = count * width;
     for (let c = 0; c < planes.length; ++c) {
-      if (planes[c]) scratch.set(planes[c].subarray(i, end), block + c * tile);
+      const plane = planes[c];
+      if (!plane) continue;
+      const { data, offset } = plane;
+      if (plane.runs) {
+        scratch.set(data.subarray(y * step, (y + count) * step), tmp);
+        const size = raster.psd_run_bytes(count, +!!large);
+        if (!size || offset + size > data.length) return false;
+        scratch.set(data.subarray(offset, offset + size), tmp + count * step);
+        if (!raster.psd_runs(c, width, count, +!!large, size)) return false;
+        plane.offset += size;
+      } else {
+        scratch.set(data.subarray(offset, offset + pixels), block + c * tile);
+        plane.offset += pixels;
+      }
     }
-    const p = raster.psd_rgba(end - i, +gray, +!!planes[3]);
-    image.data.set(scratch.subarray(p, p + 4 * (end - i)), 4 * i);
+    const p = raster.psd_rgba(pixels, +gray, +!!planes[3]);
+    image.data.set(scratch.subarray(p, p + 4 * pixels), 4 * width * y);
   }
+  if (planes.some(p => p && p.offset !== p.data.length)) return false;
+  if (packed) stats.packedLayers = (stats.packedLayers || 0) + 1;
   node.imageData = image;
   delete node.rawData;
   return true;
@@ -156,9 +180,9 @@ const readRegions = async (port, node, slices, indexed = false) => {
   delete node.rawData;
   return true;
 };
-const decodeLayers = async (nodes, file, port, indexed) => {
+const decodeLayers = async (nodes, file, port, indexed, stats) => {
   for (const node of nodes || []) {
-    if (node.children) await decodeLayers(node.children, file, port, indexed);
+    if (node.children) await decodeLayers(node.children, file, port, indexed, stats);
     const raw = node.rawData;
     if (!raw) continue;
     const mapped = indexed && indexedSlices(raw);
@@ -171,7 +195,7 @@ const decodeLayers = async (nodes, file, port, indexed) => {
     try {
       let rawPixels;
       if (raster) {
-        try { rawPixels = readRaw(node); } catch { raster = null; }
+        try { rawPixels = readRaw(node, !port || indexed || (node.right-node.left)*(node.bottom-node.top) < 262144, stats); } catch { raster = null; }
       }
       if (!rawPixels && (!port || !slices || !await readRegions(port, node, slices).catch(() => false))) {
         lib.decodeLayerPixels(node, true);
@@ -191,7 +215,7 @@ const textTree = (nodes) => (nodes || []).filter(node => node.text || node.child
   effects: node.effects?.stroke ? { stroke: node.effects.stroke } : undefined,
   children: node.children && textTree(node.children),
 }));
-const read = async ({ buffer, textOnly, decoder, indexed }) => {
+const read = async ({ buffer, textOnly, decoder, indexed }, stats) => {
   const bytes = new Uint8Array(buffer);
   if (textOnly) {
     const psd = lib.readPsd(bytes, { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true, logMissingFeatures: false });
@@ -212,7 +236,7 @@ const read = async ({ buffer, textOnly, decoder, indexed }) => {
       }
       if (mixed && count > 1) self.postMessage({ type: "psd-layers", width: psd.width, height: psd.height });
     }
-    await decodeLayers(psd.children, bytes, decoder, indexed);
+    await decodeLayers(psd.children, bytes, decoder, indexed, stats);
     delete psd.rawCompositeData;
     delete psd.rawCompositeDataInfo;
   } else if (indexed) {
@@ -569,7 +593,7 @@ self.onmessage = async ({ data: { id, type, payload } }) => {
   let answer;
   try {
     const stats = {};
-    answer = prepare(type === "read" ? await read(payload) : await write(payload, stats));
+    answer = prepare(type === "read" ? await read(payload, stats) : await write(payload, stats));
     answer.stats = stats;
   } catch (error) {
     self.postMessage({ id, error: String((error && error.message) || error) });

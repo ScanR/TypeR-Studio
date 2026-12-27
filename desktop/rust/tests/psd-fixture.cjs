@@ -48,11 +48,12 @@ function sample(file,{w,h,mode=3,depth=8,pack=false,big=false,hidden=false,layer
 module.exports={sample,xmp};
 // Independent layer records so the writer and the reader cannot both
 // interpret the same wrong table. One color layer, with an optional mask.
-function layered({w,h,mode=3,depth=8,compression=1,big=false,mask=false,alpha=true,flat=false}){
+function layered({w,h,mode=3,depth=8,compression:format=1,big=false,mask=false,alpha=true,flat=false}){
   const u64=big?long:word;
   const unit=depth/8;
   const mw=Math.ceil(w/2),mh=Math.ceil(h/3);
   const channel=(id,width,height)=>{
+    const compression=typeof format==="function"?format(id):format;
     const data=Buffer.alloc(width*height*unit);
     for(let i=0;i<width*height;i++){
       const v=(flat?((i%width>>4)+(i/width>>3))*17:(i*59+Math.floor(i/width)*71)^(i>>>4))+(id+3)*11;

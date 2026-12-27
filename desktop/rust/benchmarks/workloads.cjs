@@ -191,6 +191,7 @@ module.exports={
   paragraph:require("./paragraph.cjs"),
   layers:require("./layers.cjs"),
   imported:require("./import-layers.cjs"),
+  decoded:require("./decoded.cjs"),
   get hyphen(){return require("./hyphen.cjs");},
   get catalog(){return require("./catalog.cjs");},
   get materials(){return require("./materials.cjs");},
