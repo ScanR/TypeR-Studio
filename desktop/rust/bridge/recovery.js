@@ -85,7 +85,8 @@ desktop.recoveryV1=(()=>{
     requireValid(Number.isSafeInteger(w)&&Number.isSafeInteger(h)&&w>=0&&h>=0&&sumParts(refs)===w*h*4);
     const canvas=scan&&TypeRPhotoshop.pixelCanvas?TypeRPhotoshop.pixelCanvas(w,h):TypeRPhotoshop.newCanvas(w,h);
     if(w&&h){
-      const ctx=canvas.getContext("2d",cpu&&!scan?{willReadFrequently:true}:undefined);
+      if(scan)cachedScans.add(canvas);
+      const ctx=canvas.getContext("2d",cpu?{willReadFrequently:true}:undefined);
       await fetchBlocks(refs,(at,b)=>{
         requireValid(b.length%(w*4)===0);
         const data=new Uint8ClampedArray(b.buffer,b.byteOffset,b.byteLength);

@@ -50,4 +50,37 @@ if(process.env.TYPER_LARGE_TESTS){
   ];
   for(const [w,h,x,y]of large)samples.push({w,h,x,y,pattern:"dots",large:true});
 }
-module.exports={resizeSample,samples};
+// A resize produces a new image layer. Reproduce the two different
+// rounding rules for Normal and Multiply on a software export target.
+async function afterResize() {
+ const PS=TypeRPhotoshop,{ops}=PS,D=TypeRDesktop;
+ await D.rasterReady;
+ const out=[];
+ for (const [w,h,full] of [[814,640,false],[1700,800,false],[2348,1824,false],[2348,1824,true]]){
+   const bitmap=PS.newCanvas(w,h),ctx=bitmap.getContext("2d");
+   const p=ctx.createImageData(w,h),px=new Uint32Array(p.data.buffer);
+   for(let i=0;i<px.length;i++)px[i]=Math.imul(i+873,534563871)|(full?0xff000000:0);
+   ctx.putImageData(p,0,0);
+   const v=PS.newRaster("Scan",{bitmap,opacity:.55});
+   const doc=ops.addDoc({name:"a",path:"new://a",width:w,height:h,resolution:72,layers:[v]});
+   try{
+    ops.resizeImage(w/2,h/2,300);
+    const src=doc.state.layers[0].bitmap;
+    const hash=async b=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",b))].map(x=>x.toString(16).padStart(2,"0")).join("");
+    const row={w,h,full};
+    for(const mode of ["source-over","multiply"]){
+      const canvas=PS.newCanvas(w/2,h/2),c=canvas.getContext("2d",{willReadFrequently:true});
+      c.fillStyle="#a5af67";c.fillRect(0,0,w/2,h/2);
+      if(!D.composeLayer?.(c,src,0,0,mode,.55)){
+        c.globalAlpha=.55;c.globalCompositeOperation=mode;c.drawImage(src,0,0);
+      }
+      const pixels=c.getImageData(0,0,w/2,h/2).data;
+      row[mode]=[await hash(pixels),pixels.length];
+      canvas.width=0;
+    }
+    out.push(row);
+   }finally{ops.closeDoc(doc);}
+ }
+ return out;
+}
+module.exports={resizeSample,samples,afterResize};

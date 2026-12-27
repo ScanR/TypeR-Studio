@@ -891,7 +891,10 @@
     const chunk=Math.max(1,Math.floor(1024*1024/(w+sw*sh/h)));
     const full=sw*sh>16*1024*1024||sourceCtx.getContextAttributes?.().willReadFrequently?null:
       sourceCtx.getImageData(0,0,sw,sh).data;
-    const ctx=target.getContext("2d",{willReadFrequently:true});
+    const ctx=target.getContext("2d",platform==="windows"?undefined:{willReadFrequently:true});
+    // Like a decoded scan this layer must keep the original sampling
+    // and blend rules, including after an autosave or mask edit.
+    if(platform!=="windows")cachedScans.add(target);
     let painted=0;
     try{
       for(let y=0;y<h;y+=chunk){
@@ -931,10 +934,7 @@
       bytes(api,src,n*4).set(data);
       if(!api.scale_pixels(sw,sh,w,h,dx,dy,dw,dh))return false;
       const out=new Uint8ClampedArray(api.memory.buffer,dst,m*4);
-      // A resized layer is often read again for the next resize, an
-      // adjustment or an export. Keep the pixels near the sampler on Mac.
-      const opts=platform==="mac"&&m>=1024*1024?{willReadFrequently:true}:undefined;
-      target.getContext("2d",opts).putImageData(new ImageData(out,w,h),0,0);
+      target.getContext("2d").putImageData(new ImageData(out,w,h),0,0);
       return true;
     }catch{return false;}
   };
@@ -1058,8 +1058,8 @@
       bytes(api,src,n*4).set(data);
       if(!api.transform_pixels(sw,sh,width,height,sx,sy,w,h,a,b,c,d,tx,ty,background))return false;
       const out=new Uint8ClampedArray(api.memory.buffer,dst,m*4);
-      const opts=platform==="mac"&&m>=1024*1024?{willReadFrequently:true}:undefined;
-      target.getContext("2d",opts).putImageData(new ImageData(out,width,height),0,0);
+      cacheScan(target);
+      target.getContext("2d").putImageData(new ImageData(out,width,height),0,0);
       return true;
     }catch{return false;}
   };

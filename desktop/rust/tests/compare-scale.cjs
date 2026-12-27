@@ -4,7 +4,15 @@
 const assert=require("node:assert/strict");
 const {start,workspace}=require("../benchmarks/common.cjs");
 const {launch}=require("./driver.cjs");
-const {resizeSample,samples}=require("./scale-fixture.cjs");
+const {resizeSample,samples,afterResize}=require("./scale-fixture.cjs");
+// GPU and software Skia do not pick the same resampler. A capture from
+// the accelerated reference host lets another platform exercise the same
+// baseline, including in an Xvfb session without a hardware renderer.
+const fs=require("node:fs"),z=require("node:zlib");
+const [, ,flag,file]=process.argv;
+if(flag&&(!["--record","--compare"].includes(flag)||!file))throw Error("Use --record <path> or --compare <path>");
+const capture=flag==="--compare"?JSON.parse(z.gunzipSync(fs.readFileSync(file))):null;
+if(capture)assert.deepEqual(capture.samples,samples,"The reference was recorded with different samples");
 function compare(actual,expected){
   const a=Buffer.from(actual,"base64"),b=Buffer.from(expected,"base64");
   assert.equal(a.length,b.length);
@@ -17,8 +25,9 @@ function compare(actual,expected){
   return {different,maximum,total,length:a.length};
 }
 (async()=>{
-  const results=[],baseline=[];
-  for(const name of ["electron","rust"]){
+  const results=[],baseline=capture?.baseline||[];
+  let composited=capture?.composited;
+  for(const name of capture?["rust"]:["electron","rust"]){
     const work=workspace();let page;
     try{
       page=name==="rust"&&!process.env.TYPER_BENCH_RELEASE?await launch(work):await start(name,work.profile);
@@ -34,9 +43,14 @@ function compare(actual,expected){
         results.push({...row,spec,passed});
         if(!passed)console.error(JSON.stringify({spec,...row}));
       }
+      const actual=await page.evaluate(afterResize,null,60000);
+      if(name==="electron")composited=actual;
+      else assert.deepEqual(actual,composited);
       assert.deepEqual(page.problems,[]);
     }finally{if(page)await page.close();work.remove();}
   }
+  if(flag==="--record")fs.writeFileSync(file,z.gzipSync(JSON.stringify({samples,baseline,composited}),{level:1}),{flag:"wx"});
+  console.log(composited.length*2,"resized composites, all hashes identical");
   const total=name=>results.reduce((a,b)=>a+b[name],0);
   console.log(results.length,"resizes",total("length"),"channels",total("different"),"different, peak",
     Math.max(...results.map(r=>r.maximum)),"mean",total("total")/total("length"));
