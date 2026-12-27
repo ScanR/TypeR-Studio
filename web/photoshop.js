@@ -7786,6 +7786,7 @@
   const blurAlpha = (canvas, sigma) => {
     const out = newCanvas(canvas.width, canvas.height);
     const ctx = out.getContext("2d", { willReadFrequently: !canFilter });
+    if (!canFilter && window.TypeRDesktop?.featherAlpha?.(canvas, ctx, canvas.width, canvas.height, sigma)) return out;
     if (canFilter) {
       ctx.filter = `blur(${sigma}px)`;
       ctx.drawImage(canvas, 0, 0);

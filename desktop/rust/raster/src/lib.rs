@@ -6,6 +6,7 @@ mod brush;
 mod bubble;
 mod catalog;
 mod composite;
+mod feather;
 mod gradient;
 mod hit;
 mod lettering;

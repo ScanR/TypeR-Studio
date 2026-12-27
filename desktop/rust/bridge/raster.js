@@ -368,6 +368,25 @@
     if(!release&&(n>=262144||api.memory.buffer.byteLength>4*1024*1024))release=setTimeout(collect,2000);
     return api;
   }
+  // A soft selection at the page boundary must fade into transparent
+  // pixels. WebKit's fallback clamps the edge and rounds tiny radii up.
+  desktop.featherAlpha=(source,ctx,w,h,sigma)=>{
+    const n=w*h;
+    if(platform==="windows"||!(sigma>0&&sigma<=1200)||w>60000||h>60000)return false;
+    const api=planes(n);
+    if(!api)return false;
+    try{
+      const data=source.getContext("2d").getImageData(0,0,w,h).data;
+      const ptr=api.plane(0,n);
+      if(!ptr)return false;
+      bytes(api,ptr,n*4).set(data);
+      if(!api.feather_alpha(w,h,sigma))return false;
+      const pixels=new Uint8ClampedArray(api.memory.buffer,ptr,n*4);
+      ctx.putImageData(new ImageData(pixels,w,h),0,0);
+      return true;
+    }catch{return false;}
+  };
+
   const bytes=(api,ptr,n)=>new Uint8Array(api.memory.buffer,ptr,n);
   // Match the sampling of Image Size for the pixels and their masks. Keep
   // a direct copy for unscaled layers and for artwork beyond the work budget.

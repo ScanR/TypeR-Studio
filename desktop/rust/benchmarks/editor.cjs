@@ -66,6 +66,14 @@ async function measure(name,task,index) {
     if(img.width!==ref.width||img.height!==ref.height||Math.abs(img.ink-ref.ink)>ref.ink*0.0001||
         (k==="quarter"&&img.hash!==ref.hash))throw Error("Resized picture changed for "+k);
   }
+  const feather=totals.filter(o=>o.task==="feather"&&o.result).map(o=>o.result);
+  for(const b of feather.slice(1)){
+    const a=feather[0];
+    if(a.length!==b.length||a.some((row,i)=>row.size!==b[i].size
+      ||Math.abs(row.sum-b[i].sum)>row.sum*.001||Math.abs(row.selected-b[i].selected)>row.selected*.003)){
+      throw Error("Feathered region changed");
+    }
+  }
   for(const task of ["vision","pen","hyphen","paragraph","screen","stylus","catalog","hit","materials","layout","paper","ground","stencil","levels","fixer","filters","composite","blur","tones","detail","selection","patch","inpaint","healing","warp","align","bubbles","paint","styles","lettering","detection","range","rings","rooms","clean","outline"]){
     const unique=new Set(totals.filter(o=>o.task===task&&o.result).map(o=>!["filters","composite","blur","paint","styles","range","clean"].includes(task)?o.result.hash:Object.keys(o.result).sort().map(key=>o.result[key].hash).join()));
     if(unique.size>1)throw Error("Pixel mismatch in "+task);
