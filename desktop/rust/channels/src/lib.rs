@@ -10,47 +10,94 @@ pub const LIMIT: usize = 32 * 1024 * 1024;
 /// a planar run Photoshop accepts two equal samples. Literal termination
 /// always requires three equal samples.
 fn pack<const STEP: usize>(row: &[u8], channel: usize, dest: &mut Vec<u8>, planar: bool) {
-    let rest = &row[channel..];
-    let mut i = 0;
-    while i < rest.len() {
-        let value = rest[i];
-        let stop = (i + 128 * STEP).min(rest.len());
-        if i + STEP < rest.len()
-            && value == rest[i + STEP]
-            && (planar || i + 2 * STEP < rest.len() && value == rest[i + 2 * STEP])
-        {
-            let begin = i;
-            i += 2 * STEP;
-            if STEP == 1 {
-                let repeated = [value; 16];
-                while i + 16 <= stop && rest[i..i + 16] == repeated {
+    if STEP == 1 {
+        planar_row(row, dest, planar);
+        return;
+    }
+    // Gather one channel in strips. Except at the true row end, require
+    // 130 available samples before each packet. A three-byte run can
+    // start at the last byte of a literal.
+    let len = row.len() / 4;
+    let input = row.as_chunks::<4>().0;
+    let mut at = 0;
+    let mut buf = [0u8; 2176];
+    while at < len {
+        let count = (len - at).min(buf.len());
+        let source = &input[at..at + count];
+        for (src, t) in source.iter().zip(&mut buf[..count]) {
+            *t = src[channel];
+        }
+        let mut done = 0;
+        while done < count && (at + count == len || done <= count - 130) {
+            done += emit(&buf[done..count], dest, planar);
+        }
+        at += done;
+    }
+}
+#[inline]
+fn planar_row(mut line: &[u8], dest: &mut Vec<u8>, planar: bool) {
+    while !line.is_empty() {
+        let used = emit(line, dest, planar);
+        line = &line[used..];
+    }
+}
+#[inline]
+fn emit(line: &[u8], dest: &mut Vec<u8>, planar: bool) -> usize {
+    let value = line[0];
+    let end = 128.min(line.len());
+    if end >= 2 && value == line[1] && (planar || (end > 2 && value == line[2])) {
+        let mut i = if planar { 2 } else { 3 };
+        if end >= 16 && line[4] == value && line[5] == value && line[..16] == [value; 16] {
+            i = 16;
+            if end == 128 && line[16..128] == [value; 112] {
+                i = 128;
+            } else {
+                while i + 16 <= end && line[i..i + 16] == [value; 16] {
                     i += 16;
                 }
             }
-            while i < stop && rest[i] == value {
-                i += STEP;
+        }
+        while i < end && line[i] == value {
+            i += 1;
+        }
+        dest.extend_from_slice(&[(257 - i) as u8, value]);
+        return i;
+    }
+    let mut i = 1;
+    // Short literals often separate the dots of a printed pattern.
+    if end >= 7 {
+        while i < 5 {
+            if line[i] == line[i + 1] && line[i] == line[i + 2] {
+                dest.push((i - 1) as u8);
+                dest.extend_from_slice(&line[..i]);
+                return i;
             }
-            dest.push((257 - (i - begin) / STEP) as u8);
-            dest.push(value);
-        } else {
-            let control = dest.len();
-            dest.extend_from_slice(&[0, value]);
-            i += STEP;
-            while i < stop {
-                let b = rest[i];
-                if i + 2 * STEP < rest.len() && b == rest[i + STEP] && b == rest[i + 2 * STEP] {
-                    break;
-                }
-                dest.push(b);
-                i += STEP;
-            }
-            dest[control] = (dest.len() - control - 2) as u8;
+            i += 1;
         }
     }
+    while i + 16 <= end && i + 18 <= line.len() {
+        let a = &line[i..i + 18];
+        // A single vector reduction avoids sixteen conditional branches.
+        let mut repeat = false;
+        for j in 0..16 {
+            repeat |= (a[j] == a[j + 1]) & (a[j] == a[j + 2]);
+        }
+        if repeat {
+            break;
+        }
+        i += 16;
+    }
+    while i < end {
+        if i + 2 < line.len() && line[i] == line[i + 1] && line[i] == line[i + 2] {
+            break;
+        }
+        i += 1;
+    }
+    dest.push((i - 1) as u8);
+    dest.extend_from_slice(&line[..i]);
+    i
 }
 
-/// Expand exactly one row. 128 means no-op. A truncated chunk must not
-/// consume data from the next row or leave pixels from the previous row.
 pub fn unpack(mut source: &[u8], mut row: &mut [u8]) -> Option<()> {
     while !row.is_empty() {
         let (&control, tail) = source.split_first()?;
@@ -232,34 +279,40 @@ pub fn bounds(rgba: &[u8], w: usize, h: usize) -> Option<[usize; 4]> {
 
 fn convert(slice: &mut [u8], options: Settings) -> (bool, bool) {
     let composite = options.target == Target::Composite;
-    let mut gray = true;
-    let mut alpha = options.target == Target::Layer;
-    for px in slice.as_chunks_mut::<4>().0 {
-        let [r, g, b, a] = *px;
-        alpha |= a != 255;
-        if options.gray {
-            if r != g || r != b {
+    let layer = options.target == Target::Layer;
+    let pixels = slice.as_chunks_mut::<4>().0;
+    // Most scans are opaque. Checking the channels first lets a complete
+    // stripe skip the scalar matte and luminance conversions.
+    let mut opacity = u32::MAX;
+    let mut spread = 0;
+    for &pixel in pixels.iter() {
+        let word = u32::from_le_bytes(pixel);
+        opacity &= word;
+        spread |= word ^ (word >> 8);
+    }
+    let gray = spread & 0xffff == 0;
+    let transparent = opacity >> 24 != 255;
+    let alpha = layer || transparent;
+    if (options.gray && !gray) || (composite && transparent) {
+        for px in pixels {
+            let [r, g, b, a] = *px;
+            if options.gray && (r != g || r != b) {
                 px[0] = (0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b)).round()
                     as u8;
             }
-        } else {
-            gray &= r == g && g == b;
-        }
-        if composite && a != 0 && a != 255 {
-            // The merged image is matted on white. Grayscale rounds
-            // after applying the matte, RGB truncates each component.
-            let k = f64::from(a) / 255.;
-            let white = 255. * (1. - k);
-            if options.gray {
-                px[0] = (f64::from(px[0]) * k + white).round() as u8;
-            } else {
-                for v in &mut px[..3] {
-                    *v = (f64::from(*v) * k + white) as u8;
+            if composite && a != 0 && a != 255 {
+                // The merged image is matted on white. Grayscale rounds
+                // after applying the matte, RGB truncates each component.
+                let k = f64::from(a) / 255.;
+                let white = 255. * (1. - k);
+                if options.gray {
+                    px[0] = (f64::from(px[0]) * k + white).round() as u8;
+                } else {
+                    for v in &mut px[..3] {
+                        *v = (f64::from(*v) * k + white) as u8;
+                    }
                 }
             }
-        }
-        if !composite && !gray && alpha {
-            break;
         }
     }
     (gray, alpha)
@@ -426,6 +479,70 @@ pub fn opaque_gray(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Compare the entire row, including control bytes and packet boundaries,
+    // against the scalar definition. A decoding-only test would miss an
+    // early run or a different PSD byte layout.
+    fn reference(row: &[u8], planar: bool) -> Vec<u8> {
+        let mut dest = Vec::new();
+        let mut at = 0;
+        while at < row.len() {
+            let start = at;
+            let value = row[at];
+            let full = (at + 128).min(row.len());
+            at += 1;
+            if row.get(at) == Some(&value) && (planar || row.get(at + 1) == Some(&value)) {
+                while at < full && row[at] == value {
+                    at += 1;
+                }
+                dest.extend_from_slice(&[(257 + start - at) as u8, value]);
+            } else {
+                while at < full
+                    && !(at + 2 < row.len() && row[at] == row[at + 1] && row[at] == row[at + 2])
+                {
+                    at += 1;
+                }
+                dest.push((at - start - 1) as u8);
+                dest.extend_from_slice(&row[start..at]);
+            }
+        }
+        dest
+    }
+    #[test]
+    fn literal_ends_and_crossing_runs_keep_their_control_bytes() {
+        let mut random = 7543243u32;
+        for width in (1..=268).chain(2045..=2184).chain([4110, 4361, 300000]) {
+            let mut row = vec![0u8; width];
+            for kind in 0..6 {
+                for (i, p) in row.iter_mut().enumerate() {
+                    random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+                    *p = match kind {
+                        0 => 9,
+                        1 => (i / 3 % 3) as u8,
+                        2 => (random >> 30) as u8,
+                        3 if (124..130).contains(&(i % 173)) => 14,
+                        4 => ((i + 1) / 127) as u8,
+                        _ => (random >> 23) as u8,
+                    };
+                }
+                for planar in [false, true] {
+                    let expected = reference(&row, planar);
+                    let mut out = Vec::with_capacity(width);
+                    pack::<1>(&row, 0, &mut out, planar);
+                    assert_eq!(out, expected);
+                    for channel in 0..4 {
+                        let mut pixels = vec![55u8; width * 4];
+                        for (dst, &v) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(&row) {
+                            dst[channel] = v;
+                        }
+                        out.clear();
+                        pack::<4>(&pixels, channel, &mut out, planar);
+                        assert_eq!(out, expected);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn mono_pages_and_rgba_have_identical_channel_data() {
         for w in [
