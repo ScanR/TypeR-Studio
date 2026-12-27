@@ -1,5 +1,7 @@
 // Enumerate names without mapping or loading thousands of whole font files.
 // A Blob is materialized only for a face the editor actually uses.
+#[cfg(target_os = "macos")]
+mod active;
 pub(crate) mod fixer;
 use crate::{Message, util::*};
 use anyhow::{Context, Result, bail, ensure};
@@ -190,39 +192,51 @@ fn enumerate(path: &Path, id: &str, rev: &str) -> Result<Vec<Face>> {
     Ok(faces)
 }
 
-// Table offsets inside a collection are absolute, even for later faces. Rebuild
-// the offset table, aligning each part and updating the whole-font checksum.
-fn extract(bytes: &[u8], index: u32) -> Result<Vec<u8>> {
-    let raw = ttf_parser::RawFace::parse(bytes, index)?;
-    let count = raw.table_records.len() as usize;
-    ensure!((1..=256).contains(&count), "Invalid table count");
-    let offset = if &bytes[..4] == b"ttcf" {
-        number(&bytes[12 + 4 * (index as usize)..])
-    } else {
-        0
-    };
-    let mut out = bytes[offset..offset + 12 + count * 16].to_vec();
+// Read one face, not the whole collection. A language pack such as
+// PingFang can have dozens of faces sharing almost all of its outlines.
+fn from_collection(file: &mut File, size: usize, index: usize) -> Result<Vec<u8>> {
+    let header = read_at(file, 0, 12)?;
+    ensure!(
+        &header[..4] == b"ttcf" && index < number(&header[8..]) && index < 1024,
+        "Invalid collection index"
+    );
+    let offset = number(&read_at(file, 12 + 4 * index, 4)?);
+    let prefix = read_at(file, offset, 12)?;
+    let count = u16::from_be_bytes([prefix[4], prefix[5]]) as usize;
+    ensure!(
+        (1..=256).contains(&count) && matches!(&prefix[..4], b"OTTO" | b"true" | b"\0\x01\0\0"),
+        "Invalid collection"
+    );
+    let mut out = read_at(file, offset, 12 + count * 16)?;
     let mut checksum = None;
-    for (i, record) in raw.table_records.into_iter().enumerate() {
-        let data = raw.table(record.tag).context("Corrupt table")?;
+    let mut seen = HashSet::with_capacity(count);
+    for i in 0..count {
+        let at = 12 + 16 * i;
+        let record = &out[at..at + 16];
+        let tag = u32::from_be_bytes(record[..4].try_into().unwrap());
+        let start = number(&record[8..]);
+        let len = number(&record[12..]);
         let cursor = out.len();
-        ensure!(cursor + data.len() <= LIMIT * 4, "Font too large");
-        out[20 + i * 16..24 + i * 16].copy_from_slice(&(cursor as u32).to_be_bytes());
-        out.extend_from_slice(data);
-        out.resize(out.len().next_multiple_of(4), 0);
-        if record.tag.to_bytes() == *b"head" && data.len() >= 12 {
+        ensure!(
+            start <= size && len <= size - start && seen.insert(tag) && cursor + len <= LIMIT * 4,
+            "Invalid font table"
+        );
+        out[at + 8..at + 12].copy_from_slice(&(cursor as u32).to_be_bytes());
+        file.seek(SeekFrom::Start(start as u64))?;
+        out.resize((cursor + len).next_multiple_of(4), 0);
+        file.read_exact(&mut out[cursor..cursor + len])?;
+        if tag == u32::from_be_bytes(*b"head") && len >= 12 {
             checksum = Some(cursor + 8);
             out[cursor + 8..cursor + 12].fill(0);
         }
     }
     if let Some(at) = checksum {
-        let sum = out
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .fold(0_u32, |sum, word| sum.wrapping_add(number(word) as u32));
+        let sum = out.as_chunks::<4>().0.iter().fold(0u32, |sum, word| {
+            sum.wrapping_add(u32::from_be_bytes(*word))
+        });
         out[at..at + 4].copy_from_slice(&0xb1b0afbau32.wrapping_sub(sum).to_be_bytes());
     }
+    ttf_parser::RawFace::parse(&out, 0)?;
     Ok(out)
 }
 
@@ -252,12 +266,13 @@ struct Index {
     entries: BTreeMap<String, Entry>,
     recent: HashSet<String>,
     listed: bool,
+    #[cfg(target_os = "macos")]
+    active: Vec<Face>,
 }
 pub struct Fonts {
     dirs: Vec<PathBuf>,
     index: Mutex<Index>,
     installing: Mutex<()>,
-    #[cfg(not(target_os = "macos"))]
     testing: bool,
 }
 impl Fonts {
@@ -266,6 +281,10 @@ impl Fonts {
         if testing {
             let folder = profile.join("TestFonts");
             let _ = fs::create_dir_all(&folder);
+            // Test installations must never touch a real font. Preserve
+            // read-only discovery of activated user faces for benchmarks.
+            #[cfg(target_os = "macos")]
+            dirs.push(dirs[0].clone());
             dirs[0] = folder;
         }
         // Enumeration indexes canonical paths. Use the same root for
@@ -277,14 +296,15 @@ impl Fonts {
             dirs,
             index: Mutex::default(),
             installing: Mutex::default(),
-            #[cfg(not(target_os = "macos"))]
             testing,
         })
     }
     pub fn watch(self: &Arc<Self>, proxy: EventLoopProxy<Message>) {
         let fonts = self.clone();
+        let (send, recv) = crossbeam_channel::bounded(1);
+        #[cfg(target_os = "macos")]
+        active::listen(send.clone());
         thread::spawn(move || {
-            let (send, recv) = crossbeam_channel::bounded(1);
             let Ok(mut watcher) =
                 notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
                     if ev.is_ok_and(|e| {
@@ -321,6 +341,12 @@ impl Fonts {
             return;
         }
         let files = scan(&self.dirs);
+        #[cfg(target_os = "macos")]
+        let (files, activated) = {
+            let mut files = files;
+            let activated = active::available(&mut files);
+            (files, activated)
+        };
         if index.initial.is_none() {
             index.initial = Some(files.clone());
         }
@@ -354,6 +380,10 @@ impl Fonts {
             };
             next.insert(id, entry);
         }
+        #[cfg(target_os = "macos")]
+        {
+            index.active = active::resolve(activated, &next);
+        }
         index.entries = next;
         index.recent = recent;
         index.listed = true;
@@ -383,8 +413,19 @@ impl Fonts {
             ),
             _ => {
                 let mut unique = BTreeMap::<_, &Face>::new();
+                #[cfg(target_os = "macos")]
+                for f in &index.active {
+                    unique.insert(&f.postscript_name, f);
+                }
                 for e in index.entries.values() {
                     for f in &e.faces {
+                        #[cfg(target_os = "macos")]
+                        if !index.active.is_empty()
+                            && !index.recent.contains(&f.id)
+                            && !(self.testing && e.path.starts_with(&self.dirs[0]))
+                        {
+                            continue;
+                        }
                         if e.path.starts_with(&self.dirs[0]) {
                             unique.insert(&f.postscript_name, f);
                         } else {
@@ -412,17 +453,17 @@ impl Fonts {
         let mut f = File::open(&path)?;
         let meta = f.metadata()?;
         ensure!(revision(&meta) == Some(rev.clone()), "NotReadableError");
-        let mut bytes = vec![0; meta.len() as usize];
-        f.read_exact(&mut bytes)?;
-        ensure!(
-            revision(&f.metadata()?) == Some(rev) && ttf_parser::RawFace::parse(&bytes, 0).is_ok(),
-            "NotReadableError"
-        );
-        if let Some(index) = args["index"].as_u64()
-            && bytes.starts_with(b"ttcf")
+        let size = meta.len() as usize;
+        let bytes = if let Some(index) = args["index"].as_u64()
+            && read_at(&mut f, 0, 4)? == b"ttcf"
         {
-            return extract(&bytes, index.try_into()?);
-        }
+            from_collection(&mut f, size, index.try_into()?)?
+        } else {
+            let bytes = read_at(&mut f, 0, size)?;
+            ttf_parser::RawFace::parse(&bytes, 0)?;
+            bytes
+        };
+        ensure!(revision(&f.metadata()?) == Some(rev), "NotReadableError");
         Ok(bytes)
     }
     pub fn install(&self, body: &[u8]) -> Result<usize> {
@@ -707,5 +748,49 @@ pub fn append_accents(output: &mut Vec<u8>) {
                 break;
             }
         }
+    }
+}
+#[cfg(test)]
+mod collection_tests {
+    use super::*;
+    #[test]
+    fn one_collection_member_needs_no_shared_payload() {
+        let mut f = tempfile::tempfile().unwrap();
+        let size = 147_000_008;
+        f.set_len(size as u64).unwrap();
+        let mut header = Vec::new();
+        header.extend_from_slice(b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10");
+        header.extend_from_slice(b"\0\x01\0\0\0\x02\0\x20\0\x01\0\0");
+        header.extend_from_slice(b"head\0\0\0\0\0\0\0\x40\0\0\0\x0c");
+        header.extend_from_slice(b"name\0\0\0\0");
+        header.extend_from_slice(&((size - 8) as u32).to_be_bytes());
+        header.extend_from_slice(&8u32.to_be_bytes());
+        f.write_all(&header).unwrap();
+        f.seek(SeekFrom::Start(size as u64 - 8)).unwrap();
+        f.write_all(b"example!").unwrap();
+        let out = from_collection(&mut f, size, 0).unwrap();
+        assert_eq!(out.len(), 64);
+        assert!(out.ends_with(b"example!"));
+        let sum = out
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .fold(0u32, |sum, w| sum.wrapping_add(u32::from_be_bytes(*w)));
+        assert_eq!(sum, 0xb1b0afba);
+        assert!(from_collection(&mut f, size, 1).is_err());
+        assert!(from_collection(&mut f, size - 4, 0).is_err());
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn complete_colour_face_without_loading_its_sibling() {
+        let path = Path::new("/System/Library/Fonts/Apple Color Emoji.ttc");
+        if !path.is_file() {
+            return;
+        }
+        let mut file = File::open(path).unwrap();
+        let size = file.metadata().unwrap().len() as usize;
+        let first = from_collection(&mut file, size, 0).unwrap();
+        let raw = ttf_parser::RawFace::parse(&first, 0).unwrap();
+        assert!(raw.table(ttf_parser::Tag::from_bytes(b"sbix")).is_some());
     }
 }

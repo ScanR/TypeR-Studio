@@ -1,0 +1,212 @@
+//! Core Text knows about language packs outside /System/Library/Fonts,
+//! process registrations and named variable faces. Keep the path private
+//! and use the same file ids and revision checks as for an installed font.
+use super::{Entry, Face, Inventory, ext, revision};
+use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFURL};
+use objc2_core_text::{
+    CTFont, CTFontCollection, CTFontDescriptor, kCTFontCollectionRemoveDuplicatesOption,
+    kCTFontDisplayNameAttribute, kCTFontFamilyNameAttribute, kCTFontNameAttribute,
+    kCTFontStyleNameAttribute, kCTFontURLAttribute,
+};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+
+pub(super) struct Active {
+    path: PathBuf,
+    name: String,
+    family: String,
+    style: String,
+    display: String,
+}
+impl Active {
+    fn read(d: &CTFontDescriptor) -> Option<Self> {
+        // All attributes have documented Core Foundation types. Downcast
+        // the optional values before converting to Rust-owned strings.
+        unsafe {
+            let value = |key: &CFString| {
+                d.attribute(key)?
+                    .downcast::<CFString>()
+                    .ok()
+                    .map(|s| s.to_string())
+            };
+            let path = d
+                .attribute(kCTFontURLAttribute)?
+                .downcast::<CFURL>()
+                .ok()?
+                .to_file_path()?;
+            if !matches!(ext(&path).as_str(), "ttf" | "otf" | "ttc" | "otc") {
+                return None;
+            }
+            let name = value(kCTFontNameAttribute)?;
+            let family = value(kCTFontFamilyNameAttribute)?;
+            let style = value(kCTFontStyleNameAttribute).unwrap_or_else(|| "Regular".into());
+            let display = d
+                .localized_attribute(kCTFontDisplayNameAttribute, std::ptr::null_mut())
+                .and_then(|v| v.downcast::<CFString>().ok())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| name.clone());
+            Some(Self {
+                path,
+                name,
+                family,
+                style,
+                display,
+            })
+        }
+    }
+    fn preferred(&self) -> Option<PathBuf> {
+        // Resolve duplicates such as the system's separate PingFang UI
+        // collection and a user's corrected copy of an existing typeface.
+        unsafe {
+            let font = CTFont::with_name(&CFString::from_str(&self.name), 12., std::ptr::null());
+            if font.post_script_name().to_string() != self.name {
+                return None;
+            }
+            font.attribute(kCTFontURLAttribute)?
+                .downcast::<CFURL>()
+                .ok()?
+                .to_file_path()?
+                .canonicalize()
+                .ok()
+        }
+    }
+}
+pub(super) fn available(files: &mut Inventory) -> Vec<Active> {
+    // The collection returns an immutable array of CTFontDescriptor.
+    let items: CFRetained<CFArray<CTFontDescriptor>> = unsafe {
+        let options = CFDictionary::from_slices(
+            &[kCTFontCollectionRemoveDuplicatesOption],
+            &[CFBoolean::new(true)],
+        );
+        let fonts = CTFontCollection::from_available_fonts(Some((*options).as_ref()));
+        let Some(items) = fonts.matching_font_descriptors() else {
+            return Vec::new();
+        };
+        CFRetained::cast_unchecked(items)
+    };
+    let mut choices = BTreeMap::new();
+    for d in items.iter().take(40000) {
+        let Some(mut item) = Active::read(&d) else {
+            continue;
+        };
+        if !files.contains_key(&item.path) {
+            let Ok(path) = item.path.canonicalize() else {
+                continue;
+            };
+            if !matches!(ext(&path).as_str(), "ttf" | "otf" | "ttc" | "otc") {
+                continue;
+            }
+            let Some(rev) = path.metadata().ok().and_then(|m| revision(&m)) else {
+                continue;
+            };
+            files.insert(path.clone(), rev);
+            item.path = path;
+        }
+        if choices.contains_key(&item.name) && item.preferred().as_ref() != Some(&item.path) {
+            continue;
+        }
+        choices.insert(item.name.clone(), item);
+    }
+    choices.into_values().collect()
+}
+pub(super) fn resolve(active: Vec<Active>, entries: &BTreeMap<String, Entry>) -> Vec<Face> {
+    let by_path = entries
+        .values()
+        .map(|v| (&v.path, v))
+        .collect::<HashMap<_, _>>();
+    let mut duplicates = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::new();
+    for f in entries.values().flat_map(|e| &e.faces) {
+        if !seen.insert(f.postscript_name.as_str()) {
+            duplicates.insert(f.postscript_name.as_str());
+        }
+    }
+    active
+        .into_iter()
+        .filter_map(|item| {
+            // The description is localized. Resolve duplicate font data
+            // by PostScript name, as a call to local() would do.
+            let chosen = if duplicates.contains(item.name.as_str()) {
+                item.preferred()
+                    .and_then(|path| by_path.get(&path))
+                    .filter(|entry| entry.faces.iter().any(|f| f.postscript_name == item.name))
+            } else {
+                None
+            };
+            let file = chosen.or_else(|| by_path.get(&item.path))?;
+            // A variable font's named instances share its one SFNT face.
+            // Never substitute a different sibling inside a collection.
+            let face = match file.faces.as_slice() {
+                [one] => one,
+                faces => faces.iter().find(|f| f.postscript_name == item.name)?,
+            };
+            Some(Face {
+                postscript_name: item.name,
+                family: item.family,
+                style: item.style,
+                full_name: item.display,
+                ..face.clone()
+            })
+        })
+        .collect()
+}
+// Font Book and language packs can change the active registry without
+// touching a watched font folder. Coalesce both sources in the same queue.
+pub(super) fn listen(send: crossbeam_channel::Sender<()>) {
+    use objc2_core_foundation::{CFNotificationCenter, CFNotificationSuspensionBehavior};
+    use objc2_core_text::kCTFontManagerRegisteredFontsChangedNotification as CHANGED;
+    use std::{ffi::c_void, sync::OnceLock};
+    static CHANNEL: OnceLock<crossbeam_channel::Sender<()>> = OnceLock::new();
+    unsafe extern "C-unwind" fn changed(
+        _center: *mut CFNotificationCenter,
+        _observer: *mut c_void,
+        _name: *const CFString,
+        _object: *const c_void,
+        _info: *const CFDictionary,
+    ) {
+        if let Some(tx) = CHANNEL.get() {
+            let _ = tx.try_send(());
+        }
+    }
+    if CHANNEL.set(send).is_err() {
+        return;
+    }
+    // The single desktop instance and this callback live for the entire
+    // process. No pointers to borrowed or foreign data escape the call.
+    for center in [
+        CFNotificationCenter::local_center(),
+        CFNotificationCenter::distributed_center(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        unsafe {
+            center.add_observer(
+                std::ptr::addr_of!(CHANNEL).cast(),
+                Some(changed),
+                Some(CHANGED),
+                std::ptr::null(),
+                CFNotificationSuspensionBehavior::Coalesce,
+            );
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn local_registration_coalesces() {
+        use objc2_core_foundation::CFNotificationCenter;
+        use objc2_core_text::kCTFontManagerRegisteredFontsChangedNotification as CHANGED;
+        let (send, recv) = crossbeam_channel::bounded(1);
+        super::listen(send);
+        let center = CFNotificationCenter::local_center().unwrap();
+        for _ in 0..3 {
+            // The local center never notifies any other process.
+            unsafe {
+                center.post_notification(Some(CHANGED), std::ptr::null(), None, true);
+            }
+        }
+        assert_eq!(recv.try_recv(), Ok(()));
+        assert!(recv.try_recv().is_err());
+    }
+}

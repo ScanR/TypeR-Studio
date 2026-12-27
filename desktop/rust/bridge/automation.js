@@ -27,6 +27,7 @@ if (seed) {
   sessionStorage.setItem("__typerSeeded","1");
 }
 if (testOptions.harness) {
+  if(testOptions.emptyFonts)window.queryLocalFonts=async()=>[];
   if(testOptions.htmlMenu)addEventListener("DOMContentLoaded",()=>{
     const style=document.createElement("style");
     style.textContent=".desktop--mac .mbar__menus{display:flex!important}";

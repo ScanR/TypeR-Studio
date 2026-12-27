@@ -12,7 +12,10 @@ harness.boot=async function boot(o={}){
     // Three site tests target the HTML menus used on Windows and Linux.
     // Their CSS is hidden behind the native menus in a macOS window.
     const htmlMenu=/test-(one-generation|define-pattern|pattern-overlay)\.js$/.test(process.argv[1]);
-    page=await launch({...work,options:{harness:true,htmlMenu,observe:!!process.env.TRACE_RESIZE,w:o.w,h:o.h,lang:o.lang,query:o.query,dpr:o.dpr,touch:o.touch,storage}});
+    // This scenario installs its own mock font catalogue and then adds
+    // an italic face. Do not list that same face before the mock runs.
+    const emptyFonts=/test-font-instances\.js$/.test(process.argv[1]);
+    page=await launch({...work,options:{harness:true,htmlMenu,emptyFonts,observe:!!process.env.TRACE_RESIZE,w:o.w,h:o.h,lang:o.lang,query:o.query,dpr:o.dpr,touch:o.touch,storage}});
     const browser={async unrouteAll(){
       fs.rmSync(path.join(page.profile,"fixtures"),{recursive:true,force:true});
     },async close(){try{await page.close();}finally{work.remove();}}};
