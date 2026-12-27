@@ -222,7 +222,10 @@
     return segmenters.get(key);
   };
   const lettersOf = (text) => {
-    const segmenter = HAS_CLUSTERS.test(text) ? segmenterOf("grapheme") : null;
+    if (!HAS_CLUSTERS.test(text)) return Array.from(text);
+    const native = window.TypeRDesktop?.graphemes?.(text);
+    if (native) return native;
+    const segmenter = segmenterOf("grapheme");
     return segmenter ? Array.from(segmenter.segment(text), (part) => part.segment) : Array.from(text);
   };
   // Where a text can be cut between two letters: every index of a plain text (null), else the
@@ -12727,9 +12730,12 @@
   const lineModel = (layer, doc, rows = relativeLayout(layer.params.layerText, doc.resolution).wrapped) => {
     const lt = layer.params.layerText;
     const base = (lt.textStyleRange && lt.textStyleRange[0] && lt.textStyleRange[0].textStyle) || {};
+    const contains = scriptContains(layer.source);
+    const model = window.TypeRDesktop?.lineModel?.(layer, rows, base, contains,
+      { HAS_CLUSTERS, lettersOf, betweenDots, dotCut, breaksBare, spaceLost, realHyphen });
+    if (model) return model;
     const chars = [];
     const breaks = [];
-    const contains = scriptContains(layer.source);
     rows.forEach((runs, index) => {
       // A vertical text's characters say so: they are measured down their line (see lineWidth)
       runs.forEach((run) => lettersOf(run.text).forEach((ch) => chars.push(run.vertical ? { ch, style: run.style, vertical: true } : { ch, style: run.style })));
@@ -12810,8 +12816,10 @@
 
   // The layer with these breaks. A space becomes the break; inside a word, a hyphen is
   // added. The text stays where it is in its bubble, and a box grows if a line needs it.
-  const layerWithBreaks = (layer, doc, model, breaks) => {
+  const textWithBreaks = (model, breaks) => {
     const set = new Set(breaks);
+    const native = window.TypeRDesktop?.applyBreaks?.(model.chars, set, { breaksBare, spaceKey, dotCut, hyphenKey });
+    if (native) return native;
     const out = [];
     const cuts = [];
     const wordAround = (index, step) => {
@@ -12842,8 +12850,6 @@
       }
       out.push(item);
     });
-    const params = clone(layer.params);
-    const lt = params.layerText;
     const ranges = [];
     let length = 0;
     out.forEach((item) => {
@@ -12852,9 +12858,15 @@
       else ranges.push({ from: length, to: length + item.ch.length, textStyle: item.style });
       length += item.ch.length;
     });
-    lt.textKey = out.map((item) => item.ch).join("");
+    return { textKey: out.map((item) => item.ch).join(""), ranges, cuts };
+  };
+  const layerWithBreaks = (layer, doc, model, breaks) => {
+    const { textKey, ranges, cuts } = textWithBreaks(model, breaks);
+    const params = clone(layer.params);
+    const lt = params.layerText;
+    lt.textKey = textKey;
     lt.textStyleRange = ranges.length ? ranges : lt.textStyleRange;
-    lt.paragraphStyleRange.forEach((range) => { range.to = length; });
+    lt.paragraphStyleRange.forEach((range) => { range.to = textKey.length; });
     const next = Object.assign({}, layer, { params, raster: null, manualBreaks: true, cuts });
     const before = boxOf(layer, doc);
     const shape = boxShape(lt);

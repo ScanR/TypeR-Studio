@@ -3,6 +3,7 @@
 //! always wins, with the final style used for gaps and the trailing end.
 mod dimensions;
 mod edit;
+pub(super) use edit::white;
 use std::cell::RefCell;
 const MAX: usize = 1024 * 1024;
 #[derive(Default)]

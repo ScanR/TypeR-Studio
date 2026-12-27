@@ -16,6 +16,7 @@
       margin:i=>slot.current.insets(i).total,
       surface_size:i=>slot.current.size(i),
       tan:Math.tan,
+      row_end:(row,p,n,last,count,flags)=>slot.current.rowEnd(row,p,n,last,count,flags),
       join_line:(i,ptr,n,prev)=>slot.current.joinLine(i,ptr,n,prev),
       action_count:i=>slot.current.count(i),
       action_kind:(id,i)=>slot.current.kind(id,i),
@@ -247,6 +248,117 @@
     for(let i=0;i<units.length;i+=8192)out+=String.fromCharCode(...units.subarray(i,i+8192));
     return out;
   }
+  // A line panel indexes visible graphemes. Photoshop, the text cursor
+  // and all range endpoints index code units instead.
+  desktop.graphemes=text=>engine(null,api=>{
+    const ptr=api.manual_input(text.length,0,0);
+    if(!ptr)return;
+    putText(new Uint16Array(api.memory.buffer,ptr,text.length),0,text);
+    const n=api.manual_split();
+    if(!n)return;
+    const offsets=new Uint32Array(api.memory.buffer,api.manual_breaks(),n);
+    const result=new Array(n);
+    for(let i=0,from=0;i<n;i++){
+      result[i]=text.slice(from,offsets[i]);from=offsets[i];
+    }
+    return result;
+  });
+  desktop.lineModel=(layer,rows,base,contains,lib)=>{
+    if(rows.length>textLimit)return;
+    const refs=[],text=[],ends=[];
+    for(const row of rows){
+      for(const run of row){
+        if(typeof run.text!=="string")return;
+        refs.push(run);text.push(run.text);
+      }
+      ends.push(refs.length);
+    }
+    const joined=text.join("");
+    const controls={
+      rowEnd(row,ptr,length,last,n,flags){
+        const word=new Uint16Array(controls.memory.buffer,ptr,length);
+        const prev=stringOf(word.subarray(length-last));
+        const first=ends[row],after=ends[row+1];
+        const following=first+1===after?text[first]:text.slice(first,after).join("");
+        if(lib.betweenDots(prev,following[0])&&layer.cuts?.includes(lib.dotCut(n)))return 0;
+        if(following&&lib.breaksBare(prev,lib.lettersOf(following.slice(0,16))[0])){
+          if(flags&2||(!contains&&!layer.cuts?.length))return 0;
+          const left=stringOf(layer.cuts?.length?word:word.subarray(Math.max(0,length-8)));
+          return +lib.spaceLost(left,/^\S*/.exec(following)[0],contains,layer.cuts);
+        }
+        if(prev==="-"){
+          const left=stringOf(word.subarray(0,length-1));
+          return lib.realHyphen(left,/^\S*/.exec(following)[0],contains,layer.params.layerText.textKey,layer.cuts)?0:2;
+        }
+        return 1;
+      }
+    };
+    return engine(controls,api=>{
+      const ptr=api.manual_input(joined.length,refs.length,rows.length);
+      if(!ptr)return;
+      controls.memory=api.memory;
+      putText(new Uint16Array(api.memory.buffer,ptr,joined.length),0,joined);
+      const runs=new Uint32Array(api.memory.buffer,api.manual_runs(),refs.length*3);
+      const blocks=new Uint32Array(api.memory.buffer,api.manual_rows(),rows.length*2);
+      for(let i=0,at=0;i<text.length;i++){
+        runs[3*i]=at+=text[i].length;
+        runs[3*i+1]=+lib.HAS_CLUSTERS.test(text[i]);
+      }
+      for(let i=0;i<rows.length;i++){
+        blocks[i*2]=ends[i];
+        blocks[i*2+1]=(rows[i].hyphenated?1:0)|(rows[i].bare?2:0);
+      }
+      const result=api.manual_model();
+      if(!result)return;
+      const n=api.manual_letters();
+      const data=new Uint32Array(api.memory.buffer,result,n*3);
+      const chars=new Array(n);
+      for(let i=0;i<n;i++){
+        const key=data[3*i+2],run=refs[key&0x7fffffff];
+        if(key>>>31)chars[i]={ch:" ",style:run.style||base};
+        else {
+          const ch=joined.slice(data[3*i],data[3*i+1]),style=run.style;
+          chars[i]=run.vertical?{ch,style,vertical:true}:{ch,style};
+        }
+      }
+      return {chars,breaks:Array.from(new Uint32Array(api.memory.buffer,api.manual_breaks(),api.manual_count()))};
+    });
+  };
+  desktop.applyBreaks=(chars,set,lib)=>engine(null,api=>{
+    const n=chars.length;
+    if(n>textLimit)return;
+    const text=chars.map(item=>item.ch).join("");
+    const ptr=api.manual_input(text.length,n,0);
+    if(!ptr)return;
+    putText(new Uint16Array(api.memory.buffer,ptr,text.length),0,text);
+    const runs=new Uint32Array(api.memory.buffer,api.manual_runs(),n*3);
+    for(let i=0,end=0,style=0;i<n;i++){
+      const item=chars[i],previous=i&&chars[i-1];
+      if(!previous||previous.style!==item.style)style=i;
+      runs[i*3]=end+=item.ch.length;
+      runs[i*3+1]=style;
+      let flags=0;
+      if(i&&set.has(i)){
+        const before=previous.ch===" "?chars[i-2]:previous;
+        flags=before&&lib.breaksBare(before.ch,item.ch)?3:1;
+      }
+      runs[i*3+2]=flags;
+    }
+    const out=api.manual_apply();
+    if(!out)return;
+    const textKey=stringOf(new Uint16Array(api.memory.buffer,out,api.manual_size()));
+    const data=new Uint32Array(api.memory.buffer,api.manual_ranges(),api.manual_range_count()*3);
+    const marks=new Uint32Array(api.memory.buffer,api.manual_cuts(),api.manual_cut_count()*4);
+    const ranges=[],cuts=[];
+    for(let i=0;i<data.length;i+=3)ranges.push({from:data[i],to:data[i+1],textStyle:chars[data[i+2]].style});
+    for(let i=0;i<marks.length;i+=4){
+      const kind=marks[i],a=marks[i+1],b=marks[i+2],c=marks[i+3];
+      if(kind===1)cuts.push(lib.spaceKey(text.slice(a,b),text.slice(b+1,c)));
+      else if(kind===2)cuts.push(lib.dotCut(a));
+      else cuts.push(lib.hyphenKey(text.slice(a,b),text.slice(b,c)));
+    }
+    return {textKey,ranges,cuts};
+  });
   desktop.boxScale=(before,after)=>engine(null,api=>{
     const a=before.textStyleRange,b=after.textStyleRange;
     const n=Math.min((before.textKey||"").length,(after.textKey||"").length);

@@ -38,7 +38,7 @@ fn locate(before: &[u16], after: &[u16], start: usize, end: usize) -> [u32; 4] {
 }
 
 // Word separators follow ECMAScript's \s, including U+FEFF and excluding U+0085.
-fn white(c: u16) -> bool {
+pub(crate) fn white(c: u16) -> bool {
     matches!(c,9..=13 |32|160|0x1680|0x2000..=0x200a|0x2028|0x2029|0x202f|0x205f|0x3000|0xfeff)
 }
 impl Edit {

@@ -6,3 +6,6 @@ publish = false
 
 [lib]
 crate-type = ["cdylib", "rlib"]
+[dependencies]
+# Unicode 17 matches the editor's saved caret positions and line cuts.
+unicode-segmentation = "=1.13.3"

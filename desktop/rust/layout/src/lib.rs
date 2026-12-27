@@ -8,6 +8,7 @@ mod bidi;
 mod frame;
 mod history;
 mod hyphens;
+mod lines;
 mod paragraph;
 mod recover;
 mod row;
@@ -19,6 +20,14 @@ mod host {
     #[link(wasm_import_module = "measure")]
     unsafe extern "C" {
         pub safe fn width(from: usize, to: usize, mode: u32) -> f64;
+        pub safe fn row_end(
+            row: usize,
+            ptr: usize,
+            length: usize,
+            last: usize,
+            count: usize,
+            flags: u32,
+        ) -> u32;
         pub safe fn join_line(index: usize, ptr: usize, length: usize, previous: u32) -> u32;
         pub safe fn tan(radians: f64) -> f64;
         pub safe fn margin(index: usize) -> f64;
@@ -41,6 +50,16 @@ mod host {
         unreachable!()
     }
     pub fn surface_size(_i: u32) -> f64 {
+        unreachable!()
+    }
+    pub fn row_end(
+        _row: usize,
+        _ptr: usize,
+        _length: usize,
+        _last: usize,
+        _count: usize,
+        _flags: u32,
+    ) -> u32 {
         unreachable!()
     }
     pub fn join_line(_index: usize, _ptr: usize, _length: usize, _previous: u32) -> u32 {
