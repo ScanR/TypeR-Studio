@@ -109,6 +109,15 @@ impl Studio {
             name if name.starts_with("recovery/") => {
                 return self.recovery.request(&name[9..], args, body);
             }
+            "layout" => {
+                return Ok(Output::Bytes(
+                    include_bytes!(concat!(
+                        env!("OUT_DIR"),
+                        "/wasm/wasm32-unknown-unknown/production/typer_layout.wasm"
+                    ))
+                    .to_vec(),
+                ));
+            }
             "raster" => return Ok(Output::Bytes(raster(args["scalar"] == true)?)),
             "flow" => return crate::flow::inspect(&self.files, args),
             "decode/psd-text" => {

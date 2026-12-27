@@ -93,6 +93,8 @@ fn main() {
             .compile()
             .expect("Embedding the Windows icon and version");
     }
+    println!("cargo:rerun-if-changed=layout/src");
+    println!("cargo:rerun-if-changed=layout/Cargo.toml");
     println!("cargo:rerun-if-changed=glyphs/src");
     println!("cargo:rerun-if-changed=glyphs/build.rs");
     println!("cargo:rerun-if-changed=glyphs/Cargo.toml");
@@ -115,7 +117,7 @@ fn main() {
         let mut cargo = Command::new(env::var_os("CARGO").unwrap());
         cargo.args(["build", "--lib", "--locked", "--package", "typer-raster"]);
         if !simd {
-            cargo.args(["--package", "typer-glyphs"]);
+            cargo.args(["--package", "typer-glyphs", "--package", "typer-layout"]);
         }
         let stack = "-Clink-arg=-zstack-size=262144";
         let flags = if simd {

@@ -1,5 +1,5 @@
 [workspace]
-members = ["engine", "raster", "glyphs"]
+members = ["engine", "raster", "glyphs", "layout"]
 resolver = "3"
 
 [package]

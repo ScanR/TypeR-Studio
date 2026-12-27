@@ -43,7 +43,7 @@ const desktop = {
       document.getElementById("stage")?.focus({preventScroll:true});
     // Opening a document can trigger a preset, preflight or a detection
     // request as soon as the host sees ready. Include Wasm compilation.
-    desktop.rasterReady.then(()=>send("ready"));
+    Promise.all([desktop.rasterReady,desktop.layoutReady]).then(()=>send("ready"));
   },
   setMenu:model=>send("menu",model),
   menuSubmenus:true,

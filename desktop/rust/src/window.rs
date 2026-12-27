@@ -172,6 +172,7 @@ fn init(studio: &Studio) -> String {
     setup.push_str(include_str!("../bridge/clipboard.js"));
     setup.push_str(include_str!("../bridge/engine.js"));
     setup.push_str(include_str!("../bridge/raster.js"));
+    setup.push_str(include_str!("../bridge/layout.js"));
     setup.push_str(include_str!("../bridge/tiles.js"));
     setup.push_str(include_str!("../bridge/psd.js"));
     setup.push_str(include_str!("../bridge/local-ai.js"));

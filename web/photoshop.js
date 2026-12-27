@@ -691,6 +691,8 @@
   // comic has: no embeddings, no isolates. Odd levels read from right to left. A mark and the
   // second half of an emoji go with the letter before them.
   const levelsOf = (text, rtl) => {
+    const native = window.TypeRDesktop?.layout?.levels(text, rtl, bidiClassOf, CARRIED);
+    if (native) return native;
     const base = rtl ? "r" : "l";
     const kinds = [];
     let strong = base;
@@ -730,6 +732,8 @@
   // The order things at these levels show in, from left to right: from the highest level down
   // to the lowest odd one, each stretch at that level or higher is turned round
   const showOrder = (levels) => {
+    const native = window.TypeRDesktop?.layout?.order(levels);
+    if (native) return native;
     const order = levels.map((level, i) => i);
     const highest = Math.max(0, ...levels);
     const lowestOdd = Math.min(...levels.map((level) => (level % 2 ? level : Infinity)), highest % 2 ? highest : highest - 1);
@@ -783,16 +787,23 @@
     line.m.placed.forEach((item) => {
       const text = item.text || "";
       if (!text) return;
-      const levels = levelsOf(text, rtl);
-      const letters = [];
-      let at = 0;
-      lettersOf(text).forEach((letter) => {
-        letters.push({ from: at, to: at + letter.length, level: levels[at] });
-        at += letter.length;
-      });
+      const clusters = lettersOf(text);
       setRunFont(measureCtx, item.run.style, item.size);
       measureCtx.textAlign = "left";
       const widthOf = (part) => measureCtx.measureText(shownText({ text: part, style: item.run.style })).width;
+      const native = window.TypeRDesktop?.layout?.boxes(text, rtl, line.x + item.x, item.w, clusters, bidiClassOf, CARRIED, RTL_LETTER,
+        (a, b, flags) => widthOf((flags & 1 ? "\u200D" : "") + text.slice(a, b) + (flags & 2 ? "\u200D" : "")));
+      if (native) {
+        for (let i = 0; i < native.length; i += 3) boxes.push({ left: native[i], right: native[i + 1], rtl: Boolean(native[i + 2]) });
+        return;
+      }
+      const levels = levelsOf(text, rtl);
+      const letters = [];
+      let at = 0;
+      clusters.forEach((letter) => {
+        letters.push({ from: at, to: at + letter.length, level: levels[at] });
+        at += letter.length;
+      });
       const joins = (k) => k >= 0 && k < text.length && RTL_LETTER.test(text[k]);
       for (let i = 0; i < letters.length; ) {
         let j = i;
@@ -947,16 +958,12 @@
       lines.push(line);
     };
     const lettersIn = (from, to) => (text.slice(from, to).match(/[\p{L}\p{N}]/gu) || []).length;
-    // Where the word around `at`, which ends at `end`, can be cut with a hyphen so that the
-    // line from `lineStart` fits, the latest such place; -1 when none
-    const hyphenCut = (lineStart, at, end) => {
-      if (!hyphenRules) return -1;
-      let start = at;
-      while (start > 0 && !isGap(text[start - 1])) start--;
+    // Look up the dictionary only for a word that overflows its current line.
+    const candidates = (start, end) => {
       const word = text.slice(start, end);
       const counted = word.replace(UNCOUNTED_BEFORE, "").replace(UNCOUNTED_AFTER, "");
-      if (Array.from(counted).length <= hyphenRules.wordSize) return -1;
-      if (!hyphenRules.capitalized && /^\p{Lu}/u.test(counted)) return -1;
+      if (Array.from(counted).length <= hyphenRules.wordSize) return [];
+      if (!hyphenRules.capitalized && /^\p{Lu}/u.test(counted)) return [];
       // Each run of letters has its own syllables: none is cut next to a hyphen or an
       // apostrophe of the word ("aujourd'hui" cuts at "au-", not at "aujour-")
       const cuts = [];
@@ -967,8 +974,48 @@
         if (language === "fr" && UNCUT_ELISIONS.test(part[0]) && /^['’]/.test(text.slice(from + part[0].length))) continue;
         if (language) window.TypeRHyphenation.patternCuts(part[0], language).forEach((point) => cuts.push(from + point));
       }
-      cuts.sort((a, b) => b - a);
-      for (const cut of cuts) {
+      return cuts.sort((a, b) => b - a);
+    };
+    const composer = window.TypeRDesktop?.layout;
+    if (composer) {
+      // Avoid building temporary runs and caret boxes for every prefix
+      // in a uniformly formatted paragraph.
+      const single = runs.length === 1 && !runs[0].vertical && !runs[0].style.kerning && !text.includes("\t") && !hanging;
+      const style = single && runs[0].style;
+      const size = single && sizePxOf(style, resolution);
+      const scale = single && (style.horizontalScale || 100) / 100;
+      const tracking = style?.tracking ? (style.tracking / 1000) * size * scale : 0;
+      if (single) {
+        setRunFont(measureCtx, style, size);
+        measureCtx.textAlign = "left";
+      }
+      const measure = (from, to, mode) => {
+        if (single) {
+          const advance = (s) => runMetrics(shownText({ text: s, style }), style, size).width * scale;
+          if (mode === 2) return advance(text.slice(from, to + 1)) - advance(text[to]) - tracking;
+          if (from === to) return 0;
+          return advance(text.slice(from, to) + (mode ? "-" : "")) - tracking;
+        }
+        if (mode === 2) return measureRuns(sliceRuns(runs, from, to + 1), resolution).advance -
+          measureRuns(sliceRuns(runs, to, to + 1), resolution).advance - trailingTracking(measureRuns(sliceRuns(runs, to - 1, to), resolution));
+        return setWidth(mode ? withHyphen(from, to) : sliceRuns(runs, from, to));
+      };
+      const rows = composer.wrap(text, hyphenRules, width, indent, starts, soft, { width: measure, insets, cuts: candidates });
+      if (rows) {
+        for (let i = 0; i < rows.length; i += 3) {
+          const from = rows[i], to = rows[i + 1], mode = rows[i + 2];
+          const line = mode === 1 ? withHyphen(from, to) : sliceRuns(runs, from, to);
+          if (mode === 2) line.bare = true;
+          lines.push(line);
+        }
+        return lines;
+      }
+    }
+    const hyphenCut = (lineStart, at, end) => {
+      if (!hyphenRules) return -1;
+      let start = at;
+      while (start > 0 && !isGap(text[start - 1])) start--;
+      for (const cut of candidates(start, end)) {
         if (cut <= lineStart || cut <= at || lettersIn(start, cut) < hyphenRules.pre || lettersIn(cut, end) < hyphenRules.post) continue;
         if (setWidth(withHyphen(lineStart, cut)) <= room(lineStart)) return cut;
       }
@@ -12499,6 +12546,28 @@
   };
 
   // The width of some of those characters, for the window's automatic line counts
+  // Widths for the automatic breaks of one uniformly styled speech balloon.
+  // Keep the text whole while picking line boundaries. A grapheme need not
+  // be one UTF-16 unit, so build the actual start offsets once.
+  const lineMeter = (chars, doc) => {
+    const style = chars[0]?.style;
+    if (!style || style.kerning || chars.some(item => item.style !== style || item.vertical || item.ch.includes("\t"))) return null;
+    const offsets = [0];
+    let text = "";
+    for (const item of chars) {
+      text += item.ch;
+      offsets.push(text.length);
+    }
+    const size = sizePxOf(style, doc.resolution);
+    const scale = (style.horizontalScale || 100) / 100;
+    setRunFont(measureCtx, style, size);
+    measureCtx.textAlign = "left";
+    return (from, to) => {
+      if (from === to) return 0;
+      const shown = shownText({ text: text.slice(offsets[from], offsets[to]), style });
+      return runMetrics(shown, style, size).width * scale;
+    };
+  };
   const lineWidth = (chars, doc) => {
     const runs = [];
     chars.forEach((item) => {
@@ -22280,7 +22349,7 @@
     turnedFrame,
     straightOf,
     lineModel, layerWithBreaks, harmonized, wrapWords,
-    lineWidth,
+    lineWidth, lineMeter,
     layoutLayer,
     caretLines,
     // "rtl" or "ltr": how a text's paragraph runs (see directionOf)
