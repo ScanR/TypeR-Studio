@@ -126,6 +126,8 @@ impl Studio {
             }
             "raster" => return Ok(Output::Bytes(raster(args["scalar"] == true)?)),
             "flow" => return crate::flow::inspect(&self.files, args),
+            "decode/text-block" => crate::psd::text::read(args)?,
+            "encode/text-block" => crate::psd::text::write(args)?,
             "decode/psd-text" => {
                 return Ok(Output::Bytes(crate::psd::metadata::read(
                     &self.files,

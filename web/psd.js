@@ -377,7 +377,9 @@
           const pair = said("11");
           const alternates = said("20");
           const spoken = said("38");
-          for (let i = 0, length = wordOf(dig(run, "1")) || 0; i < length; i++) {
+          const length = wordOf(dig(run, "1")) || 0;
+          if (!Number.isSafeInteger(length) || length < 0 || length > (1 << 24) - kerning.length) throw new Error("invalid text run");
+          for (let i = 0; i < length; i++) {
             kerning.push(pair);
             contextual.push(alternates);
             language.push(spoken);
@@ -1297,7 +1299,7 @@
     const engine = PS();
     const layers = [];
     const fontNames = [];
-    const textBlock = textBlockOf(psd);
+    const textBlock = (await window.TypeRDesktop?.readPsdType?.(psd.engineData)) ?? textBlockOf(psd);
     const notes = { adjustments: 0, depth: psd.bitsPerChannel || 8, colorMode: psd.colorMode };
 
     const common = (node, parent) => ({
@@ -1551,7 +1553,7 @@
     const info = psd.imageResources && psd.imageResources.resolutionInfo;
     const doc = { width: psd.width, height: psd.height, resolution: (info && info.horizontalResolution) || 72 };
     const layers = [];
-    const textBlock = textBlockOf(psd);
+    const textBlock = (await window.TypeRDesktop?.readPsdType?.(psd.engineData)) ?? textBlockOf(psd);
     // Where each one sits, and whether it shows, groups included: TextShapeR's training needs both
     const walk = (children, parentPath, parentVisible) => (children || []).forEach((node) => {
       const name = node.name || "";
@@ -2857,7 +2859,8 @@
     const psb = /\.psb$/i.test(target) || doc.width > 30000 || doc.height > 30000;
     // The document's text block: kept, completed or made for the texts written here that
     // need it; else left out, as the PSD library does for a file whose texts changed
-    const block = textBlockOut(root, flags.written);
+    const nativeBlock = await window.TypeRDesktop?.writePsdType?.(root, flags.written, () => base64Of(blockBytes(blockFromSource(BLOCK_FRESH))));
+    const block = nativeBlock ?? textBlockOut(root, flags.written);
     const options = { psb, invalidateTextLayers: flags.editedText && !block, trimImageData: true, noBackground: !(bottom && bottom.isBackground), logMissingFeatures: false };
     try {
       return await encode(root, options, composite, readPixels);

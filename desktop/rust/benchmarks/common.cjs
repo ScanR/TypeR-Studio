@@ -10,7 +10,9 @@ const executables={
 };
 async function start(target,profile,env={}) {
   const before=sample();
-  const app=await launch({profile,exe:executables[target],env:{TYPER_TEST:"1",...env}});
+  // Both production applications pick the local system language. An
+  // explicit test locale also changes new layers' hyphenation and PSD.
+  const app=await launch({profile,exe:executables[target],env:{TYPER_TEST:"1",...env},options:{lang:""}});
   app.memory=()=>sample(app.child.pid,before);
   app.initial={alive:app.events.find(e=>e.event==="alive").elapsed,ready:app.bootMs};
   return app;

@@ -138,3 +138,59 @@
     };
   };
 }
+// Pass one compact set of character ranges per edited layer. Keep the
+// unedited Photoshop records out of the request, except for their model
+// number and text used to verify ownership of that model.
+{
+  let original;
+  const index=n=>Number.isSafeInteger(n)&&n>=0?n:null;
+  desktop.readPsdType=async block=>{
+    if(!block||typeof block!=="string")return [];
+    try{return await call("decode/text-block",{block});}
+    catch{return null;}
+  };
+  desktop.writePsdType=async (root,written,template)=>{
+    const existing=typeof root.engineData==="string"&&!!root.engineData;
+    if(!written.size)return existing;
+    const kept=[],edited=[],edits=[];
+    const visit=nodes=>{
+      for(const node of nodes||[]){
+        if(node.text&&!written.has(node))kept.push(node);
+        if(node.children)visit(node.children);
+      }
+    };
+    visit(root.children);
+    const ps=window.TypeRPhotoshop;
+    const style=s=>[!!s&&s.autoKern==="opticalKern"&&!s.kerning,!s||s.contextualLigatures!==false,
+        ps.textLanguageBlockNumber(s&&s.textLanguage)];
+    for(const [node,layer]of written){
+      const lt=layer.params.layerText,all=lt.textStyleRange||[];
+      const first=all[0]?.textStyle;
+      const split=node.text.styleRuns&&lt.textKey;
+      const ranges=split?all.map(r=>[r.from,r.to,style(r.textStyle)]):[];
+      const paragraph=lt.paragraphStyleRange?.[0]?.paragraphStyle;
+      const way=ps.verticalOf(lt)?null:ps.textDirectionOf(lt)==="rtl"?1:
+        paragraph?.directionType==="dirLeftToRight"?0:null;
+      const attributes={prior:index(layer.raw?.text?.index),ranges,way,fallback:style(split?null:first)};
+      edits.push({attributes,text:node.text});
+      edited.push(node);
+    }
+    const block=existing?root.engineData:(original??=template());
+    let result;
+    try{
+      result=await call("encode/text-block",{existing,block,edits,
+        kept:kept.map(n=>[index(n.text.index),String(n.text.text||"")])});
+    }catch{return;}
+    if(result?.indices?.length!==edited.length||result?.valid?.length!==kept.length)return;
+    const unnumber=node=>{node.text={...node.text,index:-1};};
+    kept.forEach((node,i)=>{if(!result.valid[i])unnumber(node);});
+    edited.forEach((node,i)=>{
+      const assigned=result.indices[i];
+      if(assigned<0)unnumber(node);
+      else node.text.index=assigned;
+    });
+    if(result.block)root.engineData=result.block;
+    else delete root.engineData;
+    return !!result.block;
+  };
+}
