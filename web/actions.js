@@ -1356,14 +1356,23 @@
   // Playback Options' single state of history: where each open page's history stood, and,
   // once played, what the action made on each as one state named after it (on a page it
   // opened, all but its first state)
-  const historyMarks = () => new Map(app.docs.map((d) => [d, d.history[d.historyIndex].id]));
+  // Keep the existing entries by reference, not a second copy of their pixels.
+  // An action may itself use Undo and Redo, so it needs normal history until it ends.
+  const historyMark = (doc) => {
+    if (!playback.single) return null;
+    if (doc === app.doc) ops.sealHistory(doc);
+    return doc.history.slice(0, doc.historyIndex + 1);
+  };
+  const historyMarks = (only) => playback.single &&
+    new Map(app.docs.map((doc) => [doc, only && only !== doc ? null : historyMark(doc)]));
   const groupHistory = (marks, action, only) => {
     if (!playback.single) return;
     const name = fill(T("Action: {name}"), { name: ATN.displayName(action.name) });
     app.docs.forEach((d) => {
       if (only && d !== only && marks.has(d)) return;
-      const from = marks.has(d) ? marks.get(d) : d.history[0] && d.history[0].id;
-      if (from) ops.groupHistory(d, from, name);
+      const prefix = marks.get(d) || [d.openStep || d.history[0]];
+      const from = prefix[prefix.length - 1]?.id;
+      if (from) ops.groupHistory(d, from, name, prefix);
     });
   };
 
@@ -1453,7 +1462,7 @@
         A.switchDoc(page);
         run.doc = page;
         await host.nextPaint();
-        const marks = historyMarks();
+        const marks = historyMarks(page);
         try {
           await playSteps(action, run);
           report.done++;
@@ -1487,14 +1496,14 @@
   const playForBatch = async (action, page) => {
     const run = { action, many: true, depth: 0, stop: false, doc: page, pace: { started: false }, summary: newSummary(), cancelled: () => false };
     if (app.doc !== page) A.switchDoc(page);
-    const from = page.history[page.historyIndex].id;
+    const prefix = historyMark(page);
     try {
       await playSteps(action, run);
       return { error: null, summary: run.summary };
     } catch (error) {
       return { error: error.message || String(error), summary: run.summary };
     } finally {
-      if (playback.single) ops.groupHistory(page, from, fill(T("Action: {name}"), { name: ATN.displayName(action.name) }));
+      if (prefix) ops.groupHistory(page, prefix[prefix.length - 1].id, fill(T("Action: {name}"), { name: ATN.displayName(action.name) }), prefix);
     }
   };
 

@@ -20854,13 +20854,27 @@
     },
     // An action played as one state of history (Playback Options): what it made after the
     // state `fromId`, as one state named `name`. The last state stays itself, with its id, so a
-    // page saved at the end stays saved. Nothing when the action changed nothing, or when the
-    // state it started from is gone (past the history's length).
-    groupHistory(doc, fromId, name) {
+    // page saved at the end stays saved. Intermediate steps may have pushed older entries
+    // out of the list. Reapply the usual limits to the final, grouped history instead.
+    groupHistory(doc, fromId, name, prefix) {
       if (!doc) return false;
       const from = doc.history.findIndex((entry) => entry.id === fromId);
+      if (prefix?.length > from + 1 && prefix[prefix.length - 1].id === fromId && doc.historyIndex > from) {
+        const last = doc.history[doc.historyIndex];
+        if (!last || prefix.includes(last)) return false;
+        last.name = name;
+        last.coalesce = null;
+        doc.history.splice(0, doc.history.length, ...prefix.slice(1 - MAX_HISTORY), last);
+        doc.historyIndex = doc.history.length - 1;
+        trimHistory(doc);
+        emit("history");
+        return true;
+      }
       if (from < 0 || doc.historyIndex <= from + 1) {
-        if (from >= 0 && doc.historyIndex === from + 1) doc.history[from + 1].name = name;
+        if (from >= 0 && doc.historyIndex === from + 1) {
+          doc.history[from + 1].name = name;
+          doc.history[from + 1].coalesce = null;
+        }
         emit("history");
         return false;
       }
