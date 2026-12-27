@@ -200,6 +200,18 @@ const read = async ({ buffer, textOnly, decoder, indexed }) => {
   }
   let psd = lib.readPsd(bytes, { useRawData: true, useImageData: true, skipCompositeImageData: true, skipThumbnail: true, logMissingFeatures: false });
   if (psd.children && psd.children.length) {
+    // A native compositor can compile alongside the channel decoder.
+    // The notification carries no layer data and has no job id.
+    if (self.location.search === "?typer-rust=1" && psd.width * psd.height >= 262144) {
+      let count = 0, mixed = false;
+      for (const layer of psd.children) {
+        if (layer.children || layer.clipping || layer.text || layer.effects || layer.adjustment || layer.mask || layer.vectorMask || layer.placedLayer) break;
+        if (layer.hidden || !layer.rawData) continue;
+        count++;
+        mixed ||= layer.opacity < 1 || Boolean(layer.blendMode && layer.blendMode !== "normal");
+      }
+      if (mixed && count > 1) self.postMessage({ type: "psd-layers", width: psd.width, height: psd.height });
+    }
     await decodeLayers(psd.children, bytes, decoder, indexed);
     delete psd.rawCompositeData;
     delete psd.rawCompositeDataInfo;

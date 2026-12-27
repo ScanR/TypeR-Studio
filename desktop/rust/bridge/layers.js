@@ -4,6 +4,7 @@
   const modes=["source-over","multiply","screen","darken","lighten","exclusion","difference","overlay","hard-light","lighter","soft-light","color-burn","color-dodge","hue","saturation","color","luminosity","source-atop"];
   const heavy=new Set(["color-burn","color-dodge","soft-light","hue","saturation","color","luminosity"]);
   const budget=36*1024*1024; // texels, including the output surface
+  const uploads=new WeakMap();
   function compositor(){
     const surface=document.createElement("canvas");
     surface.width=surface.height=1;
@@ -23,7 +24,8 @@
     attach(gl.FRAGMENT_SHADER,FRAGMENT);
     gl.linkProgram(program);
     const key=name=>gl.getUniformLocation(program,name);
-    let mode,opacity,software,origin,extent,started=false;
+    let mode,opacity,software,origin,extent,straightSource,straightBase,started=false;
+    const straight=new WeakSet();
     function ready(){
       if(gl.isContextLost())throw Error("Context lost");
       if(started)return true;
@@ -31,6 +33,7 @@
       if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
       gl.useProgram(program);
       mode=key("mode");opacity=key("opacity");software=key("software");origin=key("origin");extent=key("extent");
+      straightSource=key("straightSource");straightBase=key("straightBase");
       gl.uniform1i(key("backdrop"),0);gl.uniform1i(key("source"),1);
       gl.disable(gl.DITHER);
       gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);
@@ -52,8 +55,9 @@
     // later be committed again without changing its canvas identity.
     // Even a small software patch must invalidate its previous GPU data.
     function invalidate(rows){
-      if(!(retained.length||snapshot||prefix)||!rows.some(r=>!r.static))return;
+      if(!rows.some(r=>!r.static))return;
       const mutable=new Set(rows.filter(r=>!r.static).map(r=>r.canvas));
+      for(const canvas of mutable)uploads.delete(canvas);
       const outdated=e=>mutable.has(e.image.deref());
       if(snapshot?.some(outdated))snapshot=null;
       if(prefix?.rows.some(outdated))prefix=null;
@@ -103,6 +107,26 @@
         frames.push(f);
       }
     }
+    // The PSD worker has just handed us unassociated RGBA bytes. Upload
+    // them as-is, before the temporary array can be reclaimed. Fetching
+    // the same pixels back from the new canvas would serialize the CPU,
+    // the graphics process and every texture upload.
+    function upload(texture,row){
+      const {canvas}=row;
+      const data=row.static&&uploads.get(canvas)?.deref();
+      if(data&&data.byteLength===canvas.width*canvas.height*4){
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
+        gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,
+          new Uint8Array(data.buffer,data.byteOffset,data.byteLength));
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
+        straight.add(texture);
+      }else{
+        gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,canvas);
+        straight.delete(texture);
+      }
+    }
     function bind(row){
       const {canvas}=row;
       gl.activeTexture(gl.TEXTURE1);
@@ -129,7 +153,7 @@
         texture=scratch ||= plane(w,h);
         gl.bindTexture(gl.TEXTURE_2D,texture);
       }
-      gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,canvas);
+      upload(texture,row);
       return texture;
     }
     function render(width,height,rows,rect){
@@ -149,7 +173,7 @@
       let i=0;
       // Either the destination is already known to be empty, or the
       // caller supplies its previous pixels as the first opaque pass.
-      let read=0;
+      let read=0,raw=false;
       const first=rows[0];
       if(prefix){
         read=prefix.read;
@@ -165,8 +189,9 @@
         if(cached&&cached!==scratch)gl.bindTexture(gl.TEXTURE_2D,cached);
         else{
           gl.bindTexture(gl.TEXTURE_2D,planes[0]);
-          gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,first.canvas);
+          upload(planes[0],first);
         }
+        raw=straight.has(cached&&cached!==scratch?cached:planes[0]);
         i=1;
       }else{
         gl.bindFramebuffer(gl.FRAMEBUFFER,frames[0]);
@@ -184,7 +209,10 @@
           prefix={rows:record(rows.slice(0,-1)),read};
         }
         gl.bindFramebuffer(gl.FRAMEBUFFER,last?null:frames[next]);
-        bind(r);
+        const input=bind(r);
+        gl.uniform1i(straightBase,raw?1:0);
+        gl.uniform1i(straightSource,straight.has(input)?1:0);
+        raw=false;
         gl.uniform1ui(mode,r.mode);gl.uniform1ui(opacity,r.opacity);
         gl.uniform1i(software,r.software?1:0);
         gl.uniform2i(origin,r.x,h-r.y-r.canvas.height);gl.uniform2i(extent,r.canvas.width,r.canvas.height);
@@ -196,9 +224,55 @@
       if(!rect&&rows.every(r=>r.static))snapshot=record(rows);
       return surface;
     }
-    return {render,drop,invalidate,cached,retainedFrame};
+    // Submit immutable uploads while the rest of the PSD is still being
+    // prepared. Do not warm a texture which cannot stay in this cache.
+    function stage(width,height,canvas){
+      const size=canvas.width*canvas.height;
+      if(canvas.width>width||canvas.height>height||size<65536||size>budget-4*width*height)return;
+      resize(width,height);
+      bind({canvas,static:true});
+    }
+    return {render,drop,invalidate,cached,retainedFrame,stage};
   }
   let gpu,release,disabled=false;
+  function expire(){
+    clearTimeout(release);
+    release=setTimeout(()=>gpu?.drop(),2600);
+  }
+  desktop.prepareStack=(w,h)=>{
+    if(disabled||gpu||w*h<262144||w*h>budget/4||w>16384||h>16384)return;
+    try{gpu=compositor();}
+    catch{disabled=true;}
+  };
+  desktop.layerUploads=psd=>{
+    const {width:w,height:h}=psd;
+    if(disabled||!psd.children?.length||w*h<262144||w*h>budget/4||w>16384||h>16384)return;
+    const targets=new Set();
+    let mixed=false;
+    for(const node of psd.children){
+      if(node.children||node.clipping||node.text||node.effects||node.adjustment||node.mask||node.vectorMask||node.placedLayer)break;
+      if(node.hidden||!node.imageData)continue;
+      targets.add(node);
+      mixed ||= node.opacity<1||!!(node.blendMode&&node.blendMode!=="normal");
+    }
+    if(!mixed||targets.size<2)return;
+    // Compile while the editor is creating the layer canvases. No extra
+    // context at launch, for a single scan or for a plain lettering PSD.
+    desktop.prepareStack(w,h);
+    if(!gpu)return;
+    expire();
+    let remaining=budget-4*w*h;
+    return node=>{
+      if(disabled||!targets.has(node))return;
+      const {data,width,height}=node.imageData;
+      if(!(data instanceof Uint8ClampedArray)||node.canvas?.width!==width||node.canvas.height!==height)return;
+      uploads.set(node.canvas,new WeakRef(data));
+      if(width*height>remaining)return;
+      remaining-=width*height;
+      try{gpu.stage(w,h,node.canvas);}
+      catch{disabled=true;gpu.drop();}
+    };
+  };
   function show(ctx,canvas,left,top,right,bottom){
     const w=right-left,h=bottom-top;
     ctx.save();
@@ -240,14 +314,13 @@
     }
     if(!cost)return reuse&&desktop.paintPatches(ctx,rows,keep,rect);
     const base=commands[0];
-    if(!keep&&base.mode===0&&base.opacity===255&&base.x===0&&base.y===0&&base.canvas.width===w&&base.canvas.height===h&&base.static)base.base=true;
+    if(!keep&&commands.length>1&&base.mode===0&&base.opacity===255&&base.x===0&&base.y===0&&base.canvas.width===w&&base.canvas.height===h&&base.static)base.base=true;
     else if(keep)commands.unshift({canvas:ctx.canvas,x:0,y:0,base:true,static:false});
     try{
       let canvas=reuse&&gpu.cached(w,h,commands);
       if(reuse&&!canvas&&desktop.paintPatches(ctx,rows,keep,rect))return true;
       gpu ||= compositor();
-      clearTimeout(release);
-      release=setTimeout(()=>gpu?.drop(),2600);
+      expire();
       canvas ||= gpu.render(w,h,commands,rect&&{left,right,top,bottom});
       return canvas?show(ctx,canvas,left,top,right,bottom):false;
     }catch{

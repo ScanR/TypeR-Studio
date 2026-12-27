@@ -63,7 +63,13 @@
       if(result>=0)return !!result;
     }catch{ /* A canvas may have been discarded. */ }
   };
-  desktop.createPsdWorker=()=>rasterWorker("psd-worker.js");
+  desktop.createPsdWorker=()=>{
+    const worker=rasterWorker("psd-worker.js");
+    if(platform==="mac")worker.addEventListener("message",({data})=>{
+      if(data?.type==="psd-layers")desktop.prepareStack?.(data.width,data.height);
+    });
+    return worker;
+  };
   desktop.createUpscaleWorker=()=>rasterWorker("upscale-worker.js");
   desktop.createMaterialWorker=()=>{
     const worker=rasterWorker("csp-worker.js");

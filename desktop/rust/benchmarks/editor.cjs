@@ -74,6 +74,12 @@ async function measure(name,task,index) {
     entry.some((v,i)=>!Number.isFinite(v)||Math.abs(v-heights[0][i])>.00016))throw Error("Cap height or stem width changed");
   const scans=totals.filter(o=>o.task==="resizeFile"&&o.result).map(o=>o.result.hash);
   if(scans.some(hash=>!hash||hash!==scans[0]))throw Error("Resized scan changed");
+  const imported=totals.filter(o=>o.task==="imported"&&o.result).map(o=>o.result);
+  for(const item of imported)for(const run of [item.first,item.second]){
+    const ref=imported[0];
+    if(item.bytes!==ref.bytes||run.max>1||Math.abs(run.ink-ref.first.ink)>ref.first.ink*.00001)
+      throw Error("Imported page changed");
+  }
   const stacks=totals.filter(o=>o.task==="layers"&&o.result).map(o=>o.result);
   for(const out of stacks.slice(1))for(const [k,ref]of Object.entries(stacks[0])){
     const img=out[k];

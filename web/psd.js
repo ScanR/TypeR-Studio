@@ -126,17 +126,18 @@
     }
     return canvas;
   };
-  const withCanvases = (node, file) => {
+  const withCanvases = (node, file, stage = window.TypeRDesktop?.layerUploads?.(node) || null) => {
     [node, node.mask, node.realMask].forEach((holder) => {
       if (!holder || !holder.imageData) return;
       holder.canvas = canvasOfPixels(holder.imageData, holder === node && Boolean(node.text));
+      stage?.(holder);
       delete holder.imageData;
     });
     if (node.typerSlices) {
       if (file) rawParts.set(node, channelParts(node.typerSlices, file, true));
       delete node.typerSlices;
     }
-    (node.children || []).forEach((child) => withCanvases(child, file));
+    (node.children || []).forEach((child) => withCanvases(child, file, stage));
   };
 
   const decode = async (buffer, file) => {
