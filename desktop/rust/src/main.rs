@@ -78,6 +78,19 @@ enum Message {
 fn main() {
     if std::env::args_os()
         .nth(1)
+        .is_some_and(|s| s == "--licenses")
+    {
+        let mut output = std::io::stdout().lock();
+        if assets::notices()
+            .and_then(|text| std::io::Write::write_all(&mut output, text.as_bytes()))
+            .is_err()
+        {
+            std::process::exit(1);
+        }
+        return;
+    }
+    if std::env::args_os()
+        .nth(1)
         .is_some_and(|s| s == "--import-electron")
     {
         if let Err(error) = transfer::run() {

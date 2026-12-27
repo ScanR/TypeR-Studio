@@ -53,6 +53,8 @@ fn main() {
         "../../assets/fonts",
         "../package.json",
         "../scripts/site-files.js",
+        "scripts/notices.cjs",
+        "resources/licenses",
         "scripts/pack.cjs",
         "../src/upscale-cuda.json",
         "../src/upscale-trt.json",
@@ -97,6 +99,12 @@ fn main() {
     println!("cargo:rerun-if-changed=raster/src");
     println!("cargo:rerun-if-changed=raster/Cargo.toml");
     let out = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let licenses = Command::new("node")
+        .arg("scripts/notices.cjs")
+        .arg(&out)
+        .status()
+        .expect("Gathering dependency notices");
+    assert!(licenses.success(), "Could not package dependency notices");
     println!("cargo:rerun-if-changed=Cargo.lock");
     println!("cargo:rerun-if-changed=Cargo.toml");
     // Build the synchronous raster library for the renderer with the same

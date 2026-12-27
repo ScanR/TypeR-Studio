@@ -33,6 +33,8 @@ sudo apt-get install xvfb xauth dbus-x11 libgl1-mesa-dri libarchive-tools
 
 Sur Linux, `--no-appimage` évite le téléchargement du [lanceur AppImage](https://github.com/AppImage/type2-runtime). Sa version et son empreinte sont fixées dans `scripts/appimage.cjs`. Un cache local est accepté via `TYPER_RUNTIME_DIR`. Sur Mac, `--plain` génère un DMG classique sans la dépendance de mise en page. Sans `TYPER_CODESIGN_IDENTITY`, la signature Mac est locale. La notarisation et la publication sont des opérations distinctes.
 
+L’option `--licenses` affiche les mentions des bibliothèques Rust et de leurs dépendances sans lancer l’éditeur. Pour les enregistrer dans un fichier, utiliser par exemple `target/production/typer-studio --licenses > notices.txt` après compilation.
+
 ## Reprendre un travail interrompu
 
 L’application conserve les pages ouvertes dans le dossier `Recovery-v1` du profil Rust. Les pixels sont écrits et vérifiés par blocs de 8 Mio au plus. Les états d’un même historique partagent leurs calques inchangés. Chaque page devient récupérable à la publication atomique de sa nouvelle version. Une fermeture brutale pendant l’écriture laisse la dernière version validée disponible. Les changements effectués depuis peuvent être perdus. L’enregistrement de session ne remplace donc pas la commande Enregistrer.

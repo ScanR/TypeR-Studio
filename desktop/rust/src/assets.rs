@@ -57,6 +57,15 @@ pub fn valid_path(path: &str) -> bool {
                 .any(|base| path.starts_with(base)))
 }
 
+pub fn notices() -> std::io::Result<String> {
+    let encoded = include_bytes!(concat!(env!("OUT_DIR"), "/licenses.br"));
+    let mut output = String::new();
+    brotli_decompressor::Decompressor::new(encoded.as_slice(), 32 * 1024)
+        .take(8 * 1024 * 1024)
+        .read_to_string(&mut output)?;
+    Ok(output)
+}
+
 pub fn check_bytes(entry: &Asset, bytes: &[u8]) -> Result<()> {
     ensure!(
         bytes.len() == entry.size && format!("{:x}", Sha256::digest(bytes)) == entry.sha256,
@@ -288,6 +297,21 @@ pub fn mime(name: &Path) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn notices_include_native_and_webassembly_components() {
+        let text = notices().unwrap();
+        for name in [
+            "rar-reader ",
+            "rustybuzz ",
+            "mozjpeg-sys ",
+            "wry ",
+            "libdeflate-sys ",
+        ] {
+            assert!(text.contains(name), "{name}");
+        }
+        assert!(text.contains("Independent JPEG Group"));
+        assert!(!text.contains(env!("CARGO_MANIFEST_DIR")));
+    }
     #[test]
     fn embedded_copy_is_lossless() {
         let assets = Assets::embedded();
