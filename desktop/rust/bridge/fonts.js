@@ -8,12 +8,29 @@ if (permissions) {
 }
 // The native watch invalidates this snapshot as soon as the catalogue
 // changes. Keep the opaque revisions in the closures, out of the web API.
-let catalogue;
+let catalogue,windowsScan,windowsRevisions;
+function windowsFontFiles(){
+  if(windowsScan)return windowsScan;
+  const scan=call("fonts/windows").then(entries=>{
+    if(!windowsRevisions||windowsRevisions.size!==entries.length||
+        entries.some(({id,revision})=>windowsRevisions.get(id)!==revision)){
+      windowsRevisions=new Map(entries.map(({id,revision})=>[id,revision]));
+      invalidateFaces();
+    }
+    return entries;
+  });
+  windowsScan=scan.finally(()=>{windowsScan=undefined;});
+  return windowsScan;
+}
 const faceReaders=new WeakMap(),mapped=new WeakSet(),serifs=new Set();
 desktop.installedFontBytes=entry=>faceReaders.get(entry.blob)?.();
 const invalidateFaces=()=>{catalogue=undefined;serifs.clear();};
 listen("fonts-changed",invalidateFaces);
 window.queryLocalFonts = async ({postscriptNames}={}) => {
+  // The editor asks for both lists together. Do not publish the previous
+  // list while the new file inventory is replacing its index, or the
+  // chosen face can be mistaken for an uninstalled font on reload.
+  if(windowsScan)await windowsScan.catch(()=>null);
   const names = postscriptNames && new Set(postscriptNames);
   const pending=catalogue ||= call("fonts/list").then(list=>list.map(({id,revision,index,mapByName,serif,...meta})=>{
     if(serif)serifs.add(meta.postscriptName);
@@ -119,7 +136,7 @@ Object.assign(desktop,{
     }
     return null;
   },
-  windowsFontFiles:()=>call("fonts/windows"),
+  windowsFontFiles,
   readWindowsFont:(id,revision)=>call("fonts/read",{id,revision}),
   newFonts:async()=>{
     const recent=await call("fonts/recent");

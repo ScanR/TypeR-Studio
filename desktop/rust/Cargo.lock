@@ -3197,6 +3197,7 @@ dependencies = [
  "webp-turbo",
  "webview2-com",
  "weezl",
+ "windows",
  "windows-sys 0.61.2",
  "winresource",
  "wry",

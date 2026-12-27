@@ -2,6 +2,8 @@
 // A Blob is materialized only for a face the editor actually uses.
 #[cfg(target_os = "macos")]
 mod active;
+#[cfg(windows)]
+mod directwrite;
 pub(crate) mod fixer;
 use crate::{Message, util::*};
 use anyhow::{Context, Result, bail, ensure};
@@ -349,6 +351,12 @@ impl Fonts {
             return;
         }
         let files = scan(&self.dirs);
+        #[cfg(windows)]
+        let files = {
+            let mut files = files;
+            directwrite::available(&mut files, force);
+            files
+        };
         #[cfg(target_os = "macos")]
         let (files, activated) = {
             let mut files = files;
@@ -397,16 +405,21 @@ impl Fonts {
         index.listed = true;
     }
     pub fn list(&self, mode: &str) -> Value {
-        if mode == "windows" && !cfg!(target_os = "windows") {
+        if mode == "windows" && !cfg!(target_os = "windows") && !self.testing {
             return json!([]);
         }
-        self.refresh(mode == "recent");
+        // A manual refresh can precede the directory notification or
+        // the font cache service, notably right after installation.
+        self.refresh(matches!(mode, "recent" | "windows"));
         let index = self.index.lock().unwrap();
         match mode {
             "windows" => Value::Array(
                 index
                     .entries
                     .iter()
+                    // Other platforms exercise the Windows recovery flow
+                    // only against files in the isolated test profile.
+                    .filter(|(_, e)| cfg!(windows) || e.path.starts_with(&self.dirs[0]))
                     .map(|(id, e)| json!({"id":id,"revision":e.revision}))
                     .collect(),
             ),
