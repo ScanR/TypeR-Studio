@@ -5,6 +5,7 @@ mod balance;
 mod bidi;
 mod hyphens;
 mod paragraph;
+mod recover;
 mod runs;
 use std::cell::RefCell;
 #[cfg(target_arch = "wasm32")]

@@ -9,6 +9,7 @@ mod composite;
 mod feather;
 mod gradient;
 mod hit;
+mod inkrows;
 mod lettering;
 mod levels;
 mod material;

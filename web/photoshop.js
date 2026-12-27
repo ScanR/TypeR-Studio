@@ -1546,8 +1546,9 @@
     const first = relative.lines[0].baseline;
     // A row's ink, from the middle of its capitals down to its baseline: accents and
     // descenders, which reach into the rows next to it, are left out
-    const rows = [];
-    for (let k = 0; ; k++) {
+    const extents = window.TypeRDesktop?.inkRows?.(data, width, first, lead, size, scaleY, dx, dy);
+    const rows = extents || [];
+    if (!extents) for (let k = 0; ; k++) {
       const top = Math.max(0, Math.ceil(first + k * lead - size * scaleY * 0.7 - dy));
       const bottom = Math.min(height - 1, Math.floor(first + k * lead + size * scaleY * 0.05 - dy));
       if (top >= height) break;
@@ -1619,10 +1620,17 @@
       solved.set(key, best);
       return best;
     };
-    const found = solve(0, 0, 0);
-    if (!found) return null;
+    const mapped = window.TypeRDesktop?.layout?.recover?.(paragraphs, rows, reach, size,
+      (p, from, index) => inkOf(lineOf(p, from, paragraphs[p].stops[index])));
     const lines = [];
-    for (let step = found; step && step.line; step = step.rest) lines.push(step.line);
+    if (mapped === null) return null;
+    if (mapped) {
+      for (const [p, from, stop] of mapped) lines.push(stop ? lineOf(p, from, stop) : paragraphs[p].runs);
+    } else {
+      const found = solve(0, 0, 0);
+      if (!found) return null;
+      for (let step = found; step && step.line; step = step.rest) lines.push(step.line);
+    }
     if (lines.length === own.length && lines.every((runs, k) => textOf(runs) === textOf(own[k]).replace(/[ \t]+$/, "") || textOf(runs) === textOf(own[k]))) return SAME_LINES;
     const layout = placedLines(lt, resolution, lines);
     // Each line where its ink is in the pixels: Photoshop's letters are a little narrower or

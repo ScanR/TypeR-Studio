@@ -368,6 +368,24 @@
     if(!release&&(n>=262144||api.memory.buffer.byteLength>4*1024*1024))release=setTimeout(collect,2000);
     return api;
   }
+  // Match editable Photoshop text to the bitmap saved with its layer.
+  desktop.inkRows=(data,width,first,lead,size,scale,dx,dy)=>{
+    const n=data.length/4;
+    const api=planes(n);
+    if(!api)return;
+    const ptr=api.plane(0,n);
+    if(!ptr)return;
+    bytes(api,ptr,n*4).set(data);
+    const count=api.ink_rows(width,first,lead,size,scale,dy);
+    if(count<=0)return [];
+    const extents=new Uint32Array(api.memory.buffer,api.ink_edges(),2*count);
+    const rows=[];
+    for(let i=0;i<extents.length;i+=2){
+      rows.push(extents[i+1]?{left:dx+extents[i],right:dx+extents[i+1]}:null);
+    }
+    return rows;
+  };
+
   // A soft selection at the page boundary must fade into transparent
   // pixels. WebKit's fallback clamps the edge and rounds tiny radii up.
   desktop.featherAlpha=(source,ctx,w,h,sigma)=>{

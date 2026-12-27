@@ -111,6 +111,37 @@
   }
   desktop.layout={
     dictionary,asian,
+    recover(paragraphs,rows,reach,size,measure){
+      return engine({width:measure},api=>{
+        let count=0;
+        for(const p of paragraphs)count+=p.stops.length;
+        const ptr=api.recover_widths(rows.length,paragraphs.length,count);
+        if(!ptr)return null;
+        const widths=new Float64Array(api.memory.buffer,ptr,rows.length);
+        for(let i=0;i<rows.length;i++)widths[i]=rows[i]?rows[i].right-rows[i].left:0;
+        const lengths=new Uint32Array(api.memory.buffer,api.recover_sizes(),paragraphs.length);
+        const entries=new Uint32Array(api.memory.buffer,api.recover_ranges(),count*3);
+        let at=0;
+        for(let p=0;p<paragraphs.length;p++){
+          const list=paragraphs[p].stops;
+          lengths[p]=list.length;
+          for(const stop of list){
+            entries[at++]=stop.end;
+            entries[at++]=stop.next;
+            entries[at++]=(stop.hyphen?1:0)|(stop.last?2:0);
+          }
+        }
+        const n=api.recover_run(reach,size);
+        if(!n)return null;
+        const lines=new Uint32Array(api.memory.buffer,api.recover_lines(),3*n);
+        const result=[];
+        for(let i=0;i<lines.length;i+=3){
+          const p=lines[i],from=lines[i+1],index=lines[i+2];
+          result.push([p,from,index===0xffffffff?null:paragraphs[p].stops[index]]);
+        }
+        return result;
+      });
+    },
     split(text,ranges,vertical,runOf){
       if(!text)return [[]];
       if(ranges.length===1){

@@ -47,6 +47,7 @@ La compilation `--features automation` accepte des commandes de test dans deux t
 | `vision` | Moji et SafInk sur sorties de modèles déterministes, traitement des doublons, recadrage des zones, conversion des canaux et restauration LaMa, seconde lecture des trames dans le worker. |
 | `feather` | Bords de sélection progressifs, pixels transparents hors page, annulation et rétablissement du masque. `node tests/compare-feather.cjs` mesure les écarts avec le rendu Electron accéléré de macOS. |
 | `asian` | Règles des coupures japonaises et chinoises, chiffres côte à côte, styles mélangés et indices UTF-16. `--large` vérifie les 1 114 112 valeurs de code, y compris les paires et les unités isolées. |
+| `pixel-lines` | Reconstruction des lignes d’un calque de texte Photoshop à partir de la largeur de l’encre, blancs, débordements, césures, décalages et 20 000 lignes sans récursion. |
 | `pen` | Plume sur 8 niveaux de zoom, déplacement et sélection de points, tracés ouverts, fermés, contours SVG, peinture, annulation et réouverture au format PSD. |
 | `layers` | Composition de 18 modes, décalages et opacités, zones partielles, sélection du fond, invalidation des textures et comparaison GPU avec le calcul Rust. |
 | `levels`, `blur`, `styles`, `mesh`, `warp`, `pixels` | Niveaux, histogrammes de la zone sélectionnée, luminosité et contraste, conversion en gris, flous de calques, styles, modes de fusion, transparence, déformation de texte, sélections et dégradés. Les contrôles portent sur le résultat en mémoire et sur la présence effective du chemin Rust. |
