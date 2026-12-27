@@ -114,6 +114,21 @@ pub(super) fn parse(data: &[u8]) -> Result<Node<'_>> {
     .dict(0)
 }
 
+pub(super) fn layer(data: &[u8]) -> Result<Node<'_>> {
+    ensure!(data.len() <= MAX_BYTES, "Text engine data is too large");
+    let mut parser = Parser {
+        data,
+        at: 0,
+        remaining: 750_000,
+    };
+    let result = parser.value(1)?;
+    parser.skip();
+    ensure!(
+        parser.at == data.len() && matches!(result, Node::Dict(_)),
+        "Invalid layer text resource"
+    );
+    Ok(result)
+}
 fn key_matches(name: &[u8], i: u8) -> bool {
     if i < 10 {
         name == [b'0' + i]
@@ -122,6 +137,26 @@ fn key_matches(name: &[u8], i: u8) -> bool {
     }
 }
 impl<'a> Node<'a> {
+    pub fn field(&self, key: &str) -> Option<&Self> {
+        if let Self::Dict(entries) = self {
+            entries
+                .iter()
+                .rev()
+                .find_map(|(name, v)| (*name == key.as_bytes()).then_some(v))
+        } else {
+            None
+        }
+    }
+    pub fn path(&self, keys: &[&str]) -> Option<&Self> {
+        keys.iter().try_fold(self, |node, key| node.field(key))
+    }
+    pub fn list(&self) -> Option<&[Self]> {
+        if let Self::List(values) = self {
+            Some(values)
+        } else {
+            None
+        }
+    }
     pub fn at(&self, path: &[u8]) -> Option<&Self> {
         path.iter().try_fold(self, |node, &i| match node {
             Self::Dict(entries) => entries

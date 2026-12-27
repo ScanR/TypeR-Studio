@@ -2,8 +2,10 @@
 //! untouched layers, including hidden layers in groups and entries with
 //! an unknown style. A shared path must never be edited in place.
 mod format;
+mod layer;
 mod model;
 mod read;
+pub mod scan;
 mod tree;
 
 use anyhow::{Context, Result, ensure};

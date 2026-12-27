@@ -15,9 +15,10 @@
 
   // Only for the panel's text scans and detached metadata preflight.
   // Never add this private representation to the chapter or recent files.
-  desktop.psdMetadata=handle=>{
+  desktop.psdMetadata=(handle,typed=false)=>{
     if(handle?.typerRustHandle!==1||!/[.]ps[db]$/i.test(handle.name))return;
-    return call("decode/psd-text",{key:handle.key}).then(bytes=>new File([bytes],handle.name))
+    return call("decode/psd-text",{key:handle.key,typed}).then(source=>
+      source instanceof Uint8Array?new File([source],handle.name):window.TypeRPSD.readText(null,null,source))
       .catch(()=>handle.getFile());
   };
 

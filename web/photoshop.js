@@ -21624,8 +21624,9 @@
     if (page?.handle) {
       const open = app.docs.find((doc) => doc.path === path);
       if (open) return { open };
-      const scan = window.TypeRDesktop?.psdMetadata?.(page.handle);
-      return { file: await (scan || window.TypeRApp.chapterFile(page)).catch(() => null) };
+      const scan = window.TypeRDesktop?.psdMetadata?.(page.handle, true);
+      const source = await (scan || window.TypeRApp.chapterFile(page)).catch(() => null);
+      return Array.isArray(source?.layers) ? { scanned: source } : { file: source };
     }
     const file = app.files.get(path);
     const open = file && app.docs.find((doc) => doc.path === path && doc.stamp === fileStamp(file));
@@ -21831,10 +21832,10 @@
           fromDoc(app.doc);
         } else {
           if (!/\.ps[db]$/i.test(raw)) return JSON.stringify({ error: "badPath" });
-          const { open, file } = await scanSource(raw);
-          if (!open && !file) return JSON.stringify({ error: "notFound" });
+          const { open, file, scanned } = await scanSource(raw);
+          if (!open && !file && !scanned) return JSON.stringify({ error: "notFound" });
           if (open) fromDoc(open);
-          else ({ resolution, layers } = await window.TypeRPSD.readText(await file.arrayBuffer(), file));
+          else ({ resolution, layers } = scanned || await window.TypeRPSD.readText(await file.arrayBuffer(), file));
         }
         await linesReady(layers);
         const entries = layers.map((layer, index) => {
@@ -22198,12 +22199,12 @@
     },
     // A document already open is read as it is now, unsaved work included, as in Photoshop
     async scanPsdFonts(path) {
-      const { open, file } = await scanSource(path);
-      if (!open && !file) return JSON.stringify({ error: "notFound", file: path });
+      const { open, file, scanned } = await scanSource(path);
+      if (!open && !file && !scanned) return JSON.stringify({ error: "notFound", file: path });
       try {
         const { resolution, layers } = open
           ? { resolution: open.resolution, layers: open.state.layers.filter((layer) => layer.kind === "text") }
-          : await window.TypeRPSD.readText(await file.arrayBuffer(), file);
+          : scanned || await window.TypeRPSD.readText(await file.arrayBuffer(), file);
         // By the time the panel shows them, each font is known to be here or missing
         await Fonts.ready(layers.flatMap(({ params }) => params.layerText.textStyleRange.map((range) => range.textStyle.fontPostScriptName)));
         return JSON.stringify({

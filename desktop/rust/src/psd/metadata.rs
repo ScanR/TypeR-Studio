@@ -140,32 +140,7 @@ impl<R: Read + Seek> Reader<R> {
             let always_wide = sig == b"8B64";
             let key: [u8; 4] = tag[4..].try_into()?;
             let a = self.at;
-            let large = always_wide
-                || self.wide
-                    && matches!(
-                        &key,
-                        b"LMsk"
-                            | b"Lr16"
-                            | b"Lr32"
-                            | b"Layr"
-                            | b"Mt16"
-                            | b"Mt32"
-                            | b"Mtrn"
-                            | b"Alph"
-                            | b"FMsk"
-                            | b"lnk2"
-                            | b"FEid"
-                            | b"FXid"
-                            | b"PxSD"
-                            | b"cinf"
-                            | b"lnk3"
-                            | b"lnkE"
-                            | b"pths"
-                            | b"extd"
-                            | b"extn"
-                            | b"FELS"
-                            | b"artd"
-                    );
+            let large = always_wide || self.wide && wide_key(&key);
             if matches!(&key, b"Lr16" | b"Lr32" | b"Layr") {
                 self.layers(end, large)?;
             } else {
@@ -218,4 +193,31 @@ pub fn read(files: &Files, args: &serde_json::Value) -> Result<Vec<u8>> {
     files.inspect(&key, None, |file, len| {
         compact(BufReader::new(file), len, false).map(|p| p.0)
     })
+}
+
+pub(super) fn wide_key(key: &[u8]) -> bool {
+    matches!(
+        key,
+        b"LMsk"
+            | b"Lr16"
+            | b"Lr32"
+            | b"Layr"
+            | b"Mt16"
+            | b"Mt32"
+            | b"Mtrn"
+            | b"Alph"
+            | b"FMsk"
+            | b"lnk2"
+            | b"FEid"
+            | b"FXid"
+            | b"PxSD"
+            | b"cinf"
+            | b"lnk3"
+            | b"lnkE"
+            | b"pths"
+            | b"extd"
+            | b"extn"
+            | b"FELS"
+            | b"artd"
+    )
 }

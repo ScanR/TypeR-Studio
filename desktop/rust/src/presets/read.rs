@@ -9,6 +9,7 @@ struct Reader<'a> {
     at: usize,
     legacy: bool,
     remaining: usize,
+    ranges: bool,
 }
 impl<'a> Reader<'a> {
     #[inline]
@@ -233,7 +234,14 @@ impl<'a> Reader<'a> {
             "alis" | "Pth " | "tdta" => {
                 let n = self.count(1)?;
                 self.reserve(n)?;
-                v["data"] = dump(self.take(n)?).into();
+                if self.ranges {
+                    let start = self.at;
+                    self.take(n)?;
+                    v["start"] = start.into();
+                    v["end"] = self.at.into();
+                } else {
+                    v["data"] = dump(self.take(n)?).into();
+                }
             }
             _ => bail!("Unknown descriptor type"),
         }
@@ -341,6 +349,7 @@ impl<'a> Reader<'a> {
                 at: 0,
                 legacy: false,
                 remaining: self.remaining,
+                ranges: self.ranges,
             };
             let identity = part.versioned()?;
             let style = part.versioned()?;
@@ -365,9 +374,24 @@ impl<'a> Reader<'a> {
             at: 0,
             legacy: false,
             remaining: self.remaining,
+            ranges: self.ranges,
         }
         .versioned()
     }
+}
+
+// Layer descriptors share the action format, but the EngineData
+// payload may contain an entire dialogue. Keep its original byte range.
+pub(crate) fn embedded(bytes: &[u8]) -> Result<(V, usize)> {
+    let mut r = Reader {
+        bytes,
+        at: 0,
+        legacy: false,
+        remaining: BUDGET,
+        ranges: true,
+    };
+    let value = r.versioned()?;
+    Ok((value, r.at))
 }
 
 pub(super) fn decode(bytes: &[u8], kind: Format) -> Result<V> {
@@ -376,6 +400,7 @@ pub(super) fn decode(bytes: &[u8], kind: Format) -> Result<V> {
         at: 0,
         legacy: false,
         remaining: BUDGET,
+        ranges: false,
     };
     match kind {
         Format::Swatches | Format::Exchange => {

@@ -129,10 +129,18 @@ impl Studio {
             "decode/text-block" => crate::psd::text::read(args)?,
             "encode/text-block" => crate::psd::text::write(args)?,
             "decode/psd-text" => {
-                return Ok(Output::Bytes(crate::psd::metadata::read(
-                    &self.files,
-                    args,
-                )?));
+                let bytes = crate::psd::metadata::read(&self.files, args)?;
+                if args["typed"] == true {
+                    let tree = crate::psd::text::scan::parse(&bytes);
+                    #[cfg(feature = "automation")]
+                    if args["strict"] == true {
+                        return Ok(Output::Json(tree?));
+                    }
+                    if let Ok(value) = tree {
+                        return Ok(Output::Json(value));
+                    }
+                }
+                return Ok(Output::Bytes(bytes));
             }
             "decode/psd" => {
                 return Ok(Output::Bytes(crate::psd::decode(

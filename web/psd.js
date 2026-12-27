@@ -1548,12 +1548,12 @@
     await new Promise(resolve => setTimeout(resolve, 0));
     return lib.readPsd(new Uint8Array(buffer), { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true, logMissingFeatures: false });
   };
-  const readText = async (buffer, file) => {
-    const psd = await textSource(buffer, file);
+  const readText = async (buffer, file, scanned = null) => {
+    const psd = scanned || await textSource(buffer, file);
     const info = psd.imageResources && psd.imageResources.resolutionInfo;
     const doc = { width: psd.width, height: psd.height, resolution: (info && info.horizontalResolution) || 72 };
     const layers = [];
-    const textBlock = (await window.TypeRDesktop?.readPsdType?.(psd.engineData)) ?? textBlockOf(psd);
+    const textBlock = scanned?.textBlock ?? (await window.TypeRDesktop?.readPsdType?.(psd.engineData)) ?? textBlockOf(psd);
     // Where each one sits, and whether it shows, groups included: TextShapeR's training needs both
     const walk = (children, parentPath, parentVisible) => (children || []).forEach((node) => {
       const name = node.name || "";

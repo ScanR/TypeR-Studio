@@ -1,5 +1,6 @@
 //! Actions and Styles shared by the recorder, kit importer and layer effects.
 mod read;
+pub(crate) use read::embedded;
 mod swatches;
 #[cfg(test)]
 mod tests;
