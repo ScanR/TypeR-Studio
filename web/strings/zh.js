@@ -449,6 +449,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "When dragging sideways with Ctrl + Space or the Zoom tool.": "使用 Ctrl + 空格键或缩放工具横向拖动时。",
     "Handles: the text box. Cmd + handle: the text size. Just outside, or Cmd + drag around: turn. A little further: move. Esc or Cmd+Enter: done.": "控制点：调整文本框。Cmd + 控制点：调整文字大小。紧贴外侧，或 Cmd + 在周围拖动：旋转。再远一点：移动。Esc 或 Cmd+Enter：完成。",
     "Mouse wheel speed": "鼠标滚轮速度",
+    "A quick press of Alt keeps the Bubble Cleaner's polygonal lasso": "短按 Alt 后气泡清理器保持多边形套索",
+    "When off, press Alt twice to keep it.": "关闭时，连按两次 Alt 可保持。",
     "Very slow": "很慢",
     "Slow": "慢",
     "How far each notch of a mouse's wheel scrolls or zooms. A trackpad keeps following the fingers.": "鼠标滚轮每一格滚动或缩放的幅度。触控板仍然跟随手指。",

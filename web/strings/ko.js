@@ -449,6 +449,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "When dragging sideways with Ctrl + Space or the Zoom tool.": "Ctrl + Space 또는 돋보기 도구로 옆으로 드래그할 때.",
     "Handles: the text box. Cmd + handle: the text size. Just outside, or Cmd + drag around: turn. A little further: move. Esc or Cmd+Enter: done.": "핸들: 텍스트 상자. Cmd + 핸들: 텍스트 크기. 바로 바깥, 또는 Cmd + 주변 드래그: 회전. 조금 더 바깥: 이동. Esc 또는 Cmd+Enter: 완료.",
     "Mouse wheel speed": "마우스 휠 속도",
+    "A quick press of Alt keeps the Bubble Cleaner's polygonal lasso": "Alt 키를 짧게 누르면 말풍선 클리너의 다각형 올가미 유지",
+    "When off, press Alt twice to keep it.": "끄면 Alt 키를 두 번 눌러 유지합니다.",
     "Very slow": "매우 느림",
     "Slow": "느림",
     "How far each notch of a mouse's wheel scrolls or zooms. A trackpad keeps following the fingers.": "마우스 휠 한 칸이 스크롤하거나 확대/축소하는 양입니다. 트랙패드는 계속 손가락을 따라갑니다.",

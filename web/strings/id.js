@@ -449,6 +449,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "When dragging sideways with Ctrl + Space or the Zoom tool.": "Saat menyeret ke samping dengan Ctrl + Spasi atau alat Zoom.",
     "Handles: the text box. Cmd + handle: the text size. Just outside, or Cmd + drag around: turn. A little further: move. Esc or Cmd+Enter: done.": "Pegangan: kotak teks. Cmd + pegangan: ukuran teks. Tepat di luar, atau Cmd + seret di sekitarnya: putar. Sedikit lebih jauh: pindahkan. Esc atau Cmd+Enter: selesai.",
     "Mouse wheel speed": "Kecepatan roda mouse",
+    "A quick press of Alt keeps the Bubble Cleaner's polygonal lasso": "Tekan singkat Alt mempertahankan laso poligon di Pembersih Balon",
+    "When off, press Alt twice to keep it.": "Jika mati, tekan Alt dua kali untuk mempertahankannya.",
     "Very slow": "Sangat lambat",
     "Slow": "Lambat",
     "How far each notch of a mouse's wheel scrolls or zooms. A trackpad keeps following the fingers.": "Seberapa jauh setiap takik roda mouse menggulir atau memperbesar. Trackpad tetap mengikuti jari.",
