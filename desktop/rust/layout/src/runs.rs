@@ -1,6 +1,7 @@
 //! Map Photoshop's possibly overlapping style ranges to flat display
 //! runs. Styles are referred to by identity. The first covering range
 //! always wins, with the final style used for gaps and the trailing end.
+mod dimensions;
 mod edit;
 use std::cell::RefCell;
 const MAX: usize = 1024 * 1024;
@@ -8,6 +9,7 @@ const MAX: usize = 1024 * 1024;
 struct Workspace {
     mask: Vec<u8>,
     edit: edit::Edit,
+    sizes: dimensions::Sizes,
     ranges: Vec<[u32; 3]>,
     owners: Vec<u32>,
     next: Vec<usize>,

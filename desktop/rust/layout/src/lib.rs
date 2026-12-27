@@ -19,6 +19,7 @@ mod host {
     #[link(wasm_import_module = "measure")]
     unsafe extern "C" {
         pub safe fn width(from: usize, to: usize, mode: u32) -> f64;
+        pub safe fn join_line(index: usize, ptr: usize, length: usize, previous: u32) -> u32;
         pub safe fn tan(radians: f64) -> f64;
         pub safe fn margin(index: usize) -> f64;
         pub safe fn surface_size(index: u32) -> f64;
@@ -40,6 +41,9 @@ mod host {
         unreachable!()
     }
     pub fn surface_size(_i: u32) -> f64 {
+        unreachable!()
+    }
+    pub fn join_line(_index: usize, _ptr: usize, _length: usize, _previous: u32) -> u32 {
         unreachable!()
     }
     pub fn tan(radians: f64) -> f64 {

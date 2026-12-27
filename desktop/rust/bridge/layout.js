@@ -16,6 +16,7 @@
       margin:i=>slot.current.insets(i).total,
       surface_size:i=>slot.current.size(i),
       tan:Math.tan,
+      join_line:(i,ptr,n,prev)=>slot.current.joinLine(i,ptr,n,prev),
       action_count:i=>slot.current.count(i),
       action_kind:(id,i)=>slot.current.kind(id,i),
       candidates:(from,to)=>{
@@ -241,6 +242,86 @@
     for(let i=0;i<text.length;i++)chars[pos+i]=text.charCodeAt(i);
     return pos+text.length;
   }
+  function stringOf(units){
+    let out="";
+    for(let i=0;i<units.length;i+=8192)out+=String.fromCharCode(...units.subarray(i,i+8192));
+    return out;
+  }
+  desktop.boxScale=(before,after)=>engine(null,api=>{
+    const a=before.textStyleRange,b=after.textStyleRange;
+    const n=Math.min((before.textKey||"").length,(after.textKey||"").length);
+    if(!n)return 1;
+    if(n>textLimit||!a?.length||!b?.length)return;
+    const count=a.length+b.length;
+    const ptr=api.runs_sizes(count);
+    if(!ptr)return;
+    const input=new Float64Array(api.memory.buffer,ptr,count*3);
+    let at=0;
+    for(const list of [a,b])for(const {from,to,textStyle} of list){
+      if(!Number.isInteger(from)||!Number.isInteger(to)||!textStyle)return;
+      input[at++]=from;
+      input[at++]=to;
+      input[at++]=textStyle.impliedFontSize||textStyle.size||0;
+    }
+    const ratio=api.runs_ratio(n,a.length);
+    if(Number.isFinite(ratio))return ratio;
+  });
+  desktop.lineStyles=(lines,fallback)=>engine(null,api=>{
+    if(lines.length>textLimit||!fallback)return;
+    let count=0;
+    for(const line of lines)count+=line.runs.length;
+    if(!api.runs_mask(1,count))return;
+    const data=new Uint32Array(api.memory.buffer,api.runs_styles(),count*3);
+    const ranges=[{textStyle:fallback}],index=new Map([[fallback,0]]);
+    let at=0;
+    for(let row=0;row<lines.length;row++)for(const {text,style} of lines[row].runs){
+      if(!style||typeof text!=="string")return;
+      let id=index.get(style);
+      if(id===undefined){
+        id=ranges.push({textStyle:style})-1;
+        index.set(style,id);
+      }
+      data[at++]=row;
+      data[at++]=text.length;
+      data[at++]=id;
+    }
+    return editOutput(api,api.runs_lines(lines.length),ranges);
+  });
+  desktop.unwrapLines=(lt,contains,bare,space,hyphen)=>{
+    const text=lt.textKey,ranges=lt.textStyleRange;
+    if(typeof text!=="string")return;
+    const right=/\S*/y;
+    const callbacks={
+      joinLine(index,ptr,length,prev){
+        const cut=prev===45;
+        if(!cut&&(index+1===text.length||!bare(String.fromCharCode(prev),String.fromCodePoint(text.codePointAt(index+1)))))return 1;
+        const word=new Uint16Array(callbacks.memory.buffer,ptr,length);
+        const left=stringOf(cut?word.subarray(0,length-1):word.subarray(Math.max(0,length-8)));
+        right.lastIndex=index+1;
+        const head=right.exec(text)[0];
+        return cut?(hyphen(left,head,contains,text)?0:2):+space(left,head,contains);
+      }
+    };
+    return engine(callbacks,api=>{
+      const ptr=editInput(api,lt,ranges,text.length,0,0);
+      if(!ptr)return;
+      callbacks.memory=api.memory;
+      putText(new Uint16Array(api.memory.buffer,ptr,text.length),0,text);
+      const n=api.edit_apply(4,0,0);
+      if(!n)return;
+      const data=new Uint32Array(api.memory.buffer,api.runs_data(),n*4);
+      const out=[];
+      for(let i=0;i<data.length;i+=4){
+        const style=ranges[data[i+2]].textStyle,last=out[out.length-1];
+        if(last&&last.textStyle===style)last.to=data[i+1];
+        else out.push({from:data[i],to:data[i+1],textStyle:style});
+      }
+      lt.textKey=stringOf(new Uint16Array(api.memory.buffer,api.edit_text(),api.edit_size()));
+      lt.textStyleRange=out;
+      for(const range of lt.paragraphStyleRange)range.to=lt.textKey.length;
+      return true;
+    });
+  };
   function editOutput(api,count,ranges,patch){
     if(!count)return;
     const data=new Uint32Array(api.memory.buffer,api.runs_data(),count*4);
@@ -317,8 +398,7 @@
     const styles=editOutput(api,api.edit_apply(1,0,0),lt.textStyleRange);
     if(!styles)return;
     const result=new Uint16Array(api.memory.buffer,api.edit_text(),api.edit_size());
-    let textKey="";
-    for(let i=0;i<result.length;i+=8192)textKey+=String.fromCharCode(...result.subarray(i,i+8192));
+    const textKey=stringOf(result);
     const out={...lt,textKey,textStyleRange:styles};
     if(lt.paragraphStyleRange){
       const edges=new Uint32Array(api.memory.buffer,api.edit_markers(),paragraphs.length*2);

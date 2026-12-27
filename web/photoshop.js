@@ -12537,6 +12537,8 @@
   };
   // How much bigger a text's letters got, on average over its letters (1 when the same)
   const sizeRatio = (before, after) => {
+    const ratio = window.TypeRDesktop?.boxScale?.(before, after);
+    if (ratio !== undefined) return ratio;
     const sizeAt = (lt, at) => {
       const ranges = lt.textStyleRange;
       const style = (ranges.find((item) => at >= item.from && at < item.to) || ranges[ranges.length - 1]).textStyle;
@@ -12687,19 +12689,31 @@
   // a cut placed inside a run of dots by this panel took nothing away.
   const dotCut = index => "dots:" + index;
   const spaceKey = (left, right) => " " + hyphenKey(left, right);
-  const spaceLost = (left, right, source, cuts) => {
+  // A chapter can contain thousands of discretionary breaks. Fold the
+  // original just once, and only if a break actually needs the script.
+  const scriptContains = (source) => {
+    if (!source) return null;
+    let script, hits;
+    return (word) => {
+      if (script === undefined) script = String(source).toLowerCase();
+      if (script.length < 512) return script.includes(word);
+      if (!hits) hits = new Map();
+      if (!hits.has(word)) hits.set(word, script.includes(word));
+      return hits.get(word);
+    };
+  };
+  const spaceLost = (left, right, contains, cuts) => {
     if (cuts && cuts.includes(spaceKey(left, right))) return true;
     const head = hyphenKey("", right).slice(1, 9);
-    return Boolean(source && left && head) && String(source).toLowerCase().includes(`${left.slice(-8).toLowerCase()} ${head}`);
+    return Boolean(contains && left && head) && contains(`${left.slice(-8).toLowerCase()} ${head}`);
   };
-  const realHyphen = (left, right, source, text, cuts) => {
+  const realHyphen = (left, right, contains, text, cuts) => {
     // The hyphens TypeR added itself, to cut a word in the Line Breaks panel
     if (cuts && cuts.includes(hyphenKey(left, right))) return false;
-    if (source) {
-      const script = String(source).toLowerCase();
+    if (contains) {
       const word = hyphenKey("", right).slice(1);
-      if (script.indexOf(`${left.toLowerCase()}-${word}`) >= 0) return true;
-      if (script.indexOf(`${left.toLowerCase()}${word}`) >= 0) return false;
+      if (contains(`${left.toLowerCase()}-${word}`)) return true;
+      if (contains(`${left.toLowerCase()}${word}`)) return false;
     }
     if (/^(être|ce|ci|là|il|ils|elle|elles|on|je|tu|nous|vous|moi|toi|lui|leur|même|dire|t|y|en|le|la|les)$/i.test(right)) return true;
     if (/^(chan|chin|san|kun|sama|senpai|sempai|sensei|dono|tan|han|nii|nee|niichan|neechan|niisan|neesan|kouhai|kohai)(?!\p{L})/iu.test(right)) return true;
@@ -12715,6 +12729,7 @@
     const base = (lt.textStyleRange && lt.textStyleRange[0] && lt.textStyleRange[0].textStyle) || {};
     const chars = [];
     const breaks = [];
+    const contains = scriptContains(layer.source);
     rows.forEach((runs, index) => {
       // A vertical text's characters say so: they are measured down their line (see lineWidth)
       runs.forEach((run) => lettersOf(run.text).forEach((ch) => chars.push(run.vertical ? { ch, style: run.style, vertical: true } : { ch, style: run.style })));
@@ -12733,13 +12748,13 @@
       } else if (following && breaksBare(previous.ch, lettersOf(following.slice(0, 16))[0])) {
         // Thai and the like: the next line follows with nothing between them, unless the
         // break was made at a space
-        if (!runs.bare && spaceLost(wordBefore(), (/^[^\s]*/.exec(following) || [""])[0], layer.source, layer.cuts)) chars.push({ ch: " ", style: previous.style || base });
+        if (!runs.bare && spaceLost(wordBefore(), (/^[^\s]*/.exec(following) || [""])[0], contains, layer.cuts)) chars.push({ ch: " ", style: previous.style || base });
       } else if (previous.ch === "-") {
         let left = "";
         for (let at = chars.length - 2; at >= 0 && chars[at].ch !== " "; at--) left = chars[at].ch + left;
         const next = rows[index + 1].map((run) => run.text).join("");
         const right = (/^[^\s]*/.exec(next) || [""])[0];
-        if (!realHyphen(left, right, layer.source, lt.textKey, layer.cuts)) chars.pop();
+        if (!realHyphen(left, right, contains, lt.textKey, layer.cuts)) chars.pop();
       } else if (previous.ch !== " ") chars.push({ ch: " ", style: previous.style || base });
       if (breaks[breaks.length - 1] !== chars.length) breaks.push(chars.length);
     });
@@ -12859,6 +12874,8 @@
   // Line breaks made by TypeR go away when the text moves into a box: spaces come back,
   // and a hyphen added to break a word goes (the script tells which ones are real)
   const unwrapText = (lt, source) => {
+    const contains = scriptContains(source);
+    if (window.TypeRDesktop?.unwrapLines?.(lt, contains, breaksBare, spaceLost, realHyphen)) return;
     const text = lt.textKey || "";
     const ranges = lt.textStyleRange || [];
     const styleAt = (index) => {
@@ -12877,7 +12894,7 @@
         let left = "";
         for (let at = chars.length - 2; at >= 0 && /[^\s]/.test(chars[at].ch); at--) left = chars[at].ch + left;
         const right = (/^[^\s]*/.exec(text.slice(i + 1)) || [""])[0];
-        if (!realHyphen(left, right, source, text)) chars.pop();
+        if (!realHyphen(left, right, contains, text)) chars.pop();
         continue;
       }
       // Between two characters of a text written without spaces, a line broke with nothing
@@ -12886,7 +12903,7 @@
       if (previous && after && breaksBare(previous.ch, String.fromCodePoint(after.codePointAt(0)))) {
         let left = "";
         for (let at = chars.length - 1; at >= 0 && /[^\s]/.test(chars[at].ch); at--) left = chars[at].ch + left;
-        if (!spaceLost(left, (/^[^\s]*/.exec(after) || [""])[0], source)) continue;
+        if (!spaceLost(left, (/^[^\s]*/.exec(after) || [""])[0], contains)) continue;
       }
       chars.push({ ch: " ", style: styleAt(i) });
     }
@@ -21395,6 +21412,8 @@
   };
   // The same styles, on a text that now has a line break for each of its lines
   const rangesOfLines = (lines, fallback) => {
+    const result = window.TypeRDesktop?.lineStyles?.(lines, fallback);
+    if (result) return result;
     const styles = [];
     lines.forEach((line, index) => {
       if (index) styles.push(styles[styles.length - 1] || fallback);

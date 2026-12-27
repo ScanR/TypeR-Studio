@@ -37,6 +37,57 @@ fn locate(before: &[u16], after: &[u16], start: usize, end: usize) -> [u32; 4] {
     [a as u32, (n - b) as u32, (n + a) as u32, (m - a - b) as u32]
 }
 
+// Word separators follow ECMAScript's \s, including U+FEFF and excluding U+0085.
+fn white(c: u16) -> bool {
+    matches!(c,9..=13 |32|160|0x1680|0x2000..=0x200a|0x2028|0x2029|0x202f|0x205f|0x3000|0xfeff)
+}
+impl Edit {
+    fn unwrap_lines(
+        &mut self,
+        n: usize,
+        owners: &[u32],
+        mut lines: Lines<'_>,
+        mut decide: impl FnMut(usize, &[u16], u16) -> u32,
+    ) -> bool {
+        if self.source.len() != n {
+            return false;
+        }
+        let mut word = 0;
+        self.output.clear();
+        self.markers.clear();
+        for (i, (&ch, &owner)) in self.source.iter().zip(owners).enumerate() {
+            let mut add = ch;
+            if matches!(ch, 10 | 13) {
+                add = 32;
+                if let Some(&prev) = self.output.last() {
+                    // A removed discretionary hyphen or a bare break joins
+                    // the words for the next decision as well.
+                    match decide(i, &self.output[word..], prev) {
+                        0 => continue,
+                        1 => {}
+                        2 if prev == 45 => {
+                            self.output.pop();
+                            self.markers.pop();
+                            continue;
+                        }
+                        _ => return false,
+                    }
+                }
+            }
+            self.output.push(add);
+            self.markers.push(owner);
+            if white(add) {
+                word = self.output.len()
+            }
+        }
+        lines.append(&self.markers, 0);
+        if lines.0.is_empty() {
+            lines.0.push([0; 4]);
+        }
+        true
+    }
+}
+
 struct Lines<'a>(&'a mut Vec<[u32; 4]>);
 impl Lines<'_> {
     fn push(&mut self, len: usize, id: u32, adjustment: u32) {
@@ -244,6 +295,11 @@ impl Workspace {
                 }
                 true
             }
+            4 => self
+                .edit
+                .unwrap_lines(n, &self.owners, lines, |i, left, prev| {
+                    crate::host::join_line(i, left.as_ptr() as usize, left.len(), u32::from(prev))
+                }),
             _ => false,
         }
     }
@@ -297,6 +353,36 @@ pub extern "C" fn edit_text() -> *const u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn joining_resolves_successive_cuts_on_the_already_joined_word() {
+        let mut edit = Edit {
+            source: "a-\rb-\rc\r".encode_utf16().collect(),
+            ..Default::default()
+        };
+        let mut out = vec![];
+        assert!(edit.unwrap_lines(
+            8,
+            &[0, 1, 1, 2, 2, 2, 0, 2],
+            Lines(&mut out),
+            |i, left, prev| {
+                assert_eq!(
+                    String::from_utf16(left).unwrap(),
+                    match i {
+                        2 => "a-",
+                        5 => "ab-",
+                        7 => "abc",
+                        _ => unreachable!(),
+                    }
+                );
+                if prev == 45 { 2 } else { 1 }
+            }
+        ));
+        assert_eq!(String::from_utf16(&edit.output).unwrap(), "abc ");
+        assert_eq!(
+            out,
+            [[0, 1, 0, 0], [1, 2, 2, 0], [2, 3, 0, 0], [3, 4, 2, 0]]
+        );
+    }
     fn document() -> Workspace {
         let mut s = Workspace {
             mask: vec![0; 10],
