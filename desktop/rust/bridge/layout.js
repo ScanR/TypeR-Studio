@@ -82,8 +82,69 @@
     if(!result)loading.delete(language);
     return result;
   }
+  // Preserve UTF-16 positions across supplementary characters. Each
+  // engine only needs the punctuation sets once, including nested calls.
+  const languageRules=new WeakMap();
+  function asian(text,rules){
+    if(!text)return null;
+    return engine(null,api=>{
+      if(rules&&languageRules.get(api)!==rules){
+        const start=api.asian_rules();
+        const flags=new Uint8Array(api.memory.buffer,start,65536);
+        flags.fill(0);
+        rules.forEach((set,k)=>{for(const ch of set)flags[ch.charCodeAt(0)]|=1<<k;});
+        languageRules.set(api,rules);
+      }
+      const ptr=api.asian_text(text.length);
+      if(!ptr)return;
+      const units=new Uint16Array(api.memory.buffer,ptr,text.length);
+      for(let i=0;i<text.length;i++)units[i]=text.charCodeAt(i);
+      if(rules){
+        const marks=new Uint8Array(api.memory.buffer,api.asian_marks(),text.length);
+        for(const m of text.matchAll(/\p{M}/gu))marks[m.index]=1;
+      }
+      const n=api.asian_work(+!rules);
+      if(!n)return null;
+      const locations=new Uint32Array(api.memory.buffer,api.asian_output(),n);
+      return rules?new Set(locations):Array.from(locations,at=>[at,at+2]);
+    });
+  }
   desktop.layout={
-    dictionary,
+    dictionary,asian,
+    split(text,ranges,vertical,runOf){
+      if(!text)return [[]];
+      if(ranges.length===1){
+        const {textStyle}=ranges[0],like=vertical?{vertical}:null;
+        return text.split(/\r\n?|\n/).map(line=>line?[runOf(line,textStyle,like)]:[]);
+      }
+      return engine(null,api=>{
+        const n=text.length,ptr=api.runs_mask(n,ranges.length);
+        if(!ptr)return;
+        const styles=[],ids=new Map();
+        const cuts=new Uint32Array(api.memory.buffer,api.runs_styles(),ranges.length*3);
+        for(let i=0;i<ranges.length;i++){
+          const {from,to,textStyle}=ranges[i];
+          if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to))return;
+          if(!ids.has(textStyle)){ids.set(textStyle,styles.length);styles.push(textStyle);}
+          cuts[3*i]=Math.max(0,Math.min(n,from));cuts[3*i+1]=Math.max(0,Math.min(n,to));cuts[3*i+2]=ids.get(textStyle);
+        }
+        const flags=new Uint8Array(api.memory.buffer,ptr,n);
+        for(const m of text.matchAll(/[\p{M}ำຳ\r\n]/gu)){
+          // The editor treats a UTF-16 low surrogate as carried. A mark
+          // outside the BMP starts a new letter at its high surrogate.
+          if(m[0].length===1)flags[m.index]=m[0]==="\r"?2:m[0]==="\n"?3:1;
+        }
+        for(const m of text.matchAll(/[\uDC00-\uDFFF]/g))flags[m.index]=1;
+        const count=api.runs_split(),lines=api.runs_count(),like=vertical?{vertical}:null;
+        const data=new Uint32Array(api.memory.buffer,api.runs_data(),count*4);
+        const result=Array.from({length:lines},()=>[]);
+        for(let j=0;j<data.length;j+=4){
+          const style=data[j+3]===0xffffffff?{}:styles[data[j+3]];
+          result[data[j]].push(runOf(text.slice(data[j+1],data[j+2]),style,like));
+        }
+        return result;
+      });
+    },
     balance(edges,targets,width){
       return engine({width},api=>{
         const count=targets.length,ptr=api.line_targets(count);

@@ -1,9 +1,11 @@
 //! Synchronous line composition. Only the ephemeral host measurement
 //! functions below can be called back while a paragraph is being laid out.
+mod asian;
 mod balance;
 mod bidi;
 mod hyphens;
 mod paragraph;
+mod runs;
 use std::cell::RefCell;
 #[cfg(target_arch = "wasm32")]
 mod host {

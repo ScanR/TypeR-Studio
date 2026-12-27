@@ -298,6 +298,8 @@
   const splitLines = (layerText) => {
     const text = layerText.textKey || "";
     const ranges = layerText.textStyleRange || [];
+    const linesFromStyles = window.TypeRDesktop?.layout?.split?.(text, ranges, verticalOf(layerText), runOf);
+    if (linesFromStyles) return linesFromStyles;
     const styleAt = (index) => {
       for (let i = 0; i < ranges.length; i++) {
         if (index >= ranges[i].from && index < ranges[i].to) return ranges[i].textStyle;
