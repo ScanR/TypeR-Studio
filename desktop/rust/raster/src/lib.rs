@@ -6,6 +6,7 @@ mod brush;
 mod bubble;
 mod composite;
 mod gradient;
+mod hit;
 mod lettering;
 mod levels;
 mod material;

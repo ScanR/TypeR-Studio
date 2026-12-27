@@ -2679,6 +2679,14 @@
     return rectFrom(b.left, layout.anchor[1] - layout.relative.firstOffset, b.right, Math.max(b.bottom, layout.anchor[1] - layout.relative.firstOffset + 1));
   };
 
+  // Coarse bounds for repeated pointer queries. The editor still checks
+  // clipping, inherited visibility, exact outlines and the alpha of pixels.
+  const pickBounds = (layer, doc) => {
+    if (layer.kind === "group" || layer.locked || layer.isBackground || layer.visible === false) return false;
+    if (layer.kind !== "text" || layer.rotated || layer.warp || layer.envelope || meshOn(layer)) return null;
+    return frameOf(layer, doc);
+  };
+
   // How far a text is turned, in radians: 0 for a straight one. One in perspective, as far
   // as the top edge of its surface.
   const turnOf = (layer) => {
@@ -16678,7 +16686,8 @@
       // A clipped layer shows only on its base: a click there picks the base, as a gradient
       // clipped to a text gives the text, and moving the text takes the gradient along
       const clipped = clippingOf(layers).clipped;
-      for (let i = layers.length - 1; i >= 0; i--) {
+      const next = Number.isFinite(x) && Number.isFinite(y) && window.TypeRDesktop?.hitStack?.(doc, Fonts.generation, pickBounds);
+      for (let i = next ? next(x, y, layers.length) : layers.length - 1; i >= 0; i = next ? next(x, y, i) : i - 1) {
         const layer = layers[i];
         if (layer.kind === "group" || layer.locked || layer.isBackground || clipped.has(layer.id) || !chainOf(layer, byId).visible) continue;
         if (layer.kind === "text") {

@@ -157,6 +157,7 @@ module.exports={
   blur:require("./blur.cjs"),
   detection:"("+require("./detection.cjs")+")("+require("../tests/textmask-fixture.cjs")+")",
   clean:"("+require("./clean.cjs")+")("+require("../tests/clean-fixture.cjs")+")",
+  hit:"("+require("./hit.cjs")+")()",
   rooms:"("+require("./rooms.cjs")+")()",
   get materials(){return require("./materials.cjs");},
   layout:"("+require("./layout.cjs")+")("+JSON.stringify(pagePng())+")",

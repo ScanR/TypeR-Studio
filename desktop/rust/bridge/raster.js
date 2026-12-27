@@ -317,6 +317,43 @@
     };
   };
 
+  // A single, weakly held stack. Wait for a repeated pointer query so a
+  // click after switching pages does not need to measure every type layer.
+  let picks;
+  desktop.hitStack=(doc,generation,bounds)=>{
+    const layers=doc.state.layers,n=layers.length;
+    if(!raster||n<32||n>65536)return;
+    const {width,height,resolution}=doc;
+    if(picks?.layers.deref()!==layers||picks.width!==width||picks.height!==height||
+        picks.generation!==generation||picks.resolution!==resolution){
+      picks={layers:new WeakRef(layers),width,height,resolution,generation,api:picks?.api};
+      return;
+    }
+    if(picks.ready)return picks.api.hit_next;
+    const api=picks.api ||= new WebAssembly.Instance(raster,{math:Math}).exports;
+    const address=api.hit_boxes(n);
+    if(!address)return;
+    const boxes=new Float64Array(api.memory.buffer,address,4*n);
+    const tree=picks;
+    for(let i=0;i<n;i++){
+      const box=bounds(layers[i],doc);
+      if(box===false)continue; // empty, not pickable
+      if(box){
+        const {left,top,right,bottom}=box;
+        boxes[4*i]=left-6;boxes[4*i+1]=top-6;
+        boxes[4*i+2]=right+6;boxes[4*i+3]=bottom+6;
+      }else{
+        // Non-rectangular text or pixels require their original precise test.
+        boxes[4*i]=boxes[4*i+1]=-Infinity;
+        boxes[4*i+2]=boxes[4*i+3]=Infinity;
+      }
+    }
+    if(picks!==tree||doc.state.layers!==layers||tree.generation!==generation)return;
+    api.hit_index();
+    tree.ready=true;
+    return api.hit_next;
+  };
+
   let shared, release, lastUsed;
   function collect() {
     if(!shared)return;
