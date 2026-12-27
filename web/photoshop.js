@@ -12383,7 +12383,7 @@
       rect = null;
     }
     const last = doc.history[doc.historyIndex];
-    if (coalesce && last.coalesce === coalesce && (coalesce.indexOf("gesture:") === 0 || Date.now() - last.time < 1500) && doc.historyIndex === doc.history.length - 1) {
+    if (coalesce && last.coalesce === coalesce && last.id !== doc.savedId && (coalesce.indexOf("gesture:") === 0 || Date.now() - last.time < 1500) && doc.historyIndex === doc.history.length - 1) {
       last.state = doc.state;
       last.time = Date.now();
     } else pushHistory(doc, name, coalesce);
@@ -17339,10 +17339,13 @@
       });
       return count;
     },
-    // Typing after this starts a history step of its own, whatever came just before
-    sealHistory() {
-      const doc = app.doc;
-      if (doc) doc.history[doc.historyIndex].coalesce = null;
+    // A save captures this revision before the first asynchronous write.
+    // Later keystrokes and drags cannot inherit the ID about to reach disk.
+    sealHistory(doc = app.doc) {
+      const entry = doc && doc.history[doc.historyIndex];
+      if (!entry) return;
+      entry.coalesce = null;
+      return entry.id;
     },
     deleteLayers() {
       const doc = app.doc;

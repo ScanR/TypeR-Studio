@@ -16954,7 +16954,7 @@
       if (!handle && window.showSaveFilePicker) handle = await window.showSaveFilePicker({ suggestedName: idmlName(pkg.name), types: IDML_TYPES });
       working(fill(T("Saving {name}…"), { name: handle ? handle.name : idmlName(pkg.name) }));
       await nextPaint();
-      const savedIds = pages.map((page) => page.history[page.historyIndex].id);
+      const savedIds = pages.map((page) => ops.sealHistory(page));
       const { blob, commit } = await InDesign.build(pkg, pages);
       if (handle) await writeTo(handle, blob);
       else {
@@ -18927,7 +18927,7 @@
   // The page as it is now, as a PSD. The page stays free meanwhile: an edit made during the
   // write stays unsaved.
   const buildPsd = async (doc, target, sink) => {
-    const savedId = doc.history[doc.historyIndex].id;
+    const savedId = ops.sealHistory(doc);
     const bytes = await window.TypeRPSD.write(doc, target, sink);
     if (sink?.file && sink.file === bytes) return { file: bytes, savedId };
     if (sink?.storeBytes) return { file: await sink.storeBytes(bytes), savedId };
@@ -20426,7 +20426,7 @@
         for (const output of outputs) {
           const { format } = output;
           if (format.id === "psd") {
-            const savedId = shown ? doc.history[doc.historyIndex].id : null;
+            const savedId = shown ? ops.sealHistory(doc) : null;
             // A PSD from the folder goes as it is: nothing in it has changed
             const source = file && !action && /\.ps[db]$/i.test(item.name) ? file : null;
             if (root && window.TypeRDesktop?.psdWriter) {
@@ -20437,7 +20437,7 @@
                 }
               } else {
                 const built = await writePsdTo(doc, handle, output.name);
-                if (shown) written.push({ doc, name: output.name, handle, savedId, onDisk: built.file || await handle.getFile() });
+                if (shown) written.push({ doc, name: output.name, handle, savedId: built.savedId, onDisk: built.file || await handle.getFile() });
               }
               continue;
             }
