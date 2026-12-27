@@ -125,6 +125,41 @@ test("Photoshop actions, nested commands and playback speed",async t=>{
     assert.equal(report.next.played,1);
     assert.equal(report.name,"Again");
   });
+  await t.test("the panel refreshes between groups and is current on error or completion",async t=>{
+    const report=await app.evaluate(async()=>{
+      const PS=TypeRPhotoshop,{ops}=PS,D=TypeRDesktop,A=TypeRActions,M=TypeRATN.make,ATN=TypeRATN;
+      const doc=ops.newDocument({name:"Panels.psd",width:65,height:80,resolution:72,background:"#ffffff"});
+      ops.newLayer("Draft");
+      const queue=D.deferActionFrame;
+      let requested=0,painted=0;
+      D.deferActionFrame=fn=>{
+        const pending=queue(()=>{painted++;fn();});
+        if(pending)requested++;
+        return pending;
+      };
+      const panels=()=>({items:document.querySelectorAll("#history li").length,
+        label:document.querySelector("#history li.is-on .history__name")?.textContent,
+        expected:doc.history[doc.historyIndex].name,entries:doc.history.length});
+      const items=Array.from({length:96},(_,i)=>M.renameLayer({name:"Change "+i}));
+      const done=await A.playAction(ATN.action("Rename",items));
+      const first=panels();
+      const incomplete=await A.playForBatch(ATN.action("Interrupted",[M.renameLayer({name:"One more"}),M.desaturate()]),doc);
+      const last=panels();
+      const outside=queue(()=>{throw Error("Pending after playback");});
+      D.deferActionFrame=queue;
+      ops.closeDoc(doc);
+      return {requested,painted,completed:done.played,first,stopped:!!incomplete.error,last,outside};
+    });
+    t.diagnostic(JSON.stringify(report));
+    assert.equal(report.completed,96);
+    assert.ok(report.requested>=96&&report.painted>1&&report.painted<report.requested);
+    assert.ok(report.stopped);
+    assert.equal(report.outside,false);
+    for(const entry of [report.first,report.last]){
+      assert.equal(entry.label,entry.expected);
+      assert.equal(entry.items,entry.entries);
+    }
+  });
   await t.test("the step and pause controls carry across nested commands",async()=>{
     const report=await app.evaluate(()=>{
       const D=TypeRDesktop,run={depth:0,pace:{},summary:{disabled:0},cancelled:()=>false};

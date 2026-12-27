@@ -27368,6 +27368,10 @@
   // A change announces itself twice (history, then the page): the panels look once
   let refreshedFor = null;
   let deferredState = false;
+  const refreshPanels = () => {
+    renderAfterState();
+    refreshOptions();
+  };
   const refreshAfterChange = () => {
     const key = app.doc ? app.doc.state : NO_STATE;
     if (refreshedFor === key) return;
@@ -27377,8 +27381,7 @@
       deferredState = true;
       return;
     }
-    renderAfterState();
-    refreshOptions();
+    if (!window.TypeRDesktop?.deferActionFrame?.(refreshPanels)) refreshPanels();
   };
   PS.on((type, detail) => {
     if (type === "history" && editing) syncEditedText();

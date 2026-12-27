@@ -242,6 +242,24 @@
       return id===0xffffffff?null:actions[id].items[step];
     });
   };
+  // A fast action may perform several independent edits before the
+  // next paint. Keep events synchronous for the document, recording,
+  // save and undo logic. Only the repeated panel layout can wait.
+  let fastSteps=0,frame=0,present;
+  function showPanels(){
+    if(!present)return;
+    const fn=present;
+    present=null;
+    cancelAnimationFrame(frame);
+    frame=0;
+    fn();
+  }
+  desktop.deferActionFrame=fn=>{
+    if(!fastSteps)return false;
+    present=fn;
+    if(!frame)frame=requestAnimationFrame(showPanels);
+    return true;
+  };
   const playing=new WeakMap(),players=[];
   desktop.actionSequence=(items,run,options,max,planOf,harmless,Stopped,Unplayable)=>{
     if(!module)return;
@@ -278,14 +296,23 @@
           if(!event)return;
           if(event===2)throw new Stopped();
           if(event===3)throw new Unplayable(items[index]);
-          yield {item:items[index],plan,delay};
+          const item=items[index],fast=!seconds&&!item.withDialog;
+          if(fast)fastSteps++;
+          else showPanels();
+          try{yield {item,plan,delay};}
+          finally{if(fast)fastSteps--;}
         }
       },
-      paint:item=>api.action_paint(performance.now(),!!item.withDialog||(!run.many&&options.performance!=="accelerated")),
+      paint(item){
+        if(!api.action_paint(performance.now(),!!item.withDialog||(!run.many&&options.performance!=="accelerated")))return false;
+        showPanels();
+        return true;
+      },
       shown:()=>api.action_shown(performance.now()),
       dirty:()=>api.action_dirty(),
       close(){
         if(!depth){
+          showPanels();
           playing.delete(run.pace);
           slot.current=null;
           if(players.length<2)players.push(slot);

@@ -11,6 +11,7 @@ const PLAY: u32 = 1;
 const STOP: u32 = 2;
 const REJECT: u32 = 3;
 const MAX_ACTIONS: usize = 131072;
+const STEPS_PER_FRAME: u32 = 48;
 
 #[derive(Default)]
 struct Frame {
@@ -124,8 +125,9 @@ impl Player {
     fn present(&mut self, now: f64, force: bool) -> bool {
         self.count += 1;
         // A batch of cheap synchronous edits should not cost one whole
-        // display interval each. Yield after 8 ms or at most 16 steps.
-        force || self.count >= 16 || now - self.last >= 8.
+        // display interval each. Bound cancellation latency by elapsed
+        // work and by command count even with coarse clock precision.
+        force || self.count >= STEPS_PER_FRAME || now - self.last >= 8.
     }
     fn shown(&mut self, now: f64) {
         self.last = now;
@@ -220,7 +222,7 @@ mod tests {
         assert_eq!(p.next(0, 0, play), [DONE, 0, 0, 0]);
         assert!(!p.enter(2, 2, 1, 15.));
         assert!(p.enter(40, 0, 8, 15.));
-        for _ in 0..15 {
+        for _ in 1..STEPS_PER_FRAME {
             assert!(!p.present(16., false));
         }
         assert!(p.present(16., false));
