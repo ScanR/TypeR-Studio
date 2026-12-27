@@ -7,5 +7,6 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+typer-channels = { path = "../channels", features = ["parallel"] }
 rayon = "1.12"
 libdeflater = "1.27"

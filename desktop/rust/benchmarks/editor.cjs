@@ -86,7 +86,7 @@ async function measure(name,task,index) {
       throw Error("Feathered region changed");
     }
   }
-  for(const task of ["spreads","textblock","asian","vision","pen","hyphen","paragraph","screen","stylus","catalog","hit","materials","layout","paper","ground","stencil","levels","fixer","filters","composite","blur","tones","detail","selection","patch","inpaint","healing","warp","align","bubbles","paint","styles","lettering","detection","range","rings","rooms","clean","outline"]){
+  for(const task of ["channels","spreads","textblock","asian","vision","pen","hyphen","paragraph","screen","stylus","catalog","hit","materials","layout","paper","ground","stencil","levels","fixer","filters","composite","blur","tones","detail","selection","patch","inpaint","healing","warp","align","bubbles","paint","styles","lettering","detection","range","rings","rooms","clean","outline"]){
     const unique=new Set(totals.filter(o=>o.task===task&&o.result).map(o=>!["filters","composite","blur","paint","styles","range","clean"].includes(task)?o.result.hash:Object.keys(o.result).sort().map(key=>o.result[key].hash).join()));
     if(unique.size>1)throw Error("Pixel mismatch in "+task);
   }

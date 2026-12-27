@@ -2,17 +2,6 @@
 // with reading the individual layers, and avoids sending the same RGBA bitmap
 // through the editor, the dedicated worker and back to the editor.
 {
-  // Preserve the library's exact transparent-edge cropping for irregular
-  // layers. The common full-page scan and background do not need a crop.
-  function needsTrim({width,height,data}){
-    const unpainted=(p,step,n)=>{
-      for(let i=0;i<n;++i,p+=step)if(data[p]!==0)return false;
-      return true;
-    };
-    return unpainted(3,4,width)||unpainted(4*width*(height-1)+3,4,width)||
-      unpainted(3,4*width,height)||unpainted(4*width-1,4*width,height);
-  }
-
   // Only for the panel's text scans and detached metadata preflight.
   // Never add this private representation to the chapter or recent files.
   desktop.psdMetadata=(handle,typed=false)=>{
@@ -78,41 +67,24 @@
     return {port:port2,close:()=>port1.close()};
   };
   desktop.preparePsd=(psd,options)=>{
-    if((psd.bitsPerChannel??8)!==8||(psd.colorMode??3)!==3)return;
-    const large=!!options.psb;
+    const mode=psd.colorMode??3;
+    if((psd.bitsPerChannel??8)!==8||(mode!==1&&mode!==3))return;
+    const large=!!options.psb,gray=mode===1,trim=!!options.trimImageData;
     const tasks=new Set();
     let queued=0;
     async function encode(node,transfer,target,image){
       const {width,height,data}=image;
       let result;
-      try{ result=await call("encode/psd",{width,height,target,large},data); }
+      try{ result=await call("encode/psd",{width,height,target,large,gray,trim},data); }
       catch{
-        // Native encoding is optional. If the operation is unsupported, the
-        // normal writer gets the original bytes instead.
         transfer.push(data.buffer);
         return;
       }
       transfer.push(result.buffer);
       delete node.imageData;
-      const meta=new DataView(result.buffer,result.byteOffset,20);
-      const count=meta.getUint32(0,true);
-      if(target==="composite"){
-        node.typerComposite={alpha:count===4,data:result.subarray(20)};
-        return;
-      }
-      const channels=[];
-      let offset=20;
-      for(let i=0;i<count;++i){
-        const length=meta.getUint32(4+i*4,true);
-        channels.push({id:i+3-count,compression:1,data:result.subarray(offset,offset+length)});
-        offset+=length;
-      }
-      node.top|=0; node.left|=0;node.right=node.left+width;node.bottom=node.top+height;
-      node.rawData={colorMode:3,bitsPerChannel:8,large,channels};
+      node.typerChannels=result;
     }
     return {
-      // Share a large readback and its native upload across two frames.
-      // Keep saving even if the user hides the window between the two.
       afterRead(image){
         if(platform!=="mac"||image.width*image.height<4000000||document.visibilityState!=="visible")return;
         return new Promise(resolve=>{
@@ -126,7 +98,7 @@
         const {width,height}=image,n=width*height;
         if(n<262144||n>33554432||image.data.byteOffset!==0||image.data.buffer.byteLength!==4*n)return false;
         const target=index===-1?"composite":index||options.noBackground?"layer":"background";
-        if(target!=="composite"&&(options.compress||(options.trimImageData&&needsTrim(image))))return false;
+        if(target!=="composite"&&options.compress)return false;
         if(target==="composite"&&(width!==psd.width||height!==psd.height))return false;
         const bytes=image.data.byteLength;
         while(tasks.size&&(tasks.size>=2||queued+bytes>96*1024*1024))await Promise.race(tasks);

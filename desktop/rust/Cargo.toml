@@ -1,5 +1,5 @@
 [workspace]
-members = ["engine", "raster", "glyphs", "layout"]
+members = ["channels", "engine", "raster", "glyphs", "layout"]
 resolver = "3"
 
 [package]
@@ -102,4 +102,6 @@ lto = "fat"
 opt-level = 3
 
 [profile.dev.package.typer-engine]
+opt-level = 3
+[profile.dev.package.typer-channels]
 opt-level = 3

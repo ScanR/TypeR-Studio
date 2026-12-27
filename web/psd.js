@@ -2531,6 +2531,7 @@
     if (raw) {
       raw.forEach(({ data }) => { if (data) transfer.push(data.buffer); });
       node.rawData = { colorMode, bitsPerChannel: 8, large: psb, channels: raw };
+      if (parts.storedBounds) Object.assign(node, parts.storedBounds);
       delete node.canvas;
       delete node.imageData;
       if (node.mask) delete node.mask.canvas;
@@ -2542,7 +2543,7 @@
     }
     if (node.children) {
       const children = [];
-      for (const child of node.children) children.push(await nodeForWorker(child, transfer, job, index === -1 && !child.children ? children.length : undefined));
+      for (const child of node.children) children.push(await nodeForWorker(child, transfer, job, child.children ? undefined : index === -1 ? children.length : 1));
       node.children = children;
     }
     return node;
@@ -2635,14 +2636,15 @@
             if (!layer) return;
             scans.set(index, layer);
             const kept = lastScans.get(layer);
-            if (kept && kept.index === index && kept.bitmap === node.canvas && kept.width === node.canvas.width &&
+            if (kept && kept.index === index && kept.x === node.left && kept.y === node.top &&
+                kept.bitmap === node.canvas && kept.width === node.canvas.width &&
                 kept.height === node.canvas.height && kept.background === !options.noBackground && kept.large === options.psb) {
               node.typerRaw = kept;
             } else refresh = true;
           });
         }
         const remember = refresh ? Array.from(scans.keys()) : [];
-        const codec = workerFeatures.nativeCodec && window.TypeRDesktop?.preparePsd?.(root, options);
+        const codec = workerFeatures.nativeCodec && workerFeatures.channelBlocks === 1 && window.TypeRDesktop?.preparePsd?.(root, options);
         const psd = await nodeForWorker(root, transfer, { psb: Boolean(options.psb), colorMode: root.colorMode, readPixels, codec, until: performance.now() + 8 }, -1);
         if (codec) await codec.finish();
         const result = await askWorker("write", { psd, options, thumbnail, remember }, transfer);
@@ -2659,7 +2661,7 @@
           }
           const bitmap = root.children[index].canvas;
           next.set(layer, { ...channelParts(raw, result.bytes, false), index, background: !options.noBackground,
-            bitmap, width: bitmap.width, height: bitmap.height });
+            x: root.children[index].left, y: root.children[index].top, bitmap, width: bitmap.width, height: bitmap.height });
         }
         lastScans = next;
         return result.bytes;

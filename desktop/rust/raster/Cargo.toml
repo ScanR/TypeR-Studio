@@ -8,4 +8,5 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+typer-channels = { path = "../channels" }
 miniz_oxide = "0.9"

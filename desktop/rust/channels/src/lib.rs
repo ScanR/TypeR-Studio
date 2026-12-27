@@ -1,0 +1,435 @@
+//! PackBits pixel rows for PSD/PSB. Each row is independent, and channel
+//! tables in the flattened image precede all of the encoded planes.
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
+
+pub mod template;
+pub const LIMIT: usize = 32 * 1024 * 1024;
+
+/// Encode one channel of an interleaved RGBA row. Adobe's three-or-more
+/// rule matters for the literal immediately preceding a run of three bytes.
+fn pack(row: &[u8], channel: usize, dest: &mut Vec<u8>, planar: bool) {
+    let rest = &row[channel..];
+    let mut i = 0;
+    while i < rest.len() {
+        let value = rest[i];
+        let stop = (i + 128 * 4).min(rest.len());
+        // A planar grayscale channel can start a row or packet with
+        // a pair. An RGB channel requires a literal for the same pair.
+        if i + 4 < rest.len()
+            && value == rest[i + 4]
+            && (planar || i + 8 < rest.len() && value == rest[i + 8])
+        {
+            let begin = i;
+            i += 8;
+            while i < stop && rest[i] == value {
+                i += 4;
+            }
+            dest.push((257 - (i - begin) / 4) as u8);
+            dest.push(value);
+        } else {
+            let control = dest.len();
+            dest.extend_from_slice(&[0, value]);
+            i += 4;
+            while i < stop {
+                let b = rest[i];
+                if i + 8 < rest.len() && b == rest[i + 4] && b == rest[i + 8] {
+                    break;
+                }
+                dest.push(b);
+                i += 4;
+            }
+            dest[control] = (dest.len() - control - 2) as u8;
+        }
+    }
+}
+
+/// Expand exactly one row. 128 means no-op. A truncated chunk must not
+/// consume data from the next row or leave pixels from the previous row.
+pub fn unpack(mut source: &[u8], mut row: &mut [u8]) -> Option<()> {
+    while !row.is_empty() {
+        let (&control, tail) = source.split_first()?;
+        match control {
+            0..=127 => {
+                let n = control as usize + 1;
+                let (literal, tail) = tail.split_at_checked(n)?;
+                let (write, rest) = row.split_at_mut_checked(n)?;
+                write.copy_from_slice(literal);
+                row = rest;
+                source = tail;
+            }
+            128 => source = tail,
+            _ => {
+                let (write, rest) = row.split_at_mut_checked(257 - control as usize)?;
+                let (&b, tail) = tail.split_first()?;
+                write.fill(b);
+                source = tail;
+                row = rest;
+            }
+        }
+    }
+    Some(())
+}
+
+struct Stripe {
+    counts: Vec<u8>,
+    runs: Vec<u8>,
+}
+struct Plane {
+    stripes: Vec<Stripe>,
+    len: usize,
+}
+impl Plane {
+    fn new(raw: &[u8], w: usize, h: usize, c: usize, large: bool, planar: bool) -> Option<Self> {
+        let row = w * 4;
+        let band = row * (65536 / w).max(1);
+        let width = if large { 4 } else { 2 };
+        #[cfg(feature = "parallel")]
+        let chunks = raw.par_chunks(band);
+        #[cfg(not(feature = "parallel"))]
+        let chunks = raw.chunks(band);
+        let stripes = chunks
+            .map(|pixels| {
+                let mut s = Stripe {
+                    counts: Vec::with_capacity(width * pixels.len() / row),
+                    runs: Vec::with_capacity(pixels.len() / 12 + 32),
+                };
+                for line in pixels.chunks_exact(row) {
+                    let before = s.runs.len();
+                    pack(line, c, &mut s.runs, planar);
+                    let length = s.runs.len() - before;
+                    if !large && length > u16::MAX as usize {
+                        return None;
+                    }
+                    s.counts
+                        .extend_from_slice(&(length as u32).to_be_bytes()[4 - width..]);
+                }
+                Some(s)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let len = width * h + stripes.iter().map(|s| s.runs.len()).sum::<usize>();
+        Some(Self { stripes, len })
+    }
+    fn table(&self, out: &mut Vec<u8>) {
+        for s in &self.stripes {
+            out.extend(&s.counts);
+        }
+    }
+    fn runs(&self, out: &mut Vec<u8>) {
+        for s in &self.stripes {
+            out.extend(&s.runs);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Composite,
+    Layer,
+    Background,
+    Mask,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub large: bool,
+    pub target: Target,
+    pub gray: bool,
+    pub trim: bool,
+}
+
+type Rgba = [u8; 4];
+
+#[inline]
+fn visible(block: &[Rgba; 16]) -> bool {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::*;
+        let load = |i: usize| {
+            let [a, b, c, d] = block.as_chunks::<4>().0[i].map(u32::from_le_bytes);
+            u32x4(a, b, c, d)
+        };
+        let row = v128_or(v128_or(load(0), load(1)), v128_or(load(2), load(3)));
+        v128_any_true(v128_and(row, u32x4_splat(0xff00_0000)))
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        let mut bits = 0_u64;
+        for pair in block.as_flattened().as_chunks::<8>().0 {
+            bits |= u64::from_le_bytes(*pair);
+        }
+        bits & 0xff00_0000_ff00_0000 != 0
+    }
+}
+#[inline]
+fn first(line: &[Rgba]) -> Option<usize> {
+    let (groups, tail) = line.as_chunks::<16>();
+    if let Some(i) = groups.iter().position(visible) {
+        return groups[i].iter().position(|p| p[3] != 0).map(|k| i * 16 + k);
+    }
+    tail.iter()
+        .position(|p| p[3] != 0)
+        .map(|k| groups.len() * 16 + k)
+}
+#[inline]
+fn last(line: &[Rgba]) -> Option<usize> {
+    let (head, groups) = line.as_rchunks::<16>();
+    if let Some(i) = groups.iter().rposition(visible) {
+        return groups[i]
+            .iter()
+            .rposition(|p| p[3] != 0)
+            .map(|k| head.len() + i * 16 + k);
+    }
+    head.iter().rposition(|p| p[3] != 0)
+}
+
+/// Bounds of the visible ink in an interleaved RGBA layer. An empty
+/// layer collapses to its bottom-right corner in Photoshop's layer table.
+pub fn bounds(rgba: &[u8], w: usize, h: usize) -> Option<[usize; 4]> {
+    if w == 0 || h == 0 || w.checked_mul(h)?.checked_mul(4)? != rgba.len() {
+        return None;
+    }
+    let empty = |px: &[u8]| first(px.as_chunks::<4>().0).is_none();
+    let mut rows = rgba.chunks_exact(4 * w);
+    let Some(top) = rows.position(|r| !empty(r)) else {
+        return Some([w, h, 0, 0]);
+    };
+    let bottom = if top + 1 == h {
+        h
+    } else {
+        (top + 1..h)
+            .rev()
+            .find(|&j| !empty(&rgba[4 * w * j..4 * w * (j + 1)]))
+            .map_or(top + 1, |j| j + 1)
+    };
+    let (mut left, mut right) = (w, 0);
+    for row in rgba[4 * w * top..4 * w * bottom].chunks_exact(4 * w) {
+        let px = row.as_chunks::<4>().0;
+        if let Some(i) = first(&px[..left]) {
+            left = i;
+        }
+        if let Some(i) = last(&px[right..]) {
+            right += i + 1;
+        }
+        if left == 0 && right == w {
+            break;
+        }
+    }
+    Some([left, top, right - left, bottom - top])
+}
+
+fn convert(slice: &mut [u8], options: Settings) -> (bool, bool) {
+    let composite = options.target == Target::Composite;
+    let mut gray = true;
+    let mut alpha = options.target == Target::Layer;
+    for px in slice.as_chunks_mut::<4>().0 {
+        let [r, g, b, a] = *px;
+        alpha |= a != 255;
+        if options.gray {
+            if r != g || r != b {
+                px[0] = (0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b)).round()
+                    as u8;
+            }
+        } else {
+            gray &= r == g && g == b;
+        }
+        if composite && a != 0 && a != 255 {
+            // The merged image is matted on white. Grayscale rounds
+            // after applying the matte, RGB truncates each component.
+            let k = f64::from(a) / 255.;
+            let white = 255. * (1. - k);
+            if options.gray {
+                px[0] = (f64::from(px[0]) * k + white).round() as u8;
+            } else {
+                for v in &mut px[..3] {
+                    *v = (f64::from(*v) * k + white) as u8;
+                }
+            }
+        }
+        if !composite && !gray && alpha {
+            break;
+        }
+    }
+    (gray, alpha)
+}
+/// The 36-byte little-endian transfer header contains the channel
+/// count, four lengths and a cropped [left,top,width,height] rectangle.
+/// The PSD bytes that follow use big-endian PackBits row lengths.
+pub fn encode(w: usize, h: usize, raw: &mut [u8], options: Settings) -> Option<Vec<u8>> {
+    if w == 0
+        || h == 0
+        || w > 300_000
+        || h > 300_000
+        || w.checked_mul(h)? > LIMIT
+        || raw.len() != w * h * 4
+    {
+        return None;
+    }
+    let Settings {
+        large,
+        target,
+        gray: mono,
+        trim,
+    } = options;
+    let stride = w;
+    let [left, top, w, h] = if trim && matches!(target, Target::Layer | Target::Background) {
+        bounds(raw, w, h)?
+    } else {
+        [0, 0, w, h]
+    };
+    let header = |v: &mut Vec<u8>| {
+        v.resize(20, 0);
+        for n in [left, top, w, h] {
+            v.extend_from_slice(&(n as u32).to_le_bytes());
+        }
+    };
+    if w == 0 || h == 0 {
+        let mut result = Vec::with_capacity(36);
+        header(&mut result);
+        return Some(result);
+    }
+    if left != 0 || top != 0 || w != stride {
+        for y in 0..h {
+            let start = 4 * ((top + y) * stride + left);
+            raw.copy_within(start..start + 4 * w, 4 * w * y);
+        }
+    }
+    let raw = &mut raw[..w * h * 4];
+    let composite = target == Target::Composite;
+    let mask = target == Target::Mask;
+    let (gray, alpha) = if mask {
+        (true, false)
+    } else {
+        #[cfg(feature = "parallel")]
+        let stats = raw
+            .par_chunks_mut(256 * 1024)
+            .map(|p| convert(p, options))
+            .reduce(|| (true, false), |(g, a), (g1, a1)| (g && g1, a || a1));
+        #[cfg(not(feature = "parallel"))]
+        let stats = convert(raw, options);
+        stats
+    };
+    let one_channel = mono || mask;
+    #[cfg(feature = "parallel")]
+    let channels = (0..4).into_par_iter();
+    #[cfg(not(feature = "parallel"))]
+    let channels = 0..4;
+    let planes = channels
+        .map(|c| {
+            if (c == 3 && !alpha) || ((one_channel || gray) && (c == 1 || c == 2)) {
+                Some(None)
+            } else {
+                Plane::new(raw, w, h, c, large, mono && !mask).map(Some)
+            }
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let count = if one_channel { 1 } else { 3 } + usize::from(alpha);
+    let order = if !composite && alpha {
+        [3, 0, 1, 2]
+    } else if one_channel {
+        [0, 3, 1, 2]
+    } else {
+        [0, 1, 2, 3]
+    };
+    let ordered = order[..count]
+        .iter()
+        .map(|&i| planes[i].as_ref().or(planes[0].as_ref()).unwrap())
+        .collect::<Vec<_>>();
+    let mut result = Vec::with_capacity(36 + ordered.iter().map(|p| p.len).sum::<usize>());
+    result.extend_from_slice(&(count as u32).to_le_bytes());
+    for plane in &ordered {
+        result.extend_from_slice(&(plane.len as u32).to_le_bytes());
+    }
+    header(&mut result);
+    if composite {
+        for plane in &ordered {
+            plane.table(&mut result);
+        }
+        for plane in &ordered {
+            plane.runs(&mut result);
+        }
+    } else {
+        for plane in &ordered {
+            plane.table(&mut result);
+            plane.runs(&mut result);
+        }
+    }
+    Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn transparent_padding_and_partial_vectors() {
+        for n in 1..=79 {
+            let mut px = vec![[255, 213, 3, 0]; n];
+            assert_eq!(bounds(px.as_flattened(), n, 1), Some([n, 1, 0, 0]));
+            for from in 0..n {
+                for to in from..n {
+                    px[from][3] = 1;
+                    px[to][3] = 255;
+                    assert_eq!(
+                        bounds(px.as_flattened(), n, 1),
+                        Some([from, 0, to + 1 - from, 1])
+                    );
+                    px[from][3] = 0;
+                    px[to][3] = 0;
+                }
+            }
+        }
+        assert_eq!(bounds(&[0; 32], usize::MAX, 8), None);
+    }
+    #[test]
+    fn planar_pair_starts_a_run_but_rgb_keeps_a_literal() {
+        let input = [5, 0, 0, 255, 5, 0, 0, 255, 0, 0, 0, 255];
+        for planar in [false, true] {
+            let mut out = vec![];
+            pack(&input, 0, &mut out, planar);
+            assert_eq!(out, if planar { [255, 5, 0, 0] } else { [2, 5, 5, 0] });
+        }
+    }
+
+    #[test]
+    fn boundaries_and_malformed_rows() {
+        for n in [
+            1, 2, 3, 4, 126, 127, 128, 129, 130, 131, 256, 257, 260, 512, 811, 9000,
+        ] {
+            for span in [1, 2, 3, 4, 11, 126, 127, 128, 129, 257] {
+                let row = (0..n)
+                    .flat_map(|i| [0, (i / span) as u8, 255, 36])
+                    .collect::<Vec<_>>();
+                let mut packed = vec![128];
+                pack(&row, 1, &mut packed, false);
+                let mut bytes = vec![0; n];
+                assert_eq!(unpack(&packed, &mut bytes), Some(()));
+                assert!(
+                    bytes
+                        .iter()
+                        .enumerate()
+                        .all(|(i, &b)| b == (i / span) as u8)
+                );
+                assert_eq!(unpack(&packed[..packed.len() - 1], &mut bytes), None);
+            }
+        }
+        for bad in [&[0u8][..], &[128], &[255, 3], &[127, 2]] {
+            assert_eq!(unpack(bad, &mut [0]), None);
+        }
+        for (w, h) in [(0, 1), (3, 3), (1, usize::MAX), (usize::MAX, 0)] {
+            assert!(
+                encode(
+                    w,
+                    h,
+                    &mut [0; 16],
+                    Settings {
+                        large: false,
+                        target: Target::Composite,
+                        gray: false,
+                        trim: false
+                    }
+                )
+                .is_none()
+            );
+        }
+    }
+}

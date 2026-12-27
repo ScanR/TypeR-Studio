@@ -249,8 +249,9 @@ const restoreImages = (node) => {
   if (node.children) node.children.forEach(restoreImages);
 };
 
-// A new scan has no source-file slices yet. Locate them in the bytes
-// just written, without decoding pixels. Trimmed layers must be recomputed.
+// A new scan has no source-file slices yet. A channel can be reused
+// only at its encoded size and offset, including a transparent crop.
+const scanRect = ({ left, top, right, bottom }) => ({ left, top, right, bottom });
 const scanOffsets = (bytes, psd, indices) => {
   const scans = {};
   if (bytes.byteLength > 24 * 1024 * 1024) return scans;
@@ -261,7 +262,8 @@ const scanOffsets = (bytes, psd, indices) => {
       const node = saved.children[index];
       const original = psd.children[index];
       if (!node.rawData || ["left", "top", "right", "bottom", "name"].some(key => node[key] !== original[key])) continue;
-      scans[index] = channelSlices(node.rawData, bytes);
+      const record = channelSlices(node.rawData, bytes);
+      if (record) scans[index] = { ...record, storedBounds: scanRect(node) };
     }
   } catch {
     // The cache is optional even if the PSD reader cannot reopen this file.
@@ -269,12 +271,169 @@ const scanOffsets = (bytes, psd, indices) => {
   return scans;
 };
 
-const write = ({ psd, options, thumbnail, remember }) => {
+// On desktop the large pages arrive compressed by the host. Smaller
+// layers stay in this worker, which runs the same Rust encoder without
+// a request per bubble. A failed layer, including its masks, remains
+// untouched for the original encoder.
+const packImages = (psd, options) => {
+  const colorMode = psd.colorMode ?? 3, gray = colorMode === 1;
+  if (!lib.typerComposite || (!gray && colorMode !== 3) || (psd.bitsPerChannel ?? 8) !== 8) return;
+  let packedLayers = 0;
+  const large = !!options.psb;
+  const flags = +large | (+gray << 1) | (+!!options.trimImageData << 2);
+  const encode = (node, kind) => {
+    if (node.typerChannels) return node.typerChannels;
+    const pic = node.imageData;
+    if (!raster?.psd_channels || !pic || pic.data.BYTES_PER_ELEMENT !== 1) return;
+    const { width, height, data } = pic, count = width * height;
+    if (!(count > 0 && count <= 4 * 1024 * 1024) || data.length !== count * 4) return;
+    const start = raster.plane(0, count);
+    new Uint8Array(raster.memory.buffer, start, data.length).set(data);
+    const length = raster.psd_channels(width, height, flags | (kind << 3));
+    if (length) return new Uint8Array(raster.memory.buffer, raster.psd_channel_data(), length).slice();
+  };
+  const rect = (node, data) => {
+    const view = new DataView(data.buffer, data.byteOffset, 36);
+    const left = (node.left | 0) + view.getUint32(20, true), top = (node.top | 0) + view.getUint32(24, true);
+    return { left, top, right: left + view.getUint32(28, true), bottom: top + view.getUint32(32, true) };
+  };
+  const planes = (data) => {
+    const view = new DataView(data.buffer, data.byteOffset, 36), length = view.getUint32(0, true);
+    if (!length) return [-1, 0, 1, 2].map(id => ({ id, compression: 0 }));
+    let p = 36;
+    return Array.from({ length }, (_, i) => {
+      const start = p;
+      p += view.getUint32(4 + i * 4, true);
+      return { id: i + (gray ? 1 : 3) - length, compression: 1, data: data.subarray(start, p) };
+    });
+  };
+  const pack = (node, base) => {
+    if (node.children) {
+      for (const child of node.children) pack(child, false);
+      return;
+    }
+    if (node.rawData || options.compress) return;
+    const image = encode(node, base && !node.mask ? 1 : 0);
+    if (!image) return;
+    const masks = [node.mask, node.realMask].filter(Boolean);
+    const packed = masks.map(mask => encode(mask, 2));
+    if (!packed.every(Boolean)) return;
+    const channels = planes(image);
+    for (const [i, mask] of masks.entries()) {
+      Object.assign(mask, rect(mask, packed[i]));
+      delete mask.imageData;
+      channels.push({ id: -2 - i, compression: 1, data: packed[i].subarray(36) });
+    }
+    Object.assign(node, rect(node, image));
+    node.rawData = { colorMode, bitsPerChannel: 8, large, channels };
+    delete node.imageData;
+    delete node.typerChannels;
+    packedLayers++;
+  };
+  for (const [i, child] of (psd.children || []).entries()) pack(child, !i && !options.noBackground);
+  if (!psd.typerChannels && (psd.imageData?.width !== psd.width || psd.imageData?.height !== psd.height)) return packedLayers;
+  const merged = encode(psd, 3);
+  if (merged) {
+    psd.typerComposite = { alpha: merged[0] === (gray ? 2 : 4), data: merged.subarray(36) };
+    delete psd.typerChannels;
+    delete psd.imageData;
+    packedLayers++;
+  }
+  return packedLayers;
+};
+
+// Leave already compressed payloads out of the growable metadata
+// buffer. The desktop codec patches the PSD/PSB section lengths, the
+// layer padding and each channel header before a single exact-sized copy.
+const assembled = (psd, options, remember) => {
+  const merged = psd.typerComposite?.data;
+  if (!merged || !raster?.psd_arrange || options.compress) return;
+  const mode = psd.colorMode ?? 3, parts = [];
+  let size = merged.length;
+  const locations = new Map(), scans = {};
+  const reduced = (node) => {
+    const children = node.children?.map(reduced);
+    const raw = node.rawData;
+    if (!raw || raw.bitsPerChannel !== 8 || raw.colorMode !== mode || raw.large !== !!options.psb) {
+      return children ? { ...node, children } : node;
+    }
+    if (remember?.length) locations.set(node, parts.length);
+    const channels = raw.channels.map(channel => {
+      const { compression, data } = channel;
+      if (!(data instanceof Uint8Array) || !data.length || !(compression >= 0 && compression <= 3)) return channel;
+      size += data.length;
+      parts.push(data);
+      return { id: channel.id, compression: compression | 0x8000 };
+    });
+    return { ...node, children, rawData: { ...raw, channels } };
+  };
+  const stripped = reduced(psd);
+  if (size < 256 * 1024 || size > 0x7fffffff || parts.length > 131072) return;
+  const model = { ...stripped, typerComposite: { alpha: psd.typerComposite.alpha, data: new Uint8Array(0) } };
+  const header = lib.writePsdUint8Array(model, options);
+  if (header.length > 32 * 1024 * 1024) return;
+  const table = raster.psd_offsets(parts.length), address = raster.plane(5, header.length);
+  if (!table || !address) return;
+  const sizes = new Uint32Array(raster.memory.buffer, table, parts.length);
+  parts.forEach((v, i) => { sizes[i] = v.byteLength; });
+  new Uint8Array(raster.memory.buffer, address, header.length).set(header);
+  if (!raster.psd_arrange()) return;
+  const bytes = new Uint8Array(raster.memory.buffer, address, header.length);
+  const positions = new Uint32Array(raster.memory.buffer, table, parts.length + 4);
+  const [stop, resume, padding, count] = positions.subarray(parts.length);
+  if (count + merged.length > 0x7fffffff) return;
+  const out = new Uint8Array(count + merged.length);
+  let from = 0, to = 0;
+  for (const [i, payload] of parts.entries()) {
+    const end = positions[i];
+    out.set(bytes.subarray(from, end), to);
+    to += end - from;
+    out.set(payload, to);
+    if (remember?.length) positions[i] = to;
+    to += payload.length;
+    from = end;
+  }
+  out.set(bytes.subarray(from, stop), to);
+  to += stop - from + padding;
+  if (to + bytes.length - resume !== count) throw Error("Invalid PSD section length");
+  out.set(bytes.subarray(resume), to);
+  out.set(merged, count);
+  if (remember?.length) {
+    // Limit the retained Blobs, even for an export hundreds of MB long.
+    // These are exact insertion offsets, so no second parse is needed.
+    let budget = 32 * 1024 * 1024;
+    for (const index of remember) {
+      const node = psd.children[index], first = locations.get(node);
+      if (first === undefined) continue;
+      const raw = node.rawData;
+      let slot = first;
+      const channels = [];
+      for (const { id, compression, data } of raw.channels) {
+        if (data?.length && parts[slot] !== data) break;
+        const start = data?.length ? positions[slot++] : null;
+        const end = start == null ? null : start + data.length;
+        channels.push({ id, compression, start, end });
+      }
+      if (channels.length !== raw.channels.length) continue;
+      const length = channels.reduce((n, c) => n + (c.end - c.start), 0);
+      if (length > budget) continue;
+      budget -= length;
+      scans[index] = { ...raw, channels, storedBounds: scanRect(node) };
+    }
+  }
+  return { bytes: out, scans };
+};
+
+const write = ({ psd, options, thumbnail, remember }, stats) => {
   restoreImages(psd);
+  stats.packed = packImages(psd, options);
   if (thumbnail) {
     const { width, height, url } = thumbnail;
     psd.imageResources = Object.assign({}, psd.imageResources, { thumbnail: { width, height, toDataURL: () => url } });
   }
+  const packet = assembled(psd, options, remember);
+  stats.assembled = !!packet;
+  if (packet) return remember?.length ? packet : packet.bytes;
   const bytes = lib.writePsdUint8Array(psd, options);
   return remember?.length ? { bytes, scans: scanOffsets(bytes, psd, remember) } : bytes;
 };
@@ -289,16 +448,18 @@ self.onmessage = async ({ data: { id, type, payload } }) => {
   }
   let answer;
   try {
-    answer = prepare(type === "read" ? await read(payload) : write(payload));
+    const stats = {};
+    answer = prepare(type === "read" ? await read(payload) : write(payload, stats));
+    answer.stats = stats;
   } catch (error) {
     self.postMessage({ id, error: String((error && error.message) || error) });
     return;
   }
   try {
-    self.postMessage({ id, result: answer.result }, answer.transfer);
+    self.postMessage({ id, result: answer.result, ...answer.stats }, answer.transfer);
   } catch (error) {
     self.postMessage({ id, error: String(error), unsent: true });
   }
 };
 
-self.postMessage({ ready: true, textOnly: true, scanChannels: true, layerDecoder: self.location.search === "?typer-rust=1", indexedLayers: self.location.search === "?typer-rust=1", nativeCodec: Boolean(lib.typerComposite), bitmaps: typeof OffscreenCanvas === "function" });
+self.postMessage({ ready: true, textOnly: true, scanChannels: true, layerDecoder: self.location.search === "?typer-rust=1", indexedLayers: self.location.search === "?typer-rust=1", nativeCodec: Boolean(lib.typerComposite), channelBlocks: 1, bitmaps: typeof OffscreenCanvas === "function" });

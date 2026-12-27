@@ -9,7 +9,7 @@ mod geometry;
 pub mod histogram;
 pub mod inpaint;
 mod median;
-pub mod packbits;
+pub use typer_channels as packbits;
 pub mod patch;
 pub mod psd;
 pub mod selection;

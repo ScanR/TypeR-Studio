@@ -67,7 +67,9 @@ async function main() {
           const packed = Boolean(window.TypeRDesktop?.preparePsd && packet && parts.length >= 3 &&
             parts.every(c => c.data?.buffer === packet && c.compression === 1) && args[0].includes(packet));
           reused.push(Boolean(layer?.rawData) && !packed);
-          if (!transferred && packed) transferred = true;
+          const frame = layer?.typerChannels;
+          const compiled = window.TypeRDesktop?.preparePsd && frame instanceof Uint8Array && frame[0] === 4 && args[0].includes(frame.buffer);
+          if (!transferred && (packed || compiled)) transferred = true;
         }
         if (message.type === "write" && reused.length === 1) {
           const nodes = message.payload.psd.children;

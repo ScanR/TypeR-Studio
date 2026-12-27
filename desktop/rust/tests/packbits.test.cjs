@@ -73,7 +73,7 @@ test("Native PSD and PSB compression vs the original writer, complete file compa
         const at=a.findIndex((v,i)=>b[i]!==v);
         return {count:psdPair.count(),a:a.length,b:b.length,at,expected:[...a.slice(at,at+12)],actual:[...b.slice(at,at+12)]};
       },[kind,width,height,psb]);
-      assert.equal(out.count,({small:0,gray:0,edge:1,empty:1,specks:1,masked:2})[kind]??3,JSON.stringify(out));
+      assert.equal(out.count,({small:0,masked:2})[kind]??3,JSON.stringify(out));
       assert.ok(out.a===out.b&&out.at===-1,JSON.stringify(out));
     });
   }

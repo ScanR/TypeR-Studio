@@ -368,6 +368,19 @@
     if(!release&&(n>=262144||api.memory.buffer.byteLength>4*1024*1024))release=setTimeout(collect,2000);
     return api;
   }
+  // Pixels are already in RGBA order in the editor. The same visible
+  // rectangle must be used for gradient origins and for the saved layer.
+  desktop.inkBounds=(data,w,h)=>{
+    const count=w*h,api=planes(count);
+    if(!api||data.length!==count*4)return;
+    const ptr=api.plane(0,count);
+    if(!ptr)return;
+    bytes(api,ptr,data.length).set(data);
+    const extent=api.rgba_bounds(w,h);
+    if(!extent)return;
+    const [left,top,width,height]=new Uint32Array(api.memory.buffer,extent,4);
+    return width?{left,top,right:left+width,bottom:top+height}:null;
+  };
   // Match editable Photoshop text to the bitmap saved with its layer.
   desktop.inkRows=(data,width,first,lead,size,scale,dx,dy)=>{
     const n=data.length/4;

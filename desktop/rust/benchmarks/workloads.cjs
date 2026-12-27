@@ -152,6 +152,7 @@ const retouch=require("./retouch.cjs");
 module.exports={
   ...Object.fromEntries(["selection","inpaint","patch","align"].map(which=>[which,"("+retouch+")('"+which+"')"])),
   psd:"("+psd+")()",studio:"("+studio+")(400)",
+  channels:"("+require("./channels.cjs")+")("+require("../tests/channels.cjs")+")",
   brush:"("+brush+")('history')",preset:"("+brush+")('preset')",
   composite:"("+require("./composite.cjs")+")()",
   blur:require("./blur.cjs"),

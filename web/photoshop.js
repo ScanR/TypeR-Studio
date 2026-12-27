@@ -8676,6 +8676,8 @@
       return null;
     }
     const w = canvas.width;
+    const native = window.TypeRDesktop?.inkBounds?.(data, w, canvas.height);
+    if (native !== undefined) return native;
     let left = w;
     let top = canvas.height;
     let right = -1;
@@ -13235,6 +13237,34 @@
     }
     return true;
   };
+  const pixelExtents = (canvas) => {
+    const { width, height } = canvas;
+    if (fillsItsPicture(canvas)) return { left: 0, top: 0, right: width, bottom: height };
+    const rgba = canvas.getContext("2d").getImageData(0, 0, width, height).data;
+    const px = new Uint32Array(rgba.buffer, rgba.byteOffset, width * height);
+    const rowHas = (y) => {
+      for (let i = y * width, end = i + width; i < end; i++) if (px[i] & ALPHA_BITS) return true;
+      return false;
+    };
+    let top = 0, bottom = height, left = width, right = 0;
+    // Keep a narrow margin in place. Switch to the PSD scanner once
+    // enough blank rows have been found to pay for copying the pixels.
+    const threshold = px.length >= 65536 && window.TypeRDesktop?.inkBounds ? height >> 4 : -1;
+    while (top < height && !rowHas(top)) {
+      if (++top === threshold) {
+        const bounds = window.TypeRDesktop.inkBounds(rgba, width, height);
+        if (bounds !== undefined) return bounds;
+      }
+    }
+    if (top === height) return null;
+    while (!rowHas(bottom - 1)) bottom--;
+    for (let y = top; y < bottom && (left > 0 || right < width); y++) {
+      const row = y * width;
+      for (let x = 0; x < left; x++) if (px[row + x] & ALPHA_BITS) left = x;
+      for (let x = width - 1; x >= right; x--) if (px[row + x] & ALPHA_BITS) right = x + 1;
+    }
+    return { left, top, right, bottom };
+  };
   const trimmedBox = (layer, doc, original) => {
     const dx = layer.dx || 0;
     const dy = layer.dy || 0;
@@ -13251,33 +13281,10 @@
         ? fadedVisual({ canvas: entry.canvas, x: entry.cx0 + dx, y: entry.cy0 + dy, version: entry.version }, fillOf(layer))
         : visualOf(Object.assign({}, layer, { mask: null }), doc);
       if (!visual) return null;
-      const { width, height } = visual.canvas;
-      let left = width;
-      let top = 0;
-      let right = 0;
-      let bottom = height;
-      if (fillsItsPicture(visual.canvas)) {
-        left = 0;
-        right = width;
-      } else {
-        // From the edges inwards, a pixel at a time as one number
-        const px = new Uint32Array(visual.canvas.getContext("2d").getImageData(0, 0, width, height).data.buffer);
-        const rowHas = (y) => {
-          for (let i = y * width, end = i + width; i < end; i++) if (px[i] & ALPHA_BITS) return true;
-          return false;
-        };
-        while (top < height && !rowHas(top)) top++;
-        if (top === height) bottom = top;
-        else while (!rowHas(bottom - 1)) bottom--;
-        for (let y = top; y < bottom && (left > 0 || right < width); y++) {
-          const row = y * width;
-          for (let x = 0; x < left; x++) if (px[row + x] & ALPHA_BITS) left = x;
-          for (let x = width - 1; x >= right; x--) if (px[row + x] & ALPHA_BITS) right = x + 1;
-        }
-      }
+      const part = pixelExtents(visual.canvas);
       const ox = visual.x - dx;
       const oy = visual.y - dy;
-      box = right ? { left: left + ox, top: top + oy, right: right + ox, bottom: bottom + oy } : null;
+      box = part && { left: part.left + ox, top: part.top + oy, right: part.right + ox, bottom: part.bottom + oy };
       if (!live && key) trimmedBoxes.set(key, box);
     }
     return box && rectFrom(box.left + dx, box.top + dy, box.right + dx, box.bottom + dy);

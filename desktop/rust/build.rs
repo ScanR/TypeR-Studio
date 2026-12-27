@@ -98,6 +98,8 @@ fn main() {
     println!("cargo:rerun-if-changed=glyphs/src");
     println!("cargo:rerun-if-changed=glyphs/build.rs");
     println!("cargo:rerun-if-changed=glyphs/Cargo.toml");
+    println!("cargo:rerun-if-changed=channels/src");
+    println!("cargo:rerun-if-changed=channels/Cargo.toml");
     println!("cargo:rerun-if-changed=raster/src");
     println!("cargo:rerun-if-changed=raster/Cargo.toml");
     let out = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap());

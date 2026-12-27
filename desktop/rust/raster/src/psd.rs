@@ -41,3 +41,81 @@ pub extern "C" fn psd_rgba(count: usize, gray: u32, alpha: u32) -> *const u8 {
         dest.as_ptr()
     })
 }
+// The same PackBits encoder runs in the file worker for small layers.
+// The host uses Rayon for full-page artwork. Return the cropped rectangle
+// with the bytes so a second scan of every transparent edge is unnecessary.
+#[unsafe(no_mangle)]
+pub extern "C" fn psd_channels(w: usize, h: usize, flags: u32) -> usize {
+    use typer_channels::{Settings, Target};
+    let options = Settings {
+        large: flags & 1 != 0,
+        gray: flags & 2 != 0,
+        trim: flags & 4 != 0,
+        target: match flags >> 3 {
+            0 => Target::Layer,
+            1 => Target::Background,
+            2 => Target::Mask,
+            3 => Target::Composite,
+            _ => return 0,
+        },
+    };
+    crate::pixels::with(|p| {
+        let Some(encoded) = typer_channels::encode(w, h, p.src.as_flattened_mut(), options) else {
+            return 0;
+        };
+        let n = encoded.len();
+        p.mask = encoded;
+        n
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn psd_channel_data() -> *const u8 {
+    crate::pixels::with(|p| p.mask.as_ptr())
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn rgba_bounds(w: usize, h: usize) -> *const usize {
+    crate::pixels::with(|p| {
+        let Some(bounds) = typer_channels::bounds(p.src.as_flattened(), w, h) else {
+            return std::ptr::null();
+        };
+        p.bounds = bounds;
+        p.bounds.as_ptr()
+    })
+}
+// Reuse the codec's output buffer. Coordinates remain offsets into the
+// copy of the metadata, never into JS-owned channel data.
+thread_local! {
+    static POSITIONS:RefCell<Vec<u32>>=const{RefCell::new(Vec::new())};
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn psd_offsets(count: usize) -> *mut u32 {
+    if count > 131072 {
+        return std::ptr::null_mut();
+    }
+    POSITIONS.with_borrow_mut(|items| {
+        items.resize(count + 4, 0);
+        items.as_mut_ptr()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn psd_arrange() -> u32 {
+    crate::pixels::with(|p| {
+        POSITIONS.with_borrow_mut(|items| {
+            if items.len() < 4 {
+                return 0;
+            }
+            let count = items.len() - 4;
+            let (list, tail) = items.split_at_mut(count);
+            let Some(plan) = typer_channels::template::arrange(&mut p.mask, list) else {
+                return 0;
+            };
+            tail.copy_from_slice(&[
+                plan.stop as u32,
+                plan.resume as u32,
+                plan.padding as u32,
+                plan.size as u32,
+            ]);
+            1
+        })
+    })
+}

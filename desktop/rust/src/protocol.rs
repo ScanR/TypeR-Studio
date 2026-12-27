@@ -369,7 +369,7 @@ impl Studio {
                 );
             }
             "encode/psd" => {
-                use typer_engine::packbits::{Target, encode};
+                use typer_engine::packbits::{Settings, Target, encode};
                 let target = match args["target"].as_str() {
                     Some("composite") => Target::Composite,
                     Some("layer") => Target::Layer,
@@ -386,8 +386,12 @@ impl Studio {
                         w as usize,
                         h as usize,
                         &mut data,
-                        args["large"] == true,
-                        target,
+                        Settings {
+                            large: args["large"] == true,
+                            target,
+                            gray: args["gray"] == true,
+                            trim: args["trim"] == true,
+                        },
                     )
                     .context("DataError")?,
                 ));
