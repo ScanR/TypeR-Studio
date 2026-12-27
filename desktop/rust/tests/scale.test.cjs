@@ -49,6 +49,47 @@ test("Image Size and screentone display",async t=>{
       return [...t.getContext("2d").getImageData(0,0,4,1).data.filter((_,i)=>!(i%4))];
     }),[0,0,0,0]);
   });
+  await t.test("SIMD matches the scalar sampler on all four channels before drawing",async t=>{
+    const report=await app.evaluate(async large=>{
+      const sampler=async scalar=>{
+        const bytes=await __typerTestCall("raster",{scalar});
+        if(!WebAssembly.validate(bytes))return null;
+        return new WebAssembly.Instance(await WebAssembly.compile(bytes),{math:Math}).exports;
+      };
+      const a=await sampler(true),b=await sampler(false);
+      if(!b)return {unsupported:true};
+      const surfaces=[[2,2,1,1],[4,2,2,1],[6,10,3,5],[144,26,72,13],[514,324,257,162],
+        [1,1,1,33],[5,11,15,12],[23,11,27,19],[15,9,13,16],[19,12,2,5],[21,13,21,5],[19,26,39,26],
+        [240,440,121,201],[313,251,481,352],[512,256,512,256],[3,997,17,1009],[232,195,170,155,.875,.125],
+        [132,141,175,185,.588,.11],[19,144,31,158,-.23,-.33]];
+      if(large)surfaces.push([2400,3500,1200,1750],[1800,2400,1380,1840],[1200,1600,1800,2400]);
+      const run=(api,data,sw,sh,w,h,x,y)=>{
+        const src=api.plane(0,sw*sh),dst=api.plane(1,w*h);
+        new Uint32Array(api.memory.buffer,src,data.length).set(data);
+        if(!api.scale_pixels(sw,sh,w,h,x,y,w-x,h-y))throw Error("Rejected scale");
+        return new Uint32Array(api.memory.buffer,dst,w*h);
+      };
+      let pairs=0,bytes=0,seed=155709;
+      for(const [w,h,nw,nh,x=0,y=0] of surfaces){
+        const src=new Uint32Array(w*h);
+        for(const kind of ["mono","color","ink","translucent"]){
+          for(let i=0;i<src.length;i++){
+            const v=seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+            src[i]=kind==="mono"?(v&255)*65793|0xff000000:kind==="color"?v|0xff000000:
+                kind==="ink"?(i%2?(i%256)*0x1000000+0x100f09:v|0xff000000):v;
+          }
+          const ref=run(a,src,w,h,nw,nh,x,y),got=run(b,src,w,h,nw,nh,x,y);
+          for(let i=0;i<ref.length;i++)if(ref[i]!==got[i])return {diff:[i,w,h,nw,nh,kind,ref[i],got[i]]};
+          bytes+=ref.byteLength;pairs++;
+        }
+      }
+      return {pairs,bytes};
+    },!!process.env.TYPER_LARGE_TESTS,90000);
+    if(report.unsupported)return t.skip("No SIMD support in this WebView");
+    assert.equal(report.diff,undefined);
+    assert.ok(report.pairs>=76);
+    t.diagnostic(report.pairs+" comparisons, "+report.bytes+" bytes");
+  });
   await t.test("Half-size sampling, all 1,021 four-pixel sums and one-pixel tails",async()=>{
     assert.deepEqual(await app.evaluate(()=>{
       const sample=(n,i)=>Math.max(0,Math.min(255,n-255*i));

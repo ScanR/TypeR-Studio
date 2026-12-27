@@ -146,23 +146,12 @@ fn quarter(src: &[Pixel], out: &mut [Pixel], w: usize) {
     }
 }
 
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-fn gray_linear(src: &[Pixel], out: &mut [Pixel], x: &Axis, y: &Axis, w: usize) {
-    let axis: Vec<_> = (0..w).map(|i| x.linear(i)).collect();
-    for (j, line) in out.chunks_exact_mut(w).enumerate() {
-        let v = y.linear(j);
-        let ab = &src[v.a * x.input..(v.a + 1) * x.input];
-        let cd = &src[v.b * x.input..(v.b + 1) * x.input];
-        for (u, pixel) in axis.iter().zip(line) {
-            let p = mix(ab[u.a][0], ab[u.b][0], u.t);
-            let q = mix(cd[u.a][0], cd[u.b][0], u.t);
-            let value = linear_byte((256 - v.t) * p + v.t * q);
-            *pixel = [value, value, value, 255];
-        }
-    }
-}
-
 fn linear(src: &[Pixel], out: &mut [Pixel], x: &Axis, y: &Axis, w: usize) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let straight = {
+        let table = vector::bytes();
+        move |p| vector::restore(p, table)
+    };
     let axis: Vec<_> = (0..w).map(|i| x.linear(i)).collect();
     for (j, line) in out.chunks_exact_mut(w).enumerate() {
         let v = y.linear(j);
@@ -223,6 +212,11 @@ fn scaled([a, b, c, d]: [FloatPixel; 4], [k, l, m, n]: FloatPixel, coverage: f32
 }
 
 fn cubic(src: &[Pixel], out: &mut [Pixel], x: &Axis, y: &Axis, w: usize) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let straight = {
+        let table = vector::bytes();
+        move |p| vector::restore(p, table)
+    };
     let axis: Vec<_> = (0..w).map(|i| x.cubic(i)).collect();
     // Four consecutive source rows are enough even for a very tall page.
     let mut ring: [Vec<FloatPixel>; 4] = std::array::from_fn(|_| vec![zero(); w]);
@@ -282,16 +276,28 @@ pub extern "C" fn scale_pixels(
             if dw > sw as f32 && dh > sh as f32 {
                 vector::gray_cubic(&p.src, &mut p.dst, &x, &y, w);
             } else {
-                gray_linear(&p.src, &mut p.dst, &x, &y, w);
+                vector::gray_linear(&p.src, &mut p.dst, &x, &y, w);
             }
             return 1;
         }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        let opaque = vector::premultiply(&mut p.src);
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
         for block in p.src.chunks_mut(32) {
             if !block.iter().all(|px| px[3] == 255) {
                 for px in block {
                     *px = premultiply(*px);
                 }
             }
+        }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if dx == 0. && dy == 0. && dw == w as f32 && dh == h as f32 {
+            if dw > sw as f32 && dh > sh as f32 {
+                vector::cubic(&p.src, &mut p.dst, &x, &y, w, opaque);
+            } else {
+                vector::linear(&p.src, &mut p.dst, &x, &y, w);
+            }
+            return 1;
         }
         if dw > sw as f32 && dh > sh as f32 {
             cubic(&p.src, &mut p.dst, &x, &y, w);
