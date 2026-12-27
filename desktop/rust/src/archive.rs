@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::io::{Read, Seek, SeekFrom, Write};
 
 pub mod package;
+mod rar;
 mod upload;
 pub use upload::Uploads;
 
@@ -264,16 +265,7 @@ impl Directory {
             "QuotaExceededError"
         );
         output.write_all(&local)?;
-        match edit.body {
-            Payload::Bytes(data) => output.write_all(data)?,
-            Payload::File(mut source) => {
-                source.seek(SeekFrom::Start(0))?;
-                ensure!(
-                    std::io::copy(&mut source, output)? == edit.length,
-                    "NotReadableError"
-                );
-            }
-        }
+        edit.write_body(output)?;
         output.write_all(&dir)?;
         let mut end = [0; 22];
         end[..4].copy_from_slice(&END.to_le_bytes());
@@ -307,6 +299,19 @@ struct Page<'a> {
     time: u32,
 }
 impl Page<'_> {
+    fn write_body(&self, output: &mut std::fs::File) -> Result<()> {
+        match self.body {
+            Payload::Bytes(data) => output.write_all(data)?,
+            Payload::File(mut source) => {
+                source.seek(SeekFrom::Start(0))?;
+                ensure!(
+                    std::io::copy(&mut source, output)? == self.length,
+                    "NotReadableError"
+                );
+            }
+        }
+        Ok(())
+    }
     fn header(&self, offset: u32, dir: &mut Vec<u8>) -> Vec<u8> {
         let mut fields = [0; 26];
         fields[..2].copy_from_slice(&20u16.to_le_bytes());
@@ -339,6 +344,9 @@ fn grant(args: &Value) -> Result<(Key, &str)> {
     ))
 }
 pub fn index(files: &Files, args: &Value) -> Result<Value> {
+    if args["format"] == "rar" {
+        return rar::index(files, args);
+    }
     let (key, stamp) = grant(args)?;
     files.inspect(&key, Some(stamp), |file, len| {
         let directory = Directory::parse(file, len, true)?;
@@ -352,6 +360,9 @@ pub fn index(files: &Files, args: &Value) -> Result<Value> {
     })
 }
 pub fn read(files: &Files, args: &Value) -> Result<Vec<u8>> {
+    if args["format"] == "rar" {
+        return rar::read(files, args);
+    }
     let (key, stamp) = grant(args)?;
     let name = args["member"].as_str().context("DataError")?;
     files.inspect(&key, Some(stamp), |file, len| {
@@ -376,6 +387,9 @@ fn edit_name(args: &Value) -> Result<&str> {
     Ok(name)
 }
 pub fn save(files: &Files, args: &Value, body: &[u8]) -> Result<Value> {
+    if args["format"] == "rar" {
+        return rar::save(files, args, body);
+    }
     let (key, stamp) = grant(args)?;
     let name = edit_name(args)?;
     let replaces = args["replaces"].as_str();

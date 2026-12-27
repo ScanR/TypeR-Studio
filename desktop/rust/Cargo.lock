@@ -2326,6 +2326,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rar-reader"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c7fe14c4af845152fdef04b4b16be2745c7539d946972cd6c72f7fae58982f7"
+
+[[package]]
 name = "raw-window-handle"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3136,6 +3142,7 @@ dependencies = [
  "open",
  "percent-encoding",
  "png",
+ "rar-reader",
  "rayon",
  "rfd",
  "roxmltree",

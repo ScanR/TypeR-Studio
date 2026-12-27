@@ -20,7 +20,7 @@ desktop.fileInfo = (handle, listed) => {
 // of MiB. Keep a strong disk stamp, and materialise the full File only for
 // non-page archives, an explicit download, or the compatibility reader.
 desktop.openSource=async handle=>{
-  if(handle?.typerRustHandle!==1||!/\.(?:zip|tiff?|ps[db]|png|jpe?g|webp|atn|asl|aco|ase|idml|docx|7z)$/i.test(handle.name))return handle.getFile();
+  if(handle?.typerRustHandle!==1||!/\.(?:zip|rar|tiff?|ps[db]|png|jpe?g|webp|atn|asl|aco|ase|idml|docx|7z)$/i.test(handle.name))return handle.getFile();
   const meta=await call("fs/stat",{key:handle.key});
   const result={metadataOnly:true,name:meta.name,lastModified:meta.modified,size:meta.size,type:meta.type};
   const grant={key:handle.key,stamp:meta.stamp};
@@ -97,10 +97,10 @@ desktop.writePackage=async(entries,comment,time,day)=>{
   const out=await call("zip/package",{format:"write"},bytes).catch(()=>null);
   if(out)return new Blob([out]);
 };
-desktop.chapterZip=async(file,handle)=>{
+desktop.chapterZip=async(file,handle,rar=false)=>{
   const raw=fileKeys.get(file);
   if(!raw?.stamp||!handle?.typerRustHandle||JSON.stringify(handle.key)!==JSON.stringify(raw.key))return;
-  const grant={...raw};
+  const grant={...raw,format:rar?"rar":"zip"};
   let entries;
   try{entries=await call("zip/index",grant);}
   catch(error){
@@ -124,7 +124,7 @@ desktop.chapterZip=async(file,handle)=>{
       const d=new Date(next.time*1000);
       const time=((Math.max(d.getFullYear()-1980,0)<<25)|((d.getMonth()+1)<<21)|(d.getDate()<<16)|
         (d.getHours()<<11)|(d.getMinutes()<<5)|(d.getSeconds()>>1))>>>0;
-      const args={...grant,member:next.name,replaces:previous?.name,time};
+      const args={...grant,member:next.name,replaces:previous?.name,time:rar?next.time:time};
       let meta;
       try{
         if(next.blob.size<=CHUNK && encodeURIComponent(next.name).length+encodeURIComponent(previous?.name||"").length<3000){

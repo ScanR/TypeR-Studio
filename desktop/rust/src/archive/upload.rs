@@ -8,12 +8,16 @@ use libdeflater::Crc;
 use serde_json::Value;
 use std::{collections::HashMap, fs::File, io::Write, sync::Mutex, time::Instant};
 
+enum Sink {
+    Zip(DeflateEncoder<File>),
+    Rar(File),
+}
 struct Upload {
     meta: Value,
     target: u64,
     written: u64,
     last: Instant,
-    encoder: DeflateEncoder<File>,
+    encoder: Sink,
     crc: Crc,
 }
 
@@ -37,7 +41,11 @@ impl Uploads {
                 target,
                 written: 0,
                 last: Instant::now(),
-                encoder: DeflateEncoder::new(temp, Compression::fast()),
+                encoder: if args["format"] == "rar" {
+                    Sink::Rar(temp)
+                } else {
+                    Sink::Zip(DeflateEncoder::new(temp, Compression::fast()))
+                },
                 crc: Crc::new(),
             };
             let mut active = self.0.lock().unwrap();
@@ -62,7 +70,10 @@ impl Uploads {
                         && at + data.len() as u64 <= upload.target,
                     "DataError"
                 );
-                upload.encoder.write_all(data)?;
+                match &mut upload.encoder {
+                    Sink::Zip(encoder) => encoder.write_all(data)?,
+                    Sink::Rar(file) => file.write_all(data)?,
+                }
                 upload.crc.update(data);
                 upload.written += data.len() as u64;
                 upload.last = Instant::now();
@@ -71,20 +82,28 @@ impl Uploads {
             }
             "finish" => {
                 ensure!(upload.written == upload.target, "DataError");
-                let temp = upload.encoder.finish()?;
+                let (temp, deflated) = match upload.encoder {
+                    Sink::Zip(encoder) => (encoder.finish()?, true),
+                    Sink::Rar(file) => (file, false),
+                };
                 let (key, stamp) = grant(&upload.meta)?;
                 let edit = Page {
                     name: edit_name(&upload.meta)?,
                     replaces: upload.meta["replaces"].as_str(),
                     body: Payload::File(&temp),
                     length: temp.metadata()?.len(),
-                    deflated: true,
+                    deflated,
                     size: upload.target,
                     crc: upload.crc.sum(),
                     time: upload.meta["time"].as_u64().context("DataError")? as u32,
                 };
                 files.rewrite(&key, stamp, |input, len, output, cloned| {
-                    super::Directory::parse(input, len, true)?.rewrite(input, output, &edit, cloned)
+                    if deflated {
+                        super::Directory::parse(input, len, true)?
+                            .rewrite(input, output, &edit, cloned)
+                    } else {
+                        super::rar::rewrite(input, len, output, &edit, cloned)
+                    }
                 })
             }
             _ => bail!("NotSupportedError"),

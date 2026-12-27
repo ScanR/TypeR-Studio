@@ -9,11 +9,11 @@ const assert=require("node:assert/strict");
 const fs=require("node:fs"),path=require("node:path");
 const runs=Number(process.argv[2]||3);
 const report=path.resolve(process.argv[3]||"reports/archive.json");
-const pages=24;
+const pages=24,rar=process.argv.includes("--rar");
 function fixtures(work){
   const folder=path.join(work.dir,"chapter");
   fs.mkdirSync(folder);
-  const target=path.join(folder,"pages.zip");
+  const target=path.join(folder,rar?"pages.rar":"pages.zip");
   const file=path.join(work.dir,"sample.psd");
   sample(file,{w:1024,h:1536});
   const data=fs.readFileSync(file);
@@ -22,12 +22,12 @@ function fixtures(work){
   png.data.fill(255);
   const entries=[{name:"000.png",data:PNG.sync.write(png),descriptor:true}];
   for(let i=1;i<pages;i++)entries.push({name:String(i).padStart(3,"0")+".psd",data,store:true});
-  const a=archive(entries);
+  const a=rar?{bytes:require("../tests/rar-fixture.cjs").rar5(entries)}:archive(entries);
   fs.writeFileSync(target,a.bytes);
   return {folder,target,bytes:a.bytes.length};
 }
-async function loadBook(){
-  const target=await benchDirectory.getFileHandle("pages.zip");
+async function loadBook(rar){
+  const target=await benchDirectory.getFileHandle(rar?"pages.rar":"pages.zip");
   const t0=performance.now();
   const file=await (TypeRDesktop.openSource?.(target)||target.getFile());
   await TypeRApp.openFiles([{file,handle:target}]);
@@ -61,7 +61,7 @@ async function run(name,index){
     const mem=app.memory();
     if(mem.processes.some(p=>p.uncertain)||mem.processes.length<4)throw Error("Invalid sample, check process ownership");
     stop=await monitor(mem.processes.map(p=>p.pid));
-    const {ms,hash,pages:count,readMs}=await app.evaluate(loadBook,null,90000);
+    const {ms,hash,pages:count,readMs}=await app.evaluate(loadBook,rar,90000);
     const open=await stop();stop=null;
     assert.equal(count,pages);
     const after=app.memory();
@@ -69,10 +69,13 @@ async function run(name,index){
     const saveMs=await app.evaluate(writeBook,null,90000);
     const write=await stop();stop=null;
     const final=app.memory();
-    require("node:child_process").execFileSync("unzip",["-tq",target]);
-    const psd=require("node:child_process").execFileSync("unzip",["-p",target,"000.psd"]);
+    const {execFileSync}=require("node:child_process");
+    const verify=rar?"unrar":"unzip";
+    execFileSync(verify,rar?["t","-idq",target]:["-tq",target]);
+    const psd=execFileSync(verify,rar?["p","-inul",target,"000.psd"]:["-p",target,"000.psd"]);
     assert.equal(psd.subarray(0,4).toString(),"8BPS");
-    return {name,index,pages,bytes,openMs:ms,readMs,saveMs,hash,baselineMiB:mem.physical/1048576,
+    assert.deepEqual(app.problems,[]);
+    return {name,index,format:rar?"rar":"zip",pages,bytes,openMs:ms,readMs,saveMs,hash,baselineMiB:mem.physical/1048576,
       importPeakMiB:open.peak/1048576,savePeakMiB:write.peak/1048576,
       cpuOpenMs:(after.cpu_ns-mem.cpu_ns)/1e6,cpuSaveMs:(final.cpu_ns-after.cpu_ns)/1e6,errors:app.problems};
   }finally{try{if(stop)await stop();if(app)await app.close();}finally{tmp.remove();}}

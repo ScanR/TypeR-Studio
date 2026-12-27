@@ -144,7 +144,7 @@
   const open = async (file, handle, pageFiles, id = crypto.getRandomValues(new Uint32Array(4)).join("-")) => {
     check(file.size <= MAX_TOTAL);
     const rar = /\.rar$/i.test(file.name);
-    let source = !rar && await window.TypeRDesktop?.chapterZip?.(file, handle);
+    let source = await window.TypeRDesktop?.chapterZip?.(file, handle, rar);
     if (!source) {
       if (file.metadataOnly) file = await handle.getFile();
       const buffer = await file.arrayBuffer();
@@ -198,7 +198,8 @@
             // A download must remain a self-contained snapshot, including
             // untouched ancillary files and the original archive comment.
             const current = await source.snapshot();
-            const full = zipEntries(await current.arrayBuffer(), true);
+            const bytes = await current.arrayBuffer();
+            const full = rar ? await readRar(bytes) : zipEntries(bytes, true);
             for (const packed of full.entries) {
               const entry = members.get(key(packed.name));
               check(entry);
