@@ -162,3 +162,39 @@ pub fn discard_store(profile: &std::path::Path, events: tao::event_loop::EventLo
         }
     })
 }
+// Trusted input on the test WebView alone. Keep the command names fixed
+// and wait for each callback before the native test driver sends another
+// event. No remote debugging port or system-wide keys are involved.
+#[cfg(windows)]
+pub fn edge_input(view: &wry::WebView, cmd: &Value) {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use windows::core::{HSTRING, w};
+    use wry::WebViewExtWindows;
+    let id = cmd["id"].clone();
+    let fail = || report("test-result", &serde_json::json!({"id":id,"value":false}));
+    let name = match cmd["channel"].as_str() {
+        Some("mouse") => w!("Input.dispatchMouseEvent"),
+        Some("key") => w!("Input.dispatchKeyEvent"),
+        Some("insert") => w!("Input.insertText"),
+        _ => return fail(),
+    };
+    let params = HSTRING::from(cmd["params"].to_string());
+    let reply = id.clone();
+    let handler =
+        CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, returned| {
+            let ok = result.is_ok()
+                && serde_json::from_str::<Value>(&returned).is_ok_and(|v| v.get("error").is_none());
+            report("test-result", &serde_json::json!({"id":reply,"value":ok}));
+            Ok(())
+        }));
+    // SAFETY: this runs inside the Tao event loop owning this WebView2
+    // instance. The two strings stay valid through the synchronous call.
+    if unsafe {
+        view.webview()
+            .CallDevToolsProtocolMethod(name, &params, &handler)
+    }
+    .is_err()
+    {
+        fail();
+    }
+}

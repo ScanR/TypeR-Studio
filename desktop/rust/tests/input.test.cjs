@@ -3,7 +3,7 @@ const {test}=require("node:test");
 const assert=require("node:assert/strict");
 const {launch,workspace}=require("./driver.cjs");
 test("Native clicks place the caret on the visible line after a script is replaced",{
-  skip:!["linux","darwin"].includes(process.platform)
+  skip:!["linux","darwin","win32"].includes(process.platform)
 },async t=>{
   const work=workspace(),page=await launch({...work,options:{harness:true}});
   t.after(async()=>{try{await page.close();}finally{work.remove();}});

@@ -60,6 +60,7 @@ async function launch({profile,env={},options={},args=[],until="ready",exe=binar
   });
   const send=message=>child.stdin.write(JSON.stringify(message)+"\n");
   const ask=(message,ms=30000)=>{
+    if(process.platform==="win32"&&message.cmd==="input")message=require("./edge-input.cjs")(message);
     const id=++seq;
     return timeout(new Promise((resolve,reject)=>{
       if(terminal) return reject(new Error("App not running"));

@@ -353,6 +353,8 @@ fn run() -> Result<()> {
                     ready = false;
                     let _ = view.reload();
                 }
+                #[cfg(windows)]
+                Some("input") => automation::edge_input(&view, &cmd),
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 Some("input") => {
                     let sent = automation::input(&view, &cmd);

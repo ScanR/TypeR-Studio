@@ -44,7 +44,7 @@ harness.boot=async function boot(o={}){
       fs.rmSync(path.join(page.profile,"fixtures"),{recursive:true,force:true});
     },async close(){try{await page.close();}finally{work.remove();}}};
     // Adapt the repository mouse test to the Rust host's own local
-    // native button dispatcher. No Chromium protocol or global events.
+    // targeted button dispatcher, without sending global events.
     browser.newCDPSession=async()=>({async send(method,{type,x,y,button,modifiers=0}){
       if(method!=="Input.dispatchMouseEvent")throw Error(method);
       if(type==="mouseMoved")return page.mouse.move(x,y);

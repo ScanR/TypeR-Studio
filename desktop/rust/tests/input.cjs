@@ -42,6 +42,7 @@ module.exports=async page=>{
       });
     },
     async insertText(text){
+      if(process.platform==="win32")return event("text",{text});
       await page.evaluate(text=>{
         let doc=document;
         while(doc.activeElement?.contentDocument)doc=doc.activeElement.contentDocument;
@@ -82,6 +83,7 @@ module.exports=async page=>{
       await settle();
     },
     async wheel(deltaX,deltaY){
+      if(process.platform==="win32")return event("wheel",{deltaX,deltaY});
       await page.evaluate(([x,y,deltaX,deltaY])=>{
         const target=document.elementFromPoint(x,y);
         target?.dispatchEvent(new WheelEvent("wheel",{bubbles:true,cancelable:true,clientX:x,clientY:y,deltaX,deltaY}));
