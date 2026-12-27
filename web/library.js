@@ -385,6 +385,7 @@
   const drawTone = (tone, canvas, left, top, color, gradient) => {
     const { width, height } = canvas;
     const ctx = canvas.getContext("2d");
+    if (window.TypeRDesktop?.drawTone?.(tone, ctx, width, height, left, top, color, gradient)) return;
     const { toneAt } = window.TypeRInpaint;
     let dx, dy, start;
     if (gradient) {
@@ -483,6 +484,7 @@
   const toneBrush = (record) => ({
     settings: { blend: record.toneBackground === false ? "compare" : "normal", size: 40, hardness: 1, opacity: 1, flow: 1, thickness: 1, gap: 0.1, angle: 0, angleBy: {}, antialias: 1 },
     toneBackground: record.toneBackground !== false,
+    tone: record.tone,
     paperAt: (x, y) => window.TypeRInpaint.toneAt(record.tone, x, y),
   });
 

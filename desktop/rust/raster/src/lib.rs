@@ -26,6 +26,7 @@ mod stencil;
 mod styles;
 mod stylus;
 mod textmask;
+mod tone;
 mod wand;
 mod warp;
 
@@ -88,6 +89,7 @@ pub extern "C" fn brush_begin(channels: usize, hard: u32, darken: u32, inner: f6
         // A library worker reuses one instance for successive previews.
         // Never let tips, texture or ink pass to the next sub tool.
         s.brush.reset();
+        s.brush.tone = None;
         s.levels.clear();
         s.paper = None;
         s.brush.channels = if matches!(channels, 1 | 3) {
@@ -205,6 +207,7 @@ pub extern "C" fn brush_blend(
             gray,
             opacity,
             selected != 0,
+            s.brush.tone.as_ref().map(|t| t.background),
         )
     })
 }

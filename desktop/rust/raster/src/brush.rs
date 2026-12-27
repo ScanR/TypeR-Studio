@@ -87,6 +87,7 @@ impl Tile {
 }
 #[derive(Default)]
 pub struct Brush {
+    pub tone: Option<crate::tone::Tone>,
     pub channels: usize,
     pub colors: [[f64; 3]; 2],
     pub hard: bool,
@@ -368,7 +369,7 @@ impl Brush {
                     if a <= 0. {
                         continue;
                     }
-                    let rgb = match self.channels {
+                    let mut rgb = match self.channels {
                         1 => {
                             let gray = (f64::from(tile.colors[n]) / a).clamp(0., 1.);
                             std::array::from_fn(|c| ink[c] + (sub[c] - ink[c]) * gray)
@@ -376,6 +377,15 @@ impl Brush {
                         3 => std::array::from_fn(|c| f64::from(tile.colors[3 * n + c]) / a),
                         _ => ink,
                     };
+                    if let Some(tone) = self.tone.as_ref() {
+                        let amount = tone.ink(f64::from(x), f64::from(y));
+                        if tone.background {
+                            rgb =
+                                std::array::from_fn(|c| ink[c] + (sub[c] - ink[c]) * (1. - amount));
+                        } else {
+                            a *= amount;
+                        }
+                    }
                     if let Some(texture) = paper {
                         a = texture.tint(
                             a,

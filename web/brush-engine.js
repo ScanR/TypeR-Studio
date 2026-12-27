@@ -978,10 +978,24 @@
   // grants or native session and can be used inside the import worker.
   const modes=["normal","erase","replace","compare","multiply","screen","overlay","darken","lighten",
     "color dodge","color burn","linear dodge","linear burn","subtract","hard light","difference","exclusion"];
+  // Page-space screen geometry. Both a pen and a full strip consume the
+  // same calibrated profile. The API only accepts the standard 72 samples.
+  const toneData = (api, tone, extra) => {
+    if (!api?.tone_input || tone?.u?.length !== 3 || tone?.v?.length !== 3 || !(tone.profile?.length >= 72)) return false;
+    const ptr = api.tone_input();
+    const out = new Float64Array(api.memory.buffer, ptr, 86);
+    out.set(tone.u);
+    out.set(tone.v, 3);
+    out[6] = tone.pitch;
+    if (extra) out.set(extra, 7);
+    else out.fill(0, 7, 14);
+    for (let i = 0; i < 72; i++) out[14 + i] = tone.profile[i];
+    return true;
+  };
   // Setting indices are read by stylus/recipe.rs. Send the original tips
   // once, before pressure curves, downsampling or a dab has been computed.
   const beginNative = (raster, {brush, options, scale, seed, ink, sub, opacity}, preview, cache) => {
-    if (!raster || !options || brush.paperAt || brush.toneBackground) return;
+    if (!raster || !options || ((brush.paperAt || brush.toneBackground) && !brush.tone)) return;
     const s = brush.settings;
     const edge = s.edge;
     const rim = edge ? Math.max(1, Math.round(edge.width * scale)) : 0;
@@ -1034,6 +1048,7 @@
       pixels.set(alpha.subarray(0, n));
       if (c) pixels.set((gray || rgb).subarray(0, n * c), n);
     }
+    if (brush.tone && (!toneData(api, brush.tone) || !api.tone_brush(+!!brush.toneBackground))) return;
     if (!api.stroke_start()) return;
     let bounds = null;
     const sample = (x, y, pressure, time, tilt, end) => {
@@ -1113,5 +1128,5 @@
     };
   };
 
-  return { begin, beginNative, prepare, curveTable, steadier, TILE };
+  return { begin, beginNative, toneData, prepare, curveTable, steadier, TILE };
 });

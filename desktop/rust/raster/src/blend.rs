@@ -67,6 +67,7 @@ impl Surface {
         gray: f64,
         opacity: f64,
         selected: bool,
+        tone: Option<bool>,
     ) -> *const u8 {
         if paint.len() != self.under.len() || (selected && paint.len() != self.selection.len()) {
             return std::ptr::null();
@@ -78,7 +79,13 @@ impl Surface {
             }
             let [br, bg, bb, alpha] = dest.map(f64::from);
             if masked {
-                let target = if mode == 1 { 255. - gray } else { gray };
+                let target = if tone == Some(true) {
+                    luminance([r, g, b]).round().clamp(0., 255.)
+                } else if mode == 1 {
+                    255. - gray
+                } else {
+                    gray
+                };
                 let t = if mode == 2 { a * opacity } else { a };
                 *dest = [0, 0, 0, byte(alpha + (target - alpha) * t)];
                 continue;
@@ -95,6 +102,10 @@ impl Surface {
                 for j in 0..3 {
                     dest[j] = byte(base[j] + (rgb[j] - base[j]) * a);
                 }
+                continue;
+            }
+            if tone == Some(false) && base == rgb {
+                dest[3] = byte(alpha.max(a * 255.));
                 continue;
             }
             let da = alpha / 255.;

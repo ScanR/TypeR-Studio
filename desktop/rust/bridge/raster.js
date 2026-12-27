@@ -84,6 +84,27 @@
     }
   };
   desktop.beginBrush=args=>window.TypeRBrushEngine?.beginNative?.(raster,args,null,inkCache);
+  desktop.drawTone=(tone,ctx,w,h,left,top,color,gradient)=>{
+    if(w>32768||!w||!h||!Number.isFinite(left)||!Number.isFinite(top))return false;
+    const api=planes(w*Math.min(h,128));
+    let x=0,y=0,dx=0,dy=0;
+    if(gradient){
+      [x,y]=gradient.start;
+      dx=gradient.end[0]-x;dy=gradient.end[1]-y;
+      const length2=dx*dx+dy*dy;
+      if(!length2)return false;
+      dx/=length2;dy/=length2;
+    }
+    if(!window.TypeRBrushEngine.toneData?.(api,tone,[x,y,dx,dy,color.r,color.g,color.b]))return false;
+    for(let i=0;i<h;i+=128){
+      const rows=Math.min(128,h-i);
+      const ptr=api.tone_strip(w,rows,left,top+i,+!!gradient);
+      if(!ptr)return false;
+      const data=new Uint8ClampedArray(api.memory.buffer,ptr,w*rows*4);
+      ctx.putImageData(new ImageData(data,w,rows),0,i);
+    }
+    return true;
+  };
   // Pixel transfers here must finish within the current compositing pass.
   // Never retain an ArrayBuffer view across an allocation in WebAssembly.
   const blendNames = ["normal","linear burn","linear light","vivid light","pin light","hard mix",

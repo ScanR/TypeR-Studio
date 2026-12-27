@@ -160,6 +160,7 @@ module.exports={
   hit:"("+require("./hit.cjs")+")()",
   rooms:"("+require("./rooms.cjs")+")()",
   stylus:require("./stylus.cjs"),
+  screen:require("./screen.cjs"),
   get catalog(){return require("./catalog.cjs");},
   get materials(){return require("./materials.cjs");},
   layout:"("+require("./layout.cjs")+")("+JSON.stringify(pagePng())+")",
