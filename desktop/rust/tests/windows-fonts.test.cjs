@@ -7,47 +7,7 @@ const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypt
 const {launch,workspace}=require("./driver.cjs");
 const hash=b=>crypto.createHash("sha256").update(b).digest("hex");
 
-function collection(faces){
-  const header=Buffer.alloc(12+4*faces.length);
-  header.write("ttcf");
-  header.writeUInt32BE(0x10000,4);
-  header.writeUInt32BE(faces.length,8);
-  let at=header.length;
-  const parts=[header];
-  for(const [i,b]of faces.entries()){
-    const data=Buffer.from(b);
-    const count=data.readUInt16BE(4);
-    header.writeUInt32BE(at,12+i*4);
-    for(let k=0;k<count;k++){
-      const index=12+k*16+8;
-      data.writeUInt32BE(data.readUInt32BE(index)+at,index);
-    }
-    parts.push(data);
-    at+=data.length;
-  }
-  return Buffer.concat(parts);
-}
-async function createFaces(){
-  const data=await(await fetch("../assets/fonts/bangers-400.woff2")).arrayBuffer();
-  const writer=TypeRDesktop.createFontFixerWorker();
-  const ask=data=>new Promise((resolve,reject)=>{
-    writer.onmessage=e=>e.data?.error?reject(Error(e.data.error)):resolve(e.data);
-    writer.onerror=e=>reject(Error(e.message));
-    writer.postMessage(data);
-  });
-  const result={};
-  try{
-    const original=await ask({buffer:data});
-    for(const family of ["Regular","Bold","New","Other"]){
-      const ps="TStudioTest"+family;
-      const name={...original.name,fontFamily:ps,fontSubFamily:"Regular",postScriptName:ps};
-      const {buffer}=await ask({name,edits:new Map()});
-      if(!buffer)throw Error("TTF generation failed");
-      result[ps]=btoa(String.fromCharCode(...new Uint8Array(buffer)));
-    }
-    return result;
-  }finally{writer.terminate();}
-}
+const {collection,createFaces}=require("./font-files.cjs");
 function inject(){
   const platform=TypeRDesktop;
   platform.platform="windows";
@@ -66,6 +26,15 @@ function inject(){
   const phase=sessionStorage.getItem("recoveryPhase");
   const state=window.windowsTest={phase,allow:phase!=="missing",queries:0,hidden:phase==="hidden"};
   if(state.hidden)Object.defineProperty(document,"visibilityState",{get:()=>state.hidden?"hidden":"visible"});
+  const windowsList=platform.windowsFontFiles;
+  // A file notification also schedules a background scan. Let it publish
+  // before navigating, so navigation does not cancel its requests.
+  platform.onFontsChanged(()=>{state.changed=true;});
+  platform.windowsFontFiles=async()=>{
+    const changed=state.changed,result=await windowsList();
+    if(changed)state.refreshed=true;
+    return result;
+  };
   window.queryLocalFonts=async()=>{
     state.queries++;
     if(state.hidden)throw new DOMException("Test window is hidden","SecurityError");
@@ -122,8 +91,11 @@ test("Windows font recovery with a late collection and a warm list",{timeout:900
       assert.ok(result.first&&result.second&&result.binary,JSON.stringify(result));
       assert.equal(result.added.length,1);
       const [added]=result.added;
+      await app.evaluate(()=>{windowsTest.changed=windowsTest.refreshed=false;});
       fs.appendFileSync(dest,Buffer.alloc(4));
       assert.equal(await app.evaluate(({id,revision})=>TypeRDesktop.readWindowsFont(id,revision),added),null);
+      await app.waitForFunction(()=>windowsTest.refreshed);
+      await app.evaluate(()=>TypeRFonts.useInstalled());
     });
     await t.test("a verified cached face is usable before a new listing completes",async()=>{
       await app.evaluate(()=>sessionStorage.setItem("recoveryPhase","train"));

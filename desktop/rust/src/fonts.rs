@@ -5,6 +5,8 @@ mod active;
 #[cfg(windows)]
 mod directwrite;
 pub(crate) mod fixer;
+#[cfg(target_os = "linux")]
+mod fontconfig;
 use crate::{Message, util::*};
 use anyhow::{Context, Result, bail, ensure};
 use notify::{RecursiveMode, Watcher};
@@ -81,8 +83,8 @@ fn revision(meta: &fs::Metadata) -> Option<String> {
         .as_nanos();
     Some(format!("{}/{time}", meta.len()))
 }
-fn scan(folders: &[PathBuf]) -> Inventory {
-    fn visit(dir: &Path, depth: u8, files: &mut Inventory) {
+fn scan(folders: &[PathBuf], extra: &[PathBuf]) -> Inventory {
+    fn visit(dir: &Path, remaining: u8, files: &mut Inventory) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
@@ -94,8 +96,8 @@ fn scan(folders: &[PathBuf]) -> Inventory {
                 continue;
             };
             let path = entry.path();
-            if kind.is_dir() && depth < 4 {
-                visit(&path, depth + 1, files);
+            if kind.is_dir() && remaining > 0 {
+                visit(&path, remaining - 1, files);
             } else if kind.is_file()
                 && matches!(ext(&path).as_str(), "ttf" | "otf" | "otc" | "ttc")
                 && let Some(rev) = entry.metadata().ok().and_then(|m| revision(&m))
@@ -107,8 +109,11 @@ fn scan(folders: &[PathBuf]) -> Inventory {
     let mut files = BTreeMap::new();
     for dir in folders {
         if let Ok(root) = dir.canonicalize() {
-            visit(&root, 0, &mut files);
+            visit(&root, 4, &mut files);
         }
+    }
+    for dir in extra {
+        visit(dir, 0, &mut files);
     }
     files
 }
@@ -284,8 +289,18 @@ pub struct Fonts {
     index: Mutex<Index>,
     installing: Mutex<()>,
     testing: bool,
+    #[cfg(target_os = "linux")]
+    configured: std::sync::OnceLock<Vec<PathBuf>>,
 }
 impl Fonts {
+    fn extra(&self) -> &[PathBuf] {
+        #[cfg(target_os = "linux")]
+        return self
+            .configured
+            .get_or_init(|| fontconfig::configured(&self.dirs));
+        #[cfg(not(target_os = "linux"))]
+        &[]
+    }
     pub fn new(profile: &Path, testing: bool) -> Arc<Self> {
         let mut dirs = font_dirs();
         if testing {
@@ -307,6 +322,8 @@ impl Fonts {
             index: Mutex::default(),
             installing: Mutex::default(),
             testing,
+            #[cfg(target_os = "linux")]
+            configured: std::sync::OnceLock::new(),
         })
     }
     pub fn watch(self: &Arc<Self>, proxy: EventLoopProxy<Message>) {
@@ -332,6 +349,9 @@ impl Fonts {
             for dir in &fonts.dirs {
                 let _ = watcher.watch(dir, RecursiveMode::Recursive);
             }
+            for dir in fonts.extra() {
+                let _ = watcher.watch(dir, RecursiveMode::NonRecursive);
+            }
             fonts.refresh(false);
             while recv.recv().is_ok() {
                 while recv.recv_timeout(Duration::from_millis(450)).is_ok() {}
@@ -350,7 +370,7 @@ impl Fonts {
         if index.listed && !force {
             return;
         }
-        let files = scan(&self.dirs);
+        let files = scan(&self.dirs, self.extra());
         #[cfg(windows)]
         let files = {
             let mut files = files;

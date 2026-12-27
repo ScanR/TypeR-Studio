@@ -82,6 +82,8 @@ Le chemin rapide des enregistrements locaux commence à 262 144 pixels. L’é
 
 Lors d’une recompilation, le dossier Cargo contient deux versions du moteur de dessin, avec et sans SIMD. Le cache de compression dans le dossier de compilation peut réutiliser les blocs déjà présents dans l’archive précédente. Chaque bloc réutilisé est décompressé et comparé octet par octet aux sources actuelles avant d’être incorporé.
 
+Sur Linux, TypeR surveille aussi les répertoires fournis par [Fontconfig](https://fontconfig.pages.freedesktop.org/fontconfig/fontconfig-devel/). L’ajout, le remplacement ou le retrait d’une police déclenche une nouvelle lecture des noms. Un fichier déjà remplacé ne peut plus être lu avec l’ancien identifiant de révision.
+
 Sur Windows, le relevé des deux dossiers de polices est complété par la [collection locale de DirectWrite](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_3/nf-dwrite_3-idwritefactory3-getsystemfontcollection). L’actualisation explicite redemande la liste au système, y compris si la notification d’installation n’est pas encore arrivée. Seules les références locales sont consultées.
 
 ### Options de fonctionnement
