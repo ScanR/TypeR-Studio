@@ -1,0 +1,64 @@
+#version 300 es
+precision highp float;
+precision highp int;
+uniform vec4 mapping[5];
+#define inverseMap mapping[0]
+#define bias mapping[1].xy
+#define normal mapping[1].zw
+#define slope mapping[2].xy
+#define corners mapping[2].zw
+#define origin mapping[3].xy
+#define box mapping[3].zw
+#define dest mapping[4].xy
+#define magnify mapping[4].z
+#define paint mapping[4].w
+uniform highp sampler2D image;
+out vec4 color;
+vec4 tap(ivec2 p){
+ return texelFetch(image,clamp(p,ivec2(0),textureSize(image,0)-1),0);
+}
+vec4 cubic(float t){
+ float t2=t*t;float t3=t2*t;
+ return vec4(1.-9.*t+15.*t2-7.*t3,16.-36.*t2+21.*t3,1.+9.*t+27.*t2-21.*t3,-6.*t2+7.*t3)/18.;
+}
+// Distances and the projection use the same local axes as the
+// CPU sampler. Sampling in source pixels avoids seams at high zoom.
+void main(){
+ vec2 uv=vec2(gl_FragCoord.x,dest.y-gl_FragCoord.y);
+ vec2 p=uv.x*inverseMap.xy+uv.y*inverseMap.zw+bias;
+ vec2 dist=min(p,box-p)*normal;
+ float coverage=min(1.,min(dist.x,dist.y)+.5);
+ if(coverage<=0.){
+    color=paint==0.?vec4(0.):paint==2.?vec4(1.):vec4(0.,0.,0.,1.);
+    return;
+ }
+ if(dist.x<0.&&dist.y<0.){
+   coverage+=max(dist.x,dist.y)*((p.x<0.)!=(p.y<0.)?corners.y:corners.x);
+ }
+ vec2 q=origin+clamp(p+(p-clamp(p,vec2(0.),box)).yx*slope,vec2(0.),box)-.5;
+ ivec2 at=ivec2(floor(q));
+ vec4 value;
+ if(magnify>0.){
+  vec4 x=cubic(fract(q.x)),y=cubic(fract(q.y));
+  value=vec4(0);
+  for(int j=0;j<4;++j){
+    vec4 line=vec4(0);
+    for(int i=0;i<4;++i)line+=tap(at+ivec2(i-1,j-1))*x[i];
+    value+=line*y[j];
+  }
+  color=clamp(min(value,vec4(value.a)),0.,1.)*max(0.,coverage);
+ }else{
+  vec2 t=roundEven(fract(q)*256.)/256.;
+  vec4 ab=mix(tap(at),tap(at+ivec2(1,0)),t.x);
+  vec4 cd=mix(tap(at+ivec2(0,1)),tap(at+ivec2(1,1)),t.x);
+  value=mix(ab,cd,t.y);
+  if(coverage==1.){
+    vec4 v=floor(value*4080.+.50012);
+    color=floor((v+8.-step(vec4(2041.),v))/16.)/255.;
+  }else color=value*max(0.,coverage);
+ }
+ if(paint!=0.){
+    if(paint==2.)color.rgb+=1.-color.a;
+    color.a=1.;
+ }
+}

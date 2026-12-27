@@ -66,6 +66,12 @@ async function measure(name,task,index) {
        Math.abs(img.previewInk-ref.previewInk)>ref.previewInk*.00002||
        ((k==="normal"||k==="multiply")&&img.digest!==ref.digest))throw Error("Blended page changed for "+k);
   }
+  const transforms=totals.filter(o=>o.task==="transform"&&o.result).map(o=>o.result);
+  for(const item of transforms.slice(1))for(const [k,ref]of Object.entries(transforms[0])){
+    const img=item[k];
+    if(img.box.join()!==ref.box.join()||Math.abs(img.ink-ref.ink)>ref.ink*.0003||
+       (k==="quarterTurn"&&img.hash!==ref.hash))throw Error("Free Transform changed for "+k);
+  }
   const sizes=totals.filter(o=>o.task==="scale"&&o.result).map(o=>o.result);
   for(const out of sizes.slice(1))for(const [k,ref]of Object.entries(sizes[0])){
     const img=out[k];

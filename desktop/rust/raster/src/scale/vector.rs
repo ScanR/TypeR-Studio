@@ -426,3 +426,29 @@ pub(super) fn gray_linear(
         }
     }
 }
+// For Free Transform the four neighbours are different at each
+// destination centre. This is the same filter as an Image Size row.
+#[inline]
+pub(super) fn interpolate(src: &[Pixel], stride: usize, x: f64, y: f64) -> Pixel {
+    let u = (x * 256.).round_ties_even() as usize;
+    let v = (y * 256.).round_ties_even() as usize;
+    let i = (u >> 8) + (v >> 8) * stride;
+    let j = i + stride;
+    let pair = two_rows(src[i], src[i + 1], src[j], src[j + 1], (u & 255) as u32);
+    finish(pair, u32x4_splat((v & 255) as u32))
+}
+
+#[inline]
+pub(super) fn mitchell(src: &[Pixel], stride: usize, x: f64, y: f64) -> Pixel {
+    let i = x as usize;
+    let j = y as usize;
+    let start = (j - 1) * stride + i - 1;
+    let wx = super::weights((x - i as f64) as f32).map(|k| f32x4_splat(k));
+    let wy = super::weights((y - j as f64) as f32);
+    let sample = |j: usize| {
+        let p = start + j * stride;
+        let row = src[p..p + 4].first_chunk::<4>().unwrap();
+        multiply(row.map(vector), wx)
+    };
+    scaled([sample(0), sample(1), sample(2), sample(3)], wy, 1.)
+}

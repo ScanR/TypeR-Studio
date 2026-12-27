@@ -2,6 +2,7 @@
 //! raster mask. Work in associated alpha, including when padding a layer
 //! whose top left is between page pixels.
 mod tone;
+mod transform;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod vector;
 use crate::{

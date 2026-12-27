@@ -179,6 +179,7 @@ module.exports={
   pen:"("+require("./pen.cjs")+")("+require("../tests/pen-fixture.cjs")+")",
   outline:"("+require("./outline.cjs")+")()",
   scale:"("+require("./scale.cjs")+")()",
+  transform:"("+require("./transform.cjs")+")()",
   sfx:"("+require("./sfx.cjs")+")("+require("../tests/sfx-fixture.cjs")+")",
   textblock:'('+require("../tests/psd-type.cjs").exercise+')('+JSON.stringify({mode:"benchmark",count:240,size:160,repetitions:2})+')',
   typography:"("+require("./typography.cjs")+")()",

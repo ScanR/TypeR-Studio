@@ -13291,16 +13291,18 @@
     const left = Math.floor(Math.min(...xs) + 1e-6);
     const top = Math.floor(Math.min(...ys) + 1e-6);
     const canvas = newCanvas(Math.ceil(Math.max(...xs) - 1e-6) - left, Math.ceil(Math.max(...ys) - 1e-6) - top);
-    const ctx = canvas.getContext("2d");
-    if (fill) {
-      ctx.fillStyle = fill;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-    }
-    ctx.imageSmoothingQuality = "high";
-    ctx.setTransform(a, b, c, d, e - left, f - top);
     const width = part.right - part.left;
     const height = part.bottom - part.top;
-    ctx.drawImage(source, part.left - x, part.top - y, width, height, part.left, part.top, width, height);
+    if (!window.TypeRDesktop?.transformPicture?.(source, canvas, part.left, part.top, x, y, width, height, [a, b, c, d, e - left, f - top], fill)) {
+      const ctx = canvas.getContext("2d");
+      if (fill) {
+        ctx.fillStyle = fill;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      ctx.imageSmoothingQuality = "high";
+      ctx.setTransform(a, b, c, d, e - left, f - top);
+      ctx.drawImage(source, part.left - x, part.top - y, width, height, part.left, part.top, width, height);
+    }
     return { canvas, left, top };
   };
 
@@ -16234,6 +16236,10 @@
       const doc = app.doc;
       if (!doc) return undefined;
       const last = doc.liveTransform;
+      if (ids && !last && !quad && doc.width * doc.height >= 512 * 1024 && window.TypeRDesktop?.prepareTransform) {
+        const chosen = new Set(ids);
+        if (doc.state.layers.some(layer => layer.kind === "raster" && chosen.has(layer.id))) window.TypeRDesktop.prepareTransform();
+      }
       doc.liveTransform = ids ? { ids: new Set(ids), matrix: quad ? null : matrix, layers: quad ? perspectiveTexts(doc, ids, quad) : null, area: null } : null;
       if (!ids) {
         doc.sampleCache = null;

@@ -430,6 +430,131 @@
     }catch{return false;}
   };
 
+  // A full-size tilted layer can stay on the GPU. Compile on the
+  // first preview and use the scalar or SIMD sampler until it is ready.
+  function transformSurface(api){
+    const sheet=document.createElement("canvas");
+    sheet.width=sheet.height=1;
+    const gl=sheet.getContext("webgl2",{alpha:true,antialias:false,premultipliedAlpha:true,preserveDrawingBuffer:false,depth:false,stencil:false});
+    if(!gl)throw Error("No GL context");
+    const parallel=gl.getExtension("KHR_parallel_shader_compile");
+    const limit=gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    const program=gl.createProgram();
+    function attach(type,code){
+      const shader=gl.createShader(type);
+      gl.shaderSource(shader,code);
+      gl.compileShader(shader);
+      gl.attachShader(program,shader);
+      gl.deleteShader(shader);
+    }
+    attach(gl.VERTEX_SHADER,"#version 300 es\nvoid main(){gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0.,1.);}");
+    attach(gl.FRAGMENT_SHADER,new TextDecoder().decode(bytes(api,api.transform_shader(),api.transform_shader_size())));
+    gl.linkProgram(program);
+    let mapping,timer;
+    function ready(){
+      if(gl.isContextLost())throw Error("Lost GPU surface");
+      if(mapping)return true;
+      if(parallel&&!gl.getProgramParameter(program,parallel.COMPLETION_STATUS_KHR))return false;
+      if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+      gl.useProgram(program);
+      mapping=gl.getUniformLocation(program,"mapping[0]");
+      gl.disable(gl.DITHER);
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);
+      return true;
+    }
+    function release(){
+      sheet.width=sheet.height=1;
+      timer=null;
+    }
+    function draw(source,target,params){
+      const w=target.width,h=target.height;
+      if(Math.max(w,h,source.width,source.height)>limit||!ready())return false;
+      if(sheet.width!==w)sheet.width=w;
+      if(sheet.height!==h)sheet.height=h;
+      if(gl.drawingBufferWidth!==w||gl.drawingBufferHeight!==h)throw Error("Unsupported GPU size");
+      gl.viewport(0,0,w,h);
+      const texture=gl.createTexture();
+      try{
+        gl.bindTexture(gl.TEXTURE_2D,texture);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+        gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,source.width,source.height);
+        gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,source);
+        gl.uniform4fv(mapping,params);
+        gl.drawArrays(gl.TRIANGLES,0,3);
+        if(gl.getError()!==gl.NO_ERROR||gl.isContextLost())throw Error("Incomplete transform");
+        target.getContext("2d").drawImage(sheet,0,0);
+        return true;
+      }finally{
+        gl.deleteTexture(texture);
+        clearTimeout(timer);
+        timer=setTimeout(release,2400);
+      }
+    }
+    return {draw,release};
+  }
+  let transformer,unavailable=false;
+  desktop.prepareTransform=()=>{
+    if(platform!=="mac"||transformer||unavailable)return;
+    const api=planes(1);
+    if(!api)return;
+    try{transformer=transformSurface(api);}catch{unavailable=true;}
+  };
+
+  // Geometry is in page coordinates. Retain the pixels just outside
+  // a trimmed box as well, so alpha fades into the original border.
+  desktop.transformPicture=(source,target,left,top,x,y,w,h,matrix,fill)=>{
+    const sw=source.width,sh=source.height,width=target.width,height=target.height;
+    const sx=left-x,sy=top-y,n=sw*sh,m=width*height;
+    if(!source.getContext||!n||!m||n+m>40*1024*1024||Math.max(sw,sh,width,height)>60000||
+       ![sx,sy,w,h].every(Number.isInteger)||sx<0||sy<0||sx+w>sw||sy+h>sh||
+       fill!==undefined&&fill!=="#000"&&fill!=="#fff")return false;
+    const [a,b,c,d,e,f]=matrix,tx=e+a*left+c*top,ty=f+b*left+d*top;
+    // A mirror or quarter-turn moves whole pixels. A direct blit
+    // preserves them and keeps the original surface on the GPU.
+    const ints=[a,b,c,d,tx,ty].map(Math.round),[ca,cb,cc,cd]=ints;
+    if(Math.abs(ca*cd-cb*cc)===1&&ca*ca+cb*cb+cc*cc+cd*cd===2&&
+       [a,b,c,d,tx,ty].every((v,i)=>Math.abs(v-ints[i])<1e-8)){
+      const ctx=target.getContext("2d");
+      ctx.save();
+      try{
+        if(fill){ctx.fillStyle=fill;ctx.fillRect(0,0,width,height);}
+        ctx.imageSmoothingEnabled=false;
+        ctx.setTransform(...ints);
+        ctx.drawImage(source,sx,sy,w,h,0,0,w,h);
+        return true;
+      }finally{ctx.restore();}
+    }
+    const api=planes(Math.max(n,m));
+    if(!api)return false;
+    const background=fill==="#fff"?2:fill==="#000"?1:0;
+    if(platform==="mac"&&!unavailable&&m>=512*1024&&m*4>=n&&m+n<=24*1024*1024){
+      const ptr=api.transform_setup(width,height,sx,sy,w,h,a,b,c,d,tx,ty,background);
+      if(ptr){
+        desktop.prepareTransform();
+        try{
+          if(transformer?.draw(source,target,new Float32Array(api.memory.buffer,ptr,20)))return true;
+        }catch{
+          unavailable=true;
+          transformer?.release();
+          transformer=null;
+        }
+      }
+    }
+    try{
+      const src=api.plane(0,n),dst=api.plane(1,m);
+      if(!src||!dst)return false;
+      const data=source.getContext("2d").getImageData(0,0,sw,sh).data;
+      bytes(api,src,n*4).set(data);
+      if(!api.transform_pixels(sw,sh,width,height,sx,sy,w,h,a,b,c,d,tx,ty,background))return false;
+      const out=new Uint8ClampedArray(api.memory.buffer,dst,m*4);
+      const opts=platform==="mac"&&m>=1024*1024?{willReadFrequently:true}:undefined;
+      target.getContext("2d",opts).putImageData(new ImageData(out,width,height),0,0);
+      return true;
+    }catch{return false;}
+  };
+
   function anchors(data,at,n){
     const points=[];
     for(let i=0;i<n;++i,at+=7)points.push([

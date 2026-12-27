@@ -30,6 +30,7 @@ La compilation `--features automation` accepte des commandes de test dans deux t
 | `screen` | Trames copiées à six pas et trois angles, dégradés, pinceau sur papier et encre seule, pixels verrouillés et masques. |
 | `bubble` | Détection des contours, pointes, doubles traits, couleurs, halos et fonds de page. Comparaison des coordonnées et pixels pendant le déplacement des poignées, avec angle, changement de forme et tractions successives. |
 | `rooms`, `leak`, `clean` | Position du texte et marges des bulles simples et doubles, bords ouverts, restauration du papier au clic, au rectangle et au lasso, historique et conservation du dessin. |
+| `transform` | Transformation manuelle des pixels, du calque détaché et de son masque lié. Réexécute les deux couleurs de masque, les marges transparentes et l’enregistrement PSD. Le comparatif avec Electron vérifie les limites, le contenu visible et la transparence sur 298 transformations, puis six grandes images avec `--large`. |
 | `scale` | Taille de l’image, transparence, position du masque, annulation et trames dans les aperçus. La comparaison interapplications contrôle le RVB prémultiplié et l’alpha séparément. |
 | `fixer` | Comparaison des courbes et des largeurs de tous les caractères avec le lecteur web, puis ajout d’une lettre hors du plan multilingue de base, export TTF et relecture indépendante. Comprend les polices du dépôt et plusieurs polices système quand elles sont présentes. |
 | `presets`, `swatches` | Actions Photoshop 12 et 16, palettes, hiérarchie des styles, nuanciers ACO et ASE. Comparaison des descripteurs et des octets réexportés. Si Photoshop 2026 est présent sur Mac, les préréglages livrés sont aussi lus depuis des copies temporaires. |
@@ -115,6 +116,7 @@ node tests/compare-ink.cjs
 node tests/compare-print.cjs
 node tests/compare-pictures.cjs
 TYPER_LARGE_TESTS=1 node tests/compare-scale.cjs
+TYPER_LARGE_TESTS=1 node tests/compare-transforms.cjs
 node tests/compare-jpeg.cjs
 node tests/compare-webp.cjs
 ```
