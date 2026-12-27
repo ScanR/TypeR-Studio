@@ -15,6 +15,7 @@
       width:(a,b,mode)=>slot.current.width(a,b,mode),
       margin:i=>slot.current.insets(i).total,
       surface_size:i=>slot.current.size(i),
+      tan:Math.tan,
       action_count:i=>slot.current.count(i),
       action_kind:(id,i)=>slot.current.kind(id,i),
       candidates:(from,to)=>{
@@ -218,6 +219,65 @@
       slot.current=slot.cuts=null;
     }
   }
+  // Keys can be either Photoshop's four-character codes or string IDs.
+  // Let ATN resolve those aliases before passing typed values to Rust.
+  function actionUnit(v){
+    if(!v)return 0;
+    if(v.type!=="UntF")return 1;
+    switch(v.unit){
+      case "#Pxl":return 2;
+      case "#Prc":return 3;
+      case "#Rlt":case "#Pnt":return 4;
+      case "#Mlm":return 5;
+      default:return 1;
+    }
+  }
+  desktop.actionLength=(v,side,dpi,points=false)=>engine(null,api=>
+    api.action_length(actionUnit(v),Number(v.value),side||0,dpi||72,points));
+  desktop.actionGeometry=(kind,d,page,ATN)=>engine(null,api=>{
+    const {get}=ATN,{width:w,height:h,resolution:dpi}=page;
+    const field=(k,parent=d)=>get(parent,k);
+    const value=(k,parent=d)=>field(k,parent)?.value;
+    const n=(v,fallback=0)=>v?Number(v.value):fallback;
+    if(kind==="select"||kind==="crop"){
+      const a=field("Left"),b=field("Top "),c=field("Rght"),e=field("Btom");
+      if(!a||!b||!c||!e)return;
+      const ptr=api.action_frame(w,h,dpi||72,actionUnit(a),n(a),actionUnit(b),n(b),
+        actionUnit(c),n(c),actionUnit(e),n(e),kind==="crop");
+      return Array.from(new Float64Array(api.memory.buffer,ptr,4));
+    }
+    const a=field("Wdth"),b=field("Hght");
+    if(kind==="transform"||kind==="place"){
+      const offset=field("Ofst"),skew=field("Skew");
+      const x=get(offset,"Hrzn"),y=get(offset,"Vrtc");
+      const ptr=api.action_transform(w,h,dpi||72,n(a,100),n(b,100),n(field("Angl")),
+        n(get(skew,"Hrzn")),n(get(skew,"Vrtc")),actionUnit(x),n(x),actionUnit(y),n(y));
+      const [sx,sy,angle,kh,kv,dx,dy]=new Float64Array(api.memory.buffer,ptr,7);
+      return {sx:a||kind==="transform"?sx:undefined,sy:b||kind==="transform"?sy:undefined,angle,kh,kv,dx:dx||0,dy:dy||0};
+    }
+    const op=kind==="image"?0:kind==="fit"?1:2;
+    const flags=Number(!!value(["CnsP","limit","Rltv"][op]))|(op===0&&field("Intr")?2:0);
+    const resolution=n(field("Rslt"),dpi);
+    if(!(w>0&&h>0&&dpi>0)||![n(a),n(b),resolution].every(Number.isFinite))return;
+    const ptr=api.action_size(op,w,h,dpi,actionUnit(a),n(a),actionUnit(b),n(b),resolution,flags);
+    if(!ptr)return {skip:true};
+    const [width,height,ppi]=new Float64Array(api.memory.buffer,ptr,3);
+    return {width,height,resolution:ppi};
+  });
+  const actionChannels=[["Rd  ","Grn ","Bl  "],["redFloat","greenFloat","blueFloat"],["Gry "],["H   ","Strt","Brgh"],["Cyn ","Mgnt","Ylw ","Blck"]];
+  desktop.actionColour=(v,ATN)=>engine(null,api=>{
+    const {same,get}=ATN;
+    const is=k=>same(v.classId,k);
+    const space=is("RGBC")?(get(v,"redFloat")?1:0):is("Grsc")?2:is("HSBC")?3:is("CMYC")?4:-1;
+    if(space<0)return null;
+    const inputs=actionChannels[space].map(k=>Number(ATN.value(get(v,k))||0));
+    if(!inputs.every(Number.isFinite))return;
+    const ptr=api.action_colour(space,...inputs);
+    const [r,g,b]=new Float64Array(api.memory.buffer,ptr,3);
+    return {r,g,b};
+  });
+  desktop.actionFilter=(mode,radius,strength,threshold,uniform)=>engine(null,api=>
+    !!api.action_filter(["median","dust","noise","sharp"].indexOf(mode),radius,strength,threshold,uniform));
   // Preflight visits referenced actions in order. A called action may
   // be missing, shared by several sets, or recursively call the first.
   desktop.actionCheck=(root,from,inspect)=>{

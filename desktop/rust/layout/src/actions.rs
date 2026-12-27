@@ -1,6 +1,7 @@
 //! Photoshop action control flow. Dialogs and individual editor commands
 //! stay with the view. Probe commands when they are reached, as a preceding
 //! step can change the active page, dimensions or available layers.
+mod params;
 use std::cell::RefCell;
 const CANCEL: i32 = -4;
 const DISABLED: i32 = -3;

@@ -257,6 +257,8 @@
     const n = Number(v.value);
     if (v.type !== "UntF") return n;
     const resolution = (d && d.resolution) || 72;
+    const solved = window.TypeRDesktop?.actionLength?.(v, whole, resolution);
+    if (solved !== undefined) return solved;
     switch (v.unit) {
       case "#Pxl": return n;
       case "#Prc": return (n / 100) * (whole || 0);
@@ -267,9 +269,75 @@
     }
   };
 
+  const actionSize = (kind, d, page) => {
+    const planned = window.TypeRDesktop?.actionGeometry?.(kind, d, page, ATN);
+    if (planned) return planned;
+    if (kind === "image") {
+      const w0 = page.width;
+      const h0 = page.height;
+      const resolution = get(d, "Rslt") ? Number(get(d, "Rslt").value) : page.resolution;
+      // Without Constrain Proportions, only the side given changes
+      const keepRatio = Boolean(get(d, "CnsP") && get(d, "CnsP").value);
+      let w = get(d, "Wdth") ? pixels(get(d, "Wdth"), w0, page) : undefined;
+      let h = get(d, "Hght") ? pixels(get(d, "Hght"), h0, page) : undefined;
+      if (w === undefined && h === undefined) {
+        // A resolution alone: resampled, the page keeps its size in inches
+        const scale = get(d, "Intr") ? resolution / page.resolution : 1;
+        w = w0 * scale;
+        h = h0 * scale;
+      } else if (h === undefined) h = keepRatio ? (w * h0) / w0 : h0;
+      else if (w === undefined) w = keepRatio ? (h * w0) / h0 : w0;
+      w = Math.max(1, Math.round(w));
+      h = Math.max(1, Math.round(h));
+      return { width: w, height: h, resolution };
+    }
+    if (kind === "fit") {
+      const scale = Math.min(pixels(get(d, "Wdth"), page.width, page) / page.width, pixels(get(d, "Hght"), page.height, page) / page.height);
+      if (!(scale > 0) || (scale > 1 && get(d, "limit") && get(d, "limit").value)) return { skip: true };
+      const w = Math.max(1, Math.round(page.width * scale));
+      const h = Math.max(1, Math.round(page.height * scale));
+      return { width: w, height: h, resolution: page.resolution };
+    }
+    const relative = get(d, "Rltv") && get(d, "Rltv").value;
+    let w = get(d, "Wdth") ? pixels(get(d, "Wdth"), page.width, page) : relative ? 0 : page.width;
+    let h = get(d, "Hght") ? pixels(get(d, "Hght"), page.height, page) : relative ? 0 : page.height;
+    if (relative) {
+      w += page.width;
+      h += page.height;
+    }
+    w = Math.max(1, Math.round(w));
+    h = Math.max(1, Math.round(h));
+    return { width: w, height: h, resolution: page.resolution };
+  };
+  const actionTransform = (d, page, placing) => {
+    const planned = window.TypeRDesktop?.actionGeometry?.(placing ? "place" : "transform", d, page, ATN);
+    if (planned) return planned;
+    const offset = get(d, "Ofst");
+    const skew = get(d, "Skew");
+    const deg = (v) => (v ? Number(v.value) : 0);
+    return {
+      sx: get(d, "Wdth") ? Number(get(d, "Wdth").value) / 100 : placing ? undefined : 1,
+      sy: get(d, "Hght") ? Number(get(d, "Hght").value) / 100 : placing ? undefined : 1,
+      angle: deg(get(d, "Angl")),
+      kh: Math.tan((deg(skew && get(skew, "Hrzn")) * Math.PI) / 180),
+      kv: Math.tan((deg(skew && get(skew, "Vrtc")) * Math.PI) / 180),
+      dx: offset ? pixels(get(offset, "Hrzn"), page.width, page) || 0 : 0,
+      dy: offset ? pixels(get(offset, "Vrtc"), page.height, page) || 0 : 0,
+    };
+  };
+  const actionRect = (d, page, crop) => {
+    const planned = window.TypeRDesktop?.actionGeometry?.(crop ? "crop" : "select", d, page, ATN);
+    if (planned) return planned;
+    const side = (key, whole) => pixels(get(d, key), whole, page);
+    const box = [side("Left", page.width), side("Top ", page.height), side("Rght", page.width), side("Btom", page.height)];
+    return crop ? box.map(Math.round) : box;
+  };
+
   // A colour of a descriptor as { r, g, b }
   const colorOf = (v) => {
     if (!v || (v.type !== "Objc" && v.type !== "GlbO")) return null;
+    const solved = window.TypeRDesktop?.actionColour?.(v, ATN);
+    if (solved !== undefined) return solved;
     const n = (key) => Number(ATN.value(get(v, key)) || 0);
     // Photoshop writes some RGB colours as unit floats, which may go a little past 0 and 1
     if (same(v.classId, "RGBC") && get(v, "redFloat")) return { r: Math.max(0, Math.min(255, n("redFloat") * 255)), g: Math.max(0, Math.min(255, n("greenFloat") * 255)), b: Math.max(0, Math.min(255, n("blueFloat") * 255)) };
@@ -302,6 +370,8 @@
     const n = Number(v.value);
     if (v.type !== "UntF") return n;
     const resolution = (doc() && doc().resolution) || 72;
+    const solved = window.TypeRDesktop?.actionLength?.(v, 0, resolution, true);
+    if (solved !== undefined) return solved;
     if (v.unit === "#Pxl") return (n * 72) / resolution;
     if (v.unit === "#Mlm") return (n * 72) / 25.4;
     return n;
@@ -422,10 +492,15 @@
     const value = key => get(item.descriptor,key)?.value;
     const radius = pixels(get(item.descriptor,"Rds "));
     const strength = value("Amnt"), threshold = value("Thsh") ?? 0;
-    if (mode !== "noise" && !(mode === "sharp" ? radius >= 0.1 && radius <= 100 : Number.isInteger(radius) && radius >= 1 && radius <= 32)) return null;
-    if (mode === "noise" && value("Dstr") && !same(value("Dstr"),"Unfr")) return null;
-    if (["noise","sharp"].includes(mode) && !(strength >= 1 && strength <= (mode === "noise" ? 100 : 500))) return null;
-    if (!(threshold >= 0 && threshold <= 255)) return null;
+    const uniform = !value("Dstr") || same(value("Dstr"),"Unfr");
+    const allowed = window.TypeRDesktop?.actionFilter?.(mode, radius, strength, threshold, uniform);
+    if (allowed === false) return null;
+    if (allowed === undefined) {
+      if (mode !== "noise" && !(mode === "sharp" ? radius >= 0.1 && radius <= 100 : Number.isInteger(radius) && radius >= 1 && radius <= 32)) return null;
+      if (mode === "noise" && !uniform) return null;
+      if (["noise","sharp"].includes(mode) && !(strength >= 1 && strength <= (mode === "noise" ? 100 : 500))) return null;
+      if (!(threshold >= 0 && threshold <= 255)) return null;
+    }
     return async () => {
       needDoc();
       const ok = await host.studioFilter(mode,{radius,strength,threshold,gray:!!value("Mnch")},withDialog(item));
@@ -507,22 +582,7 @@
       return () => {
         needDoc();
         const page = doc();
-        const w0 = page.width;
-        const h0 = page.height;
-        const resolution = get(d, "Rslt") ? Number(get(d, "Rslt").value) : page.resolution;
-        // Without Constrain Proportions, only the side given changes
-        const keepRatio = Boolean(get(d, "CnsP") && get(d, "CnsP").value);
-        let w = get(d, "Wdth") ? pixels(get(d, "Wdth"), w0) : undefined;
-        let h = get(d, "Hght") ? pixels(get(d, "Hght"), h0) : undefined;
-        if (w === undefined && h === undefined) {
-          // A resolution alone: resampled, the page keeps its size in inches
-          const scale = get(d, "Intr") ? resolution / page.resolution : 1;
-          w = w0 * scale;
-          h = h0 * scale;
-        } else if (h === undefined) h = keepRatio ? (w * h0) / w0 : h0;
-        else if (w === undefined) w = keepRatio ? (h * w0) / h0 : w0;
-        w = Math.max(1, Math.round(w));
-        h = Math.max(1, Math.round(h));
+        const { width: w, height: h, resolution } = actionSize("image", d, page);
         need(host.pageFits(w, h));
         host.settleForResize();
         ops.resizeImage(w, h, resolution);
@@ -536,10 +596,8 @@
       return () => {
         needDoc();
         const page = doc();
-        const scale = Math.min(pixels(get(d, "Wdth"), page.width) / page.width, pixels(get(d, "Hght"), page.height) / page.height);
-        if (!(scale > 0) || (scale > 1 && get(d, "limit") && get(d, "limit").value)) return;
-        const w = Math.max(1, Math.round(page.width * scale));
-        const h = Math.max(1, Math.round(page.height * scale));
+        const { width: w, height: h, skip } = actionSize("fit", d, page);
+        if (skip) return;
         need(host.pageFits(w, h));
         host.settleForResize();
         ops.resizeImage(w, h, page.resolution);
@@ -551,15 +609,7 @@
       return () => {
         needDoc();
         const page = doc();
-        const relative = get(d, "Rltv") && get(d, "Rltv").value;
-        let w = get(d, "Wdth") ? pixels(get(d, "Wdth"), page.width) : relative ? 0 : page.width;
-        let h = get(d, "Hght") ? pixels(get(d, "Hght"), page.height) : relative ? 0 : page.height;
-        if (relative) {
-          w += page.width;
-          h += page.height;
-        }
-        w = Math.max(1, Math.round(w));
-        h = Math.max(1, Math.round(h));
+        const { width: w, height: h } = actionSize("canvas", d, page);
         const anchor = (v, low, high) => (!v ? 0.5 : same(v.value, low) ? 0 : same(v.value, high) ? 1 : 0.5);
         const color = get(d, "canvasExtensionColorType");
         const paint = !color ? hex(app.bg) : { FrgC: hex(app.fg), "Wht ": "#ffffff", Blck: "#000000", "Gry ": "#808080" }[ATN.charId(color.value) || color.value] || hex(app.bg);
@@ -584,9 +634,8 @@
       return () => {
         needDoc();
         const page = doc();
-        const side = (key, whole) => Math.round(pixels(get(box, key), whole));
         const kill = get(d, "Dlt ") ? get(d, "Dlt ").value !== false : true;
-        ops.crop(side("Left", page.width), side("Top ", page.height), side("Rght", page.width), side("Btom", page.height), undefined, kill);
+        ops.crop(...actionRect(box, page, true), undefined, kill);
       };
     },
     convertMode(item) {
@@ -750,8 +799,7 @@
           return () => {
             needDoc();
             const page = doc();
-            const side = (key, whole) => pixels(get(to, key), whole);
-            const box = [side("Left", page.width), side("Top ", page.height), side("Rght", page.width), side("Btom", page.height)];
+            const box = actionRect(to, page, false);
             if (same(to.classId, "Rctn")) ops.rectangle(...box, "new");
             else ops.ellipse(...box, "new");
           };
@@ -902,18 +950,7 @@
         needDoc();
         const page = doc();
         if (copy) ops.duplicateLayers();
-        const offset = get(d, "Ofst");
-        const skew = get(d, "Skew");
-        const deg = (v) => (v ? Number(v.value) : 0);
-        const done = host.applyTransform({
-          sx: get(d, "Wdth") ? Number(get(d, "Wdth").value) / 100 : 1,
-          sy: get(d, "Hght") ? Number(get(d, "Hght").value) / 100 : 1,
-          angle: deg(get(d, "Angl")),
-          kh: Math.tan((deg(skew && get(skew, "Hrzn")) * Math.PI) / 180),
-          kv: Math.tan((deg(skew && get(skew, "Vrtc")) * Math.PI) / 180),
-          dx: offset ? pixels(get(offset, "Hrzn"), page.width) || 0 : 0,
-          dy: offset ? pixels(get(offset, "Vrtc"), page.height) || 0 : 0,
-        });
+        const done = host.applyTransform(actionTransform(d, page, false));
         need(done, T("This layer has nothing to transform."));
       };
     },
@@ -928,18 +965,7 @@
       return async () => {
         needDoc();
         const page = doc();
-        const offset = get(d, "Ofst");
-        const skew = get(d, "Skew");
-        const deg = (v) => (v ? Number(v.value) : 0);
-        const done = await host.playPlaceFile(path, {
-          sx: get(d, "Wdth") ? Number(get(d, "Wdth").value) / 100 : undefined,
-          sy: get(d, "Hght") ? Number(get(d, "Hght").value) / 100 : undefined,
-          angle: deg(get(d, "Angl")),
-          kh: Math.tan((deg(skew && get(skew, "Hrzn")) * Math.PI) / 180),
-          kv: Math.tan((deg(skew && get(skew, "Vrtc")) * Math.PI) / 180),
-          dx: offset ? pixels(get(offset, "Hrzn"), page.width) || 0 : 0,
-          dy: offset ? pixels(get(offset, "Vrtc"), page.height) || 0 : 0,
-        });
+        const done = await host.playPlaceFile(path, actionTransform(d, page, true));
         const name = String(path).split(/[\\/]/).pop();
         need(done !== "no file", fill(T("The file “{name}” wasn't chosen."), { name }));
         // Said already, with the reason
