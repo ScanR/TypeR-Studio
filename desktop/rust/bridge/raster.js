@@ -399,6 +399,80 @@
   // is active in Wasm at a time. Each JS closure carries its own immutable
   // control net, so nested layouts may freely alternate between maps.
   let geometryAPI,activeMap;
+  // A work path is replaced as a unit on undo, dragging and point edits.
+  // Keep the index across moves and zoom changes, independently of handles.
+  const penDecoder=new TextDecoder();
+  let pen,penReady,penLast,penTimer;
+  function collectPen(){
+    const remaining=penLast+4500-performance.now();
+    if(remaining>0){penTimer=setTimeout(collectPen,remaining);return;}
+    pen=penReady=penTimer=null;
+  }
+  function pathIndex(subs){
+    if(!raster||!subs.length||subs.length>131072)return;
+    penLast=performance.now();
+    if(!penTimer)penTimer=setTimeout(collectPen,4500);
+    if(penReady?.source.deref()===subs)return penReady;
+    penReady=null;
+    const offsets=new Uint32Array(subs.length+1);
+    let count=0;
+    for(let i=0;i<subs.length;i++){
+      count+=subs[i].knots.length;
+      if(count>131072)return;
+      offsets[i+1]=count;
+    }
+    const api=pen ||= new WebAssembly.Instance(raster,{math:Math}).exports;
+    const n=count*6+subs.length,input=api.pen_input(n);
+    if(!input)return;
+    const data=new Float64Array(api.memory.buffer,input,n);
+    let i=0;
+    for(const {knots,open} of subs){
+      data[i++]=open?-knots.length:knots.length;
+      for(const knot of knots){
+        if(knot.points.length!==6)return;
+        data.set(knot.points,i);i+=6;
+      }
+    }
+    if(!api.pen_build(subs.length))return;
+    return penReady={api,source:new WeakRef(subs),offsets,count};
+  }
+  desktop.pen={
+    pick(subs,at,view,reach){
+      const shape=pathIndex(subs);
+      if(!shape||!(view.zoom>0))return;
+      const {api}=shape;
+      const ptr=api.pen_pick(at[0],at[1],view.x,view.y,view.zoom,reach);
+      const [hit,sub,index,t]=new Float64Array(api.memory.buffer,ptr,4);
+      if(hit===1)return {kind:"knot",sub,knot:index};
+      return hit===2?{kind:"segment",sub,index,t}:null;
+    },
+    flatten(subs,index,tolerance){
+      const shape=pathIndex(subs);
+      if(!shape)return;
+      const {api}=shape,n=api.pen_flatten(index,tolerance);
+      // Stroke events can re-enter the editor and grow the Wasm memory.
+      if(n)return new Float64Array(api.memory.buffer,api.pen_points(),n*2).slice();
+    },
+    overlay(subs,view,size,picked,drawing,end){
+      const shape=pathIndex(subs);
+      if(!shape)return;
+      const {api,offsets,count}=shape;
+      const selected=new Uint8Array(api.memory.buffer,api.pen_select(),count);
+      function add(s,k){
+        if(k>=0&&offsets[s]+k<offsets[s+1])selected[offsets[s]+k]=1;
+      }
+      if(size){
+        for(const ref of picked)add(ref.sub,ref.knot);
+        if(drawing)add(drawing.sub,end);
+      }
+      const ptr=api.pen_svg(view.x,view.y,view.zoom,size);
+      if(!ptr)return;
+      const info=new Uint32Array(api.memory.buffer,ptr,6);
+      const part=i=>penDecoder.decode(bytes(api,info[i],info[i+1]));
+      return {line:part(0),plain:part(2),chosen:part(4)};
+    }
+  };
+
   const geometry=()=>raster&&(geometryAPI ||= new WebAssembly.Instance(raster,{math:Math}).exports);
   function controls(style,bend,h,v,vertical,k){
     const api=geometry();

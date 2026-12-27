@@ -13,6 +13,7 @@ mod levels;
 mod material;
 mod mesh;
 mod outline;
+mod pen;
 mod perspective;
 mod pixels;
 mod psd;

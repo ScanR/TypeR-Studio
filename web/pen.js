@@ -343,8 +343,11 @@
     }
     g.textContent = "";
     const subs = path.paths;
-    const d = lineOf(subs);
     const idle = isResting(doc);
+    const end = !idle && drawing && drawnSub() ? endIndex() : -1;
+    const size = knotSize();
+    const outline = window.TypeRDesktop?.pen?.overlay(subs, doc.view, idle ? 0 : size, picked, drawing, end);
+    const d = outline?.line ?? lineOf(subs);
     // At rest, a light line alone: what was made of the path is what there is to look at
     if (idle) {
       svg("path", { class: "pen-line is-rest", d }, g);
@@ -353,15 +356,15 @@
     svg("path", { class: "pen-line pen-line--shade", d }, g);
     svg("path", { class: "pen-line", d }, g);
     band = svg("path", { class: "pen-band", d: bandOf() }, g);
-    const end = drawing && drawnSub() ? endIndex() : -1;
     const plain = [];
     const chosen = [];
-    subs.forEach((sub, s) => sub.knots.forEach((knot, k) => ((drawing && s === drawing.sub && k === end) || isPicked(s, k) ? chosen : plain).push(anchorOf(knot))));
+    if (!outline) subs.forEach((sub, s) => sub.knots.forEach((knot, k) => ((drawing && s === drawing.sub && k === end) || isPicked(s, k) ? chosen : plain).push(anchorOf(knot))));
     const handles = shownHandles();
     if (handles.length) svg("path", { class: "pen-arm", d: handles.map((handle) => `M${spot(handle.anchor)}L${spot(handle.at)}`).join("") }, g);
-    const size = knotSize();
-    if (plain.length) svg("path", { class: "pen-knot", d: squares(plain, size) }, g);
-    if (chosen.length) svg("path", { class: "pen-knot is-picked", d: squares(chosen, size) }, g);
+    const anchors = outline?.plain ?? squares(plain, size);
+    const marked = outline?.chosen ?? squares(chosen, size);
+    if (anchors) svg("path", { class: "pen-knot", d: anchors }, g);
+    if (marked) svg("path", { class: "pen-knot is-picked", d: marked }, g);
     handles.forEach((handle) => {
       const [x, y] = screen(handle.at);
       svg("circle", { class: "pen-handle", cx: x, cy: y, r: touch() ? 5 : 3 }, g);
@@ -412,6 +415,8 @@
       });
       if (found) return found;
     }
+    const hit = window.TypeRDesktop?.pen?.pick(subs, at, doc.view, reach);
+    if (hit !== undefined) return hit;
     subs.forEach((sub, s) => sub.knots.forEach((knot, k) => {
       const distance = far(screen(anchorOf(knot)), at);
       if (distance <= best) {
@@ -835,13 +840,19 @@
     const before = doc.historyIndex;
     const tolerance = 0.1;
     let drawn = false;
-    subsOf(doc).forEach((sub) => {
+    const subs = subsOf(doc);
+    subs.forEach((sub, index) => {
       if (!sub.knots.length) return;
-      const points = [anchorOf(sub.knots[0])];
-      const count = segmentsOf(sub);
-      for (let i = 0; i < count; i++) flatten(curveOf(sub, i), tolerance, points);
+      const path = window.TypeRDesktop?.pen?.flatten(subs, index, tolerance);
       if (!ops.beginStroke(target.id, App().strokeFields("brush"))) return;
-      points.forEach(([x, y]) => ops.extendStroke(x, y));
+      if (path) {
+        for (let i = 0; i < path.length; i += 2) ops.extendStroke(path[i], path[i + 1]);
+      } else {
+        const points = [anchorOf(sub.knots[0])];
+        const count = segmentsOf(sub);
+        for (let i = 0; i < count; i++) flatten(curveOf(sub, i), tolerance, points);
+        points.forEach(([x, y]) => ops.extendStroke(x, y));
+      }
       ops.endStroke();
       drawn = true;
     });

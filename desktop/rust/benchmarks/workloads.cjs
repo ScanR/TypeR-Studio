@@ -172,6 +172,7 @@ module.exports={
   stencil:"("+require("./stencil.cjs")+")("+require("../tests/rings-fixture.cjs")+")",
   rings:"("+require("./rings.cjs")+")("+require("../tests/rings-fixture.cjs")+")",
   range:"("+require("./range.cjs")+")("+require("../tests/range-fixture.cjs")+")",
+  pen:"("+require("./pen.cjs")+")("+require("../tests/pen-fixture.cjs")+")",
   outline:"("+require("./outline.cjs")+")()",
   scale:"("+require("./scale.cjs")+")()",
   sfx:"("+require("./sfx.cjs")+")("+require("../tests/sfx-fixture.cjs")+")",
