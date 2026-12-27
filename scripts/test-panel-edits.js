@@ -50,20 +50,27 @@ async function main() {
       const folder = await navigator.storage.getDirectory();
       const root = await folder.getDirectoryHandle(crypto.randomUUID(), { create: true });
       window.batch = { root, settings: { formats: { jpeg: true, png: true }, fit: {}, quality: 95 } };
+      const afterEncode = (blob, type) => {
+        if (type === "image/jpeg" && blob && whileClosed === undefined) {
+          ops.closeDoc(doc);
+          whileClosed = rendered.width;
+        }
+        return blob;
+      };
+      // The desktop encoder can finish without going through canvas.toBlob.
+      // Close the tab at the same point in both export paths.
+      const desktop = window.TypeRDesktop;
+      const encode = desktop?.encodeImage;
+      if (encode) desktop.encodeImage = async (canvas, type, quality) => afterEncode(await encode(canvas, type, quality), type);
       const toBlob = HTMLCanvasElement.prototype.toBlob;
       HTMLCanvasElement.prototype.toBlob = function (callback, type, ...args) {
-        return toBlob.call(this, (blob) => {
-          if (type === "image/jpeg") {
-            ops.closeDoc(doc);
-            whileClosed = rendered.width;
-          }
-          callback(blob);
-        }, type, ...args);
+        return toBlob.call(this, (blob) => callback(afterEncode(blob, type)), type, ...args);
       };
       try {
         await TypeRApp.batchSave();
       } finally {
         HTMLCanvasElement.prototype.toBlob = toBlob;
+        if (encode) desktop.encodeImage = encode;
       }
       const file = await (await root.getFileHandle("page.png")).getFile();
       const ctx = document.createElement("canvas").getContext("2d");
