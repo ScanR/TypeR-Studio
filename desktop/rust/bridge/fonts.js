@@ -235,6 +235,49 @@ if(platform==="mac"||platform==="linux"){
     }
     await Promise.allSettled(pending);
   };
+  // A text paste can ask for precise edges before FontFace loads. The
+  // fallback file may be many megabytes. Obtain only the missing outlines
+  // from Core Text locally, bounded to a few short requests per typeface.
+  // Never send the dialogue, just the distinct, sorted CJK code points.
+  const provisional=new Map();
+  let firstGlyphs;
+  if(platform==="mac"){
+    let phrase="";
+    desktop.textSample=text=>{phrase=text.length<=2048?text:"";};
+    const XHR=window.XMLHttpRequest;
+    const methods=XHR.prototype,invoke=Function.prototype.call.bind(Function.prototype.call);
+    const open=methods.open,sendRequest=methods.send,set=methods.setRequestHeader;
+    const result=Object.getOwnPropertyDescriptor(methods,"responseText").get;
+    firstGlyphs=(name,text)=>{
+      if(!axes.has(name)||!text||text.length>16384)return;
+      const seen=provisional.get(name);
+      const points=new Set(seen?.points);
+      for(const ch of text)if(asian.test(ch)){
+        points.add(ch);
+        if(points.size>128)return;
+      }
+      if(!points.size)return;
+      if(seen?.points.size===points.size)return seen.bytes;
+      if(seen?.attempts>=6)return;
+      // Include the other lines of this short dialogue in the same trip.
+      if(phrase.includes(text))for(const ch of phrase){
+        if(points.size>=128)break;
+        if(asian.test(ch))points.add(ch);
+      }
+      const record={points,attempts:(seen?.attempts||0)+1};
+      provisional.set(name,record);
+      try{
+        const req=new XHR();
+        invoke(open,req,"POST","/__studio/fonts/preview",false);
+        invoke(set,req,"X-TypeR-Session",credential);
+        invoke(sendRequest,req,JSON.stringify({name,text:[...points].sort().join("")}));
+        const value=JSON.parse(invoke(result,req));
+        if(typeof value==="string"&&value.length<=512*1024)
+          record.bytes=Uint8Array.from(atob(value),v=>v.charCodeAt(0));
+      }catch{ /* The regular asynchronous font request is already in flight. */ }
+      return record.bytes;
+    };
+  }
   let watchingSubstitutes=false;
   function regionalFace(font,lang){
     const name=substitute(font,lang);
@@ -263,6 +306,7 @@ if(platform==="mac"||platform==="linux"){
     }
     const bytes=program(found);
     if(!bytes)return;
+    provisional.delete(name);
     const existing=fallbacks.get(name);
     if(existing?.bytes!==bytes){
       const family="TypeR-CJK-"+name;
@@ -471,7 +515,7 @@ if(platform==="mac"||platform==="linux"){
     }catch{clearTimeout(expires);release();return;}
   };
   let layouts=new WeakMap(),measured=0;
-  const cjkColumn=/^[\u0020-\u02ff\u2000-\u206f\u2e80-\u2fdf\u3000-\u312f\u3190-\u4dbf\u4e00-\u9fff\uf900-\ufaff\ufe30-\ufe6f\uff01-\uff9f\uffe0-\uffe6\u{1b000}-\u{1b16f}\u{20000}-\u{3ffff}]+$/u;
+  const cjkColumn=/^[\u0020-\u02ff\u2000-\u206f\u2e80-\u2fdf\u3000-\u312f\u3190-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\ufe30-\ufe6f\uff01-\uff9f\uffe0-\uffe6\u{1b000}-\u{1b16f}\u{20000}-\u{3ffff}]+$/u;
   desktop.measureGlyphs=(font,style,shown,size,tracking,column=false,vertical=false,lang)=>{
     if(!module||!shown)return;
     font=styledFace(font,style);
@@ -499,7 +543,8 @@ if(platform==="mac"||platform==="linux"){
       }catch{clearTimeout(expires);release();return;}
     }
     if(!row&&column&&platform==="mac"&&column!=="axis"&&asian.test(shown)){
-      const backup=regionalFace(font,lang);
+      const actual=regionalFace(font,lang);
+      const backup=actual||firstGlyphs?.(substitute(font,lang),shown);
       if(backup){
         try{
           engine();
@@ -508,7 +553,7 @@ if(platform==="mac"||platform==="linux"){
           if(ptr){
             row=new Float64Array(api.memory.buffer,ptr,10).slice();
             units.set(bytes,row[7]);
-            recent.set(key,row);
+            if(actual)recent.set(key,row);
           }
         }catch{clearTimeout(expires);release();return;}
       }
@@ -529,14 +574,15 @@ if(platform==="mac"||platform==="linux"){
   // The host's layout is authoritative. Shaping any unsupported run, a
   // missing glyph or an advance difference must leave the canvas untouched.
   desktop.drawGlyphs=(ctx,lines,x0,y0,zoom,antiAlias,ink,stroke,resolve,weightOf,spacingOf,vertical=false,languageOf,stemWidthOf)=>{
-    if(!module||!ink||!supported(ink)||(stroke&&!supported(stroke.color)))return false;
+    if(!module||(ink&&!supported(ink))||(stroke&&!supported(stroke.color)))return false;
     const {width:w,height:h}=ctx.canvas;
     if(!w||!h||w*h>2097152)return false;
     try{
       engine();
       const thicken=lines.some(line=>line.m.placed.some(item=>item.run.style.syntheticBold&&weightOf(item.run.style,item.size,antiAlias).right>0));
       if(!api.begin_text(w,h,thicken))return false;
-      let current;
+      const pad=zoom===1?0:.75,outline=stroke?packed(stroke.color):0;
+      let current,colour=ink?packed(ink):0,parts=0;
       for(const line of lines){
         for(const item of line.m.placed){
           if(!item.shown)continue;
@@ -544,9 +590,16 @@ if(platform==="mac"||platform==="linux"){
           const east=asian.test(item.shown);
           if(contextual.test(item.shown)&&(!(vertical||east)||!cjkColumn.test(item.shown)))return false;
           const font=styledFace(resolve(style),style),bytes=program(font);
-          // Separate typefaces can use opposite winding conventions.
-          if(current&&current!==bytes||!prepare(bytes,item.shown))return false;
-          current=bytes;
+          const own=style.color;
+          const tone=ink?colour:own?packed({r:Math.round(own.red),g:Math.round(own.green),b:Math.round(own.blue)}):0;
+          // Resolve oppositely wound faces independently. Every group
+          // shares the same stroke plane behind all the colours.
+          if(current&&(current!==bytes||colour!==tone)){
+            if(++parts>512||!api.finish_text(pad,colour,outline,parts===1?1:2)||
+                !api.begin_text(w,h,thicken))return false;
+          }
+          if(!prepare(bytes,item.shown))return false;
+          current=bytes;colour=tone;
           const weight=weightOf(style,item.size,antiAlias);
           const {upright:g,size,scaleX,scaleY}=item;
           const spacing=g?0:spacingOf(style)*size;
@@ -561,9 +614,10 @@ if(platform==="mac"||platform==="linux"){
             flags|=256|(languageCode(lang)<<5);
             if(g&&window.TypeRFonts.verticalOf(font))flags|=16;
             if(east){
-              const spare=fallbacks.get(substitute(font,lang));
-              if(spare&&spare.bytes!==bytes){
-                if(!setRegional(spare.bytes))return false;
+              const name=substitute(font,lang);
+              const spare=fallbacks.get(name)?.bytes||provisional.get(name)?.bytes;
+              if(spare&&spare!==bytes){
+                if(!setRegional(spare))return false;
                 flags|=regionalFlags(font,lang);
               }
             }
@@ -580,7 +634,8 @@ if(platform==="mac"||platform==="linux"){
               edge,stroke?.size||0,flags,smallRatio(style,size,bytes),scaleX,scaleY,weight.right,weight.down,weight.page))return false;
         }
       }
-      const ptr=api.finish_text(zoom===1?0:.75,packed(ink),stroke?packed(stroke.color):0);
+      const ptr=api.finish_text(pad,colour,outline,parts?3:0);
+      if(!ptr)return false;
       ctx.putImageData(new ImageData(new Uint8ClampedArray(api.memory.buffer,ptr,w*h*4),w,h),0,0);
       return true;
     }catch{

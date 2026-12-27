@@ -300,6 +300,7 @@
     },
     split(text,ranges,vertical,runOf){
       if(!text)return [[]];
+      desktop.textSample?.(text);
       if(ranges.length===1){
         const {textStyle}=ranges[0],like=vertical?{vertical}:null;
         return text.split(/\r\n?|\n/).map(line=>line?[runOf(line,textStyle,like)]:[]);

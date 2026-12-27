@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn bounds(g: &Glyph) -> Option<[i16; 4]> {
+pub(super) fn bounds(g: &Glyph) -> Option<[i16; 4]> {
     let mut it = g.contours.iter().flatten();
     let first = it.next()?;
     let mut out = [first.x, first.y, first.x, first.y];
@@ -30,7 +30,7 @@ fn checksum(data: &[u8]) -> u32 {
         .iter()
         .fold(0u32, |a, x| a.wrapping_add(u32::from_be_bytes(*x)))
 }
-fn pack(tables: BTreeMap<Tag, Vec<u8>>) -> Result<Vec<u8>> {
+pub(super) fn pack(tables: BTreeMap<Tag, Vec<u8>>) -> Result<Vec<u8>> {
     let n = tables.len() as u16;
     let pow = n.ilog2() as u16;
     let mut file = vec![0; 12 + n as usize * 16];

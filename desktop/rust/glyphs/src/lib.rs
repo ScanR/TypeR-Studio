@@ -5,6 +5,7 @@ use rustybuzz::Face;
 mod han;
 mod metadata;
 mod programs;
+mod runs;
 mod shaping;
 mod spans;
 mod weight;
@@ -37,6 +38,7 @@ struct Workspace {
     backing: Mask,
     interior: Mask,
     pixels: Vec<u8>,
+    runs: runs::Runs,
     width: usize,
     height: usize,
     drawn: usize,
@@ -119,7 +121,7 @@ pub extern "C" fn begin_text(w: usize, h: usize, thicken: bool) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn fallback_bytes(n: usize) -> *mut u8 {
-    if n > 1024 * 1024 {
+    if n > 24 * 1024 * 1024 {
         return std::ptr::null_mut();
     }
     GLYPHS.with_borrow_mut(|s| {
@@ -406,13 +408,17 @@ pub extern "C" fn add_text(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn finish_text(pad: f64, fill: u32, outline: u32) -> *const u8 {
+pub extern "C" fn finish_text(pad: f64, fill: u32, outline: u32, part: u32) -> *const u8 {
     GLYPHS.with_borrow_mut(|s| {
         let n = s.oversample;
         if n == 0 || s.width == 0 {
             return std::ptr::null();
         }
-        s.pixels.resize((s.width / n) * (s.height / n) * 4, 0);
+        let area = (s.width / n) * (s.height / n);
+        if part != 0 && !s.runs.prepare(area, part == 1) {
+            return std::ptr::null();
+        }
+        s.pixels.resize(area * 4, 0);
         s.copies.merge(&mut s.ink, &mut s.backing, &mut s.interior);
         if n > 1 {
             s.ink.reduce(n);
@@ -430,8 +436,8 @@ pub extern "C" fn finish_text(pad: f64, fill: u32, outline: u32) -> *const u8 {
         s.ink.compose(
             &mut s.pixels,
             pad,
-            fill,
-            outline,
+            [fill, outline],
+            (part != 0).then_some((&mut s.runs, part == 3)),
             s.edged.then_some(&s.edge),
             s.outlined
                 .then_some((&s.backing, s.swept.then_some(&s.interior))),

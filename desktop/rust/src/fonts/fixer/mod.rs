@@ -4,6 +4,8 @@ mod cff;
 mod cmap;
 mod glyf;
 mod names;
+#[cfg(target_os = "macos")]
+pub(crate) mod preview;
 #[cfg(test)]
 mod tests;
 mod writer;

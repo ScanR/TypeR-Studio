@@ -85,3 +85,41 @@ test("Vertical dialogue is ready to export on the first frame",{skip:process.pla
   }
   assert.deepEqual(app.problems,[]);
 });
+test("Cold CJK paste retains the same advances and ink edges as the loaded system face",{skip:process.platform!=="darwin"},async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const samples=await app.evaluate(async function paste(){
+ const D=TypeRDesktop,F=TypeRFonts;
+ const samples=[
+   ["PingFangSC-Regular","fr","?イウエオです?!","ABCD何番ですか","こんにちは、月","今天天气不错"],
+   ["PingFangTC-Regular","zh-Hant","這才是開始","月下溪流","關於今天","空山鳥語"],
+   ["HiraginoSans-W3","ja","空と雲。","昨日、二月。","今ここに","手の中に！"],
+   ["AppleSDGothicNeo-Regular","ko","여기는 어디야","저는 오늘","같이 가요","괜찮아요"],
+ ];
+ const cold=[],warm=[],immediate=[];
+ const font=F.get("WildjessNormal");
+ await F.useInstalled();
+ const capture=(where,active)=>{
+   for(const [name,lang,...texts]of samples){
+     if(!F.get(name))continue;
+     if(!active&&F.get(name).ready)throw Error("Expected cold face");
+     D.textSample(texts.join("\r"));
+     const start=performance.now();
+     for(const text of texts){
+       const m=D.measureGlyphs(font,{},text,38,0,false,false,lang);
+       if(!m)throw Error("Missing "+name+" "+text);
+       where.push([name,text,m.width,m.actualBoundingBoxLeft,m.actualBoundingBoxRight,m.actualBoundingBoxAscent,m.actualBoundingBoxDescent]);
+     }
+     if(!active)immediate.push([name,performance.now()-start]);
+   }
+ };
+ capture(cold,false);
+ await F.ready(samples.map(s=>s[0]).filter(n=>F.get(n)));
+ capture(warm,true);
+ return {cold,warm,immediate};
+});
+  if(samples.cold.length===0){t.skip("No matching CJK faces");return;}
+  assert.deepEqual(samples.cold,samples.warm);
+  t.diagnostic(JSON.stringify({pairs:samples.cold.length,times:samples.immediate}));
+  assert.deepEqual(app.problems,[]);
+});

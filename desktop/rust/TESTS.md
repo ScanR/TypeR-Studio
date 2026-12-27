@@ -48,11 +48,12 @@ La compilation `--features automation` accepte des commandes de test dans deux t
 | `feather` | Bords de sélection progressifs, pixels transparents hors page, annulation et rétablissement du masque. `node tests/compare-feather.cjs` mesure les écarts avec le rendu Electron accéléré de macOS. |
 | `asian` | Règles des coupures japonaises et chinoises, chiffres côte à côte, styles mélangés et indices UTF-16. `--large` vérifie les 1 114 112 valeurs de code, y compris les paires et les unités isolées. |
 | `pixel-lines` | Reconstruction des lignes d’un calque de texte Photoshop à partir de la largeur de l’encre, blancs, débordements, césures, décalages et 20 000 lignes sans récursion. |
-| `columns` | Ouvre un PSD vertical dans un second profil vierge, puis vérifie dès la première image la police de remplacement et les formes verticales. |
+| `columns` | Ouvre un PSD vertical dans un second profil vierge, puis vérifie dès la première image la police de remplacement et les formes verticales. Vérifie aussi les mesures d’un collage immédiat en chinois, japonais et coréen avant et après le chargement de la police. |
 | `compare-column-layout.cjs`, `compare-columns.cjs` | Comparaison macOS contre la copie Electron instrumentée, avant puis après les variantes OpenType. Dix polices, trois orientations, sept tailles. Les 168 rendus finaux contrôlent ancrage, boîte, couverture et différences d’anticrénelage. Les scripts lisent les polices installées sur le Mac. |
 | `row` | Mesure horizontale et verticale, crénage, soulèvement, paires de chiffres, segments vides, tabulations et positions du curseur. Contrôle le nombre d’instances WebAssembly quand un retour à la ligne relance une mesure. |
 | `frame` | Placement du texte, 20 écritures et échantillons, 1 660 compositions avec `--large`. Compare coordonnées, césures, justification, retraits, tabulations, rotation, alignement, sauts et coupures de cadre avec le moteur du site. |
 | `large` | Avec `--large`, lecture et clonage d’un PSD de 101 Mio, aperçu dans un worker, UTF-8 traversant des blocs de 16 Mio et lectures successives. |
+| `paragraph-ink`, `compare-print.cjs` | Paragraphes jusqu’à 32 lignes avec changements de police, de couleur et de contour. Le second script compare les pixels et les ancrages à Electron sur macOS. |
 | `typecases` | Petites capitales, ligatures, chasse, italique, faux gras, accent et échelle par caractère. Compare le dessin CSS des caractères au fichier de la police, y compris avec une famille absente du système. |
 | `typemeta` | Hauteur des capitales, limite des descendantes CFF, paires de crénage avant un retour et substitution des variantes. Avec `--large`, compare chaque octet des copies OpenType de toutes les polices de 24 Mio ou moins. Les fichiers plus grands gardent la lecture partagée. |
 | `compare-fonts.cjs` | Sur macOS, compare les noms PostScript et les libellés de tout le catalogue actif avec Electron. Avec `TYPER_LARGE_TESTS=1`, relit chaque police et compare les empreintes des tables de glyphes, de mesures et de composition. Les résultats restent agrégés. |
@@ -102,6 +103,7 @@ node tests/compare-typography.cjs
 node tests/compare-glyphs.cjs
 node tests/compare-runs.cjs
 node tests/compare-ink.cjs
+node tests/compare-print.cjs
 node tests/compare-pictures.cjs
 TYPER_LARGE_TESTS=1 node tests/compare-scale.cjs
 node tests/compare-jpeg.cjs

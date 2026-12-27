@@ -200,8 +200,8 @@ impl Mask {
         &self,
         out: &mut [u8],
         pad: f64,
-        fill: u32,
-        outline: u32,
+        [fill, outline]: [u32; 2],
+        mut runs: Option<(&mut super::runs::Runs, bool)>,
         edge: Option<&Self>,
         backing: Option<(&Self, Option<&Self>)>,
     ) {
@@ -229,18 +229,26 @@ impl Mask {
                     ink = ink.max(extra.abs());
                 }
                 let a = coverage(ink);
+                let mut under = 0;
+                if let Some((mask, swept)) = backing {
+                    ring += mask.deltas[at];
+                    if let Some(bridge) = swept {
+                        inside += bridge.deltas[at];
+                    }
+                    // Union avoids thickening overlapping partial edges.
+                    under = coverage(ring.abs().max(inside.abs()));
+                }
+                let (front, a, under) = if let Some((runs, last)) = runs.as_mut() {
+                    let result = runs.join(row * self.w + col, front, a, under);
+                    if !*last {
+                        continue;
+                    }
+                    result
+                } else {
+                    (front, a, under)
+                };
                 pixel[..3].copy_from_slice(&front[..3]);
                 pixel[3] = a;
-                let Some((mask, swept)) = backing else {
-                    continue;
-                };
-                ring += mask.deltas[at];
-                if let Some(bridge) = swept {
-                    inside += bridge.deltas[at];
-                }
-                // The rings overlap. Take their union instead of summing
-                // fractional edge coverages, which would thicken the type.
-                let under = coverage(ring.abs().max(inside.abs()));
                 if under == 0 || a == 255 {
                     continue;
                 }
@@ -301,7 +309,7 @@ mod tests {
         mask.reset(20, 18);
         mask.paint(path, 0., 18., [1.; 2]).unwrap();
         let mut pixels = vec![0; 4 * 20 * 18];
-        mask.compose(&mut pixels, 0., 0x00aa22, 0, None, None);
+        mask.compose(&mut pixels, 0., [0x00aa22, 0], None, None, None);
         pixels.as_chunks::<4>().0.iter().map(|p| p[3]).collect()
     }
     #[test]

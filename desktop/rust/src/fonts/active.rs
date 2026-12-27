@@ -194,6 +194,16 @@ pub(super) fn listen(send: crossbeam_channel::Sender<()>) {
     }
 }
 
+pub(super) const SUBSTITUTES: [&str; 8] = [
+    "HiraginoSans-W3",
+    "HiraginoSans-W6",
+    "PingFangSC-Regular",
+    "PingFangSC-Semibold",
+    "PingFangTC-Regular",
+    "PingFangTC-Semibold",
+    "AppleSDGothicNeo-Regular",
+    "AppleSDGothicNeo-Bold",
+];
 /// A Latin font without kanji still needs the rotation axis of its CJK
 /// substitute for a vertical line. Read six characters, leaving complete
 /// system fonts unloaded until the user actually types in their script.
@@ -203,16 +213,7 @@ pub(super) fn column_axes(out: &mut Vec<u8>) {
     use std::ptr::NonNull;
     let mut chars = [0x7b2c_u16, 0x916c, 0x58a8, 0x9f0e, 0x91cf, 0x610f];
     let mut glyphs = [0_u16; 6];
-    for name in [
-        "HiraginoSans-W3",
-        "HiraginoSans-W6",
-        "PingFangSC-Regular",
-        "PingFangSC-Semibold",
-        "PingFangTC-Regular",
-        "PingFangTC-Semibold",
-        "AppleSDGothicNeo-Regular",
-        "AppleSDGothicNeo-Bold",
-    ] {
+    for name in SUBSTITUTES {
         let mut boxes = [CGRect::default(); 6];
         // The aligned input and output buffers each contain six elements.
         let bounds = unsafe {

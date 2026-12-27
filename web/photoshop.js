@@ -5610,6 +5610,7 @@
       (!stroke || (fullOuterStroke(layer, stroke) && !stroke.part && !stroke.outer && !stroke.third)) &&
       window.TypeRDesktop.drawGlyphs(ctx, lines, e, f, k, antiAlias, oneColourOf(layer), stroke, Fonts.resolve, weightOf, spacingOf,
         !straight, languageTagOf, stemWidthOf);
+    if (!direct && whole === "native") return false;
     if (!direct) drawFromOutlines(canvas, ctx, transform, k, (g, x0, y0, tileW, tileH) => {
       if (lineBounds) {
         const minY = y0 - f;
@@ -5633,6 +5634,7 @@
       applyAntiAlias(canvas, ctx, antiAlias, blendedEdges(layer, stroke, opacity), band);
       if (letters) blendOnStroke(canvas, ctx, letters, stroke.color, band);
     });
+    return direct;
   };
 
   // Typing in a long text changes a line or two of it: the rows of the others are kept from
@@ -5869,6 +5871,10 @@
       draw(undefined, k, false, true);
       return;
     }
+    // The Rust rasterizer works at final size. A paragraph which would
+    // require many supersampled tiles can fit in one pass. Try that before
+    // allocating the row cache, preserving it for unsupported combinations.
+    if (window.TypeRDesktop?.drawGlyphs && draw(undefined, k, false, "native")) return;
     // All that the pixels of a line depend on, besides the line itself
     const how = JSON.stringify([entryKey, x, y, k, tiles, Fonts.generation, fillOf(layer), directionOf(layer.params.layerText), layer.params.layerText.textStyleRange.some((range) => extraBoldOf(range.textStyle)), oneColourOf(layer)]);
     const lines = drawnLines(relative.lines, y, pad, canvas.height, antiAlias);

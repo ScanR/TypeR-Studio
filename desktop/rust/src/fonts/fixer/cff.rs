@@ -10,7 +10,7 @@ fn middle(a: P, b: P) -> P {
     [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]
 }
 #[derive(Default)]
-struct Path {
+pub(super) struct Path {
     contours: Vec<Vec<Point>>,
     pending: Vec<Point>,
     pen: P,
@@ -19,6 +19,18 @@ struct Path {
     invalid: bool,
 }
 impl Path {
+    #[cfg(target_os = "macos")]
+    pub(super) fn into_glyph(self, width: u16, budget: &mut usize) -> Result<Glyph> {
+        ensure!(!self.invalid, "Invalid provisional outline");
+        *budget = budget
+            .checked_sub(self.points)
+            .context("Too many provisional outlines")?;
+        Ok(Glyph {
+            width,
+            lsb: None,
+            contours: self.contours,
+        })
+    }
     fn push(&mut self, point: P, on_curve: bool) {
         let round = |v: f64| (v + 0.5).floor();
         let [x, y] = point.map(round);

@@ -206,6 +206,15 @@ impl Studio {
             name if name.starts_with("fonts/fixer/") => {
                 return Ok(Output::Bytes(crate::fonts::fixer::run(&name[12..], body)?));
             }
+            #[cfg(target_os = "macos")]
+            "fonts/preview" => {
+                use base64::{Engine as _, engine::general_purpose::STANDARD};
+                let bytes = crate::fonts::fixer::preview::make(
+                    args["name"].as_str().context("Missing fallback")?,
+                    args["text"].as_str().context("Missing characters")?,
+                )?;
+                Value::String(STANDARD.encode(&bytes))
+            }
             "fonts/list" | "fonts/windows" | "fonts/recent" => self.fonts.list(&method[6..]),
             "fonts/read" => {
                 return Ok(match self.fonts.read(args) {
@@ -504,7 +513,32 @@ impl Studio {
                 })
                 .expect("I/O pool");
         }
+        // A provisional outline is requested synchronously during a paste.
+        // Never queue it behind a native picker or a slow document read.
+        // Keep the worker lazy so other users pay no start-up cost.
+        #[cfg(target_os = "macos")]
+        let (fast, host) = (std::sync::OnceLock::new(), self.clone());
         move |_, request, reply| {
+            #[cfg(target_os = "macos")]
+            if request.uri().path() == "/__studio/fonts/preview" {
+                let queue = fast.get_or_init(|| {
+                    let (tx, rx) =
+                        crossbeam_channel::bounded::<(Request<Vec<u8>>, RequestAsyncResponder)>(1);
+                    let host = host.clone();
+                    let _ = thread::Builder::new()
+                        .name("studio-substitute".into())
+                        .spawn(move || {
+                            for (request, reply) in rx {
+                                reply.respond(host.handle(request));
+                            }
+                        });
+                    tx
+                });
+                if let Err(error) = queue.try_send((request, reply)) {
+                    error.into_inner().1.respond(empty(503));
+                }
+                return;
+            }
             if let Err(error) = tx.try_send((request, reply)) {
                 error.into_inner().1.respond(empty(503));
             }
