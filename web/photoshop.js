@@ -1295,6 +1295,14 @@
     const firstOffset = ascent > 0 ? ascent : firstSize * 0.75;
     // What a line is left out of a fixed box by (see below): the height of the font's capitals
     const capitals = ownGlyph(firstStyle, "E") ? inkTopOf(firstStyle, "E") * firstSize : firstOffset;
+    const native = window.TypeRDesktop?.layout?.place;
+    if (native) {
+      const axis = vertical && !frame ? (uprightBaseOf(firstStyle, CJK.has(firstRuns ? firstRuns[0].text : "")).base - 0.5) * firstSize : 0;
+      const base = lt.textStyleRange?.[0]?.textStyle || {};
+      const fitted = native(lines, frame, resolution, paragraph, firstOffset, capitals, axis, sizePxOf(base, resolution), vertical, rtl, antiAlias,
+        { measureRuns, sliceRuns, hangsOf, trailingTracking, showInOrder, sizePxOf, weightOf, rectFrom });
+      if (fitted) return fitted;
+    }
     let baseline = 0;
     const out = [];
     let left = Infinity;

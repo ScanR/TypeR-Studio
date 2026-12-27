@@ -3,6 +3,7 @@
 mod asian;
 mod balance;
 mod bidi;
+mod frame;
 mod hyphens;
 mod paragraph;
 mod recover;

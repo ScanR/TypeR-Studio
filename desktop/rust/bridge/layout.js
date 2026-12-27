@@ -111,6 +111,84 @@
   }
   desktop.layout={
     dictionary,asian,
+    place(lines,frame,resolution,paragraph,firstOffset,capitals,axis,defaultSize,vertical,rtl,antiAlias,lib){
+      return engine(null,api=>{
+        const {measureRuns,sliceRuns,hangsOf,trailingTracking,showInOrder,sizePxOf,weightOf,rectFrom}=lib;
+        const align=paragraph.alignment||"center";
+        const flags=(frame?1:0)|(frame?.autoHeight?2:0)|(vertical?4:0)|(rtl?8:0)|
+          (align==="right"?16:align==="left"?32:0)|(frame?.verticalAlign==="center"?64:0);
+        api.type_frame(flags,frame?.width||0,frame?.height||0,firstOffset,capitals,axis,defaultSize,
+          paragraph.autoLeadingPercentage||1.2,(paragraph.spaceBefore||0)+(paragraph.spaceAfter||0));
+        const result=[];
+        let values,where=0;
+        for(const runs of lines){
+          let text="",bold=false;
+          for(const run of runs){
+            const style=run.style;
+            api.type_leading(sizePxOf(style,resolution),style.autoLeading===false?style.leading:0,resolution);
+            text+=run.text;bold||=!!style.syntheticBold;
+          }
+          const tabs=text.includes("\t");
+          const justify=!!frame&&!vertical&&paragraph.justify&&(!runs.lastInParagraph||paragraph.justify==="all")&&!tabs;
+          const pieces=justify?runs.flatMap(run=>run.text.split(/( +)/).filter(Boolean).map(text=>({...run,text}))):runs;
+          const m=measureRuns(pieces,resolution);
+          if(!api.type_next(+!!runs.firstInParagraph,+!runs.length,m.fontDescent,+!!text.trim()))continue;
+          let lastGap=text.length;
+          while(lastGap>0&&(text[lastGap-1]===" "||text[lastGap-1]==="\t"))lastGap--;
+          const spaces=lastGap<text.length;
+          const shown=spaces?measureRuns(sliceRuns(runs,0,lastGap),resolution):m;
+          const hang=paragraph.hangingRoman&&frame?hangsOf(shown):null;
+          const start=(paragraph.startIndent||0)+(runs.firstInParagraph?paragraph.firstLineIndent||0:0)+(runs.insets?.[rtl?"right":"left"]||0);
+          const end=(paragraph.endIndent||0)+(runs.insets?.[rtl?"left":"right"]||0);
+          const tab=tabs&&frame&&align!=="left"?text.lastIndexOf("\t",lastGap-1):-1;
+          const from=tab<0?NaN:measureRuns(sliceRuns(runs,0,tab+1),resolution).advance;
+          const count=justify||tab>=0?m.placed.length:0;
+          const p=api.type_pieces(count);
+          if(!p)return;
+          let items;
+          if(count){
+            items=new Float64Array(api.memory.buffer,p,2*count);
+            for(let i=0;i<count;i++){
+              const item=m.placed[i],s=item.text;
+              items[2*i]=item.x;
+              items[2*i+1]=justify&&s?(s.startsWith(" ")?-s.length:s.length):0;
+            }
+          }
+          const gaps=justify?text.trim().split(" ").length-1:0;
+          const ptr=api.type_line(shown.advance,trailingTracking(shown),hang?hang[0]:0,hang?hang[1]:0,start,end,
+            +!!justify,justify?text.length-text.trimStart().length:0,lastGap,gaps,from);
+          if(where!==ptr||!values?.length){
+            where=ptr;values=new Float64Array(api.memory.buffer,ptr,7);
+          }
+          const baseline=values[0],lead=values[1],x=values[2],extra=values[3],firstGap=values[4],shift=values[5];
+          if(items)for(let i=0;i<count;i++)m.placed[i].x=items[2*i];
+          let line;
+          if(tab>=0){
+            m.inkRight+=x;
+            line={runs,m,x:0,baseline,lead,tabShift:{from:tab+1,dx:x}};
+          }else{
+            m.inkRight+=shift;m.advance+=shift;
+            const ordered=vertical||tabs?m:showInOrder(m,rtl,spaces?m.advance-shown.advance-extra*gaps:0);
+            line={runs,m:ordered,x,baseline,lead,extra,firstGap,lastGap};
+          }
+          result.push(line);
+          if(!runs.length)continue;
+          let right=0,down=0;
+          if(bold)for(const item of m.placed)if(item.run.style.syntheticBold){
+            const weight=weightOf(item.run.style,item.size,antiAlias);
+            right=Math.max(right,weight.right);down=Math.max(down,weight.down);
+          }
+          api.type_ink(line.m.inkLeft,line.m.inkRight,m.ascent,m.descent,right,down);
+        }
+        const ptr=api.type_finish();
+        const [l,t,r,b,shift,contentHeight,height,overflow,cutsText]=new Float64Array(api.memory.buffer,ptr,9);
+        if(shift)for(const line of result)line.baseline+=shift;
+        const box=rectFrom(l,t,r,b),set=frame?{width:frame.width,height}:null;
+        const layout={lines:result,box,frame:set,overflow:!!overflow,cutsText:!!cutsText,contentHeight,firstOffset,shift,wrapped:lines};
+        if(vertical)Object.assign(layout,{vertical:true,straight:{box,frame:set},box:rectFrom(-b,l,-t,r),frame:set?{width:set.height,height:set.width}:null});
+        return layout;
+      });
+    },
     recover(paragraphs,rows,reach,size,measure){
       return engine({width:measure},api=>{
         let count=0;
