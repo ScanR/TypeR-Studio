@@ -4,6 +4,7 @@ mod blend;
 mod blur;
 mod brush;
 mod bubble;
+mod catalog;
 mod composite;
 mod gradient;
 mod hit;
@@ -37,6 +38,8 @@ struct State {
     levels: Vec<Level>,
     paper: Option<Paper>,
     paint: Vec<[f32; 4]>,
+    preview: Vec<u8>,
+    encoded: Vec<u8>,
     surface: blend::Surface,
 }
 thread_local! {static ACTIVE:RefCell<State>=RefCell::default();}
@@ -52,8 +55,40 @@ fn area(w: usize, h: usize) -> Option<usize> {
 // valid until the next call that resizes it. No Rust function dereferences
 // an address supplied by JavaScript.
 #[unsafe(no_mangle)]
+pub extern "C" fn brush_preview(w: usize, h: usize) -> *const u8 {
+    with(|s| {
+        if w == 0 || h == 0 || w > 512 || h > 512 || w * h != s.paint.len() {
+            return std::ptr::null();
+        }
+        s.preview.clear();
+        s.preview.reserve((w * 4 + 1) * h);
+        for row in s.paint.chunks_exact(w) {
+            s.preview.push(0);
+            for &[r, g, b, a] in row {
+                s.preview.extend_from_slice(&[
+                    r as u8,
+                    g as u8,
+                    b as u8,
+                    (a as f64 * 255. + 0.5) as u8,
+                ]);
+            }
+        }
+        s.encoded = miniz_oxide::deflate::compress_to_vec_zlib(&s.preview, 3);
+        s.encoded.as_ptr()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn brush_preview_size() -> usize {
+    with(|s| s.encoded.len())
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn brush_begin(channels: usize, hard: u32, darken: u32, inner: f64) {
     with(|s| {
+        // A library worker reuses one instance for successive previews.
+        // Never let tips, texture or ink pass to the next sub tool.
+        s.brush.reset();
+        s.levels.clear();
+        s.paper = None;
         s.brush.channels = if matches!(channels, 1 | 3) {
             channels
         } else {

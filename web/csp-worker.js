@@ -136,6 +136,8 @@ const thumbOfBrush = (brush) => {
     stroke.add(16 + t * (STROKE_W - 32), STROKE_H / 2 + Math.sin(t * Math.PI * 2) * (STROKE_H / 2 - size / 2 - 3) * 0.55, 0.25 + 0.75 * Math.sin(t * Math.PI), i * 12);
   }
   stroke.end();
+  const packed = stroke.preview?.(STROKE_W, STROKE_H);
+  if (packed) return pngOf(STROKE_W, STROKE_H, 8, 6, packed, [], data => data);
   const pixels = stroke.read(0, 0, STROKE_W, STROKE_H, new Float32Array(STROKE_W * STROKE_H * 4), true);
   const out = new Uint8Array(STROKE_W * STROKE_H * 4);
   for (let i = 0; i < out.length; i += 4) {
@@ -258,8 +260,64 @@ const loadBrush = (id, file, index) => {
 
 // The desktop shares a compiled module with this worker. Decode one
 // picture per instance so a large texture cannot pin memory between imports.
+// Read the public SQLite tables of a sub tool or .clip. Each query owns
+// its result until the next table is requested, so retained blobs are copied.
+const catalogReader = (module, bytes, encoding) => {
+  if (!module || bytes.length > 96 * 1024 * 1024) return;
+  const api = new WebAssembly.Instance(module, { math: Math }).exports;
+  const input = api.catalog_file?.(bytes.length);
+  if (!input) return;
+  new Uint8Array(api.memory.buffer, input, bytes.length).set(bytes);
+  const decoder = new TextDecoder(encoding);
+  return (page, wanted, receive) => {
+    const n = wanted ? Math.max(0, ...wanted) + 1 : 0;
+    const mask = api.catalog_fields(n);
+    if (!mask) throw Error("csp: column limit");
+    if (wanted) {
+      const flags = new Uint8Array(api.memory.buffer, mask, n);
+      for (const column of wanted) flags[column] = 1;
+    }
+    const result = api.catalog_read(page);
+    if (!result) throw Error("csp: table not readable");
+    const buffer = api.memory.buffer, view = new DataView(buffer);
+    const count = view.getUint32(result, true);
+    let at = result + 4;
+    for (let i = 0; i < count; i++) {
+      const id = view.getFloat64(at, true);
+      const size = view.getUint32(at + 8, true);
+      const row = [];
+      at += 12;
+      for (let j = 0; j < size; j++) {
+        const col = view.getUint16(at, true);
+        const kind = view.getUint8(at + 2);
+        at += 3;
+        if (!kind) row[col] = null;
+        else if (kind === 1) {
+          row[col] = view.getFloat64(at, true);
+          at += 8;
+        } else {
+          const length = view.getUint32(at, true);
+          const data = new Uint8Array(buffer, at + 4, length);
+          row[col] = kind === 2 ? decoder.decode(data) : data.slice();
+          at += length + 4;
+        }
+      }
+      receive(id, row);
+    }
+  };
+};
+
 const materialReader = (payload) => {
   const module = payload instanceof WebAssembly.Module ? payload : new WebAssembly.Module(payload);
+  self.TypeRCatalog = (bytes, encoding) => catalogReader(module, bytes, encoding);
+  // Thumbnail painting is synchronous. Its pixels have been copied by
+  // the time the next stroke begins. Release unusually large tip buffers.
+  let preview;
+  self.TypeRDesktop = { beginBrush: (args) => {
+    if (!preview || preview.memory.buffer.byteLength > 4 * 1024 * 1024)
+      preview = new WebAssembly.Instance(module, { math: Math }).exports;
+    return Engine.beginNative?.(module, args, preview);
+  } };
   return (attr, stream) => {
     const { width, height, across, down, planes, imageAt, imageRow } = attr;
     const bits = attr.alphaRow === 32;

@@ -918,6 +918,7 @@
       // The stroke's pixels over a rectangle of the page: r, g, b (0 to 255) and a (0 to 1);
       // `plain`: without the stroke's opacity
       composite: native?.composite,
+      preview: native?.preview,
       read(left, top, width, height, out, plain) {
         if (native) return native.read(left, top, width, height, out, plain);
         const texture = ready.texture && !ready.texture.perDab ? ready.texture : null;
@@ -975,5 +976,104 @@
     };
   };
 
-  return { begin, prepare, curveTable, steadier, TILE };
+  // The desktop gives each brush stroke, including each library preview,
+  // its own instance. This adapter does not depend on the document, file
+  // grants or native session and can be used inside the import worker.
+  const modes=["normal","erase","replace","compare","multiply","screen","overlay","darken","lighten",
+    "color dodge","color burn","linear dodge","linear burn","subtract","hard light","difference","exclusion"];
+  const channels=mode=>mode==="gray"?1:mode==="rgb"?3:0;
+  const beginNative = (raster, {brush,ready,hard,inner,ink,sub,opacity,rim}, preview)=>{
+    if(!raster || brush.paperAt || brush.toneBackground || !Number.isFinite(inner) ||
+      !Number.isFinite(rim) || rim>4096 || ready.tips.some(t=>t.width*t.height>32*1024*1024))return;
+    if(ready.texture?.light.length>32*1024*1024)return;
+    const edge=brush.settings.edge;
+    const api=preview || new WebAssembly.Instance(raster,{math:Math}).exports;
+    api.brush_begin(channels(ready.mode),+hard,+!!brush.settings.darken,inner);
+    if(ready.texture){
+      const t=ready.texture;
+      const style=t.mode==="compare"?2:t.mode==="subtract"||t.mode==="outline"?1:0;
+      const out=api.brush_paper(t.width,t.height,t.scale,t.cos,t.sin,t.density,style,+t.perDab);
+      if(!out)return;
+      new Float32Array(api.memory.buffer,out,t.width*t.height).set(t.light);
+    }
+    const ids=new Map();
+    function tip(plane){
+      if(!plane)return 0;
+      const existing=ids.get(plane);
+      if(existing)return existing;
+      const {width,height,alpha,rgb,gray}=plane;
+      const n=width*height,c=gray?1:rgb?3:0;
+      const out=api.brush_tip(width,height,c);
+      const data=new Uint8Array(api.memory.buffer,out,n*(1+c));
+      data.set(alpha.subarray(0,n));
+      if(c)data.set((gray||rgb).subarray(0,n*c),n);
+      ids.set(plane,ids.size+1);
+      return ids.size;
+    }
+    const paint=(x,y,w,h,plain)=>{
+      const ptr=api.brush_paint(x,y,w,h,ink[0],ink[1],ink[2],sub[0],sub[1],sub[2],plain?1:opacity,
+        plain?0:rim,edge?.darkness||0,edge?.opacity||0);
+      if(!ptr)throw Error("Brush area exceeds the document size");
+      return ptr;
+    };
+    function composite(pt,left,top,image,size,stride){
+      const {width:w,height:h}=image,{sel}=pt;
+      paint(left,top,w,h,pt.blend==="replace");
+      const under=api.brush_tile(w,h);
+      const mask=sel?api.brush_mask(w,h):0;
+      const data=new Uint8Array(api.memory.buffer,under,w*h*4);
+      // Original pixels are kept in the editor's undo tiles. Copy the
+      // intersection of each row only, including partial tiles on the edges.
+      for(let y=0;y<h;y++){
+        const py=top+y,ty=Math.floor(py/size);
+        for(let x=0;x<w;){
+          const px=left+x,tx=Math.floor(px/size);
+          const tile=pt.tiles.get(ty*stride+tx);
+          const count=Math.min(w-x,(tx+1)*size-px);
+          const start=((py-ty*size)*tile.width+px-tx*size)*4;
+          data.set(tile.data.subarray(start,start+4*count),(y*w+x)*4);
+          x+=count;
+        }
+      }
+      if(sel){
+        const coverage=new Uint8Array(api.memory.buffer,mask,w*h);
+        coverage.fill(0);
+        const first=sel.mask?sel.left:Math.floor(sel.left-.5)+1;
+        const last=sel.mask?sel.left+sel.mask.width:Math.ceil(sel.right-.5);
+        const lo=Math.max(left,first),hi=Math.min(left+w,last);
+        if(hi>lo)for(let y=0;y<h;y++){
+          const py=top+y,out=y*w+lo-left;
+          if(sel.mask){
+            if(py<sel.top||py>=sel.top+sel.mask.height)continue;
+            const source=(py-sel.top)*sel.mask.width+lo-sel.left;
+            coverage.set(sel.mask.data.subarray(source,source+hi-lo),out);
+          }else if(py+.5>sel.top&&py+.5<sel.bottom)coverage.fill(1,out,out+hi-lo);
+        }
+      }
+      const result=api.brush_blend(Math.max(0,modes.indexOf(pt.blend)),+!!pt.lock,+!!pt.masked,pt.gray||0,pt.opacity,+!!sel);
+      if(!result)throw Error("Brush tile mismatch");
+      image.data.set(new Uint8Array(api.memory.buffer,result,w*h*4));
+      return image;
+    }
+    return {
+      dab:(level,x,y,right,bottom,cx,cy,w,h,cos,sin,flow,flipX,flipY,density)=>
+        api.brush_dab(tip(level),x,y,right,bottom,cx,cy,w,h,cos,sin,flow,(flipX?1:0)|(flipY?2:0),density),
+      band:(level,x,y,right,bottom,a,b,flow,density,quarter)=>
+        api.brush_band(tip(level),x,y,right,bottom,a.x,a.y,a.nx,a.ny,a.half,a.u,b.x,b.y,b.nx,b.ny,b.half,b.u,flow,density,quarter),
+      reset:api.brush_clear,
+      composite,
+      preview: preview && api.brush_preview ? (w,h)=>{
+        paint(0,0,w,h,true);
+        const ptr=api.brush_preview(w,h);
+        if(ptr)return new Uint8Array(api.memory.buffer,ptr,api.brush_preview_size()).slice();
+      } : undefined,
+      read(x,y,w,h,out,plain){
+        const at=paint(x,y,w,h,plain);
+        out.set(new Float32Array(api.memory.buffer,at,w*h*4));
+        return out;
+      }
+    };
+  };
+
+  return { begin, beginNative, prepare, curveTable, steadier, TILE };
 });
