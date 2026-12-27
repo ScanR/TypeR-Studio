@@ -32,7 +32,13 @@ harness.boot=async function boot(o={}){
       };
       await attachDirectory();
       const reload=page.reload;
-      page.reload=async()=>{await reload();await attachDirectory();};
+      page.reload=async()=>{
+        // GTK waits on a modal confirmation if a test reloads during
+        // recovery. These web scenarios expect a normal, clean restart.
+        await page.evaluate(()=>window.TypeRSession?.flush());
+        await reload();
+        await attachDirectory();
+      };
     }
     const browser={async unrouteAll(){
       fs.rmSync(path.join(page.profile,"fixtures"),{recursive:true,force:true});
