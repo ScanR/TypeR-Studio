@@ -711,14 +711,9 @@ if(platform==="mac"||platform==="linux"){
   const fp=Math.fround;
   const units=new WeakMap();
   function pixels(size,bytes){
-    const px=fp(Math.floor(fp(fp(size)*100))/100);
-    if(platform!=="linux")return px;
-    // In the Linux reference, FreeType first quantises to 26.6 pixels
-    // and applies the font's 16.16 scale. Large outlines use a 64 px base.
-    const em=units.get(bytes);
-    if(!em)return px;
-    const hint=px>256?64:px;
-    return Math.round(Math.floor(hint*64)*65536/em)*em/4194304*(px>256?px/64:1);
+    const em=platform==="linux"&&units.get(bytes);
+    if(em)return (api||engine()).type_pixels(size,em);
+    return fp(Math.floor(fp(fp(size)*100))/100);
   }
   const extent=new Float32Array(1),bits=new Uint32Array(extent.buffer);
   function farEdge(start,end){
@@ -743,13 +738,12 @@ if(platform==="mac"||platform==="linux"){
       engine();
       if(!prepare(bytes,shown))return;
       const generation=spanning;
-      const em=api.prepare_spans(tracking,features(style,tracking,font));
+      const em=api.prepare_spans(tracking,features(style,tracking,font),size,platform==="linux");
       if(!em)return;
       units.set(bytes,em);
-      const px=pixels(size,bytes),extra=tracking?(size-px)*tracking:0;
       return (from,to)=>{
         if(generation!==spanning||active!==bytes)return NaN;
-        return api.span_width(from,to,px,extra);
+        return api.span_width(from,to);
       };
     }catch{clearTimeout(expires);release();return;}
   };

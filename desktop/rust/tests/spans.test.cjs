@@ -41,5 +41,32 @@ test("Reusing the shaper at safe boundaries", {skip:process.platform==="win32"},
       assert.ok(rows.used>1000);
     });
   }
+  await t.test("changing font size and tracking in hot paragraph callbacks does not corrupt widths",async t=>{
+    const report=await app.evaluate(async n=>{
+      const D=TypeRDesktop,style={fontName:"Wildjess",fontPostScriptName:"WildjessNormal",fontStyleName:"Normal",
+        fontCaps:"normal",ligature:true};
+      const phrase="Aujourd’hui, lorsqu’il retrouvera l’écharpe, presqu’île et jusqu’ici.";
+      await TypeRFonts.ready([style.fontPostScriptName]);
+      const font=TypeRFonts.resolve(style);
+      let count=0,max=0;
+      for(let i=0;i<n;i++){
+        const size=[16,19.235*120/72,16*120/72,31.599,256.7,512.99,119.35,8.214][i%8];
+        const tracking=[0,-.045,.04][i%3];
+        const span=D.glyphSpans(font,style,phrase,size,tracking);
+        if(!span)throw Error("Missing paragraph widths");
+        for(const [a,b] of [[0,12],[0,22],[6,12],[13,22],[0,phrase.length],[68,69]]){
+          const got=span(a,b);
+          if(!Number.isFinite(got))continue;
+          const expected=D.measureGlyphs(font,style,phrase.slice(a,b),size,tracking)?.width;
+          if(got!==expected)return {i,size,tracking,got,expected,a,b};
+          max=Math.max(max,Math.abs(got));
+          count++;
+        }
+      }
+      return {count,max};
+    },size>3?3600:540,100000);
+    t.diagnostic(JSON.stringify(report));
+    assert.ok(report.count>2000&&report.max<50000,JSON.stringify(report));
+  });
   assert.deepEqual(app.problems,[]);
 });
