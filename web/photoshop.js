@@ -9323,7 +9323,12 @@
       }
       target.save();
       target.transform(...turning);
-      target.imageSmoothingQuality = "high";
+      // The final affine sampler uses four neighbours when either axis
+      // shrinks. WebKit's high-quality mipmaps average out screen dots
+      // that reappear abruptly on release. Use the same filter while dragging.
+      const reduce = options.screen && window.TypeRDesktop?.bilinearPreview &&
+        Math.min(Math.hypot(turning[0], turning[1]), Math.hypot(turning[2], turning[3])) <= 1.0000001;
+      target.imageSmoothingQuality = reduce ? "low" : "high";
       target.drawImage(visual.canvas, x, y);
       target.restore();
     };

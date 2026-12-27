@@ -3,6 +3,8 @@
 //! rectangle. Pixel colours stay premultiplied until coverage and the
 //! default colour of a linked mask have both been applied.
 
+mod clip;
+
 use super::{Cubic, Pixel, horizontal, linear_byte, mix, scaled, straight, weights, zero};
 use crate::{area, pixels};
 
@@ -154,21 +156,20 @@ impl Source {
     }
 
     fn warp(&self, src: &mut [Pixel], out: &mut [Pixel], width: usize, plane: Plane) {
-        let span_x = self.width as f64;
-        let span_y = self.height as f64;
-        let cropped = self.width != self.stride || self.height != self.rows;
+        let size = [self.width as f64, self.height as f64];
+        // Beyond the antialias fringe the fill is constant, even at
+        // a clipped corner. Use a whole pixel to keep rounding clear.
+        let margin = [-1. / plane.normal_x, -1. / plane.normal_y];
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        let transfer = {
-            super::vector::premultiply(src);
-            super::vector::bytes()
-        };
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        let (mx, my) = {
-            // The fast path must not read padding or cross the next row.
-            let padding: f64 = if plane.cubic { 1.500001 } else { 0.51 };
+        let (ink, solid, transfer, pad) = {
+            let ink = !plane.cubic && super::vector::gray_sheet(src);
+            let solid = ink || super::vector::premultiply(src);
+            let p: f64 = if plane.cubic { 1.500001 } else { 0.51 };
             (
-                padding.max(0.5 / plane.normal_x),
-                padding.max(0.5 / plane.normal_y),
+                ink,
+                solid,
+                super::vector::bytes(),
+                [p.max(0.5 / plane.normal_x), p.max(0.5 / plane.normal_y)],
             )
         };
         #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
@@ -178,77 +179,124 @@ impl Source {
         for (j, row) in out.chunks_exact_mut(width).enumerate() {
             let px = plane.c * (j as f64 + 0.5) + plane.e;
             let py = plane.d * (j as f64 + 0.5) + plane.f;
-            for (i, pixel) in row.iter_mut().enumerate() {
+            let outer = plane.clip(0..width, [px, py], size, margin);
+            row[..outer.start].fill(self.empty());
+            row[outer.end..].fill(self.empty());
+            if outer.is_empty() {
+                continue;
+            }
+            let edge = |i| {
                 let x = plane.a * (i as f64 + 0.5) + px;
                 let y = plane.b * (i as f64 + 0.5) + py;
-                #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-                if x >= mx && x < span_x - mx && y >= my && y < span_y - my {
-                    let u = x + self.left as f64 - 0.5;
-                    let v = y + self.top as f64 - 0.5;
-                    let sample = if plane.cubic {
-                        super::vector::mitchell(src, self.stride, u, v)
-                    } else {
-                        super::vector::interpolate(src, self.stride, u, v)
-                    };
-                    *pixel = if self.fill == 0 {
-                        super::vector::restore(sample, transfer)
-                    } else {
-                        self.finish(sample)
-                    };
-                    continue;
+                self.fringe(src, &plane, x, y)
+            };
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            let inside = plane.clip(outer.clone(), [px, py], size, pad);
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            let inside = outer.end..outer.end;
+            for band in [outer.start..inside.start, inside.end..outer.end] {
+                for (i, pixel) in band.clone().zip(&mut row[band]) {
+                    *pixel = edge(i);
                 }
-                // The distance from the inverse point to the source edge
-                // becomes the signed perpendicular distance in output pixels.
-                let vx = plane.normal_x * x.min(span_x - x);
-                let vy = plane.normal_y * y.min(span_y - y);
-                let mut cover = (vx.min(vy) + 0.5).min(1.);
-                if plane.rectangular {
-                    let col = if plane.a + plane.c < 0. {
-                        span_x - x
-                    } else {
-                        x
-                    };
-                    let line = if plane.b + plane.d < 0. {
-                        span_y - y
-                    } else {
-                        y
-                    };
-                    if col <= 0. || col > span_x || line <= 0. || line > span_y {
-                        cover = 0.;
-                    } else if cropped {
-                        cover = 1.;
+            }
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            if !inside.is_empty() {
+                let start = inside.start;
+                let strip = &mut row[inside];
+                let projection = super::vector::Projection::new(
+                    [plane.a, plane.b],
+                    [px, py],
+                    [self.left, self.top],
+                );
+                let coords = |i: usize| {
+                    let x = plane.a * ((i + start) as f64 + 0.5) + px;
+                    let y = plane.b * ((i + start) as f64 + 0.5) + py;
+                    (x + self.left as f64 - 0.5, y + self.top as f64 - 0.5)
+                };
+                if plane.cubic {
+                    for (i, pixel) in strip.iter_mut().enumerate() {
+                        let (u, v) = coords(i);
+                        let sample = super::vector::mitchell(src, self.stride, u, v);
+                        *pixel = if self.fill == 0 {
+                            super::vector::restore(sample, transfer)
+                        } else {
+                            self.finish(sample)
+                        };
                     }
-                } else if vx < 0. && vy < 0. {
-                    // The fringe tapers where the two edge bands meet.
-                    let corner = usize::from((x < 0.) != (y < 0.));
-                    cover += vx.max(vy) * plane.corner[corner];
+                } else if ink {
+                    for (i, pixel) in strip.iter_mut().enumerate() {
+                        *pixel = projection.ink(src, self.stride, i + start);
+                    }
+                } else if solid {
+                    for (i, pixel) in strip.iter_mut().enumerate() {
+                        *pixel = projection.color(src, self.stride, i + start);
+                    }
+                } else {
+                    for (i, pixel) in strip.iter_mut().enumerate() {
+                        let sample = projection.color(src, self.stride, i + start);
+                        *pixel = if self.fill == 0 {
+                            super::vector::restore(sample, transfer)
+                        } else {
+                            self.finish(sample)
+                        };
+                    }
                 }
-                if cover <= 0. {
-                    *pixel = self.empty();
-                    continue;
-                }
-                // Sample along the perpendicular projection onto the
-                // edge. Just clamping one coordinate smears sheared text.
-                let xx = if vy < 0. {
-                    x + (y - y.clamp(0., span_y)) * plane.along_x
-                } else {
-                    x
-                };
-                let yy = if vx < 0. {
-                    y + (x - x.clamp(0., span_x)) * plane.along_y
-                } else {
-                    y
-                };
-                let u = self.left as f64 + xx.clamp(0., span_x) - 0.5;
-                let v = self.top as f64 + yy.clamp(0., span_y) - 0.5;
-                let sampled = if plane.cubic {
-                    self.cubic(src, u, v, cover)
-                } else {
-                    self.bilinear(src, u, v, cover)
-                };
-                *pixel = self.finish(sampled);
             }
         }
+    }
+    fn fringe(&self, src: &[Pixel], plane: &Plane, x: f64, y: f64) -> Pixel {
+        let span_x = self.width as f64;
+        let span_y = self.height as f64;
+        let cropped = self.width != self.stride || self.height != self.rows;
+        // The distance from the inverse point to the source edge
+        // becomes the signed perpendicular distance in output pixels.
+        let vx = plane.normal_x * x.min(span_x - x);
+        let vy = plane.normal_y * y.min(span_y - y);
+        let mut cover = (vx.min(vy) + 0.5).min(1.);
+        if plane.rectangular {
+            let col = if plane.a + plane.c < 0. {
+                span_x - x
+            } else {
+                x
+            };
+            let line = if plane.b + plane.d < 0. {
+                span_y - y
+            } else {
+                y
+            };
+            if col <= 0. || col > span_x || line <= 0. || line > span_y {
+                cover = 0.;
+            } else if cropped {
+                cover = 1.;
+            }
+        } else if vx < 0. && vy < 0. {
+            // The fringe tapers where the two edge bands meet.
+            let corner = usize::from((x < 0.) != (y < 0.));
+            cover += vx.max(vy) * plane.corner[corner];
+        }
+        if cover <= 0. {
+            return self.empty();
+        }
+        // Sample along the perpendicular projection onto the
+        // edge. Just clamping one coordinate smears sheared text.
+        let xx = if vy < 0. {
+            x + (y - y.clamp(0., span_y)) * plane.along_x
+        } else {
+            x
+        };
+        let yy = if vx < 0. {
+            y + (x - x.clamp(0., span_x)) * plane.along_y
+        } else {
+            y
+        };
+        let u = self.left as f64 + xx.clamp(0., span_x) - 0.5;
+        let v = self.top as f64 + yy.clamp(0., span_y) - 0.5;
+        let sampled = if plane.cubic {
+            self.cubic(src, u, v, cover)
+        } else {
+            self.bilinear(src, u, v, cover)
+        };
+        self.finish(sampled)
     }
 }
 

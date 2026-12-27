@@ -428,14 +428,51 @@ pub(super) fn gray_linear(
 }
 // For Free Transform the four neighbours are different at each
 // destination centre. This is the same filter as an Image Size row.
-#[inline]
-pub(super) fn interpolate(src: &[Pixel], stride: usize, x: f64, y: f64) -> Pixel {
-    let u = (x * 256.).round_ties_even() as usize;
-    let v = (y * 256.).round_ties_even() as usize;
-    let i = (u >> 8) + (v >> 8) * stride;
-    let j = i + stride;
-    let pair = two_rows(src[i], src[i + 1], src[j], src[j + 1], (u & 255) as u32);
-    finish(pair, u32x4_splat((v & 255) as u32))
+pub(super) struct Projection {
+    slope: v128,
+    bias: v128,
+    offset: v128,
+}
+impl Projection {
+    pub(super) fn new([a, b]: [f64; 2], [x, y]: [f64; 2], [left, top]: [usize; 2]) -> Self {
+        Self {
+            slope: f64x2(a, b),
+            bias: f64x2(x, y),
+            offset: f64x2(left as f64, top as f64),
+        }
+    }
+    #[inline]
+    fn tap(&self, i: usize) -> (usize, usize) {
+        let diff = f64x2_mul(self.slope, f64x2_splat(i as f64 + 0.5));
+        let base = f64x2_add(f64x2_add(diff, self.bias), self.offset);
+        let point = f64x2_sub(base, f64x2_splat(0.5));
+        let units = f64x2_nearest(f64x2_mul(point, f64x2_splat(256.)));
+        let v = i32x4_trunc_sat_f64x2_zero(units);
+        (
+            u32x4_extract_lane::<0>(v) as usize,
+            u32x4_extract_lane::<1>(v) as usize,
+        )
+    }
+    #[inline]
+    pub(super) fn color(&self, src: &[Pixel], stride: usize, x: usize) -> Pixel {
+        let (u, v) = self.tap(x);
+        let i = (u >> 8) + (v >> 8) * stride;
+        let j = i + stride;
+        let pair = two_rows(src[i], src[i + 1], src[j], src[j + 1], (u & 255) as u32);
+        finish(pair, u32x4_splat((v & 255) as u32))
+    }
+    #[inline]
+    pub(super) fn ink(&self, src: &[Pixel], stride: usize, x: usize) -> Pixel {
+        let (u, v) = self.tap(x);
+        let i = (u >> 8) + (v >> 8) * stride;
+        let j = i + stride;
+        let k = (u & 255) as u32;
+        let t = (v & 255) as u32;
+        let a = super::mix(src[i][0], src[i + 1][0], k);
+        let b = super::mix(src[j][0], src[j + 1][0], k);
+        let value = super::linear_byte((256 - t) * a + t * b);
+        [value, value, value, 255]
+    }
 }
 
 #[inline]

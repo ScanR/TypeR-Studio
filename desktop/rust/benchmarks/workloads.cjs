@@ -216,6 +216,7 @@ module.exports={
   get resizeFile(){return "("+require("./scan-size.cjs")+")("+JSON.stringify(scanPng())+")";},
   scale:"("+require("./scale.cjs")+")()",
   transform:"("+require("./transform.cjs")+")()",
+  drag:"("+require("./transform.cjs")+")(true)",
   sfx:"("+require("./sfx.cjs")+")("+require("../tests/sfx-fixture.cjs")+")",
   textblock:'('+require("../tests/psd-type.cjs").exercise+')('+JSON.stringify({mode:"benchmark",count:240,size:160,repetitions:2})+')',
   typography:"("+require("./typography.cjs")+")()",

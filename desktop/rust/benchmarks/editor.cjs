@@ -96,7 +96,7 @@ async function measure(name,task,index) {
   for(const sample of bounds)for(const [kind,row]of Object.entries(sample)){
     if(!row.extents||row.extents!==bounds[0][kind].extents)throw Error("Transform handles differ for "+kind);
   }
-  const transforms=totals.filter(o=>o.task==="transform"&&o.result).map(o=>o.result);
+  const transforms=totals.filter(o=>["transform","drag"].includes(o.task)&&o.result).map(o=>o.result);
   for(const item of transforms.slice(1))for(const [k,ref]of Object.entries(transforms[0])){
     const img=item[k];
     if(img.box.join()!==ref.box.join()||Math.abs(img.ink-ref.ink)>ref.ink*.0003||

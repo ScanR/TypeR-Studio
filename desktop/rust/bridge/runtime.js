@@ -44,6 +44,7 @@ const desktop = {
   nativePickers:true,
   preloadWorkspace:true,
   stageDirtyPixels:platform!=="windows",
+  bilinearPreview:platform!=="windows",
   cacheScan,
   tiledStrokeReplay:true,
   coalesceDabs:platform==="mac",
