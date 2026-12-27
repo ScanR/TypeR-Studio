@@ -193,7 +193,11 @@
       // once the user has granted font access. A cached list alone is
       // insufficient and must not delay the first paint.
       if (src === local && window.TypeRDesktop?.preferFontFile && !installedData.get(ps)?.blob && pendingList) await pendingList;
-      if (src === local && installedData.get(ps)?.blob) {
+      if (src === local && installedData.get(ps)?.blob && window.TypeRDesktop?.systemFont) {
+        const program = window.TypeRDesktop.systemFont(installedData.get(ps));
+        if (program) inkBytes = await program;
+      }
+      if (!inkBytes && src === local && installedData.get(ps)?.blob) {
         const bytes = await bytesOf({ source: "local", postScriptName: ps }).catch(() => null);
         const exact = instanceSettings(ps, known?.style || style, bytes);
         const pinned = await instance(bytes, exact);
@@ -554,11 +558,14 @@
   const NO_ALTERNATES = { calt: false, kept: null };
   const alternates = new Map(); // PostScript name -> what readAlternates found, null while the file is read
   // undefined when the font's file can't be read here
+  // System-only outlines can still provide their OpenType tables to
+  // the editor. Keep bytesOf for operations that need the original file.
+  const tableBytesOf = (font) => window.TypeRDesktop?.systemTables?.(font) || bytesOf(font);
   const alternatesOf = (font) => {
     if (font.source === "builtin") return NO_ALTERNATES;
     const ps = font.postScriptName;
     if (alternates.has(ps)) return alternates.get(ps);
-    const bytes = bytesOf(font);
+    const bytes = tableBytesOf(font);
     if (!bytes) return undefined;
     alternates.set(ps, null);
     bytes.then(readAlternates).catch((error) => {
@@ -801,7 +808,7 @@
     const ps = font && font.postScriptName;
     if (!ps) return null;
     if (measures.has(ps)) return measures.get(ps);
-    const bytes = font.source === "local" ? bytesOf(font) : null;
+    const bytes = font.source === "local" ? tableBytesOf(font) : null;
     if (!bytes) return null;
     measures.set(ps, null);
     bytes.then((buffer) => {
@@ -828,7 +835,7 @@
   const namesRead = new Map(); // PostScript name -> its file's names are read, or being read
   const readFileNames = (ps) => {
     if (namesRead.has(ps)) return namesRead.get(ps);
-    const bytes = bytesOf({ source: "local", postScriptName: ps });
+    const bytes = window.TypeRDesktop?.systemTables?.(fonts.get(ps)) || bytesOf({ source: "local", postScriptName: ps });
     if (!bytes) return Promise.resolve();
     const reading = bytes.then((buffer) => {
       if (buffer) fileNamed(ps, readNames(buffer));

@@ -8,6 +8,7 @@ mod programs;
 mod runs;
 mod shaping;
 mod spans;
+mod system;
 mod weight;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -155,7 +156,7 @@ pub extern "C" fn regional_bytes(id: u32, n: usize, index: usize) -> usize {
 // tried at a dozen different sizes by Harmonize). FreeType-backed canvas
 // measurements round every glyph to the nearest pixel on some systems.
 #[unsafe(no_mangle)]
-pub extern "C" fn measure_text(tracking: f64, options: u32, small: f64) -> *const f64 {
+pub extern "C" fn measure_text(tracking: f64, options: u32, small: f64, size: f64) -> *const f64 {
     GLYPHS
         .with_borrow_mut(|s| {
             if !(-1.0..=4.0).contains(&tracking) {
@@ -175,6 +176,7 @@ pub extern "C" fn measure_text(tracking: f64, options: u32, small: f64) -> *cons
             } else {
                 (&mut s.shape, programs::Alternatives::Base(&s.alternate))
             };
+            shape.size = size;
             let advance = shaping::walk(
                 shape,
                 &font,
@@ -183,15 +185,13 @@ pub extern "C" fn measure_text(tracking: f64, options: u32, small: f64) -> *cons
                 secondary,
                 [tracking, small],
                 |g| {
-                    if let Some(b) = g.face.glyph_bounding_box(g.id) {
-                        let bearing = g.face.glyph_hor_side_bearing(g.id).unwrap_or(b.x_min);
+                    if let Some(b) = g.face.ink_box(g.id) {
                         let (lo, hi) = if (options & shaping::OBLIQUE != 0 && !g.face.is_italic())
                             || options & 1024 != 0 && g.key >= 0x1_0000
                         {
                             path::slanted(g.face, g.id)?
                         } else {
-                            let lo = f64::from(bearing);
-                            (lo, lo + f64::from(b.x_max) - f64::from(b.x_min))
+                            (b.min_x, b.max_x)
                         };
                         left = left.min(g.x + lo / g.em);
                         let end = g.x + hi / g.em;
@@ -199,8 +199,8 @@ pub extern "C" fn measure_text(tracking: f64, options: u32, small: f64) -> *cons
                             end_step = steps;
                             right = end;
                         }
-                        top = top.max(g.y + f64::from(b.y_max) / g.em);
-                        bottom = bottom.min(g.y + f64::from(b.y_min) / g.em);
+                        top = top.max(g.y + b.max_y / g.em);
+                        bottom = bottom.min(g.y + b.min_y / g.em);
                     }
                     if g.step {
                         steps += 1.;
@@ -289,6 +289,7 @@ pub extern "C" fn add_text(
             } else {
                 (&mut s.shape, programs::Alternatives::Base(&s.alternate))
             };
+            shape.size = size;
             let advance = shaping::walk(
                 shape,
                 &font,
@@ -299,12 +300,10 @@ pub extern "C" fn add_text(
                 |g| {
                     let (font, id) = (g.face, g.id);
                     let k = size / g.em;
-                    let Some(b) = font.glyph_bounding_box(id) else {
+                    let Some(b) = font.ink_box(id) else {
                         return Some(());
                     };
-                    let offset = i32::from(font.glyph_hor_side_bearing(id).unwrap_or(b.x_min))
-                        - i32::from(b.x_min);
-                    let along = (size * g.x + k * f64::from(offset)) * scale_x;
+                    let along = (size * g.x + k * b.offset) * scale_x;
                     let above = size * g.y * scale_y;
                     let scale = [kx * k * oversample, ky * k * oversample];
                     let (dx, dy) = if turn {
@@ -321,9 +320,7 @@ pub extern "C" fn add_text(
                         | (u32::from(substitute) << 18)
                         | (u32::from(slant) << 19);
                     if let std::collections::btree_map::Entry::Vacant(slot) = s.paths.entry(key) {
-                        let mut shape = path::Shape::default();
-                        font.outline_glyph(id, &mut shape)?;
-                        let p = shape.path()?;
+                        let p = font.path(id)?;
                         slot.insert(if turn || slant {
                             // Font units point upward. Turn only the sideways
                             // pieces of a column and keep numeral pairs upright.
@@ -416,13 +413,15 @@ pub extern "C" fn add_text(
                 },
             )?;
             if expected > 0.0 && (advance * size - expected).abs() > 0.03 {
-                if options & directions::RTL == 0 {
+                if options & 1 << 28 != 0 {
+                    // A combined upright cell uses an em-sized reference
+                    // for its anchor. Core Text tracking within the cell
+                    // must still correspond to the final pixel size.
+                    shape.size = 1024.;
+                } else if options & directions::RTL == 0 {
                     return None;
                 }
-                // The measurement canvas is LTR. A right-to-left paint
-                // can move trailing punctuation into a joined run, losing
-                // a letter spacing, or mirror a bracket. Still require the
-                // exact original layout advance before using these pixels.
+                // Validate the logical run in the layout's coordinate space.
                 let layout = shaping::walk(
                     shape,
                     &font,

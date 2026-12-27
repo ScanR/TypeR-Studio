@@ -33,6 +33,7 @@ struct Plan {
 }
 #[derive(Default)]
 pub(super) struct Plans {
+    pub size: f64,
     items: Vec<Plan>,
     scratch: Option<Buffer>,
     kerns_space: Option<bool>,
@@ -331,9 +332,14 @@ fn run(
     mut emit: impl FnMut(Glyph<'_, '_>) -> Option<()>,
 ) -> Option<f64> {
     let [tracking, scale, mut advance] = geometry;
+    let px = cache.size * scale;
     let mut visit = |face: &Face<'_>, mut shaped: Buffer, slot: u8, part: &str| {
         let em = f64::from(face.units_per_em()) / scale;
         let glyphs = shaped.glyph_infos();
+        if face.system != 0 {
+            super::system::ready(face.system, glyphs.iter().map(|v| v.glyph_id as u16))?;
+        }
+        let shift = super::system::tracking(face, px);
         for (i, (glyph, pos)) in glyphs.iter().zip(shaped.glyph_positions()).enumerate() {
             if glyph.glyph_id == 0
                 && !(slot == 0
@@ -368,7 +374,7 @@ fn run(
                 y: f64::from(pos.y_offset) / em,
                 em,
             })?;
-            advance += f64::from(pos.x_advance) / em + if step { tracking } else { 0. };
+            advance += (f64::from(pos.x_advance) + shift) / em + if step { tracking } else { 0. };
         }
         shaped.clear();
         Some(shaped)
@@ -437,6 +443,48 @@ fn run(
                         break;
                     }
                     i += 1;
+                }
+            }
+        }
+        // A punctuation mark next to a kana usually follows the same
+        // fallback script as the syllable. Keep it there when the
+        // primary face supplied neither, rather than switching back to
+        // a Chinese fallback just for the closing bracket or full stop.
+        if first.system != 0 && !further.is_empty() {
+            for i in 1..cuts.len() {
+                let previous = cuts[i - 1].1;
+                if cuts[i].1 != 1 || previous <= 1 {
+                    continue;
+                }
+                let ch = text.get(cuts[i].0..)?.chars().next()?;
+                if matches!(
+                    ch,
+                    '、' | '。'
+                        | '（'
+                        | '）'
+                        | '「'
+                        | '」'
+                        | '『'
+                        | '』'
+                        | '・'
+                        | '【'
+                        | '】'
+                        | '〈'
+                        | '〉'
+                        | '《'
+                        | '》'
+                        | '！'
+                        | '？'
+                        | '：'
+                        | '；'
+                        | '，'
+                        | '．'
+                ) && further
+                    .get((previous - 2) as usize)?
+                    .glyph_index(ch)
+                    .is_some()
+                {
+                    cuts[i].1 = previous;
                 }
             }
         }

@@ -186,9 +186,7 @@ pub(super) fn slanted(
     face: &crate::programs::Face<'_>,
     id: ttf_parser::GlyphId,
 ) -> Option<(f64, f64)> {
-    let mut shape = Shape::default();
-    face.outline_glyph(id, &mut shape)?;
-    let path = shape.path()?;
+    let path = face.path(id)?;
     let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
     for p in path.points() {
         let x = f64::from(p.x) + 0.25 * f64::from(p.y);

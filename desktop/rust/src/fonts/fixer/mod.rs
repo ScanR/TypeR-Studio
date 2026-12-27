@@ -6,6 +6,8 @@ mod glyf;
 mod names;
 #[cfg(target_os = "macos")]
 pub(crate) mod preview;
+#[cfg(target_os = "macos")]
+pub(crate) mod system;
 #[cfg(test)]
 mod tests;
 mod writer;

@@ -169,6 +169,48 @@ Object.assign(desktop,{
 if(platform==="mac"||platform==="linux"){
   const programs=new WeakMap(),builtinPrograms=new Map(),accents=new WeakMap();
   let module,api,active,expires;
+  // A registered face can have OpenType metrics and system-only outlines.
+  // Keep the 2-D canvas mapped by name. Give the Rust shaper just its
+  // layout tables and resolve the curves by glyph number, including GSUB.
+  const systemSlots=new WeakMap(),systemPrograms=new Map();
+  function installSystem(name,data){
+    if(!data||data.length<16)return;
+    const id=new DataView(data.buffer,data.byteOffset).getUint32(0,true);
+    if(id===0||id>24)return;
+    let bytes=systemPrograms.get(name);
+    if(!bytes){
+      bytes=data.slice(4);
+      hasSystem=true;
+      systemSlots.set(bytes.buffer,id);
+      systemPrograms.set(name,bytes);
+    }
+    return bytes;
+  }
+  let pendingShapes,hasSystem=false;
+  if(platform==="mac"){
+    desktop.systemTables=font=>{
+      const bytes=programs.get(font?.ink);
+      if(bytes&&systemSlots.has(bytes.buffer))return Promise.resolve(bytes.slice().buffer);
+    };
+    desktop.systemFont=entry=>{
+      const name=entry?.postscriptName;
+      if(!entry?.blob||!faceReaders.has(entry.blob)||!/^PingFang(?:SC|TC|MO|HK)-/.test(name))return;
+      return systemPrograms.get(name)?.buffer||
+        call("fonts/system",{name}).then(data=>installSystem(name,data)?.buffer).catch(()=>null);
+    };
+  }
+  function outlines(slot,ptr,count,target,room){
+    try{
+      if(!scriptFace||slot<1||slot>24||count<=0||count>512)return 0;
+      const ids=new Uint16Array(api.memory.buffer,ptr,count);
+      const data=pendingShapes||scriptFace(undefined,undefined,slot,Array.from(ids));
+      pendingShapes=null;
+      if(!data?.length||data.length>2*1024*1024)return 0;
+      if(data.length>room)pendingShapes=data;
+      else new Uint8Array(api.memory.buffer,target,data.length).set(data);
+      return data.length;
+    }catch{pendingShapes=null;return 0;}
+  }
   // Retain a view, not another copy. Releasing a face releases its program.
   desktop.fontInk=buffer=>{
     if(!(buffer instanceof ArrayBuffer)||buffer.byteLength<12||buffer.byteLength>24*1024*1024)return;
@@ -312,10 +354,7 @@ if(platform==="mac"||platform==="linux"){
     if(/[\u0900-\u097f]/.test(shown))add(serif?strong?"ITFDevanagari-Bold":"ITFDevanagari-Book":
         strong?"KohinoorDevanagari-Bold":"KohinoorDevanagari-Regular");
     if(/[\u0e00-\u0e7f]/.test(shown))add(strong?"Thonburi-Bold":"Thonburi");
-    if(asian.test(shown)){
-      const name=substitute(font,lang);
-      append(regionalFace(font,lang)||firstGlyphs?.(name,shown));
-    }
+    if(asian.test(shown))for(const item of regionalPrograms(font,lang,shown).list)append(item);
     const first=use();
     if(first)return first;
     const count=list.length;
@@ -324,24 +363,45 @@ if(platform==="mac"||platform==="linux"){
   }
   listen("fonts-changed",()=>{
     scriptBytes.clear();
+    systemPrograms.clear();provisional.clear();
+    clearTimeout(expires);release();
     selected=new WeakMap();choiceCount=0;
     layouts=new WeakMap();measured=0;
   });
   // Common punctuation can belong to a different script from the CJK
   // text around it. Find a system face for the complete run of signs.
-  const extras=/[\u2000-\u2e7f\u3018-\u301b\ufe10-\ufe6f\uff5f\uff60\uff65]/;
-  function punctuation(shown,lang){
+  const extras=/[«»\u2000-\u2e7f\u3018-\u301b\ufe10-\ufe6f\uff5f\uff60\uff65]/;
+  function punctuation(shown,lang,bytes){
+    const system=systemSlots.has(bytes.buffer);
+    // Fall through missing UI variants in script order. Older standard
+    // Chinese desktop fonts have more characters than the UI set.
+    if(system&&/[«»•]/.test(shown))return builtinPrograms.get("wildjess-normal");
+    if(/[‧﹐｟｠→]/.test(shown)){
+      let variants;
+      if(/‧/.test(shown)){
+        const face=borrow("Helvetica");
+        if(face&&lang!=="zh-Hans")return face;
+        variants=[firstGlyphs?.("PingFangSC-Regular",shown),face];
+      }else if(/﹐/.test(shown))
+        variants=[firstGlyphs?.("PingFangSC-Regular",shown),firstGlyphs?.("HiraginoSansGB-W3",shown)];
+      else if(/[｟｠]/.test(shown))
+        variants=[lang!=="ja"&&firstGlyphs?.("PingFangSC-Regular",shown),borrow("HiraginoSans-W3")||firstGlyphs?.("HiraginoSans-W3",shown)];
+      else if(/→/.test(shown)&&!["ja","ko"].includes(lang))
+        variants=[firstGlyphs?.("PingFangSC-Regular",shown),borrow("LucidaGrande")];
+      if(variants){
+        variants=variants.filter(b=>b&&b!==bytes&&systemSlots.get(b.buffer)===undefined);
+        if(variants.length)return variants.length===1?variants[0]:variants;
+      }
+    }
     // Use the regional program first where it contains this class
     // of symbol, then the common system symbol fonts.
     let name;
     if(/[\u301a\u301b]/.test(shown))name="ArialUnicodeMS";
     else if(/[\u3018\u3019\u22ee\u22ef]/.test(shown)&&lang==="ko")name="AppleSDGothicNeo-Regular";
-    else if(/[\uff5f\uff60]/.test(shown))name=lang==="ja"?"HiraginoSans-W3":"PingFangSC-Regular";
     else if(/[\u3018\u3019]/.test(shown))name="HiraginoSans-W3";
     else if(shown.includes("\uff65")&&lang==="ko")name="PingFangSC-Regular";
     else if(shown.includes("\u22ee"))name="AppleSymbols";
-    else if(shown.includes("\u2027")&&lang!=="zh-Hans")return borrow("Helvetica");
-    else if(/[\u2027\u22ef\ufe10-\ufe6f]/.test(shown))name="PingFangSC-Regular";
+    else if(/[\u22ef\ufe10-\ufe6f]/.test(shown))name="PingFangSC-Regular";
     else return;
     const f=window.TypeRFonts.get(name);
     return f?.ready&&program(f)||firstGlyphs?.(name,shown);
@@ -359,11 +419,11 @@ if(platform==="mac"||platform==="linux"){
     const methods=XHR.prototype,invoke=Function.prototype.call.bind(Function.prototype.call);
     const open=methods.open,sendRequest=methods.send,set=methods.setRequestHeader;
     const result=Object.getOwnPropertyDescriptor(methods,"responseText").get;
-    scriptFace=(name,text)=>{
+    scriptFace=(name,text,slot,glyphs)=>{
       const req=new XHR();
       invoke(open,req,"POST","/__studio/fonts/preview",false);
       invoke(set,req,"X-TypeR-Session",credential);
-      invoke(sendRequest,req,JSON.stringify({name,text}));
+      invoke(sendRequest,req,JSON.stringify({name,text,slot,glyphs}));
       const value=JSON.parse(invoke(result,req));
       if(typeof value!=="string"||value.length>4*1024*1024)return;
       if(Uint8Array.fromBase64)return Uint8Array.fromBase64(value);
@@ -372,7 +432,8 @@ if(platform==="mac"||platform==="linux"){
       return bytes;
     };
     firstGlyphs=(name,text)=>{
-      if((!axes.has(name)&&name!=="ArialUnicodeMS"&&name!=="AppleSymbols")||!text||text.length>16384)return;
+      if((!axes.has(name)&&name!=="ArialUnicodeMS"&&name!=="AppleSymbols"&&name!=="HiraginoSansGB-W3")||!text||text.length>16384)return;
+      if(systemPrograms.has(name))return systemPrograms.get(name);
       const seen=provisional.get(name);
       const points=new Set(seen?.points);
       for(const ch of text)if(asian.test(ch)||extras.test(ch)){
@@ -390,7 +451,8 @@ if(platform==="mac"||platform==="linux"){
       const record={points,attempts:(seen?.attempts||0)+1};
       provisional.set(name,record);
       try{
-        record.bytes=scriptFace(name,[...points].sort().join(""));
+        const result=scriptFace(name,[...points].sort().join(""));
+        record.bytes=name.startsWith("PingFang")?installSystem(name,result)||result:result;
       }catch{ /* The regular asynchronous font request is already in flight. */ }
       return record.bytes;
     };
@@ -440,11 +502,32 @@ if(platform==="mac"||platform==="linux"){
     }
     return bytes;
   }
+  // Some Chinese system faces have Han glyphs but no kana. The
+  // neighbouring characters still use their selected Chinese face.
+  const kana=/[\u3041-\u30ff\u31f0-\u31ff\uff65-\uff9f]/;
+  function regionalPrograms(font,lang,shown){
+    const list=[];
+    let loaded=true;
+    const add=(locale)=>{
+      const name=substitute(font,locale);
+      if(name===font.postScriptName)return;
+      const actual=regionalFace(font,locale);
+      const bytes=actual||firstGlyphs?.(name,shown);
+      if(!actual)loaded=false;
+      if(bytes&&!list.includes(bytes))list.push(bytes);
+    };
+    add(lang);
+    if(lang!=="ja"&&kana.test(shown))add("ja");
+    return {list,loaded};
+  }
   let alternate,regional,nextProgram=0;
   const identifiers=new WeakMap();
   function identifier(bytes){
     let id=identifiers.get(bytes);
-    if(!id)identifiers.set(bytes,id=++nextProgram);
+    if(!id){
+      const slot=systemSlots.get(bytes.buffer)||0;
+      identifiers.set(bytes,id=(++nextProgram&0xffffff)|(slot<<24));
+    }
     return id;
   }
   function setRegional(bytes){
@@ -493,14 +576,14 @@ if(platform==="mac"||platform==="linux"){
     return !!module;
   }).catch(()=>false);
   function release(){
-    api=active=expires=null;alternate=regional=undefined;
+    api=active=expires=null;alternate=regional=undefined;pendingShapes=null;
   }
   const encoder=new TextEncoder();
   const packed=colour=>colour.r|(colour.g<<8)|(colour.b<<16);
   const supported=colour=>[colour.r,colour.g,colour.b].every(v=>Number.isInteger(v)&&v>=0&&v<=255);
 
   function engine(){
-    api ||= new WebAssembly.Instance(module).exports;
+    api ||= new WebAssembly.Instance(module,{system:{outlines}}).exports;
     clearTimeout(expires);
     expires=setTimeout(release,4000);
     return api;
@@ -654,6 +737,7 @@ if(platform==="mac"||platform==="linux"){
         !/^[\u0020-\u007e\u00a0-\u024f\u2000-\u206f]+$/.test(shown))return;
     const bytes=program(font);
     if(!bytes)return;
+    if(systemSlots.has(bytes.buffer))return;
     ++spanning;
     try{
       engine();
@@ -674,7 +758,7 @@ if(platform==="mac"||platform==="linux"){
   desktop.measureGlyphs=(font,style,shown,size,tracking,column=false,vertical=false,lang)=>{
     if(!module||!shown)return;
     font=styledFace(font,style);
-    if(!column&&platform==="mac"&&asian.test(shown))column="horizontal";
+    if(!column&&platform==="mac"&&(asian.test(shown)||shown.includes("→")))column="horizontal";
     const scripts=(!column||column==="horizontal")&&(complexScript.test(shown)||column==="horizontal"&&mixedEast.test(shown));
     if(!scripts&&contextual.test(shown)&&(!column||!cjkColumn.test(shown)))return;
     const bytes=program(font);
@@ -684,13 +768,16 @@ if(platform==="mac"||platform==="linux"){
     let recent=layouts.get(bytes);
     if(!recent)layouts.set(bytes,recent=new Map());
     const small=smallRatio(style,size,bytes);
-    const key=flags+"/"+tracking+"/"+small+"/"+shown;
+    const responsive=column||systemSlots.has(bytes.buffer);
+    // Apple tracking uses the specified point size. Glyphs themselves
+    // are drawn at the WebView's rounded hundredth of a pixel.
+    const key=flags+"/"+tracking+"/"+small+"/"+(responsive?size+"/":"")+shown;
     let row=recent.get(key);
     if(row===undefined){
       try{
         engine();
         if(!prepare(bytes,shown))return;
-        const ptr=api.measure_text(tracking,flags,small);
+        const ptr=api.measure_text(tracking,flags,small,size);
         row=ptr?new Float64Array(api.memory.buffer,ptr,10).slice():null;
         if(row)units.set(bytes,row[7]);
         recent.set(key,row);
@@ -698,11 +785,11 @@ if(platform==="mac"||platform==="linux"){
         if(measured>2*1024*1024){layouts=new WeakMap();measured=0;}
       }catch{clearTimeout(expires);release();return;}
     }
-    if(row===null&&(!column||scripts)&&platform==="mac"){
+    if(row===null&&(!column||scripts||systemSlots.has(bytes.buffer)&&!asian.test(shown))&&platform==="mac"){
       try{
         engine();
         if(!prepare(bytes,shown))return;
-        const ptr=withScript(bytes,font,style,shown,lang,bits=>api.measure_text(tracking,flags|bits,small));
+        const ptr=withScript(bytes,font,style,shown,lang,bits=>api.measure_text(tracking,flags|bits,small,size));
         if(ptr){
           row=new Float64Array(api.memory.buffer,ptr,10).slice();
           units.set(bytes,row[7]);
@@ -710,14 +797,14 @@ if(platform==="mac"||platform==="linux"){
         }else recent.set(key,false);
       }catch{clearTimeout(expires);release();return;}
     }
-    if(!row&&column&&platform==="mac"&&column!=="axis"&&asian.test(shown)){
+    if(!row&&column&&platform==="mac"&&column!=="axis"&&(asian.test(shown)||shown.includes("→"))){
       if(extras.test(shown)){
-        const sign=punctuation(shown,lang);
+        const sign=punctuation(shown,lang,bytes);
         if(sign){
           try{
             engine();
             if(prepare(bytes,shown)&&setRegional(sign)){
-              const mark=api.measure_text(tracking,flags|regionalFlags(font,lang),small);
+              const mark=api.measure_text(tracking,flags|regionalFlags(font,lang),small,size);
               if(mark){
                 row=new Float64Array(api.memory.buffer,mark,10).slice();
                 units.set(bytes,row[7]);
@@ -729,18 +816,19 @@ if(platform==="mac"||platform==="linux"){
         }
       }
     }
-    if(!row&&column&&platform==="mac"&&column!=="axis"&&asian.test(shown)){
-      const actual=regionalFace(font,lang);
-      const backup=actual||firstGlyphs?.(substitute(font,lang),shown);
+    if(!row&&column&&platform==="mac"&&column!=="axis"&&(asian.test(shown)||shown.includes("→"))){
+      const {list,loaded}=regionalPrograms(font,lang,shown);
+      const backup=list.length>1?list:list[0];
       if(backup){
         try{
           engine();
           if(!prepare(bytes,shown)||!setRegional(backup))return;
-          const ptr=api.measure_text(tracking,flags|regionalFlags(font,lang),small);
+          const ptr=api.measure_text(tracking,flags|regionalFlags(font,lang),small,size);
           if(ptr){
             row=new Float64Array(api.memory.buffer,ptr,10).slice();
             units.set(bytes,row[7]);
-            if(actual)recent.set(key,row);
+            if(loaded)recent.set(key,row);
+            remember(bytes,"c"+lang+"/"+shown,{alias:backup});
           }
         }catch{clearTimeout(expires);release();return;}
       }
@@ -767,14 +855,24 @@ if(platform==="mac"||platform==="linux"){
     try{
       engine();
       const thicken=lines.some(line=>line.m.placed.some(item=>item.run.style.syntheticBold&&weightOf(item.run.style,item.size,antiAlias).right>0));
-      if(!api.begin_text(w,h,thicken))return false;
+      // System CJK curves frequently have overlapping components. The
+      // winding number must saturate before averaging pixel coverage.
+      const supersample=thicken||hasSystem&&lines.some(line=>line.m.placed.some(item=>{
+        const font=resolve(item.run.style);
+        const bytes=program(font);
+        if(systemSlots.has(bytes?.buffer))return true;
+        if(!asian.test(item.shown))return false;
+        const name=substitute(font,languageOf?.(item.run.style));
+        return systemSlots.has(fallbacks.get(name)?.bytes.buffer)||systemPrograms.has(name);
+      }));
+      if(!api.begin_text(w,h,!!supersample))return false;
       const pad=zoom===1?0:.75,outline=stroke?packed(stroke.color):0;
       let current,colour=ink?packed(ink):0,parts=0;
       for(const line of lines){
         for(const item of line.m.placed){
           if(!item.shown)continue;
           const style=item.run.style;
-          const east=asian.test(item.shown);
+          const east=asian.test(item.shown)||item.shown.includes("→");
           const scripts=!vertical&&(complexScript.test(item.shown)||east&&mixedEast.test(item.shown));
           if(!scripts&&contextual.test(item.shown)&&(!(vertical||east)||!cjkColumn.test(item.shown)))return false;
           const font=styledFace(resolve(style),style),bytes=program(font);
@@ -784,7 +882,7 @@ if(platform==="mac"||platform==="linux"){
           // shares the same stroke plane behind all the colours.
           if(current&&(current!==bytes||colour!==tone)){
             if(++parts>512||!api.finish_text(pad,colour,outline,parts===1?1:2)||
-                !api.begin_text(w,h,thicken))return false;
+                !api.begin_text(w,h,!!supersample))return false;
           }
           if(!prepare(bytes,item.shown))return false;
           current=bytes;colour=tone;
@@ -796,14 +894,15 @@ if(platform==="mac"||platform==="linux"){
           // A layout object can outlive the font catalogue or our
           // bounded cache of fallback choices. Reacquire its faces
           // before painting if a notification cleared that cache.
-          if(platform==="mac"&&!vertical){
+          if(platform==="mac"&&(!vertical||systemSlots.has(bytes.buffer)&&!east)){
             const lang=east?languageOf?.(style):undefined;
             const key=alternateKey(style,item.shown,lang);
             const table=selected.get(bytes);
             let seen=table?.get(key);
             if(!seen&&(!layouts.has(bytes)||scripts||east&&extras.test(item.shown))){
               const normal=flags&~(1<<19)|(east?256|(languageCode(lang)<<5):0);
-              const row=normal+"/"+spacingOf(style)+"/"+smallRatio(style,size,bytes)+"/"+item.shown;
+              const responsive=east||systemSlots.has(bytes.buffer);
+              const row=normal+"/"+spacingOf(style)+"/"+smallRatio(style,size,bytes)+"/"+(responsive?size+"/":"")+item.shown;
               if(!layouts.get(bytes)?.has(row)){
                 desktop.measureGlyphs(font,style,item.shown,size,spacingOf(style),false,false,lang);
                 seen=selected.get(bytes)?.get(key);
@@ -823,6 +922,7 @@ if(platform==="mac"||platform==="linux"){
           if(vertical||east){
             const lang=languageOf?.(style);
             flags|=256|(languageCode(lang)<<5);
+            if(g)flags|=1<<28;
             if(g&&window.TypeRFonts.verticalOf(font))flags|=16;
             if(east&&!(flags&FALLBACK)){
               const name=substitute(font,lang);

@@ -223,9 +223,39 @@ impl Studio {
                 return Ok(Output::Bytes(crate::fonts::fixer::run(&name[12..], body)?));
             }
             #[cfg(target_os = "macos")]
+            "fonts/system" => {
+                let name = args["name"].as_str().context("Missing font")?;
+                return Ok(match crate::fonts::fixer::system::program(name) {
+                    Ok(bytes) => Output::Bytes(bytes),
+                    Err(_) => Output::Json(Value::Null),
+                });
+            }
+            #[cfg(target_os = "macos")]
             "fonts/preview" => {
                 use base64::{Engine as _, engine::general_purpose::STANDARD};
+                if let Some(value) = args["slot"].as_u64() {
+                    let glyphs = args["glyphs"]
+                        .as_array()
+                        .filter(|v| v.len() <= 512)
+                        .context("Invalid glyphs")?;
+                    let ids = glyphs
+                        .iter()
+                        .map(|n| n.as_u64().and_then(|v| u16::try_from(v).ok()))
+                        .collect::<Option<Vec<_>>>()
+                        .context("Invalid glyph")?;
+                    return Ok(Output::Json(Value::String(STANDARD.encode(
+                        crate::fonts::fixer::system::shapes(value as usize, &ids)?,
+                    ))));
+                }
                 let name = args["name"].as_str().context("Missing fallback")?;
+                // The first paste may precede the asynchronous catalogue read.
+                // Keep one small layout program, even for an entire collection.
+                if args.get("text").is_some()
+                    && name.starts_with("PingFang")
+                    && let Ok(program) = crate::fonts::fixer::system::program(name)
+                {
+                    return Ok(Output::Json(Value::String(STANDARD.encode(program))));
+                }
                 let bytes = match args.get("text") {
                     Some(text) => crate::fonts::fixer::preview::make(
                         name,

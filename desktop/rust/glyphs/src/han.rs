@@ -15,8 +15,14 @@ enum Sign {
 fn position(glyph: &Face<'_>, c: char) -> Option<Sign> {
     let id = glyph.glyph_index(c)?;
     let w = i32::from(glyph.glyph_hor_advance(id)?);
-    let bounds = glyph.glyph_bounding_box(id)?;
-    let (a, b) = (i32::from(bounds.x_min), i32::from(bounds.x_max));
+    let (a, b) = if glyph.system != 0 {
+        super::system::ready(glyph.system, std::iter::once(id.0))?;
+        let bounds = glyph.ink_box(id)?;
+        (bounds.min_x.round() as i32, bounds.max_x.round() as i32)
+    } else {
+        let bounds = glyph.glyph_bounding_box(id)?;
+        (i32::from(bounds.x_min), i32::from(bounds.x_max))
+    };
     Some(if b * 2 <= w {
         Sign::Close
     } else if a * 2 >= w {
@@ -89,9 +95,20 @@ pub(super) fn edge(
     }
     let section = text.get(start..end)?;
     let mut flags = local(face, section, flags);
+    let adjacent = |c, flags: u32| {
+        // Korean resolves the boundary punctuation with a centered
+        // full stop or comma even when its Chinese neighbour uses a
+        // left-aligned form. The two runs keep their full advances.
+        if other.system != 0 && flags & 0xe0 == 4 << 5 && matches!(c, '。' | '、' | '，' | '．')
+        {
+            Sign::Other
+        } else {
+            sign(other, c, flags & !LEFT_ALIGNED)
+        }
+    };
     if let Some(c) = text.get(..start)?.chars().next_back()
         && trim(
-            sign(other, c, flags & !LEFT_ALIGNED),
+            adjacent(c, flags),
             sign(face, section.chars().next()?, flags),
         ) == Some(true)
     {
@@ -100,7 +117,7 @@ pub(super) fn edge(
     if let Some(c) = text.get(end..)?.chars().next()
         && trim(
             sign(face, section.chars().next_back()?, flags),
-            sign(other, c, flags & !LEFT_ALIGNED),
+            adjacent(c, flags),
         ) == Some(false)
     {
         flags |= AFTER;

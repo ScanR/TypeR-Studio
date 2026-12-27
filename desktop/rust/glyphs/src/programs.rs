@@ -12,6 +12,7 @@ use std::{cell::OnceCell, ops::Deref, sync::Arc};
 #[derive(Default)]
 pub(super) struct Program {
     bytes: Arc<Vec<u8>>,
+    system: u8,
     font: OnceCell<Option<harfrust::Font>>,
 }
 impl Program {
@@ -30,7 +31,11 @@ impl Program {
                 harfrust::Font::new(blob, 0)
             })
             .as_ref()?;
-        Some(Face { parsed, font })
+        Some(Face {
+            parsed,
+            font,
+            system: self.system,
+        })
     }
 }
 impl Deref for Program {
@@ -42,6 +47,7 @@ impl Deref for Program {
 pub(super) struct Face<'a> {
     parsed: ttf_parser::Face<'a>,
     pub font: &'a harfrust::Font,
+    pub system: u8,
 }
 impl<'a> Deref for Face<'a> {
     type Target = ttf_parser::Face<'a>;
@@ -144,7 +150,10 @@ impl Programs {
                 let (_, evicted) = self.entries.remove(i).unwrap();
                 self.occupied -= evicted.len();
             }
-            let mut data = Program::default();
+            let mut data = Program {
+                system: (key >> 24) as u8,
+                ..Default::default()
+            };
             let dst = data.allocate(len) as usize;
             self.occupied += len;
             self.entries.push_back((key, data));
@@ -195,7 +204,10 @@ impl Programs {
                     self.occupied -= data.len();
                 }
             }
-            let mut data = Program::default();
+            let mut data = Program {
+                system: (key >> 24) as u8,
+                ..Default::default()
+            };
             let dst = data.allocate(len) as usize;
             self.occupied += len;
             self.entries.push_back((key, data));

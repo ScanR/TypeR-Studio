@@ -7,6 +7,7 @@ mod directwrite;
 pub(crate) mod fixer;
 #[cfg(target_os = "linux")]
 mod fontconfig;
+mod variable;
 use crate::{Message, util::*};
 use anyhow::{Context, Result, bail, ensure};
 use notify::{RecursiveMode, Watcher};
@@ -200,6 +201,15 @@ fn enumerate(path: &Path, id: &str, rev: &str) -> Result<Vec<Face>> {
             }
             let names = read_at(&mut file, number(&row[8..]), len)?;
             if let Some(face) = labels(&names, id, rev, i as u32) {
+                let variable = dir.as_chunks::<16>().0.iter().find(|r| &r[..4] == b"fvar");
+                if let Some(row) = variable
+                    && faces.len() < 4096
+                    && number(&row[12..]) <= 1024 * 1024
+                    && let Ok(data) = read_at(&mut file, number(&row[8..]), number(&row[12..]))
+                    && let Some(siblings) = variable::variants(&face, &names, &data)
+                {
+                    faces.extend(siblings);
+                }
                 faces.push(face);
             }
         }

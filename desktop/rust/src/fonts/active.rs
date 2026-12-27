@@ -187,7 +187,7 @@ pub(super) fn resolve(active: Vec<Active>, entries: &BTreeMap<String, Entry>) ->
             // A variable font's named instances share its one SFNT face.
             // Never substitute a different sibling inside a collection.
             let face = match file.faces.as_slice() {
-                [one] => one,
+                [one, rest @ ..] if rest.iter().all(|face| face.index == one.index) => one,
                 faces => faces.iter().find(|f| f.postscript_name == item.name)?,
             };
             Some(Face {
@@ -267,7 +267,7 @@ pub(super) fn column_axes(out: &mut Vec<u8>) {
     for name in SUBSTITUTES {
         let mut boxes = [CGRect::default(); 6];
         // The aligned input and output buffers each contain six elements.
-        let bounds = unsafe {
+        let axis = unsafe {
             let font = CTFont::with_name(&CFString::from_str(name), 1000., std::ptr::null());
             if font.post_script_name().to_string() != name
                 || !font.glyphs_for_characters(
@@ -278,14 +278,32 @@ pub(super) fn column_axes(out: &mut Vec<u8>) {
             {
                 continue;
             }
-            font.bounding_rects_for_glyphs(
-                CTFontOrientation::Horizontal,
-                NonNull::from(&mut glyphs[0]),
-                boxes.as_mut_ptr(),
-                6,
-            )
+            if font.has_table(u32::from_be_bytes(*b"hvgl")) {
+                // Match the outline's control bounds. Typographic bounds
+                // on these faces are snapped outwards to whole units.
+                let mut low = f64::INFINITY;
+                let mut high = f64::NEG_INFINITY;
+                for glyph in glyphs {
+                    if let Some(path) = font.path_for_glyph(glyph, std::ptr::null()) {
+                        let rect = objc2_core_graphics::CGPath::bounding_box(Some(&path));
+                        low = low.min(rect.origin.y);
+                        high = high.max(rect.origin.y + rect.size.height);
+                    }
+                }
+                if low >= high {
+                    continue;
+                }
+                0.5 + (high + low) / 2000.
+            } else {
+                let bounds = font.bounding_rects_for_glyphs(
+                    CTFontOrientation::Horizontal,
+                    NonNull::from(&mut glyphs[0]),
+                    boxes.as_mut_ptr(),
+                    6,
+                );
+                0.5 + (bounds.origin.y + bounds.size.height / 2.) / 1000.
+            }
         };
-        let axis = 0.5 + (bounds.origin.y + bounds.size.height / 2.) / 1000.;
         if !(0.5..=1.5).contains(&axis) {
             continue;
         }
