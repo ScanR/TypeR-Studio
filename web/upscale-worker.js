@@ -116,8 +116,9 @@ async function cpu() {
   device = "CPU";
 }
 // Probe an actual tile. Many ONNX exporters leave output sizes symbolic.
-// waifu2x models also trim the edges of their output. Two tile sizes tell the
-// trim apart from the scale: a 4x model turns 64 px into 192, not 256.
+// waifu2x models also trim the edges of their output. A non-square tile tells
+// the trim apart from the scale in one pass: width minus height still scales
+// by the factor even when every edge is trimmed.
 async function inspect() {
   const [input] = session.inputMetadata;
   const [output] = session.outputMetadata;
@@ -132,20 +133,17 @@ async function inspect() {
   if (batch > 1 || ![1, 3, 4].includes(channels) || [width, height].some(n => n && (n < 8 || n > 2048))) throw Error("ONNX shape " + JSON.stringify(input));
   const border = Math.min(BORDER, Math.floor(Math.min(width || 128, height || 128) / 4));
   custom = { width, height, channels, nhwc, type: input.type, border };
-  const w = width || 64, h = height || 64;
+  const dynamic = !width && !height;
+  const w = width || (dynamic ? 64 + CROP_STEP : 64), h = height || 64;
   const result = await runModel(allocate(w * h), w, h);
   const [n, a, b, d] = result.dims;
   const interleaved = [1, 3, 4].includes(d);
   const colors = interleaved ? d : a;
-  const across = interleaved ? b : d;
-  let factor = across / w, crop = 0;
-  if (!width && !height) {
-    const wider = await runModel(allocate((w + CROP_STEP) * h), w + CROP_STEP, h);
-    factor = (wider.dims[interleaved ? 2 : 3] - across) / CROP_STEP;
-    crop = (w * factor - across) / 2;
-  }
+  const across = interleaved ? b : d, down = interleaved ? a : b;
+  const factor = dynamic ? (across - down) / CROP_STEP : across / w;
+  const crop = dynamic ? (w * factor - across) / 2 : 0;
   if (result.dims.length !== 4 || n !== 1 || ![1, 3, 4].includes(colors) ||
-      !Number.isInteger(factor) || factor < 1 || factor > 8 || (interleaved ? a : b) !== h * factor - 2 * crop ||
+      !Number.isInteger(factor) || factor < 1 || factor > 8 || down !== h * factor - 2 * crop ||
       !Number.isInteger(crop) || crop < 0 || crop > CROP_BORDER * factor) throw Error("ONNX scale");
   Object.assign(custom, { colors, interleaved, crop });
   if (crop) custom.border = CROP_BORDER;
