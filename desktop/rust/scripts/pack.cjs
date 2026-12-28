@@ -20,12 +20,32 @@ for(const [i,bytes] of kernels.entries()){
 const previous = require("./pack-cache.cjs");
 previous.store(out, "kernels.br", process.env.PROFILE === "release" ? 11 : 7, Buffer.concat(kernels), sizes);
 const { id, files } = describe();
-// Locale files repeat the same keys in seventeen languages. Compress nearby
-// languages together, with a one-MiB cap so opening any language still needs
-// only a short sequential decode. Media stays random-access for byte ranges.
+// The editor requests these scripts and style sheets on every launch.
+// Keep their exact bytes and separate URLs. Compress the static tags in
+// document order so related helpers can share the same dictionary.
+function startupFiles(){
+  const page=fs.readFileSync(path.join(REPO,"web/index.html"),"utf8");
+  const tags=page.matchAll(/^\s*<(?:script src|link rel="stylesheet" href)="([^"]+)"/gm);
+  const names=["web/desktop.css","web/desktop.js"];
+  for(const [,src] of tags)names.push(path.posix.normalize("web/"+src.split("?")[0]));
+  return new Set(names.filter(name=>files[name]&&/\.(?:css|js)$/.test(name)));
+}
+
+// Keep related translations together and put French and the panel's
+// default language at the front. Decoding stops after the requested file.
+const languages=["messages","fr","es","it","pt","de","tr","nl","id","pl","vi","zh","ja","ko","ar","ru","uk","th"];
+function languageOrder(name){
+  const code=name.match(/^web\/(?:strings\/(?:guide\/|sfx\/)?|panel\/locale\/)([a-z]+)(?:_|\.)/)?.[1];
+  const rank=languages.indexOf(code);
+  return rank<0?languages.length:rank;
+}
+
 async function bundleAssets() {
-  const groups = new Map(), jobs = [];
-  for (const [file, info] of Object.entries(files)) {
+  const groups = new Map(), jobs = [], startup=startupFiles();
+  const remaining=Object.keys(files).filter(name=>!startup.has(name));
+  remaining.sort((a,b)=>languageOrder(a)-languageOrder(b));
+  for (const file of [...startup,...remaining]) {
+    const info=files[file];
     const name = path.join(REPO, file);
     if (!fs.lstatSync(name).isFile() || !fs.realpathSync(name).startsWith(fs.realpathSync(REPO) + path.sep))
       throw Error("Unsupported site file " + file);
@@ -33,9 +53,11 @@ async function bundleAssets() {
     if (crypto.createHash("sha256").update(bytes).digest("hex") !== info.sha256)
       throw Error("Content changed during build " + file);
     const compress = info.size >= 640 && /\.(js|mjs|css|html|json|svg|wasm|txt|properties)$/i.test(file);
-    const folder = compress && file.match(/^web\/(?:strings\/(?:(?:guide|sfx)\/)?|panel\/locale\/)/)?.[0];
+    const initial=compress&&startup.has(file);
+    const folder = initial?"startup":compress && file.match(/^web\/(?:strings\/(?:(?:guide|sfx)\/)?|panel\/locale\/)/)?.[0];
     let job = folder && groups.get(folder);
-    if (!job || job.size + bytes.length > 1024 * 1024) {
+    const limit=initial?6*1024*1024:1024*1024;
+    if (!job || job.size + bytes.length > limit) {
       jobs.push(job = { entries: [], size: 0, compress });
       if (folder) groups.set(folder, job);
     }
@@ -67,7 +89,7 @@ async function bundleAssets() {
   const builtAt = process.env.SOURCE_DATE_EPOCH ? Number(process.env.SOURCE_DATE_EPOCH) * 1000 : Date.now();
   fs.writeFileSync(path.join(out, "assets.brpack"), Buffer.concat(pieces));
   cache.finish();
-  const index=Buffer.from(JSON.stringify({ id, builtAt, files, minShell: pkg.minContentShell }));
+  const index=Buffer.from(JSON.stringify({ id, builtAt, files, minShell: pkg.minContentShell, startup:[...startup] }));
   fs.writeFileSync(path.join(out, "assets.json"),index);
   packed("index.br",index);
 }

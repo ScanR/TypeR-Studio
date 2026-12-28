@@ -530,6 +530,7 @@ fn run() -> Result<()> {
                     }
                 }
                 "ready" => {
+                    studio.startup.clear();
                     ready = true;
                     if !scheduled {
                         scheduled = true;

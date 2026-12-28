@@ -41,11 +41,36 @@ pub struct Manifest {
     pub built_at: u64,
     pub min_shell: String,
     pub files: BTreeMap<String, Asset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    startup: Vec<String>,
 }
 
 pub struct Assets {
     pub info: Manifest,
     pub folder: Option<PathBuf>,
+}
+
+// Keep each URL, MIME type and validator. Only the first request needs
+// the prepared copy. After ready the map stays empty until a page reload.
+#[derive(Default)]
+pub struct Startup(std::sync::Mutex<Option<BTreeMap<String, Vec<u8>>>>);
+impl Startup {
+    pub fn clear(&self) {
+        *self.0.lock().unwrap() = Some(BTreeMap::new());
+    }
+    pub fn reset(&self) {
+        *self.0.lock().unwrap() = None;
+    }
+    fn take(&self, assets: &Assets, file: &str) -> Option<Vec<u8>> {
+        let mut batch = self.0.lock().unwrap();
+        batch
+            .get_or_insert_with(|| assets.startup_files().unwrap_or_default())
+            .remove(file)
+    }
+    pub fn prepare(&self, assets: &Assets) {
+        let mut batch = self.0.lock().unwrap();
+        batch.get_or_insert_with(|| assets.startup_files().unwrap_or_default());
+    }
 }
 
 pub fn valid_path(path: &str) -> bool {
@@ -148,7 +173,49 @@ impl Assets {
         Ok(Cow::Owned(out))
     }
 
-    pub fn serve(&self, req: &Request<Vec<u8>>) -> Reply {
+    fn startup_files(&self) -> Result<BTreeMap<String, Vec<u8>>> {
+        let seed = if self.folder.is_some() { &*SEED } else { self };
+        let mut files = BTreeMap::new();
+        let mut cursor = 0;
+        let mut stream = None;
+        let mut range = None;
+        for file in &seed.info.startup {
+            let meta = seed.info.files.get(file).context("Unknown startup file")?;
+            let Some(skip) = meta.skip else { continue };
+            // Never serve bundled bytes for a newer signed asset.
+            if !self.matches(file, meta) {
+                continue;
+            }
+            if range != Some((meta.offset, meta.stored)) {
+                let bytes = PACK
+                    .get(meta.offset..meta.offset + meta.stored)
+                    .context("Invalid startup block")?;
+                stream = Some(brotli_decompressor::Decompressor::new(bytes, 32 * 1024));
+                cursor = 0;
+                range = Some((meta.offset, meta.stored));
+            }
+            ensure!(skip >= cursor, "Invalid startup order");
+            let reader = stream.as_mut().context("Missing startup block")?;
+            let gap = skip - cursor;
+            if gap != 0 {
+                ensure!(
+                    std::io::copy(&mut reader.by_ref().take(gap as u64), &mut std::io::sink())?
+                        == gap as u64,
+                    "Truncated startup block"
+                );
+            }
+            let mut out = Vec::with_capacity(meta.size);
+            reader
+                .by_ref()
+                .take(meta.size as u64)
+                .read_to_end(&mut out)?;
+            ensure!(out.len() == meta.size, "Truncated startup file");
+            files.insert(file.clone(), out);
+            cursor = skip + meta.size;
+        }
+        Ok(files)
+    }
+    pub fn serve(&self, req: &Request<Vec<u8>>, startup: &Startup) -> Reply {
         if !matches!(req.method().as_str(), "GET" | "HEAD") {
             return empty(405);
         }
@@ -177,7 +244,9 @@ impl Assets {
         {
             return response.status(304).body(Vec::new().into()).unwrap();
         }
-        let Ok(mut data) = self.read(&file) else {
+        let prepared = startup.take(self, &file);
+        let Ok(mut data) = prepared.map_or_else(|| self.read(&file), |data| Ok(Cow::Owned(data)))
+        else {
             return empty(404);
         };
         // An automation build can try the site's sources without relinking.
@@ -337,14 +406,67 @@ mod tests {
         }
     }
     #[test]
+    fn startup_serves_each_original_once_and_skips_changed_or_deleted_files() {
+        let mut assets = Assets::embedded();
+        let startup = Startup::default();
+        let original = assets.startup_files().unwrap();
+        assert!(original.contains_key("web/app.js"));
+        assert!(original.contains_key("web/photoshop.js"));
+        for (file, bytes) in &original {
+            check_bytes(&assets.info.files[file], bytes).unwrap();
+        }
+        // A manifest downloaded later doesn't contain build-only offsets.
+        let root = tempfile::tempdir().unwrap();
+        let changed = "web/photoshop.js";
+        let removed = "web/fonts.js";
+        assets.folder = Some(root.path().canonicalize().unwrap());
+        assets.info.startup.clear();
+        assets.info.files.remove(removed).unwrap();
+        let data = b"updated editor";
+        let meta = assets.info.files.get_mut(changed).unwrap();
+        meta.sha256 = format!("{:x}", Sha256::digest(data));
+        meta.size = data.len();
+        std::fs::create_dir(root.path().join("web")).unwrap();
+        std::fs::write(root.path().join(changed), data).unwrap();
+        startup.prepare(&assets);
+        assert!(startup.take(&assets, changed).is_none());
+        assert!(startup.take(&assets, removed).is_none());
+        let see = |name: &str| {
+            assets.serve(
+                &Request::get(format!("/{name}")).body(Vec::new()).unwrap(),
+                &startup,
+            )
+        };
+        assert_eq!(see(removed).status(), 404);
+        assert_eq!(see(changed).body().as_ref(), data);
+        for file in original
+            .keys()
+            .filter(|file| file.as_str() != changed && file.as_str() != removed)
+        {
+            assert_eq!(startup.take(&assets, file).as_ref(), Some(&original[file]));
+            assert!(startup.take(&assets, file).is_none());
+        }
+        // Recovery can reload a renderer after its first one has gone.
+        startup.reset();
+        assert_eq!(see("web/app.js").body().as_ref(), original["web/app.js"]);
+        startup.clear();
+        assert!(startup.take(&assets, "web/desktop.js").is_none());
+        assert_eq!(
+            see("web/desktop.js").body().as_ref(),
+            original["web/desktop.js"]
+        );
+    }
+    #[test]
     fn range_and_traversal() {
         let assets = Assets::embedded();
+        let startup = Startup::default();
         let send = |name: &str, range: &str| {
             assets.serve(
                 &Request::get(name)
                     .header("range", range)
                     .body(Vec::new())
                     .unwrap(),
+                &startup,
             )
         };
         let bytes = assets.read("web/app.js").unwrap();

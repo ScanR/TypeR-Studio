@@ -21,6 +21,7 @@ use wry::{
 pub struct Studio {
     pub profile: PathBuf,
     pub assets: Assets,
+    pub startup: crate::assets::Startup,
     pub upscale: crate::upscale::Upscale,
     pub local_ai: crate::local_ai::LocalAi,
     pub discord: crate::presence::Discord,
@@ -43,6 +44,7 @@ impl Studio {
     // When WebKit terminates a renderer, none of its JS finalizers or
     // stream abort callbacks run. Drop those leases before restoring tabs.
     pub fn discard_page(&self) {
+        self.startup.reset();
         self.files.cancel_all();
         self.uploads.clear();
         self.psd_sources.clear();
@@ -59,6 +61,7 @@ impl Studio {
         let updates = crate::updates::Updates::new(&profile, testing)?;
         let assets = updates.choose()?;
         Ok(Arc::new(Self {
+            startup: Default::default(),
             uploads: Default::default(),
             pages: Default::default(),
             psd_sources: Default::default(),
@@ -536,7 +539,7 @@ impl Studio {
             {
                 return response;
             }
-            return self.assets.serve(&request);
+            return self.assets.serve(&request, &self.startup);
         };
         if request.method() != "POST"
             || request
@@ -628,6 +631,12 @@ impl Studio {
                     use crossbeam_channel::RecvTimeoutError::Timeout;
                     urgent();
                     use std::sync::atomic::Ordering::Relaxed;
+                    // Overlap the first editor block with the webview's
+                    // process launch. Later page loads use the same path
+                    // on the first resource request after a reset.
+                    if i == 0 {
+                        state.startup.prepare(&state.assets);
+                    }
                     let mut busy = false;
                     loop {
                         let next = if busy {
