@@ -12,17 +12,22 @@ use std::ops::Range;
 use wire::{Blocks, SIGNATURE};
 
 type Reader<'a> = Archive<BufReader<&'a File>>;
+// Both passes seek over the packed images. Read a typical header in one
+// call without pulling in the first 64 KiB of every unrelated page.
+const HEADER_BUFFER: usize = 256;
 fn open(mut input: &File, len: u64) -> Result<(Reader<'_>, Blocks)> {
-    let blocks = wire::scan(input, len)?;
+    let blocks = wire::scan(BufReader::with_capacity(HEADER_BUFFER, input), len)?;
     input.rewind()?;
     let mut limits = Limits::default();
     limits.max_memory = MAX_PAGE;
     limits.max_entry_size = MAX_PAGE;
     limits.max_total_size = MAX_BOOK;
-    limits.max_entries = MAX_COUNT as u32;
+    // wire::scan enforces MAX_COUNT on actual members. The reader also
+    // counts RAR5 comments and quick-open records towards its limit.
+    limits.max_entries = blocks.records;
     limits.max_volumes = 1;
     limits.sfx_search = 0;
-    let archive = Archive::with_limits(BufReader::with_capacity(64 * 1024, input), limits)
+    let archive = Archive::with_limits(BufReader::with_capacity(HEADER_BUFFER, input), limits)
         .map_err(|e| match e {
             rar_reader::Error::Unsupported(_) => anyhow::anyhow!("NotSupportedError"),
             _ => anyhow::anyhow!("DataError"),

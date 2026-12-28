@@ -11,6 +11,8 @@ use std::ops::Range;
 pub(super) const SIGNATURE: &[u8; 8] = b"Rar!\x1a\x07\x01\x00";
 pub(super) struct Blocks {
     pub modern: bool,
+    /// File and service records between the main and end headers.
+    pub records: u32,
     pub comments: Vec<Range<u64>>,
     pub entries: Vec<Range<u64>>,
 }
@@ -144,7 +146,7 @@ pub(super) fn scan(mut file: impl Read + Seek, len: u64) -> Result<Blocks> {
     let mut comments = Vec::new();
     let mut bytes = Vec::new();
     let mut header_bytes = 0;
-    for _ in 0..MAX_COUNT * 2 + 2 {
+    for index in 0..MAX_COUNT * 2 + 2 {
         file.seek(SeekFrom::Start(pos))?;
         let (block, n) = if modern {
             block5(&mut file, &mut bytes)?
@@ -169,6 +171,7 @@ pub(super) fn scan(mut file: impl Read + Seek, len: u64) -> Result<Blocks> {
                 ensure!(pos + n == len, "DataError");
                 return Ok(Blocks {
                     modern,
+                    records: (index - 1) as u32,
                     comments,
                     entries,
                 });

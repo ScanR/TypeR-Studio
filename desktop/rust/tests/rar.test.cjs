@@ -136,6 +136,21 @@ test("RAR chapters in the editor",async t=>{
   });
   assert.deepEqual(app.problems,[]);
 });
+test("RAR counts files separately from comments and the quick-open index",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const file=path.join(work.dir,"limit.rar");
+  const entries=Array.from({length:4999},(_,i)=>({name:"notes/"+i+".txt",data:Buffer.from("keep")}));
+  const image={name:"章/".repeat(90)+"last.png",data:Buffer.from("last bytes")};
+  const extras=[stored("QO",Buffer.from("ignored offsets"),0,3)];
+  const write=()=>fs.writeFileSync(file,rar5([...entries,image],"comment",extras));
+  write();
+  assert.deepEqual(await book(app,file),["last.png"]);
+  assert.equal(await app.evaluate(async()=>await(await rarBook.entries[0].handle.getFile()).text()),"last bytes");
+  entries.push({name:"extra.txt",data:Buffer.from("extra")});
+  write();
+  await assert.rejects(book(app,file),/QuotaExceededError/);
+});
 test("RAR rejects unsafe entries and incomplete archives before editing",async t=>{
   const work=workspace(),app=await launch(work),file=path.join(work.dir,"unsafe.rar");
   t.after(async()=>{try{await app.close();}finally{work.remove();}});
