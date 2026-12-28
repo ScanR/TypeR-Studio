@@ -20,7 +20,7 @@ desktop.recoveryV1=(()=>{
   const sumParts=parts=>parts.reduce((n,[,size])=>n+size,0);
   // Bound in-flight memory independently of page height. Strip writes
   // settle before the page can be committed.
-  async function blocks(size,get,{step=chunk,rgba=false,scratch=false}={}){
+  async function blocks(size,get,{step=chunk,rgba=false,scratch=false,prior}={}){
     const refs=[];
     for(let i=0;i<size;){
       const promises=[];
@@ -29,6 +29,8 @@ desktop.recoveryV1=(()=>{
         const upload=async()=>{
           const bytes=await get(at,length);
           requireValid(bytes.byteLength===length);
+          const old=prior?.[at/step];
+          if(old?.[1]===length&&await unchanged(bytes,old[0]))return old;
           return [await request("put",{rgba,length},bytes,scratch),length];
         };
         promises.push(upload());
@@ -58,7 +60,16 @@ desktop.recoveryV1=(()=>{
     }
   }
   const bytesOf=value=>new Uint8Array(value.buffer,value.byteOffset,value.byteLength);
-  const external=value=>blocks(value.length,(i,n)=>value.subarray(i,i+n));
+  // Backing buffers can be edited through aliases, even with just one
+  // view in the record. Check each block before skipping a transfer.
+  async function unchanged(bytes,key){
+    if(!globalThis.crypto?.subtle)return false;
+    try{
+      const hash=await crypto.subtle.digest("SHA-256",bytes);
+      return Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,"0")).join("")===key;
+    }catch{return false;}
+  }
+  const external=(value,prior)=>blocks(value.length,(i,n)=>value.subarray(i,i+n),{prior});
   const readArray=async refs=>{
     const total=sumParts(refs);
     requireValid(Number.isSafeInteger(total)&&total>=0&&total<=0x7fffffff);
@@ -80,8 +91,8 @@ desktop.recoveryV1=(()=>{
     requireValid(Type&&length%Type.BYTES_PER_ELEMENT===0);
     return new Type(buffer,offset,length/Type.BYTES_PER_ELEMENT);
   }
-  async function savePixels(source){
-    if(ArrayBuffer.isView(source))return {type:source.constructor.name,refs:await external(bytesOf(source))};
+  async function savePixels(source,previous){
+    if(ArrayBuffer.isView(source))return {type:source.constructor.name,refs:await external(bytesOf(source),previous?.refs)};
     const {width:w,height:h}=source;
     if(!w||!h)return {w,h,refs:[]};
     const row=w*4;
@@ -118,23 +129,14 @@ desktop.recoveryV1=(()=>{
   // JSON.stringify on the actual document would duplicate undo states,
   // drop -0 / undefined, flatten file handles and lose object identity.
   function graph(root){
-    const seen=new Map(),table=[],tail=[],assets=[],owners=new WeakMap();
+    const seen=new Map(),table=[],tail=[],assets=[];
     let size=0;
-    function add(value,owner){
+    function add(value){
       if(value===null||typeof value==="string"||typeof value==="boolean"||
         (typeof value==="number"&&Number.isFinite(value)&&!Object.is(value,-0)))return value;
       if(typeof value==="number")return ["n",Object.is(value,-0)?"-0":String(value)];
       if(typeof value==="bigint")return ["i",String(value)];
       if(typeof value!=="object")return ["u"];
-      // A selection held by one complete typed array is immutable for
-      // its lifetime. Shared backing stores and views with a non-zero
-      // offset can also be edited through another reference. Save those
-      // afresh and preserve the original offsets in the graph.
-      if(value instanceof ArrayBuffer&&value.byteLength>inline){
-        const only=!owners.has(value)&&ArrayBuffer.isView(owner)&&
-          !(owner instanceof DataView)&&owner.byteLength===value.byteLength;
-        owners.set(value,only?owner:null);
-      }
       if(seen.has(value))return seen.get(value);
       const ref=[table.length];
       seen.set(value,ref);
@@ -145,7 +147,7 @@ desktop.recoveryV1=(()=>{
       else if(value instanceof RegExp)row=["r",value.source,value.flags];
       else if(value instanceof Set)row=["s",Array.from(value,add)];
       else if(value instanceof Map)row=["m",Array.from(value,([k,v])=>[add(k),add(v)])];
-      else if(ArrayBuffer.isView(value))row=["v",value.constructor.name,add(value.buffer,value),value.byteOffset,value.byteLength];
+      else if(ArrayBuffer.isView(value))row=["v",value.constructor.name,add(value.buffer),value.byteOffset,value.byteLength];
       else if(value instanceof ImageData)row=["p",add(value.data),value.width,value.height,
         {colorSpace:value.colorSpace,pixelFormat:value.pixelFormat}];
       else if(value instanceof ArrayBuffer&&value.byteLength<=inline){
@@ -163,7 +165,7 @@ desktop.recoveryV1=(()=>{
       table[ref[0]]=row;
       return ref;
     }
-    return {root:add(root),table,tail,size,assets,owners};
+    return {root:add(root),table,tail,size,assets};
   }
   // Group independent single-block assets within the same in-flight
   // limits as blocks() and fetchBlocks(). Give a larger file the whole
@@ -245,8 +247,28 @@ desktop.recoveryV1=(()=>{
     return read(root);
   }
 
-  // Only immutable pixel ids and package files are reused across saves.
-  // A buffer stored inline in the record may change during the session.
+  // A single, full-length view is still writable. Keep short-lived
+  // private copies of large selections, and compare the entire backing
+  // buffer before reusing the content-addressed blocks. Do not retain
+  // live page data or mistake another view of it for a snapshot.
+  function sameBuffer(a,b){
+    if(a.byteLength!==b.byteLength)return false;
+    const words=a.byteLength>>>2;
+    const left=new Int32Array(a,0,words),right=new Int32Array(b,0,words);
+    // Compare four whole words per branch, including arbitrary float bits.
+    const end=words-words%4;
+    for(let i=0;i<end;i+=4){
+      if((left[i]^right[i])|(left[i+1]^right[i+1])|
+          (left[i+2]^right[i+2])|(left[i+3]^right[i+3]))return false;
+    }
+    for(let i=end;i<words;i++)if(left[i]!==right[i])return false;
+    if(a.byteLength%4){
+      const x=new Uint8Array(a,words*4),y=new Uint8Array(b,words*4);
+      for(let i=0;i<x.length;i++)if(x[i]!==y[i])return false;
+    }
+    return true;
+  }
+  // Package files use immutable bundle identities shared across pages.
   const packages=new WeakMap();
   function trackPackage(keep,files,data){
     if(keep.files===files)return;
@@ -279,24 +301,44 @@ desktop.recoveryV1=(()=>{
     return unpack(index,bytes.subarray(4+n),assets);
   };
   const addParts=(keys,{refs})=>{for(const [key] of refs)keys.add(key);};
-  async function save(record,used,files,keep,alive){
+  // Protect at most one page's masks from collection during repeated
+  // edits. Neither the page nor a discarded buffer is kept alive here.
+  let recent=new WeakMap();
+  async function save(record,used,files,keep,alive,repair=false){
     const {uid,name,at}=record,keys=new Set();
     const pix=new Map(),g=graph(record),externalAssets=new WeakMap();
     for(const [id,source]of used){
       if(!alive())return false;
-      const row=keep.pixels?.get(id)||await savePixels(source);
+      const cached=repair?undefined:keep.pixels?.get(id);
+      const row=cached&&cached.w===source.width&&cached.h===source.height&&!cached.type?
+        cached:await savePixels(source,cached);
       addParts(keys,row);pix.set(id,row);
     }
     let pkg;
     if(files){
-      pkg=packages.get(files)?.data||await packAsset(files);
+      pkg=(!repair&&packages.get(files)?.data)||await packAsset(files);
       addParts(keys,pkg);
       for(const a of pkg.assets)addParts(keys,a);
     }
+    const cached=recent.get(keep),held=new WeakMap();
+    let budget=chunk;
     const assets=await assetsOf(g.assets,async item=>{
-      const immutable=item instanceof Blob?item:g.owners.get(item);
-      const row=(immutable&&keep.assets?.get(immutable))||await saveAsset(item);
-      if(immutable)externalAssets.set(immutable,row);
+      const previous=repair?undefined:keep.assets?.get(item);
+      let row;
+      if(item instanceof Blob)row=previous||await saveAsset(item);
+      else if(item.byteLength<=budget){
+        budget-=item.byteLength;
+        const copy=previous&&cached?.get(item);
+        if(copy&&sameBuffer(item,copy)){
+          held.set(item,copy);
+          row=previous;
+        }else{
+          const bytes=new Uint8Array(item).slice();
+          held.set(item,bytes.buffer);
+          row={refs:await external(bytes,copy?undefined:previous?.refs)};
+        }
+      }else row={refs:await external(new Uint8Array(item),previous?.refs)};
+      externalAssets.set(item,row);
       return row;
     },oneWrite,3);
     for(const row of assets)addParts(keys,row);
@@ -309,10 +351,21 @@ desktop.recoveryV1=(()=>{
     meta.setUint32(4+head.length,json.length,true);bytes.set(json,8+head.length);
     let offset=8+head.length+json.length;
     for(const tail of g.tail){bytes.set(tail,offset);offset+=tail.length;}
-    keep.revision=await request("commit",{uid,rev:keep.revision,length:bytes.byteLength},bytes,true);
+    try{
+      keep.revision=await request("commit",{uid,rev:keep.revision,length:bytes.byteLength},bytes,true);
+    }catch(error){
+      // A file may have vanished or changed since the last save. Retry
+      // once from the live data, with the original revision still required.
+      if(!repair&&error.message==="RecoveryBlockError"&&alive())
+        return save(record,used,files,keep,alive,true);
+      throw error;
+    }
     keep.pixels=pix;
     keep.assets=externalAssets;
+    if(budget<chunk)recent=new WeakMap([[keep,held]]);
+    else recent.delete(keep);
     trackPackage(keep,files,pkg);
+    if(repair&&files)packages.get(files).data=pkg;
     return true;
   }
   async function load(summary,keep,shelf){
@@ -347,6 +400,7 @@ desktop.recoveryV1=(()=>{
     space:()=>request("space"),
     async forget(keep){
       if(keep.revision)await request("forget",{uid:keep.uid,rev:keep.revision});
+      recent.delete(keep);
       trackPackage(keep,null);
     }
   };

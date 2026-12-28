@@ -3,7 +3,11 @@
 //! all referenced chunks have been written and synced. A failed operation
 //! cannot invalidate the previous page. The next open reclaims orphans.
 mod codec;
-use crate::{protocol::Output, util::token};
+use crate::{
+    files::stamp,
+    protocol::Output,
+    util::{read_bytes, token},
+};
 use anyhow::{Context, Result, bail, ensure};
 use codec::{CHUNK, MAX_RECORD, digest, pack, unpack};
 use serde::{Deserialize, Serialize};
@@ -32,7 +36,7 @@ struct Head {
 // Sync every staged file. macOS additionally drains the drive's cache
 // once for the whole set of blocks and once for the published page, via
 // the directory barriers in replace(). Avoid a full drive flush per strip.
-fn stage(path: &Path, bytes: &[u8]) -> Result<()> {
+fn stage(path: &Path, bytes: &[u8]) -> Result<fs::File> {
     let dir = path.parent().context("Missing recovery folder")?;
     fs::create_dir_all(dir)?;
     ensure!(
@@ -53,8 +57,7 @@ fn stage(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     #[cfg(not(target_os = "macos"))]
     tmp.as_file().sync_data()?;
-    tmp.persist(path)?;
-    Ok(())
+    Ok(tmp.persist(path)?)
 }
 
 fn valid_uid(uid: &str) -> bool {
@@ -70,16 +73,32 @@ fn valid_hash(id: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
-fn load(path: &Path, limit: usize) -> Result<Vec<u8>> {
-    let meta = path.symlink_metadata()?;
+fn load_file(path: &Path, limit: usize) -> Result<(Vec<u8>, fs::Metadata)> {
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    ensure!(path.symlink_metadata()?.is_file(), "Invalid recovery file");
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
     ensure!(
         meta.is_file() && meta.len() <= limit as u64,
         "Invalid recovery file"
     );
-    Ok(fs::read(path)?)
+    // Bound the read and bind the cached revision to this handle even if
+    // the path is replaced while a recovery page is being loaded.
+    Ok((read_bytes(&file, meta.len() as usize)?, meta))
 }
-fn decode_block(path: &Path) -> Result<Vec<u8>> {
-    unpack(&load(path, CHUNK + 5)?, CHUNK)
+fn load(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    load_file(path, limit).map(|(bytes, _)| bytes)
+}
+fn decode_block(path: &Path) -> Result<(Vec<u8>, String)> {
+    let (bytes, meta) = load_file(path, CHUNK + 5)?;
+    Ok((unpack(&bytes, CHUNK)?, stamp(&meta)))
 }
 fn wrap(head: &Head, bytes: &[u8]) -> Result<Vec<u8>> {
     let json = serde_json::to_vec(head)?;
@@ -123,6 +142,8 @@ struct State {
     heads: HashMap<String, Head>,
     lost: HashSet<String>,
     counts: HashMap<String, usize>,
+    // Only the revision actually written or checked against the key.
+    verified: HashMap<String, String>,
     new: HashSet<String>,
 }
 
@@ -215,23 +236,53 @@ impl Store {
         let exists = file.try_exists()?;
         // Compare every decoded byte against the data we just hashed.
         // An ordinary read still verifies the digest independently.
-        let hit = exists && decode_block(&file).is_ok_and(|original| original == bytes);
-        let encoded = (!hit).then(|| pack(bytes, rgba));
+        let hit = if exists {
+            decode_block(&file)
+                .ok()
+                .filter(|(original, _)| original == bytes)
+                .map(|(_, version)| version)
+        } else {
+            None
+        };
+        let encoded = hit.is_none().then(|| pack(bytes, rgba));
         let mut s = self.state.lock().unwrap();
         s.check(epoch)?;
-        if let Some(encoded) = encoded {
-            stage(&file, &encoded)?;
+        let version = if let Some(encoded) = encoded {
+            stamp(&stage(&file, &encoded)?.metadata()?)
         } else {
-            ensure!(file.is_file(), "Recovery block disappeared");
-        }
+            hit.context("Missing block revision")?
+        };
+        s.verified.insert(key.clone(), version);
         s.new.insert(key.clone());
         Ok(json!(key))
     }
-    fn read_block(&self, key: &str) -> Result<Vec<u8>> {
+    fn checked_block(&self, key: &str) -> Result<(Vec<u8>, String)> {
         ensure!(valid_hash(key), "Invalid recovery key");
-        let out = decode_block(&self.block(key))?;
+        let (out, version) = decode_block(&self.block(key))?;
         ensure!(digest(&out) == key, "Damaged recovery data");
+        Ok((out, version))
+    }
+    fn read_block(&self, key: &str) -> Result<Vec<u8>> {
+        let (out, version) = self.checked_block(key)?;
+        let mut s = self.state.lock().unwrap();
+        if s.counts.contains_key(key) {
+            s.verified.insert(key.to_owned(), version);
+        }
         Ok(out)
+    }
+    // Never replace a readable page with a known-bad reference. A full
+    // decode is needed only for a changed file or a block not read since
+    // launch. Normal autosaves keep their single metadata lookup.
+    fn check_block(&self, s: &mut State, key: &str) -> Result<()> {
+        if let Some(expected) = s.verified.get(key) {
+            let meta = self.block(key).symlink_metadata()?;
+            if meta.is_file() && stamp(&meta) == *expected {
+                return Ok(());
+            }
+        }
+        let (_, version) = self.checked_block(key)?;
+        s.verified.insert(key.to_owned(), version);
+        Ok(())
     }
     fn replace(
         &self,
@@ -253,11 +304,11 @@ impl Store {
         let reply = if let Some((head, encoded)) = next {
             for key in &head.blocks {
                 ensure!(
-                    valid_hash(key)
-                        && (s.counts.contains_key(key) || s.new.contains(key))
-                        && self.block(key).symlink_metadata()?.is_file(),
+                    valid_hash(key) && (s.counts.contains_key(key) || s.new.contains(key)),
                     "Missing recovery block"
                 );
+                self.check_block(&mut s, key)
+                    .context("RecoveryBlockError")?;
             }
             let bytes = wrap(&head, &encoded)?;
             #[cfg(unix)]
@@ -292,6 +343,9 @@ impl Store {
                     *count -= 1;
                     if *count == 0 {
                         s.counts.remove(key);
+                        if !s.new.contains(key) {
+                            s.verified.remove(key);
+                        }
                         if durable && s.lost.is_empty() && !s.new.contains(key) {
                             let _ = fs::remove_file(self.block(key));
                         }

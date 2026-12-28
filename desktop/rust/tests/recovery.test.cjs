@@ -371,3 +371,138 @@ test("A truncated recovery record cannot supersede the last readable revision",a
   assert.deepEqual(report,{reason:"DataError",old:1,current:2});
   assert.deepEqual(app.problems,[]);
 });
+
+test("Recovery tracks in-place edits to a full view, including its last bytes",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const store=TypeRDesktop.recoveryV1,uid="edited-views",keep={uid};
+    const mask=new Uint8Array(512*1024+3),alias=new DataView(mask.buffer);
+    const pixels=new ImageData(199,131);
+    const values=new Float64Array(10003);
+    const raw=new Uint32Array(values.buffer);
+    const record={uid,name:"Selection",at:0,mask,selection:mask,pixels,values};
+    const save=async()=>{
+      if(!await store.save(record,new Map(),null,keep,()=>true))throw Error("Save failed");
+    };
+    const load=()=>store.load({uid,rev:keep.revision},{uid},new Map());
+    const changed=[];
+    await save();
+    const first=await load();
+    for(const [index,value] of [[0,89],[130071,141],[mask.length-3,203],[mask.length-2,44],[mask.length-1,77]]){
+      alias.setUint8(index,value);
+      pixels.data[index%pixels.data.length]=value;
+      raw[raw.length-1]=value<<8;
+      await save();
+      const last=await load();
+      changed.push(last.mask===last.selection&&last.mask.length===mask.length&&
+        last.mask.every((v,i)=>v===mask[i])&&last.pixels.data.every((v,i)=>v===pixels.data[i])&&
+        new Uint32Array(last.values.buffer).at(-1)===value<<8);
+    }
+    await save();
+    const saved=await load();
+    saved.mask.fill(0);
+    const latest=await load();
+    await store.forget(keep);
+    return {changed,first:first.mask[0],last:latest.mask[0],live:mask.at(-1)};
+  });
+  assert.deepEqual(report,{changed:[true,true,true,true,true],first:0,last:89,live:77});
+});
+
+test("A session rebuilds missing or damaged blocks from the live page before committing",async t=>{
+  const work=workspace(),root=path.join(work.profile,"Recovery-v1"),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const before=await app.evaluate(async()=>{
+    const store=TypeRDesktop.recoveryV1,uid="rebuild-test",keep={uid};
+    const canvas=TypeRPhotoshop.newCanvas(420,241);
+    const ctx=canvas.getContext("2d",{willReadFrequently:true});
+    ctx.fillStyle="#778899";ctx.fillRect(0,0,420,241);
+    const used=new Map([[1,canvas]]);
+    const blob=new File([new Uint8Array(24101).fill(17)],"Page.png",{lastModified:321});
+    const mask=new Uint8Array(297113).fill(201);
+    const files={"Stories/one.xml":new Uint8Array(94011).fill(34)};
+    const save=version=>store.save({uid,name:"Chapter",version,at:0,mask,blob,
+      idml:{pkg:{}},package:"shared"},used,files,keep,()=>true);
+    const load=async()=>{
+      const local={uid};
+      const read=await store.load({uid,rev:keep.revision},local,new Map());
+      const image=await store.loadPixels(local.pixels.get(1));
+      const pixel=Array.from(image.getContext("2d").getImageData(27,98,1,1).data);
+      image.width=0;
+      const data=new Uint8Array(await read.blob.arrayBuffer());
+      const story=read.idml.pkg.files["Stories/one.xml"];
+      return [read.version,pixel,data.length,data.at(-1),read.mask.length,read.mask[4],story.length,story.at(-1)];
+    };
+    window.repairFixture={save,load,store,keep,blob};
+    await save(1);
+    return load();
+  });
+  assert.deepEqual(before,[1,[119,136,153,255],24101,17,297113,201,94011,34]);
+  const keys=entries(root,".bin");
+  assert.ok(keys.length>=5);
+  verifyStore(root,keys);
+  const page=path.join(root,"rebuild-test.page");
+  for(const damage of ["truncated","missing"]){
+    for(const key of keys){
+      const file=path.join(root,key);
+      if(damage==="missing")fs.unlinkSync(file);
+      else fs.truncateSync(file,4);
+    }
+    const original=fs.readFileSync(page);
+    const failed=await app.evaluate(async()=>{
+      const {blob,save,keep}=repairFixture,revision=keep.revision;
+      const slice=blob.slice;
+      let attempts=0;
+      blob.slice=()=>{attempts++;throw Error("Read interrupted");};
+      try{return {saved:await save(-1)};}
+      catch{return {attempts,unchanged:keep.revision===revision};}
+      finally{blob.slice=slice;}
+    });
+    assert.deepEqual(failed,{attempts:1,unchanged:true});
+    assert.deepEqual(fs.readFileSync(page),original);
+    const restored=await app.evaluate(async()=>{
+      await repairFixture.save(2);
+      return repairFixture.load();
+    });
+    assert.deepEqual(restored,[2,...before.slice(1)]);
+    assert.deepEqual(entries(root,".bin"),keys);
+    verifyStore(root,keys);
+  }
+  await app.evaluate(async()=>{await repairFixture.store.forget(repairFixture.keep);delete window.repairFixture;});
+  assert.deepEqual(entries(root,".bin"),[]);
+  assert.deepEqual(app.problems,[]);
+});
+
+test("Recovery checks every changed strip, a shared typed view and a resized canvas",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const store=TypeRDesktop.recoveryV1,uid="edited-strips",keep={uid};
+    const edge=8*1024*1024;
+    const mask=new Uint8Array(edge+77);
+    const view=new DataView(mask.buffer,9,mask.byteLength-11);
+    const canvas=TypeRPhotoshop.newCanvas(20,27);
+    const used=new Map([[1,view],[2,canvas]]);
+    const record={uid,name:"Strips",at:0,mask};
+    const restore=async()=>{
+      if(!await store.save(record,used,null,keep,()=>true))throw Error("Save failed");
+      const local={uid},doc=await store.load({uid,rev:keep.revision},local,new Map());
+      const part=await store.loadPixels(local.pixels.get(1));
+      const image=await store.loadPixels(local.pixels.get(2));
+      const sample=[doc.mask[edge-1],doc.mask[edge],doc.mask.at(-3),part.getUint8(edge-10),
+        part.getUint8(edge-9),part.getUint8(part.byteLength-1),image.width,image.height];
+      image.width=0;
+      return sample;
+    };
+    const first=await restore();
+    mask[edge-1]=29;
+    canvas.width=31;
+    const before=await restore();
+    view.setUint8(edge-9,44);
+    mask[mask.length-3]=128;
+    const after=await restore();
+    await store.forget(keep);
+    return [first,before,after];
+  },null,60000);
+  assert.deepEqual(report,[[0,0,0,0,0,0,20,27],[29,0,0,29,0,0,31,27],[29,44,128,29,44,128,31,27]]);
+});

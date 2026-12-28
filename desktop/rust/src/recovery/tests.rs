@@ -141,3 +141,50 @@ fn links_are_never_followed_out_of_the_profile() {
     assert!(store.read_block(&key).is_err());
     assert!(commit(&store, &epoch, "link-doc", None, &[&key], b"bad").is_err());
 }
+
+#[test]
+fn a_damaged_block_never_supersedes_a_readable_page() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path());
+    let epoch = open(&store);
+    let first = write(&store, &epoch, b"previous pixels");
+    let uid = "repair-test";
+    let rev = commit(&store, &epoch, uid, None, &[&first], b"old").unwrap();
+    let original = fs::read(store.page(uid)).unwrap();
+    // A raw block exposes every bit. DEFLATE can ignore padding at the end.
+    let pixels = [7; 237];
+    let key = write(&store, &epoch, &pixels);
+    let file = store.block(&key);
+    let good = fs::read(&file).unwrap();
+    let mut broken = good.clone();
+    *broken.last_mut().unwrap() ^= 0x40;
+    assert_ne!(unpack(&broken, CHUNK).unwrap(), pixels);
+    let before = fs::metadata(&file).unwrap().modified().unwrap();
+    fs::rename(&file, temp.path().join("old-block")).unwrap();
+    fs::write(&file, broken).unwrap();
+    let output = fs::File::options().write(true).open(&file).unwrap();
+    #[cfg(unix)]
+    output.set_modified(before).unwrap();
+    #[cfg(not(unix))]
+    output
+        .set_modified(before - std::time::Duration::from_secs(8))
+        .unwrap();
+    drop(output);
+    assert!(commit(&store, &epoch, uid, Some(&rev), &[&key], b"bad").is_err());
+    assert_eq!(fs::read(store.page(uid)).unwrap(), original);
+    assert_eq!(store.read_block(&first).unwrap(), b"previous pixels");
+    assert_eq!(write(&store, &epoch, &pixels), key);
+    let updated = commit(&store, &epoch, uid, Some(&rev), &[&key], b"new").unwrap();
+    let second = fs::read(store.page(uid)).unwrap();
+    assert_eq!(store.read_block(&key).unwrap(), pixels);
+    fs::write(&file, &good[..good.len() - 1]).unwrap();
+    assert!(commit(&store, &epoch, uid, Some(&updated), &[&key], b"short").is_err());
+    store.reset();
+    let epoch = open(&store);
+    assert!(commit(&store, &epoch, uid, Some(&updated), &[&key], b"cold").is_err());
+    assert_eq!(fs::read(store.page(uid)).unwrap(), second);
+    fs::write(&file, good).unwrap();
+    let repaired = commit(&store, &epoch, uid, Some(&updated), &[&key], b"valid").unwrap();
+    assert_ne!(repaired, updated);
+    assert_eq!(store.read_block(&key).unwrap(), pixels);
+}

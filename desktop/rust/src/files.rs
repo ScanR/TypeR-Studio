@@ -114,7 +114,7 @@ fn info(key: &Key, path: &Path, folder: bool) -> Value {
     json!({"key":key, "name":name(path),"kind":if folder{"directory"}else{"file"}})
 }
 
-fn stamp(meta: &Metadata) -> String {
+pub(crate) fn stamp(meta: &Metadata) -> String {
     let ticks = meta
         .modified()
         .ok()
