@@ -77,11 +77,16 @@ test("Image Size and screentone display",async t=>{
       for(const [w,h,nw,nh,x=0,y=0] of surfaces){
         const src=new Uint32Array(w*h);
         const kinds=["mono","color","ink","translucent"];
+        if(w===2*nw&&h===2*nh)kinds.push("mask","clear","islands");
         if(nw>w&&nh>h&&w<256)kinds.push("grid","clear","rim");
         for(const kind of kinds){
           for(let i=0;i<src.length;i++){
             const v=seed=(Math.imul(seed,1664525)+1013904223)>>>0;
             src[i]=kind==="mono"?(v&255)*65793|0xff000000:kind==="color"?v|0xff000000:
+                kind==="mask"?v&0xff000000:
+                // Alternate transparent and black groups with a single
+                // coloured sample anywhere in the 8 by 2 source block.
+                kind==="islands"?(i%29===5?v:i%w<32?0:v&0xff000000):
                 kind==="grid"?(i%13<3?v|0xff000000:v&0xffffff):
                 kind==="clear"?v&0xffffff:
                 kind==="rim"?(i%w===0||i%w===w-1?0x0100ffff:v|0xff000000):
@@ -96,7 +101,7 @@ test("Image Size and screentone display",async t=>{
     },!!process.env.TYPER_LARGE_TESTS,90000);
     if(report.unsupported)return t.skip("No SIMD support in this WebView");
     assert.equal(report.diff,undefined);
-    assert.equal(report.pairs,process.env.TYPER_LARGE_TESTS?166:154);
+    assert.equal(report.pairs,process.env.TYPER_LARGE_TESTS?184:169);
     t.diagnostic(report.pairs+" comparisons, "+report.bytes+" bytes");
   });
   await t.test("Half-size sampling, all 1,021 four-pixel sums and one-pixel tails",async()=>{

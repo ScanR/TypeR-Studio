@@ -1,7 +1,7 @@
 //! Evaluate one Mitchell row filter for all four components in parallel.
 //! Saturating narrowing implements the same clamp as the scalar kernel.
 use super::{Cubic, Pixel};
-use crate::styles::packed::{associated, packed, unpack};
+use crate::styles::packed::{associated, packed, restore_rgba, unpack};
 pub(super) use crate::styles::packed::{bytes, restore};
 use core::arch::wasm32::*;
 
@@ -96,13 +96,22 @@ pub(super) fn quarter(a: &[Pixel], b: &[Pixel], dest: &mut [Pixel]) -> usize {
         };
         let (p, q, r, s) = (packed(a0), packed(a1), packed(b0), packed(b1));
         let opaque = v128_and(v128_and(p, q), v128_and(r, s));
-        if i32x4_all_true(u32x4_ge(opaque, u32x4_splat(0xff00_0000))) {
-            let bytes = u8x16_narrow_i16x8(half(p, r), half(q, s));
-            *px = unpack(bytes);
+        if !v128_any_true(v128_andnot(u32x4_splat(0xff00_0000), opaque)) {
+            *px = unpack(u8x16_narrow_i16x8(half(p, r), half(q, s)));
+            continue;
+        }
+        // Fully transparent samples have no visible colour, even when
+        // their hidden RGB bytes are nonzero. Black ink stays black at
+        // every opacity, so only its coverage needs averaging.
+        let any = v128_or(v128_or(p, q), v128_or(r, s));
+        if !v128_any_true(v128_and(any, u32x4_splat(0xff00_0000))) {
+            *px = [[0; 4]; 4];
+        } else if !v128_any_true(v128_and(any, u32x4_splat(0x00ff_ffff))) {
+            *px = unpack(u8x16_narrow_i16x8(half(p, r), half(q, s)));
         } else {
             let a = half(associated(p), associated(r));
             let b = half(associated(q), associated(s));
-            *px = unpack(u8x16_narrow_i16x8(a, b)).map(|p| restore(p, table));
+            *px = unpack(u8x16_narrow_i16x8(a, b)).map(|p| restore_rgba(p, table));
         }
     }
     batches * 4

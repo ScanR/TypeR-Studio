@@ -21,7 +21,8 @@ pub(crate) fn unpack(bytes: v128) -> [Pixel; 4] {
 // floating-point conversions for every pixel of a given colour. Build
 // the 64 KiB table once per raster workspace. Do not approximate
 // half-tone thresholds with integer division.
-static UNPREMULTIPLY: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+type Table = [u8; 65536];
+static UNPREMULTIPLY: std::sync::LazyLock<Box<Table>> = std::sync::LazyLock::new(|| {
     let mut table = vec![0; 65536];
     for alpha in 1..=255_u8 {
         let at = usize::from(alpha) << 8;
@@ -29,13 +30,20 @@ static UNPREMULTIPLY: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(||
             table[at + usize::from(value)] = straight([value, 0, 0, alpha])[0];
         }
     }
-    table
+    table.try_into().unwrap()
 });
 #[inline]
-pub(crate) fn restore([r, g, b, a]: Pixel, table: &[u8]) -> Pixel {
-    if a == 255 {
-        return [r, g, b, a];
+pub(crate) fn restore(p: Pixel, table: &Table) -> Pixel {
+    if p[3] == 255 {
+        p
+    } else {
+        restore_rgba(p, table)
     }
+}
+// Two bytes select an entry in the complete 256 by 256 table. This
+// path also covers an opaque pixel in a group with mixed coverage.
+#[inline]
+pub(crate) fn restore_rgba([r, g, b, a]: Pixel, table: &Table) -> Pixel {
     let offset = usize::from(a) << 8;
     let read = |x: u8| table[offset | usize::from(x)];
     [read(r), read(g), read(b), a]
@@ -55,6 +63,6 @@ pub(crate) fn associated(bytes: v128) -> v128 {
         normalize(u16x8_extmul_high_u8x16(colours, alpha)),
     )
 }
-pub(crate) fn bytes() -> &'static [u8] {
+pub(crate) fn bytes() -> &'static Table {
     &UNPREMULTIPLY
 }

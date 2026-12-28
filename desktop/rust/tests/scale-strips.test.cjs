@@ -150,7 +150,8 @@ test("Halving a scan reads each pair of rows once and preserves every visible co
       const samples=new Uint32Array(raw.data.buffer);
       for(let i=0;i<samples.length;i++){
         const colour=(Math.imul(i,94617913)^(i<<9))>>>0;
-        samples[i]=i%w<w/3?colour|0xff000000:colour;
+        const x=i%w;
+        samples[i]=x<w/4?colour|0xff000000:x<w/2?colour:x<w*3/4?colour&0xff000000:0;
       }
       ctx.putImageData(raw,0,0);
       const original=ctx.getImageData,visible=(data,i)=>i%4===3?data[i]:Math.round(data[i]*data[(i&~3)+3]/255);
