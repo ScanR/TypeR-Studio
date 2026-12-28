@@ -67,6 +67,16 @@ fn flood<const DIAGONAL: bool>(
     foreground: Option<&[u8]>,
     stack: &mut Vec<usize>,
 ) -> Bounds {
+    visit::<DIAGONAL, _>(labels, w, start, [u32::MAX, id], foreground, stack)
+}
+fn visit<const DIAGONAL: bool, Label: Copy + PartialEq>(
+    labels: &mut [Label],
+    w: usize,
+    start: usize,
+    [pending, id]: [Label; 2],
+    foreground: Option<&[u8]>,
+    stack: &mut Vec<usize>,
+) -> Bounds {
     let h = labels.len() / w;
     let mut bounds = Bounds {
         left: w,
@@ -75,17 +85,17 @@ fn flood<const DIAGONAL: bool>(
     };
     stack.push(start);
     while let Some(p) = stack.pop() {
-        if labels[p] != u32::MAX {
+        if labels[p] != pending {
             continue;
         }
         let y = p / w;
         let base = y * w;
         let mut left = p;
         let mut right = p + 1;
-        while left > base && labels[left - 1] == u32::MAX {
+        while left > base && labels[left - 1] == pending {
             left -= 1;
         }
-        while right < base + w && labels[right] == u32::MAX {
+        while right < base + w && labels[right] == pending {
             right += 1;
         }
         labels[left..right].fill(id);
@@ -118,10 +128,10 @@ fn flood<const DIAGONAL: bool>(
             let start = row * w + x0;
             let mut inside = false;
             for (dx, &label) in labels[start..row * w + x1].iter().enumerate() {
-                if !inside && label == u32::MAX {
+                if !inside && label == pending {
                     stack.push(start + dx);
                 }
-                inside = label == u32::MAX;
+                inside = label == pending;
             }
         }
     }
@@ -160,26 +170,27 @@ struct Workspace {
 }
 impl Workspace {
     fn split(&mut self, mask: &[u8], w: usize, h: usize, r: usize, least: usize) -> bool {
-        let group = if r > 0 {
+        // Only the current component needs a name. Reuse the dilated
+        // mask: 1 is pending, 2 belongs to the group being copied, and
+        // 0 is background or already consumed. The light-region map,
+        // which does need distinct IDs, remains independent.
+        let mut seeds = if r > 0 {
             grow(mask, w, h, r)
         } else {
-            Vec::new()
+            mask.iter().map(|&v| u8::from(v != 0)).collect()
         };
-        let seeds = if r > 0 { &group[..] } else { mask };
-        self.labels.clear();
-        self.labels
-            .extend(seeds.iter().map(|&v| if v == 0 { 0 } else { u32::MAX }));
         self.areas.clear();
         self.out.clear();
         let mut stack = Vec::new();
-        let mut id = 0;
         for start in 0..seeds.len() {
-            if self.labels[start] != u32::MAX {
+            if seeds[start] != 1 {
                 continue;
             }
-            id += 1;
-            let b = flood::<false>(&mut self.labels, w, start, id, Some(mask), &mut stack);
+            let b = visit::<false, _>(&mut seeds, w, start, [1, 2], Some(mask), &mut stack);
             if b.count < least || b.count == 0 {
+                // A rejected, thin outline may enclose a large region.
+                // Clear only connected pixels, independent of box area.
+                visit::<false, _>(&mut seeds, w, start, [2, 0], None, &mut stack);
                 continue;
             }
             let bw = b.right - b.left + 1;
@@ -194,7 +205,10 @@ impl Workspace {
             for (dy, line) in self.out[offset..].chunks_exact_mut(bw).enumerate() {
                 let at = (dy + b.top) * w + b.left;
                 for (x, v) in line.iter_mut().enumerate() {
-                    *v = u8::from(mask[at + x] != 0 && self.labels[at + x] == id);
+                    if seeds[at + x] == 2 {
+                        *v = u8::from(mask[at + x] != 0);
+                        seeds[at + x] = 0;
+                    }
                 }
             }
         }

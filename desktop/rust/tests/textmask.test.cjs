@@ -40,6 +40,29 @@ test("Local detection postprocessing",async t=>{
         return result;
       }
     };
+    window.splitEvaluation=()=>{
+      const tm=TypeRTextMask,w=117,h=95;
+      const mask=new Uint8Array(w*h);
+      for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+        const edge=Math.min(x,w-1-x,y,h-1-y);
+        if(edge%9===1||(edge>18&&x%3===0&&y%3===1))mask[y*w+x]=[1,2,127,255][(x+y)%4];
+      }
+      const initial=mask.slice();
+      let total=0;
+      try{
+        for(const link of [0,1,2,4,50]){
+          for(const least of [1,2,18,260,300,450,10000]){
+            TypeRDesktop.textMask=null;
+            const expected=tm.split(mask,w,h,link,least);
+            TypeRDesktop.textMask=counted;
+            verify(expected,tm.split(mask,w,h,link,least),"nested "+link+" "+least);
+            verify(initial,mask,"input");
+            total+=expected.length;
+          }
+        }
+        return total;
+      }finally{TypeRDesktop.textMask=real;}
+    };
     window.maskEvaluation=([w,h,mode,r,scoped])=>{
       const tm=TypeRTextMask;
       function run(impl){
@@ -62,6 +85,9 @@ test("Local detection postprocessing",async t=>{
       }finally{TypeRDesktop.textMask=real;}
     };
   },make.toString());
+  await t.test("Nested outlines, discarded specks and nonbinary source values",async()=>{
+    assert.ok(await app.evaluate(()=>splitEvaluation())>300);
+  });
   let result;
   const fixtures=[[1,1,"noise"],[55,1,"noise"],[1,91,"noise"],[111,139,"noise"],[320,123,"print"],
     [521,431,"screen"],[721,619,"print"],[417,530,"gray"],[256,261,"noise"]];
