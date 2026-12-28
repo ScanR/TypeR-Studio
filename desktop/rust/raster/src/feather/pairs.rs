@@ -19,9 +19,14 @@ impl Alpha for Pixel {
     }
     #[inline]
     fn pack(vals: v128) -> [Self; 8] {
-        u64x2_extract_lane::<0>(vals)
-            .to_le_bytes()
-            .map(|a| [0, 0, 0, a])
+        let zero = i32x4_splat(0);
+        let lo =
+            i8x16_shuffle::<16, 16, 16, 0, 16, 16, 16, 1, 16, 16, 16, 2, 16, 16, 16, 3>(vals, zero);
+        let hi =
+            i8x16_shuffle::<16, 16, 16, 4, 16, 16, 16, 5, 16, 16, 16, 6, 16, 16, 16, 7>(vals, zero);
+        // Two vectors hold exactly eight RGBA pixels. Every bit pattern
+        // is valid for [u8; 4] and no memory is shared with the caller.
+        unsafe { std::mem::transmute::<[v128; 2], [Pixel; 8]>([lo, hi]) }
     }
     #[inline]
     fn alpha(self) -> u8 {
@@ -180,30 +185,48 @@ fn line(
         let lo = |x| f32x4_convert_i32x4(u32x4_extend_low_u16x8(x));
         let hi = |x| f32x4_convert_i32x4(u32x4_extend_high_u16x8(x));
         let splat = f32x4_splat(centre);
+        // A maximum radius of 12 gives at most six pairs. Broadcast each
+        // coefficient once for the whole line, outside the pixel loop.
+        let empty = i32x4_splat(0);
+        let mut weights = [(0, empty, empty, empty, empty, empty); 6];
+        let weights = &mut weights[..pairs.len()];
+        for (tap, pair) in weights.iter_mut().zip(pairs) {
+            *tap = (
+                pair.near * step,
+                u8x16_splat(pair.left as u8),
+                u8x16_splat((256 - pair.left) as u8),
+                u8x16_splat(pair.right as u8),
+                u8x16_splat((256 - pair.right) as u8),
+                f32x4_splat(pair.weight),
+            );
+        }
         for start in (0..width).step_by(16) {
             let load = |i: usize| v128_load(src.as_ptr().add(i).cast());
             let j = start + r;
-            let z = load(j);
-            let u = u16x8_extend_low_u8x16(z);
-            let v = u16x8_extend_high_u8x16(z);
-            let mut a = f32x4_mul(lo(u), splat);
-            let mut b = f32x4_mul(hi(u), splat);
-            let mut c = f32x4_mul(lo(v), splat);
-            let mut d = f32x4_mul(hi(v), splat);
-            for pair in pairs {
-                let t = pair.near * step;
-                let weight = f32x4_splat(pair.weight);
-                let tap = |x, y, f: u32| {
-                    let p = u8x16_splat(f as u8);
-                    let q = u8x16_splat((256 - f) as u8);
+            let zero = f32x4_splat(0.);
+            let (mut a, mut b, mut c, mut d) = if centre == 0. {
+                (zero, zero, zero, zero)
+            } else {
+                let z = load(j);
+                let u = u16x8_extend_low_u8x16(z);
+                let v = u16x8_extend_high_u8x16(z);
+                (
+                    f32x4_mul(lo(u), splat),
+                    f32x4_mul(hi(u), splat),
+                    f32x4_mul(lo(v), splat),
+                    f32x4_mul(hi(v), splat),
+                )
+            };
+            for &(t, lp, lq, rp, rq, weight) in weights.iter() {
+                let tap = |x, y, p, q| {
                     let combine = |a, b| u16x8_shr(i16x8_add(i16x8_add(a, b), u16x8_splat(8)), 4);
                     (
                         combine(u16x8_extmul_low_u8x16(q, x), u16x8_extmul_low_u8x16(p, y)),
                         combine(u16x8_extmul_high_u8x16(q, x), u16x8_extmul_high_u8x16(p, y)),
                     )
                 };
-                let (l0, l1) = tap(load(j - t), load(j - t - step), pair.left);
-                let (r0, r1) = tap(load(j + t), load(j + t + step), pair.right);
+                let (l0, l1) = tap(load(j - t), load(j - t - step), lp, lq);
+                let (r0, r1) = tap(load(j + t), load(j + t + step), rp, rq);
                 let u = i16x8_add(l0, r0);
                 let v = i16x8_add(l1, r1);
                 a = f32x4_add(a, f32x4_mul(lo(u), weight));
