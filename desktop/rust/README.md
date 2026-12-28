@@ -15,6 +15,8 @@ npm ci
 npm run start:rust
 ```
 
+Dans une compilation avec `--features automation`, `TYPER_TEST_EDITOR` (produit par `node scripts/editor.cjs <fichier>`), `TYPER_TEST_RASTER` et `TYPER_TEST_SITE` remplacent le pont, le module de dessin et les fichiers du site sans nouvelle édition de liens.
+
 Pour une compilation rapide avec symboles de développement, utiliser `cd desktop/rust && cargo run --locked` depuis la racine du dépôt. La version optimisée destinée à la distribution est compilée avec `npm run dist:rust` depuis `desktop`. Les résultats se trouvent dans `desktop/rust/dist`. Le script ne publie rien.
 
 | Système | Prérequis et résultat |
@@ -66,6 +68,7 @@ Les deux éditions comprennent le même lien `typer-studio:` et le même protoco
 | `src/indesign/` | Lecture et création des planches, blocs, styles et liens IDML. La réécriture ciblée conserve les éléments XML, images et fichiers privés qui n’ont pas été modifiés. |
 | `layout/` | Césure, retours à la ligne, écriture verticale, sens de lecture, position des caractères et des curseurs. Le calcul du texte vertical est également utilisé par le lecteur IDML natif. |
 | `raster/` | Rust compilé en WebAssembly pour les opérations synchrones en plein tracé ou dans un worker. Pinceaux, retouche, effets, couleurs, lettrage, tracés et placement des onomatopées, déformations, bulles, perspective, masques de texte, redimensionnement, détection des trames, pixels PSD et matériaux Clip Studio. Les deux versions avec et sans SIMD partagent un même flux compressé. |
+| `bridge/crew.js` | Quatre threads Rust au plus, appelés de façon synchrone par l’éditeur. Le fil de la page lit et écrit les bandes du canevas pendant que les threads calculent. Ils démarrent avec la première page et s’arrêtent après six secondes sans travail. Sans mémoire partagée, les mêmes noyaux restent sur un seul fil et donnent les mêmes pixels. |
 | `glyphs/` | Mise en forme, mesures et tracé des lettres en Rust et WebAssembly sur Mac et Linux. Les quatre polices livrées sont disponibles hors ligne. Les styles et alphabets non pris en charge passent par le moteur de texte de la plateforme. |
 | `src/presets/` | Lecture et écriture des actions Photoshop, des styles et des nuanciers. Les bibliothèques de styles s’ouvrent sans charger les pixels des motifs intégrés. |
 | `src/fonts/fixer/system.rs` | Certaines variantes de PingFang n’exposent pas de contours TrueType ou CFF. Dans ce cas, le moteur conserve les tables de mise en page et demande à [Core Text](https://developer.apple.com/documentation/coretext/ctfontcreatepathforglyph%28_%3A_%3A_%3A%29) le tracé des glyphes utilisés. Le cache reste en mémoire. |
@@ -78,6 +81,8 @@ Les deux éditions comprennent le même lien `typer-studio:` et le même protoco
 Le chargement des assets suit la liste de `desktop/scripts/site-files.js`. Le build vérifie la version commune dans `package.json` et `Cargo.toml`, compresse les ressources avec Brotli et compile les bibliothèques WebAssembly avec le verrou Cargo du projet. Les options de la version de production activent l’optimisation entre modules, une seule unité de génération de code et le retrait des symboles.
 
 L’éditeur envoie le minimum de données nécessaire à chaque opération. Les traitements longs s’exécutent sur des fils de calcul séparés. Pour les gestes synchrones, les modules WebAssembly utilisent des tuiles et des buffers réutilisables. Le site conserve ses implémentations de référence pour les formats et les tailles non pris en charge par une accélération. Le fichier du fournisseur ag-psd reste intact. L’adaptation de son écriture au contenu comprimé par Rust est limitée à une empreinte connue. Un changement de version désactive cette optimisation jusqu’à sa revalidation.
+
+Un scan JPEG est décodé par bandes. Chaque bande part vers la page dès qu’elle est prête, avec ses seuls canaux utiles, et s’affiche pendant le décodage des suivantes. Une rotation ou une réduction de grande page reste dans le processus graphique : l’intérieur vient du filtre simple de WebKit, comparé au noyau au démarrage, et les quatre bords sont recalculés exactement à partir de bandes de seize pixels. Un agrandissement utilise le filtre cubique du noyau.
 
 Le chemin rapide des enregistrements locaux commence à 262 144 pixels. L’éditeur utilise une transaction exclusive et retient jusqu’à 256 Mio de données compressées dans le processus natif, toutes fenêtres confondues. Les blocs supplémentaires sont renvoyés au code de l’éditeur. Un montage qui ne tient pas dans le budget ou un document incompatible repasse par l’encodeur en mémoire. Les copies d’originaux non modifiés par lots conservent les octets du fichier, y compris les ressources inconnues. Le contrôle direct des lignes se limite aux formats bruts et PackBits pris en charge.
 
@@ -93,6 +98,7 @@ La commande de prélèvement à l’écran utilise [NSColorSampler](https://deve
 
 * `TYPER_NO_UPDATE=1` suspend les vérifications automatiques. `TYPER_UPDATE_SITE` permet de choisir un miroir HTTPS du contenu signé ou une origine HTTP de boucle locale. La clé publique reste celle de Studio.
 * `TYPER_SYSTEM_REFRESH=1` garde la cadence de WebKit sur Mac. Par défaut, l’éditeur cherche une préférence privée de WebKit pour utiliser les écrans rapides. Les sélecteurs sont vérifiés avant utilisation et le réglage reste limité à la fenêtre d’édition. Pour exclure ce code de la compilation, passer `--no-default-features` à Cargo. La présence d’une API privée doit être prise en compte avant toute distribution par un store.
+* Trois réglages de JavaScriptCore sont transmis au démarrage de la page (`ENGINE` dans `src/main.rs`). Ils autorisent la mémoire partagée entre threads, limitent les déchets conservés entre deux nettoyages et gardent tous les noyaux WebAssembly sur leur chemin rapide. Le Finder les lit dans `Info.plist`. L’exécutable lancé directement se relance une fois avec eux. Une version de WebKit qui les ignore perd seulement ces gains. `TYPER_ONE_THREAD=1` les désactive pour un essai.
 * `TYPER_LOCAL_AI_DIR` déplace le stockage du moteur local. `TYPER_PHOTOSHOP_DIRS` limite la recherche des réglages du panneau à des répertoires absolus et `TYPER_DISCORD_ID` change l’identifiant public de l’application Discord.
 
 ### Mises à jour

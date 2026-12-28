@@ -16,6 +16,15 @@ node scripts/bundle-mac.cjs --production --bench
 
 Pour utiliser un paquet déjà construit, passer son chemin absolu à `instrument-electron.cjs`. Sur Intel, adapter `--arm64` et le chemin du répertoire au processeur. La construction de mesure Rust ajoute le pilote à la même configuration d’optimisation que la version distribuable. Pour le poids sur disque, utiliser la version de production **sans** `--bench` et le paquet Electron d’origine.
 
+Pour tout mesurer et obtenir la liste de ce qui reste derrière Electron :
+
+```sh
+node benchmarks/suite.cjs 3 reports/suite
+node benchmarks/verdict.cjs reports/suite --all
+```
+
+`verdict.cjs` compare les médianes. Un écart est signalé au-delà de 3 % et d’une milliseconde (la résolution de l’horloge de WebKit), ou de 4 Mio. Une étape d’une opération plus longue est marquée `~` quand l’opération entière est devant. C’est aussi le cas de `deltaMiB`, déjà compris dans le pic, et du temps processeur des scénarios de `editor.cjs`, qui contient la fabrication de leurs images. Laisser l’écran allumé pendant toute la durée.
+
 Lancer les mesures en série. Garder la même résolution, le même facteur d’échelle et le même mode d’alimentation. Ne pas exécuter d’autre build ou d’essai graphique pendant les relevés. Le premier argument est le nombre de répétitions par application. Le deuxième est le fichier de résultats.
 
 ```sh
@@ -52,7 +61,8 @@ Pour cibler un problème, ajouter les noms de scénarios à la dernière command
 * `save.cjs` mesure trois écritures successives sur le même fichier PSD de 2 400 × 3 500, avec une image, un fond et 60 dialogues. Trois scénarios distincts couvrent l’image couleur, l’image monochrome dans un document RVB et les niveaux de gris. Le premier temps comprend l’encodage et l’écriture. Le second fait la moyenne de deux sauvegardes après modification d’un dialogue. Le contrôle relit le scan entier et le dernier dialogue hors chronomètre. Les octets de l’ensemble du document peuvent différer car les deux moteurs de rendu dessinent le texte différemment.
 * `batch.cjs` copie 24 fichiers distincts, dont huit PSB, avec la commande Enregistrement par lots. L’horloge part à la validation du dialogue et s’arrête quand l’éditeur signale la fin. La comparaison de tous les octets d’entrée et de sortie a lieu ensuite. Les copies peuvent utiliser le partage des blocs du système de fichiers.
 * `session.cjs` produit quatre calques de 1 800 × 2 400 pixels, un masque et 64 traits de pinceau. Les deux applications déclenchent la sauvegarde juste après la dernière action et interrogent le même indicateur de fin avec un délai de 2 ms entre deux lectures. Le premier temps comprend le travail d’affichage encore en attente. Six ajouts de calque vides mesurent ensuite le coût incrémental. Une seconde ouverture du profil mesure le temps du lancement jusqu’au retour du document. Le contrôle porte sur les empreintes des calques et de la sélection, la position dans l’historique et le partage des traits entre états.
-* `scale` chronomètre la commande Taille de l’image jusqu’à la lecture des pixels et précise la durée de la commande seule (`submitMs`). La réduction à 50 % est comparée octet par octet. Pour les rapports fractionnaires et l’agrandissement, le banc vérifie aussi les dimensions et la couverture d’encre (écart maximal de 0,01 %). Le test dédié mesure les écarts locaux sur chaque composante.
+* `scale` et `transform` laissent la page affichée 650 ms avant la commande, comme après une ouverture réelle. Sans cela, la mesure contient la fin de l’envoi de la page au processus graphique.
+* `scale` chronomètre la commande Taille de l’image jusqu’à la lecture des pixels et précise la durée de la commande seule (`submitMs`). Une réduction peut s’écarter d’un niveau d’arrondi. Le banc vérifie les dimensions et la couverture d’encre (écart maximal de 0,01 %). Le test dédié mesure les écarts locaux sur chaque composante.
 * Les benchmarks de traitement calculent des empreintes SHA-256 hors des intervalles de calcul. Le détail de chaque scénario détermine ce qui est comparé, par exemple les pixels, le masque ou le texte. Les exportations avec compression destructive et les PSD contenant des métadonnées peuvent avoir des tailles différentes. Les tests de décodage et d’interopérabilité sont détaillés dans [TESTS.md](../TESTS.md).
 * La résolution de l’horloge de WebKit est souvent d’une milliseconde. Une valeur nulle signifie que l’opération se situe sous le seuil de mesure. Le résultat ne permet pas de calculer un facteur d’accélération pour cette opération.
 * Les charges `layers` et `imported` distinguent deux usages de la même page de 1 280 × 1 704 pixels. `layers` compose des canevas en mémoire et change l’opacité. `imported` rouvre deux fois un PSD comportant six calques avec cinq modes de fusion. Le chronomètre part du tampon PSD et s’arrête à la lecture des pixels affichés. La préparation du fichier et le délai jusqu’à la deuxième image sont indiqués séparément. Chaque série comprend vingt rafraîchissements partiels, avec vérification des pixels.

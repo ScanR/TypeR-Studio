@@ -21,6 +21,8 @@ module.exports=async function resizeScan(data){
     const read=performance.now();
     out.submitMs=submitted-ready;out.resizeMs=read-ready;out.ms=read-first;
     out.hash=await hash(pixels);
+    out.ink=0;
+    for(let i=0;i<pixels.length;i+=4)out.ink+=255-pixels[i];
     ops.undo();
     if(doc.width!==2400||doc.height!==3500)throw Error("Undo failed");
     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));

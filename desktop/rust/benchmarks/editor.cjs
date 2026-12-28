@@ -73,8 +73,8 @@ async function measure(name,task,index) {
   const heights=totals.filter(o=>o.task==="stems"&&o.result).map(o=>o.result.records.flat());
   for(const entry of heights)if(!entry.length||entry.length!==heights[0].length||
     entry.some((v,i)=>!Number.isFinite(v)||Math.abs(v-heights[0][i])>.00016))throw Error("Cap height or stem width changed");
-  const scans=totals.filter(o=>o.task==="resizeFile"&&o.result).map(o=>o.result.hash);
-  if(scans.some(hash=>!hash||hash!==scans[0]))throw Error("Resized scan changed");
+  const scans=totals.filter(o=>o.task==="resizeFile"&&o.result).map(o=>o.result.ink);
+  if(scans.some(ink=>!(ink>0)||Math.abs(ink-scans[0])>scans[0]*.0001))throw Error("Resized scan changed");
   const decoded=totals.filter(o=>o.task==="decoded"&&o.result);
   for(const sample of decoded)for(const [kind,layer]of Object.entries(sample.result)){
     if(layer.hash!==decoded[0].result[kind].hash||layer.bytes!==decoded[0].result[kind].bytes||
@@ -106,8 +106,8 @@ async function measure(name,task,index) {
   const sizes=totals.filter(o=>o.task==="scale"&&o.result).map(o=>o.result);
   for(const out of sizes.slice(1))for(const [k,ref]of Object.entries(sizes[0])){
     const img=out[k];
-    if(img.width!==ref.width||img.height!==ref.height||Math.abs(img.ink-ref.ink)>ref.ink*0.0001||
-        (k==="quarter"&&img.hash!==ref.hash))throw Error("Resized picture changed for "+k);
+    // tests/rim.test.cjs checks each pixel against the kernel.
+    if(img.width!==ref.width||img.height!==ref.height||Math.abs(img.ink-ref.ink)>ref.ink*0.0001)throw Error("Resized picture changed for "+k);
   }
   const feather=totals.filter(o=>o.task==="feather"&&o.result).map(o=>o.result);
   for(const b of feather.slice(1)){

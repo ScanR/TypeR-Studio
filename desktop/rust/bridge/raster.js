@@ -1051,7 +1051,7 @@
   }
   // The low quality of WebKit is the plain texture unit which the kernel
   // reproduces. A page is then reduced without leaving the graphics
-  // process, one level away at most, where a sum falls between two values.
+  // process, one level away where a sum falls between two values.
   // Never use a higher quality: once a page has been displayed it is drawn
   // from filtered copies, up to 79 levels away. The running system is
   // checked against the kernel, which remains for anything else.
@@ -1240,6 +1240,30 @@
       proof(repair);
       return true;
     }
+    // Disjoint boxes around the four sides, one band of rows at a time.
+    // Only these parts of the sheet have to be put on the picture.
+    function outline([a,b,c,d,e,f],w,h,width,height){
+      const corners=[[e,f],[a*w+e,b*w+f],[a*w+c*h+e,b*w+d*h+f],[c*h+e,d*h+f]],boxes=[],step=96,reach=4;
+      for(let top=0;top<height;top+=step){
+        const bottom=Math.min(height,top+step),spans=[];
+        for(let i=0;i<4;i++){
+          const [x0,y0]=corners[i],[x1,y1]=corners[(i+1)%4];
+          const low=top-reach,high=bottom+reach;
+          if(Math.max(y0,y1)<low||Math.min(y0,y1)>high)continue;
+          const at=y=>Math.abs(y1-y0)<1e-6?x0:x0+(x1-x0)*Math.max(0,Math.min(1,(y-y0)/(y1-y0)));
+          const ends=Math.abs(y1-y0)<1e-6?[x0,x1]:[at(low),at(high)];
+          spans.push([Math.max(0,Math.floor(Math.min(...ends))-reach),Math.min(width,Math.ceil(Math.max(...ends))+reach)]);
+        }
+        spans.sort((p,q)=>p[0]-q[0]);
+        let last;
+        for(const [left,right]of spans){
+          if(right<=left)continue;
+          if(last&&left<=last[2])last[2]=Math.max(last[2],right);
+          else boxes.push(last=[left,top,right,bottom]);
+        }
+      }
+      return boxes;
+    }
     // The plain filter of WebKit is the one of the kernel, except for the
     // pixels crossed by a side, where each has its own antialiasing. Draw
     // the picture inside the graphics process and put exact sides on it.
@@ -1272,13 +1296,14 @@
           ctx.setTransform(...matrix);
           ctx.drawImage(source,sx,sy,w,h,0,0,w,h);
           ctx.resetTransform();
+          const boxes=outline(matrix,w,h,width,height);
           for(const pass of ["destination-out","lighter"]){
             gl.uniform1i(at.erase,pass==="lighter"?0:1);
             gl.clearColor(0,0,0,0);
             gl.clear(gl.COLOR_BUFFER_BIT);
             gl.drawArrays(gl.TRIANGLES,0,3);
             ctx.globalCompositeOperation=pass;
-            ctx.drawImage(sheet,0,0);
+            for(const [x,y,right,bottom]of boxes)ctx.drawImage(sheet,x,y,right-x,bottom-y,x,y,right-x,bottom-y);
           }
         }finally{ctx.restore();}
         proof(repair);
