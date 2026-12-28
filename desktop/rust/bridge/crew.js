@@ -7,13 +7,14 @@ const crew=(()=>{
   const FREE=0,READY=1,BUSY=2,DONE=3,FAILED=4;
   // Each slot holds a small program: planes to fill, exports to call, and
   // the plane to hand back. Offsets are relative to the slot's own bytes.
-  function execute(api,buffer,slot,names,layout){
+  function execute(api,buffer,slot,names,layout,local=false){
     const [ints,head,steps,slots]=layout;
     const info=new Int32Array(buffer,(head+slot*ints)*4,ints);
     const base=info[1],n=info[2];
     const program=new Float64Array(buffer,(head+slots*ints)*4+slot*steps*8,steps);
     const target=(plane,count,size)=>{
       const at=api.plane(plane,count);
+      if(!at)throw Error("Band plane unavailable");
       return new Uint8Array(api.memory.buffer,at,size);
     };
     for(let i=0;i<n;){
@@ -29,7 +30,11 @@ const crew=(()=>{
       }
     }
     const size=info[4];
-    new Uint8Array(buffer,base+info[3],size).set(target(info[5],size/4,size));
+    const view=target(info[5],size/4,size);
+    // Keep a page-thread result in this instance. In particular a timed
+    // out worker may still be copying into the shared output slot.
+    if(local)return new Uint8ClampedArray(view.buffer,view.byteOffset,size);
+    new Uint8Array(buffer,base+info[3],size).set(view);
     return true;
   }
   // WebKit compiles a kernel for speed only after it has run for a while.
@@ -172,11 +177,12 @@ const crew=(()=>{
     };
     const table=s=>(HEAD+SLOTS*INTS)*4+s*STEPS*8;
     const take=s=>{
-      try{return execute(api,buffer,s,names,layout);}catch{return false;}
+      try{return execute(api,buffer,s,names,layout,true);}catch{return false;}
     };
     const settle=(s,done)=>{
       const at=HEAD+s*INTS;
-      if(done&&okay)finish(own[s],new Uint8Array(buffer,board[at+1]+board[at+3],board[at+4]));
+      if(done&&okay)finish(own[s],done===true?
+        new Uint8Array(buffer,board[at+1]+board[at+3],board[at+4]):done);
       else okay=false;
       own[s]=-1;
       Atomics.store(board,at,FREE);

@@ -1024,11 +1024,15 @@ const firstThumbs=new WeakMap();
   // Put computed bands on a canvas. The staging array is reused, since a
   // canvas never accepts shared memory.
   function bandPainter(ctx,width,limit){
-    const stage=new Uint8ClampedArray(limit);
+    let stage;
     return (bytes,y)=>{
-      const part=stage.subarray(0,bytes.length);
-      part.set(bytes);
-      ctx.putImageData(new ImageData(part,width,bytes.length/(4*width)),0,y);
+      if(!(bytes instanceof Uint8ClampedArray)){
+        stage??=new Uint8ClampedArray(limit);
+        const part=stage.subarray(0,bytes.length);
+        part.set(bytes);
+        bytes=part;
+      }
+      ctx.putImageData(new ImageData(bytes,width,bytes.length/(4*width)),0,y);
     };
   }
   // Compute a picture on every thread, band by band. `rows` comes from the
@@ -1053,7 +1057,8 @@ const firstThumbs=new WeakMap();
     if(overlap?sw*sh>24*1024*1024:own>16*1024*1024)return false;
     const part=Math.max(1,Math.ceil(1048576/sw));
     const paint=bandPainter(ctx,w,4*w*step);
-    return crew.run(api,{count:bands.length,size:overlap?size:size+own,
+    let painted=false;
+    const complete=crew.run(api,{count:bands.length,size:overlap?size:size+own,
       common:overlap&&{bytes:4*sw*sh,parts:Math.ceil(sh/part),needs:i=>Math.ceil(bands[i][3]/part),
         load:(i,view)=>view.set(src.getImageData(0,i*part,sw,Math.min(part,sh-i*part)).data,4*sw*i*part)},
       prepare(i,job){
@@ -1064,8 +1069,12 @@ const firstThumbs=new WeakMap();
         kernel(job,y,end);
         job.output(1,4*w*(end-y));
       },
-      finish:(i,bytes)=>paint(bytes,bands[i][0])
+      finish(i,bytes){painted=true;paint(bytes,bands[i][0]);}
     });
+    // Workers paint out of order. If even the single-threaded retry
+    // fails, the editor draws with source-over on this same canvas.
+    if(!complete&&painted)ctx.clearRect(0,0,w,h);
+    return complete;
   }
   // Page-sized canvases would otherwise need two additional full copies
   // in WebAssembly. A strip includes its own filter halo. On an accelerated

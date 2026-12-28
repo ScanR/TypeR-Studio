@@ -96,3 +96,91 @@ test("The editor stays exact without shared memory",async t=>{
   for(const row of report)assert.deepEqual([row.done,row.different,row.shuffled],[true,0,false]);
   assert.deepEqual(app.problems,[]);
 });
+
+for(const action of ["scale","turn"]){
+  test("A failed "+action+" leaves no worker pixels for the canvas fallback",{skip:process.platform==="win32"},async t=>{
+    const app=await open(t);
+    const report=await app.evaluate(action=>{
+      const w=1024,h=1380,width=action==="turn"?1794:1332,height=action==="turn"?1332:1794;
+      const input={
+        getContextAttributes:()=>({willReadFrequently:true}),
+        getImageData:(x,y,w,h)=>({data:new Uint8ClampedArray(w*h*4).fill(127)})
+      };
+      // The first band succeeds. Subsequent writes fail both in the
+      // crew and in the synchronous retry. The caller will draw on top.
+      const rows=new Uint8Array(height);
+      let writes=0,clears=0;
+      const ctx={
+        putImageData(image,x,y){
+          if(writes++)throw Error("Image upload interrupted");
+          rows.fill(1,y,y+image.height);
+        },
+        clearRect(x,y,w,h){clears++;rows.fill(0,y,y+h);}
+      };
+      const source={width:w,height:h,getContext:()=>input},target={width,height,getContext:()=>ctx};
+      const d=TypeRDesktop;
+      const ok=action==="turn"?d.transformPicture(source,target,0,0,0,0,w,h,[0,1.3,-1.3,0,1794,0]):
+        d.scalePicture(source,target,0,0,width,height);
+      return {ok,writes,clears,left:rows.reduce((s,n)=>s+n,0)};
+    },action);
+    t.diagnostic(JSON.stringify(report));
+    assert.equal(report.ok,false);
+    assert.ok(report.writes>=3);
+    assert.equal(report.left,0);
+    assert.deepEqual(app.problems,[]);
+  });
+}
+
+// Simulate ownership changes between the page and a worker without
+// timing assumptions. A delayed worker can still be writing its slot
+// when the page computes the band again in its own WebAssembly instance.
+test("A late worker cannot overwrite the page's retry",()=>{
+  const vm=require("node:vm"),fs=require("node:fs"),path=require("node:path");
+  const source=fs.readFileSync(path.join(__dirname,"../bridge/crew.js"),"utf8");
+  for(const mode of ["ready","failed","timeout"]){
+    let elapsed=0,active,closed=false;
+    const fake=Object.create(Atomics);
+    fake.store=(board,at,state)=>{
+      if(at>=16&&state===1){
+        active={board,at};
+        if(mode==="timeout")state=2;
+        if(mode==="failed")state=4;
+      }
+      return Atomics.store(board,at,state);
+    };
+    class Worker{
+      postMessage({memory}){Atomics.add(new Int32Array(memory.buffer),2,1);}
+      terminate(){closed=true;}
+    }
+    const crew=vm.runInNewContext(source+"\ncrew",{
+      WebAssembly:{Memory:WebAssembly.Memory,Module:{exports:()=>[{kind:"function",name:"wash"}]}},
+      performance:{now:()=>elapsed+=2000},navigator:{hardwareConcurrency:1},
+      Worker,Atomics:fake,Blob,URL:{createObjectURL:()=>"worker"},addEventListener(){},
+      setTimeout:()=>1,clearTimeout(){}
+    });
+    crew.enlist({});
+    const bytes=Uint8Array.of(10,20,30,40);
+    const memory=new WebAssembly.Memory({initial:1});
+    const api={memory,plane:id=>id?32:16,wash(){
+      const pix=new Uint8Array(memory.buffer);
+      for(let i=0;i<4;i++)pix[32+i]=pix[16+i]+1;
+      return 1;
+    }};
+    const image=[];
+    const ok=crew.run(api,{count:1,size:64,
+      prepare(i,job){job.input(0,1,bytes);job.size(1,1);job.call("wash");job.output(1,4);},
+      finish(i,pixels){
+        const {board,at}=active;
+        if(mode==="timeout"){
+          const output=board[at+1]+board[at+3];
+          new Uint8Array(board.buffer,output,4).fill(0);
+        }
+        image.push(...pixels);
+      }
+    });
+    assert.equal(ok,true);
+    assert.deepEqual(image,[11,21,31,41],mode);
+    assert.equal(closed,mode==="timeout");
+    assert.equal(crew.present(),mode!=="timeout");
+  }
+});
