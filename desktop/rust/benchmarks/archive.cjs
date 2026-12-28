@@ -51,6 +51,28 @@ async function writeBook(){
   if(app.doc.name!=="000.psd"||TypeRPhotoshop.isDirty(app.doc))throw Error("Failed to save");
   return ms;
 }
+async function nextPage(n){
+  const before=performance.now();
+  await TypeRApp.goToPage(n);
+  const ms=performance.now()-before;
+  const {doc}=TypeRPhotoshop.app;
+  if(doc.name!==String(n).padStart(3,"0")+".psd"||!doc.handle?.archive)throw Error("Page did not change");
+  return ms;
+}
+async function pagePixels(){
+  const {state}=TypeRPhotoshop.app.doc;
+  const layer=state.layers.find(l=>l.bitmap||l.raw?.canvas);
+  const canvas=layer?.bitmap||layer?.raw?.canvas;
+  if(canvas?.width!==1024||canvas?.height!==1536)throw Error("Missing chapter pixels");
+  const {data}=canvas.getContext("2d").getImageData(0,0,canvas.width,canvas.height);
+  // Canvas readback can round an unpremultiplied component differently.
+  // Compare displayed colour and require every alpha to match.
+  for(let i=0;i<data.length;i+=4){
+    const a=data[i+3];
+    for(let c=0;c<3;c++)data[i+c]=Math.round(data[i+c]*a/255);
+  }
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),x=>x.toString(16).padStart(2,"0")).join("");
+}
 async function run(name,index){
   const tmp=workspace();let app,stop;
   try{
@@ -69,6 +91,13 @@ async function run(name,index){
     const saveMs=await app.evaluate(writeBook,null,90000);
     const write=await stop();stop=null;
     const final=app.memory();
+    // Leave the original byte read, save and their memory windows intact.
+    stop=await monitor(final.processes.map(p=>p.pid));
+    const nextMs=await app.evaluate(nextPage,1,90000);
+    const lastMs=await app.evaluate(nextPage,pages-1,90000);
+    const turn=await stop();stop=null;
+    const end=app.memory();
+    const pageHash=await app.evaluate(pagePixels,null,30000);
     const {execFileSync}=require("node:child_process");
     const verify=rar?"unrar":"unzip";
     execFileSync(verify,rar?["t","-idq",target]:["-tq",target]);
@@ -77,6 +106,7 @@ async function run(name,index){
     assert.deepEqual(app.problems,[]);
     return {name,index,format:rar?"rar":"zip",pages,bytes,openMs:ms,readMs,saveMs,hash,baselineMiB:mem.physical/1048576,
       importPeakMiB:open.peak/1048576,savePeakMiB:write.peak/1048576,
+      nextMs,lastMs,pageHash,turnPeakMiB:turn.peak/1048576,cpuTurnMs:(end.cpu_ns-final.cpu_ns)/1e6,
       cpuOpenMs:(after.cpu_ns-mem.cpu_ns)/1e6,cpuSaveMs:(final.cpu_ns-after.cpu_ns)/1e6,errors:app.problems};
   }finally{try{if(stop)await stop();if(app)await app.close();}finally{tmp.remove();}}
 }
@@ -91,4 +121,5 @@ async function run(name,index){
     fs.writeFileSync(report,JSON.stringify({samples},null,2)+"\n");
   }
   assert.equal(new Set(samples.map(sample=>sample.hash)).size,1,"Archive members differ between applications");
+  assert.equal(new Set(samples.map(sample=>sample.pageHash)).size,1,"Displayed archive pages differ between applications");
 })().catch(error=>{console.error(error);process.exitCode=1;});
