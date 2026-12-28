@@ -15,11 +15,12 @@
   // remains a real, immutable File with the browser's slice/clone semantics.
   desktop.psdSource=(file,grant,saved=false)=>{
     if(!window.TypeRPSD?.readIndexed||(!saved&&file.size<1048576)||typeof FinalizationRegistry!=="function")return;
+    const size=file.size;
     Object.defineProperties(file,{
-      arrayBuffer:{value:async()=>(await desktop.sourceBlob(file)).arrayBuffer()},
+      arrayBuffer:{configurable:true,value:()=>sourceBytes(grant,0,size)},
       slice:{value:(start,end)=>({arrayBuffer:async()=>{
-        if(start>=0&&end>=start&&end<=file.size&&end-start<=64*1024*1024)
-          return (await call("fs/read",{...grant,offset:start,length:end-start})).buffer;
+        if(Number.isInteger(start)&&Number.isInteger(end)&&start>=0&&end>=start&&end<=size)
+          return sourceBytes(grant,start,end-start);
         return (await desktop.sourceBlob(file)).slice(start,end).arrayBuffer();
       }})}
     });
@@ -28,7 +29,7 @@
   const dispose=id=>call("decode/psd-release",{snapshot:id}).catch(()=>{});
   const originals=typeof FinalizationRegistry==="function"?new FinalizationRegistry(dispose):null;
   const sourceParts=new WeakMap();
-  function pinnedOriginal(snapshot){
+  function pinnedOriginal(snapshot,size){
     const original={
       snapshot,
       slice(start,end){
@@ -36,8 +37,14 @@
         // untouched compressed channel, even after an atomic Save As.
         const pinned=this;
         const part={async arrayBuffer(){
-          const bytes=await call("decode/psd-range",{snapshot:pinned.snapshot,start,end});
-          return bytes.buffer;
+          if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||
+             start<0||end<start||end>size)throw new DOMException("PSD","DataError");
+          // Keep the original alive through the last range read. Release
+          // belongs to the finalizer of this snapshot, not its slices.
+          const id=pinned.snapshot;
+          const bytes=await sourceBytes(pinned,start,end-start);
+          if(pinned.snapshot!==id)throw new DOMException("PSD","NotReadableError");
+          return bytes;
         }};
         sourceParts.set(part,{pinned,start,end});
         return part;
@@ -148,7 +155,7 @@
       },
       async snapshot(){
         if(!writer.file)return;
-        try{return pinnedOriginal(await call("decode/psd-pin",fileKeys.get(writer.file)));}
+        try{return pinnedOriginal(await call("decode/psd-pin",fileKeys.get(writer.file)),writer.file.size);}
         catch{return;}
       },
       async abort(){
@@ -173,20 +180,14 @@
     const {about,bytes}=packet;
     const at=bytes.length-32;
     if(!about.indexed||about.size!==size||at<26)throw new DOMException(name,"NotReadableError");
-    const original=pinnedOriginal(new TextDecoder().decode(bytes.subarray(at)));
+    const original=pinnedOriginal(new TextDecoder().decode(bytes.subarray(at)),size);
     const buffer=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+at);
     // openBlob checks the 26-byte header before creating any canvas.
     // Other consumers, including the JS fallback, can read arbitrary ranges.
     const read=async(start,end)=>{
       if(end<=start)return new ArrayBuffer(0);
       if(end<=26)return buffer.slice(start,end);
-      if(end-start<=CHUNK)return original.slice(start,end).arrayBuffer();
-      const data=new Uint8Array(end-start);
-      for(let pos=start;pos<end;pos+=CHUNK){
-        const part=await original.slice(pos,Math.min(end,pos+CHUNK)).arrayBuffer();
-        data.set(new Uint8Array(part),pos-start);
-      }
-      return data.buffer;
+      return original.slice(start,end).arrayBuffer();
     };
     const clamp=n=>n<0?Math.max(size+n,0):Math.min(size,n);
     const file={metadataOnly:true,name,size,...options};
@@ -211,7 +212,7 @@
     const offset=bytes.length-32;
     const snapshot=new TextDecoder().decode(bytes.subarray(offset));
     const buffer=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+offset);
-    const original=pinnedOriginal(snapshot);
+    const original=pinnedOriginal(snapshot,file.size);
     return {buffer,original,abort(){originals.unregister(original);dispose(snapshot);}};
   };
 

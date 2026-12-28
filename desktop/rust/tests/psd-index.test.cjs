@@ -92,7 +92,9 @@ test("Indexed editing of PSDs and PSBs",async t=>{
         return out;
       };
       const fallback=TypeRDesktop.sourceBlob;
-      TypeRDesktop.sourceBlob=()=>{throw Error("Unexpected complete source read");};
+      const noCopy=()=>{throw Error("Unexpected complete source read");};
+      TypeRDesktop.sourceBlob=noCopy;
+      Object.defineProperty(f,"arrayBuffer",{configurable:true,value:noCopy});
       try{
         const doc=await PS.ops.openBlob(f,name,undefined,h);
         return {size:f.size,bytes,w:doc.width,h:doc.height,
@@ -295,5 +297,34 @@ test("Indexed editing of PSDs and PSBs",async t=>{
     assert.ok(ok);
     assert.ok(fs.readFileSync(file).equals(original));
   });
+  assert.deepEqual(app.problems,[]);
+});
+
+test("The original PSD can supply a range larger than one native response",
+  {skip:!process.env.TYPER_LARGE_TESTS},async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const file=path.join(work.dir,"original.psb");
+  sample(file,{w:4096,h:4097,mode:3,depth:8,big:true});
+  const data=fs.readFileSync(file);
+  const start=17,end=data.length-7;
+  assert.ok(end-start>64*1024*1024);
+  await app.pick(file);
+  const got=await app.evaluate(async([start,end])=>{
+    const D=TypeRDesktop,[handle]=await showOpenFilePicker();
+    const source=await D.openSource(handle),pin=await D.psdIndex(source);
+    if(!pin)throw Error("Not indexed");
+    try{
+      const {original}=pin;
+      const reject=(x,y)=>original.slice(x,y).arrayBuffer().then(()=>"accepted",e=>e.name);
+      const invalid=[await reject(4,3),await reject(0,source.size+1),await reject(-1,4)];
+      const buffer=await original.slice(start,end).arrayBuffer();
+      const sum=await crypto.subtle.digest("SHA-256",buffer);
+      const hash=Array.from(new Uint8Array(sum),v=>v.toString(16).padStart(2,"0")).join("");
+      return {hash,size:buffer.byteLength,invalid};
+    }finally{pin.abort();}
+  },[start,end],60000);
+  assert.deepEqual(got,{hash:require("node:crypto").createHash("sha256").update(data.subarray(start,end)).digest("hex"),
+    size:end-start,invalid:["DataError","DataError","DataError"]});
   assert.deepEqual(app.problems,[]);
 });

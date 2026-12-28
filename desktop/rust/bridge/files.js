@@ -25,6 +25,47 @@ async function sendBlob(blob,name,put,readError="NotReadableError"){
 }
 const snapshots = new WeakMap();
 const fileKeys = new WeakMap();
+// A metadata-only source already knows the exact revision it may read.
+// Its caller wants an ArrayBuffer, so do not allocate a File, copy the
+// bytes into the blob registry and immediately read them back.
+const pairReads=platform==="linux";
+const readStep=pairReads?4*1024*1024:CHUNK;
+async function readRange(grant,offset,length){
+  const bytes=grant.snapshot?
+    await call("decode/psd-range",{snapshot:grant.snapshot,start:offset,end:offset+length}):
+    await call("fs/read",{...grant,offset,length});
+  if(bytes.byteLength!==length)throw new DOMException("Short read","NotReadableError");
+  return bytes;
+}
+// Both parts of a pair must settle before we can release the output or
+// report a failed read. The host checks the same stamp on every request.
+async function readParts(grant,start,size,output){
+  const parts=[];
+  const read=async at=>{
+    const data=await readRange(grant,start+at,Math.min(readStep,size-at));
+    if(output){
+      output.set(data,at);
+      retirePixels(data);
+    }else parts[at/readStep]=data;
+  };
+  for(let offset=0;offset<size;){
+    const first=read(offset);
+    offset+=readStep;
+    if(pairReads&&offset<size){
+      const pair=await Promise.allSettled([first,read(offset)]);
+      for(const row of pair)if(row.status==="rejected")throw row.reason;
+      offset+=readStep;
+    }else await first;
+  }
+  return parts;
+}
+async function sourceBytes(grant,start,size){
+  if(size<=(pairReads?readStep:64*1024*1024))return (await readRange(grant,start,size)).buffer;
+  const bytes=new Uint8Array(size);
+  await readParts(grant,start,size,bytes);
+  return bytes.buffer;
+}
+
 const memberIndexes = new WeakMap();
 const listedInfo = new WeakMap();
 // Sorting a chapter, restoring tabs and checking for external changes need
@@ -50,7 +91,7 @@ desktop.openSource=async handle=>{
   const grant={key:handle.key,stamp:meta.stamp};
   fileKeys.set(result,grant);
   if(/\.(atn|asl|aco|ase|idml|docx|zip|7z)$/i.test(handle.name)){
-    Object.defineProperty(result,"arrayBuffer",{value:async()=>(await desktop.sourceBlob(result)).arrayBuffer()});
+    Object.defineProperty(result,"arrayBuffer",{value:()=>sourceBytes(grant,0,meta.size)});
   }
   if(/\.ps[db]$/i.test(handle.name))return desktop.psdSource?.(result,grant)||handle.getFile();
   if(/\.(?:png|jpe?g|webp)$/i.test(handle.name)&&(!desktop.readPicture||meta.size>64*1024*1024))return handle.getFile();
@@ -454,34 +495,12 @@ class FileSystemFileHandle extends FileSystemHandle {
     if (file && old.stamp === meta.stamp) return file;
     if (bytes.byteLength === meta.size) return snapshot(this, meta.size ? [bytes] : [], meta);
     if(bytes.byteLength)throw new DOMException(this.name,"NotReadableError");
-    // Large responses are expensive to assemble in WebKitGTK. Keep
-    // two 4 MiB blocks in flight and use one transferable first read
-    // up to the same limit as the other platforms.
-    const stream=platform==="linux";
-    const step=stream?4*1024*1024:CHUNK;
-    const out=stream&&meta.size<=64*1024*1024?new Uint8Array(meta.size):null;
-    const parts=[];
-    const read=async offset=>{
-      const length=Math.min(step,meta.size-offset);
-      const data=await call("fs/read",{key,stamp:meta.stamp,offset,length});
-      if(data.byteLength!==length)throw new DOMException(this.name,"NotReadableError");
-      if(out){
-        out.set(data,offset);
-        retirePixels(data);
-      }else parts[offset/step]=data;
-    };
-    for(let offset=0;offset<meta.size;){
-      const first=read(offset);
-      offset+=step;
-      if(stream&&offset<meta.size){
-        const pair=await Promise.allSettled([first,read(offset)]);
-        for(const row of pair)if(row.status==="rejected")throw row.reason;
-        offset+=step;
-      }else await first;
-    }
+    // Use one transferable first read for files up to 64 MiB. Keep
+    // larger snapshots in chunks until the caller requests their bytes.
+    const out=meta.size<=64*1024*1024?new Uint8Array(meta.size):null;
+    const parts=await readParts({key,stamp:meta.stamp},0,meta.size,out);
     const result=snapshot(this,out?[out]:parts,meta);
-    // Only the single-buffer path keeps the transferred bytes for reuse.
-    if(parts.length>1)for(const part of parts)retirePixels(part);
+    for(const part of parts)retirePixels(part);
     return result;
   }
   async createWritable({mode,keepExistingData,typerRevision}={}) {

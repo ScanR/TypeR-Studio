@@ -97,3 +97,57 @@ test("Large reads give each consumer an immutable snapshot across block boundari
   }
   assert.deepEqual(app.problems,[]);
 });
+
+test("Editor byte reads skip File copies and stay bound to the inspected revision",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const block=4*1024*1024;
+  for(const [suffix,size]of [["atn",0],["zip",8193],["psd",2*block+19],["psb",16*block+55]]){
+    if(size>16*block&&!process.env.TYPER_LARGE_TESTS)continue;
+    await t.test(suffix,async()=>{
+      const file=path.join(work.dir,"lecture 章."+suffix);
+      const data=Buffer.alloc(size);
+      for(let i=0;i<data.length;i+=65536){
+        const len=Math.min(65536,size-i);
+        data.fill((i/65536)%253,i,i+len);
+        data[i]=123;data[i+len-1]=222;
+      }
+      fs.writeFileSync(file,data);
+      await app.pick(file);
+      const hash=digest(data);
+      const got=await app.evaluate(async()=>{
+        const [handle]=await showOpenFilePicker();
+        const source=await TypeRDesktop.openSource(handle);
+        if(!source.metadataOnly||!source.arrayBuffer)throw Error("No descriptor");
+        window.inspected=source;
+        const old=window.File;
+        let allocations=0;
+        window.File=class extends old{constructor(...a){super(...a);allocations++;}};
+        const hex=async b=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",b))].map(x=>x.toString(16).padStart(2,"0")).join("");
+        try{
+          const a=await source.arrayBuffer();
+          const moved=structuredClone(a,{transfer:[a]});
+          const h=await hex(moved);
+          new Uint8Array(moved).fill(0);
+          const again=await hex(await source.arrayBuffer());
+          let range=null;
+          if(source.slice){
+            range=await hex(await source.slice(3,source.size-4).arrayBuffer());
+            const empty=await source.slice(5,5).arrayBuffer();
+            if(empty.byteLength!==0)throw Error("Nonempty slice");
+          }
+          return {h,again,range,allocations,detached:!a.byteLength};
+        }finally{window.File=old;}
+      },null,60000);
+      assert.deepEqual(got,{h:hash,again:hash,range:/^ps/.test(suffix)?digest(data.subarray(3,size-4)):null,
+        allocations:0,detached:true});
+      fs.writeFileSync(file,"changed");
+      assert.deepEqual(await app.evaluate(async()=>{
+        const reason=p=>p.then(()=>"accepted",e=>e.name);
+        return [await reason(inspected.arrayBuffer()),inspected.slice?
+          await reason(inspected.slice(14,1000).arrayBuffer()):null];
+      }),["NotReadableError",/^ps/.test(suffix)?"NotReadableError":null]);
+    });
+  }
+  assert.deepEqual(app.problems,[]);
+});
