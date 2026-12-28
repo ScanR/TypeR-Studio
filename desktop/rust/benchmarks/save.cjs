@@ -36,7 +36,12 @@ async function save(){
     const start=performance.now();
     const okay=await TypeRApp.save();
     times.push(performance.now()-start);
-    if(!okay||TypeRPhotoshop.isDirty(doc))throw Error("Save failed");
+    if(!okay||TypeRPhotoshop.isDirty(doc)){
+      const current=doc.history[doc.historyIndex];
+      throw Error("Save "+(i+1)+" failed: "+JSON.stringify({okay,active:TypeRPhotoshop.app.doc===doc,
+        changes:doc.historyIndex,current:current.id,saved:doc.savedId,stamps:times,
+        note:document.querySelector("#toast")?.textContent?.slice(0,180)}));
+    }
   }
   return {times,local:!!TypeRPhotoshop.app.files.get(doc.path)?.metadataOnly};
 }
@@ -76,6 +81,9 @@ async function run(name,index,type){
     assert.deepEqual(app.problems,[]);
     return {name,index,type,layers,...result,times,firstMs:times[0],againMs:(times[1]+times[2])/2,
        baselineMiB:before.physical/1048576,peakMiB:peak.peak/1048576,afterMiB:after.physical/1048576,cpuMs:(after.cpu_ns-before.cpu_ns)/1e6};
+  }catch(error){
+    if(app?.problems?.length)console.error("Page errors",app.problems.slice(-6));
+    throw error;
   }finally{try{if(stop)await stop();if(app)await app.close();}finally{temp.remove();}}
 }
 (async()=>{
@@ -87,8 +95,12 @@ async function run(name,index,type){
   for(let i=0;i<runs;i++)for(const type of types)for(const name of i%2?[...targets].reverse():targets){
     try{
       const data=await run(name,i,type);console.log(JSON.stringify(data));samples.push(data);
-    }catch(error){console.error(name,i,type,error);process.exitCode=1;}
+    }catch(error){
+      console.error(name,i,type,error);
+      samples.push({name,index:i,type,error:String(error.message||error)});
+      process.exitCode=1;
+    }
     fs.writeFileSync(report,JSON.stringify({samples},null,2)+"\n");
   }
-  for(const type of types)assert.equal(new Set(samples.filter(s=>s.type===type).map(s=>s.hash)).size,1,"Scan mismatch, "+type);
+  for(const type of types)assert.equal(new Set(samples.filter(s=>s.type===type&&!s.error).map(s=>s.hash)).size,1,"Scan mismatch, "+type);
 })().catch(err=>{console.error(err);process.exitCode=1;});

@@ -62,3 +62,51 @@ test("A targeted suite ignores unrelated old files, even when a child dies befor
   assert.throws(()=>runSuite(["0",out,"brush"],run),/positive/);
   assert.throws(()=>runSuite(["1",out,"..\/editor"],run),/Unknown/);
 });
+
+test("Timings with legacy names and over-budget frames survive without counting image metadata",t=>{
+  const file=path.join(dir(t),"editor.json");
+  const tasks={
+    script:{first:3,next:4,editing:5},frames:{scale:10,unwrap:4,point:5},edits:{editing:6,replacing:8},
+    screen:{flat:7,gradient:9},levels:{rgb:{open:1,each:2,commit:3,total:4},grayscale:5},
+    paper:{ms:16,flat:81},bubbles:{tail:{p95:9,px:88}},paint:{burn:{p95:11}},
+    brush:{ms:20,frames:400,over25ms:0},drag:{layer:{ms:6,slow:2}}
+  };
+  const samples=[];
+  for(const [task,result]of Object.entries(tasks))for(const name of ["electron","rust"]){
+    samples.push({name,task,index:0,result,peakMiB:250,cpuMs:130});
+  }
+  samples.find(s=>s.task==="brush"&&s.name==="rust").result={...tasks.brush,over25ms:1};
+  const suite={status:0,iterations:1,cases:Object.keys(tasks)};
+  fs.writeFileSync(file,JSON.stringify({samples,suite}));
+  const {table,failures}=collect([file]);
+  assert.deepEqual(failures,[]);
+  for(const key of ["frames unwrap","script first","script next","screen flat","levels rgb.commit",
+    "levels grayscale","paint burn.p95","bubbles tail.p95","edits replacing"]){
+    assert.equal(table.get("editor/"+key)?.measure,"ms",key);
+  }
+  assert.equal(table.get("editor/drag layer.slow").measure,"frames");
+  for(const key of ["paper flat","brush frames","bubbles tail.px"])assert.ok(!table.has("editor/"+key));
+  assert.deepEqual(judge(table).filter(v=>v.worse).map(v=>v.key),["editor/brush over25ms"]);
+  const result=evaluate(file);
+  assert.equal(result.status,1);
+  assert.doesNotMatch(result.stdout,/Infinity/);
+});
+test("A missing measurement on both sides or a malformed suite cannot give a green report",t=>{
+  const file=path.join(dir(t),"editor.json"),suite={status:0,iterations:1,cases:["brush"]};
+  const extra=name=>row(name,1,{ms:12,p95Ms:17});
+  for(const report of [
+    {samples:[...pair,extra("electron"),extra("rust")],suite:{...suite,iterations:2}},
+    {samples:pair.map(s=>({...s,peakMiB:250,cpuMs:120,result:{strokes:16}})),suite},
+    {samples:pair,suite:{...suite,iterations:0}},
+    {samples:pair,suite:{...suite,cases:null}},
+    {samples:pair,suite:{...suite,cases:["brush","brush"]}},
+    {samples:pair,suite:null},
+    {samples:pair,suite:{...suite,iterations:Number.MAX_SAFE_INTEGER}},
+    {samples:[...pair,extra("electron"),extra("rust")],suite}
+  ]){
+    fs.writeFileSync(file,JSON.stringify(report));
+    assert.ok(collect([file]).failures.length,JSON.stringify(report));
+  }
+  fs.writeFileSync(file,'{"samples":');
+  assert.equal(evaluate(file).status,2);
+});

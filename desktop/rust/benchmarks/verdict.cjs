@@ -13,19 +13,46 @@ const median=list=>{
 const CLOCK=1,NOISE=1.03,MEMORY=4;
 const timed=/^(?:ms|again|alive|ready|times|duration)$|[a-zA-Z0-9]Ms$/;
 const sized=/MiB$/;
-function kind(name){
+// Some workloads predate the Ms suffix. Keep their names in reports so
+// old and new results can be judged together. A "first", "flat" or "read"
+// elsewhere can be a pixel count rather than a duration.
+const durations={
+  "editor/drop":["preview","selection"],
+  "editor/manual":["preview"],
+  "editor/stems":["first"],
+  "editor/script":["first","next","editing"],
+  "editor/frames":["scale","unwrap","point"],
+  "editor/edits":["editing","replacing"],
+  "editor/history":["push","branch"],
+  "editor/screen":["flat","gradient"],
+  "editor/spreads":["read","pages","save","reopen"],
+  "editor/layout":["write","read"],
+  "editor/ground":["blocked"],
+  "editor/stencil":["add","subtract","intersect","invert"],
+  "editor/asian":["ranges","dense"],
+  "editor/upscaler":["prep","applied"],
+  "editor/round":["draw","read"],
+  "editor/fixer":["read","write"],
+  "editor/levels":["open","each","commit","total","grayscale"],
+  "editor/paint":["p95"],
+  "editor/bubbles":["p95"],
+  session:["updates"]
+};
+function kind(head,name){
   if(name==="fps")return "fps";
-  return sized.test(name)?"MiB":timed.test(name)?"ms":null;
+  if(name==="over25ms"||head==="editor/drag"&&name==="slow")return "frames";
+  if(sized.test(name))return "MiB";
+  return timed.test(name)||(Object.hasOwn(durations,head)&&durations[head].includes(name))?"ms":null;
 }
-function leaves(value,trail,type,visit){
+function leaves(head,value,trail,type,visit){
   if(typeof value==="number"){
-    const measure=type||kind(trail.at(-1)||"");
+    const measure=type||kind(head,trail.at(-1)||"");
     if(measure&&Number.isFinite(value))visit(trail,value,measure);
   }else if(value&&typeof value==="object"){
     for(const [key,next]of Object.entries(value)){
       if(key==="memory"||key==="meta"||key==="settings")continue;
       const array=Array.isArray(value);
-      leaves(next,array?trail.concat("#"+key):trail.concat(key),type||(array?null:kind(key)),visit);
+      leaves(head,next,array?trail.concat("#"+key):trail.concat(key),type||(array?null:kind(head,key)),visit);
     }
   }
 }
@@ -52,13 +79,22 @@ function collect(files){
   if(!files.length)failures.push(["suite","both","No reports"]);
   for(const file of files){
     const basename=path.basename(file,".json");
-    const {samples,suite}=JSON.parse(fs.readFileSync(file,"utf8"));
+    let report;
+    try{report=JSON.parse(fs.readFileSync(file,"utf8"));}
+    catch{failures.push([basename,"both","Unreadable report"]);continue;}
+    const {samples,suite}=report??{};
+    if(suite!==undefined&&(!Number.isSafeInteger(suite?.iterations)||suite.iterations<1||
+      !Array.isArray(suite.cases)||!suite.cases.length||new Set(suite.cases).size!==suite.cases.length||
+      !suite.cases.every(entry=>typeof entry==="string"))){
+      failures.push([basename,"both","Invalid run plan"]);
+      continue;
+    }
     if(suite&&suite.status!==0)failures.push([basename,"both","Benchmark process failed"]);
     if(!Array.isArray(samples)||!samples.some(s=>s&&!s.warmup&&s.name!=="system")){
       failures.push([basename,"both","No measurements"]);
       continue;
     }
-    const pairs=new Map(),seen=new Set();
+    const pairs=new Map(),seen=new Set(),schemas=new Map();
     for(const sample of samples){
       if(sample?.warmup)continue;
       const {name,task,type,mode,index,error,errors,...body}=sample||{};
@@ -79,17 +115,28 @@ function collect(files){
       const metrics=pair[name]=new Map();
       seen.add(JSON.stringify([name,index,task||type||""]));
       if(error||errors?.length)continue;
-      leaves(body,[],null,(trail,value,measure)=>{
+      let timedResult=false;
+      leaves(head,body,[],null,(trail,value,measure)=>{
+        if(trail[0]==="result"&&(measure==="ms"||measure==="fps"))timedResult=true;
         const key=head+" "+trail.filter(t=>t!=="result"&&t!=="output").join(".");
         metrics.set(key,{value,measure});
       });
       if(!metrics.size)failures.push([id,name,"No numeric measurements"]);
+      if(suite){
+        if(task&&!timedResult)failures.push([id,name,"No timings for editor task"]);
+        if(index>=suite.iterations||!suite.cases.includes(task||type||""))failures.push([id,name,"Unexpected sample"]);
+        // A missing value on both sides of one pair must not silently
+        // change its weight. Compare like scenarios across repetitions.
+        const schema=JSON.stringify([...metrics.keys()].sort());
+        if(!schemas.has(head))schemas.set(head,schema);
+        else if(schemas.get(head)!==schema)failures.push([id,name,"Inconsistent measurements"]);
+      }
     }
     if(suite){
-      for(const scenario of suite.cases)for(let i=0;i<suite.iterations;i++)for(const runtime of ["electron","rust"]){
-        if(!seen.has(JSON.stringify([runtime,i,scenario])))
-          failures.push([basename+(scenario?"/"+scenario:"")+" #"+i,runtime,"Missing run"]);
-      }
+      // Each index, runtime and case is checked above. A duplicate
+      // cannot take the place of another repetition in this count.
+      const expected=2*suite.iterations*suite.cases.length;
+      if(seen.size!==expected)failures.push([basename,"both","Expected "+expected+" runs, got "+seen.size]);
     }
     for(const [id,pair]of pairs){
       const {electron,rust}=pair;
@@ -141,7 +188,10 @@ if(require.main===module){
   const {table,failures}=collect(files),rows=judge(table);
   const show=rows.filter(r=>all||r.worse).sort((a,b)=>a.indicative-b.indicative||b.ratio-a.ratio);
   const fmt=v=>v===0?"0":v<.1?v.toPrecision(2):v.toFixed(v>=100?0:v<1?2:1);
-  for(const row of show)console.log([row.better?"+":!row.worse?"=":row.indicative?"~":"-",row.key,fmt(row.electron)+" → "+fmt(row.rust)+" "+row.measure,"×"+row.ratio.toFixed(2)].join("  "));
+  for(const row of show){
+    const ratio=Number.isFinite(row.ratio)?"  ×"+row.ratio.toFixed(2):"";
+    console.log([row.better?"+":!row.worse?"=":row.indicative?"~":"-",row.key,fmt(row.electron)+" → "+fmt(row.rust)+" "+row.measure+ratio].join("  "));
+  }
   for(const [head,name,text]of failures)console.log("!  "+head+"  "+name+"  "+text);
   const main=rows.filter(r=>!r.indicative),worse=main.filter(r=>r.worse).length,better=main.filter(r=>r.better).length;
   console.log(main.length+" measures, "+better+" ahead, "+(main.length-worse-better)+" within tolerance, "+worse+" behind, "+failures.length+" errors");
