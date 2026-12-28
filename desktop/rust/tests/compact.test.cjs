@@ -6,14 +6,17 @@ test("Canvas transport only drops exactly redundant channels",async t=>{
   const work=workspace(),app=await launch(work);
   t.after(async()=>{try{await app.close();}finally{work.remove();}});
   const source=fs.readFileSync(path.resolve(__dirname,"../bridge/raster.js"),"utf8");
-  const code=source.slice(source.indexOf("compactCanvas=("),source.indexOf("// Pixels are already in RGBA"));
+  const engine=fs.readFileSync(path.resolve(__dirname,"../bridge/engine.js"),"utf8");
+  const retire=engine.slice(engine.indexOf("function retirePixels("),engine.indexOf("function sendCanvas("));
+  assert.match(retire,/function retirePixels\(/);
+  const code=retire+source.slice(source.indexOf("compactCanvas=("),source.indexOf("// Pixels are already in RGBA"));
   for(const scalar of [true,false]){
     await t.test(scalar?"portable":"SIMD if available",async()=>{
       const output=await app.evaluate(async({code,scalar})=>{
         const wasm=await __typerTestCall("raster",{scalar});
         if(!WebAssembly.validate(wasm)&&!scalar)return null;
         const api=(await WebAssembly.instantiate(wasm,{math:Math})).instance.exports;
-        const pack=Function("planes","bytes","let compactCanvas,expandPicture,supportsCompactPicture;const raster=true;"+code+"\nreturn Object.assign(compactCanvas,{expandPicture});")(
+        const pack=Function("planes","bytes","\"use strict\";let compactCanvas,expandPicture,supportsCompactPicture,drawPicture;const raster=true;"+code+"\nreturn Object.assign(compactCanvas,{expandPicture});")(
           ()=>api,(api,p,n)=>new Uint8Array(api.memory.buffer,p,n));
         const count=65536*4;
         let bytes=0;
@@ -46,6 +49,7 @@ test("Canvas transport only drops exactly redundant channels",async t=>{
               if(mode===3)data[data.length-1]=151;
               else data[data.length-2]=data[data.length-2]^1;
               if(pack(data))throw Error("late colour or opacity discarded");
+              if(data.length!==4*n||result.data.length!==mode*n)throw Error("public pixels detached");
             }
           }
         }
