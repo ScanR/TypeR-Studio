@@ -20,12 +20,23 @@ async function start(target,profile,env={}) {
   const command=group?.command||{exe:executables[target]};
   const app=await launch({profile,...command,env:{TYPER_TEST:"1",...env},options:{lang:""}});
   if(group)group.attach(app);
-  else app.memory=()=>{
-    const result=sample(app.child.pid,before);
-    if(result.processes.some(p=>p.uncertain)||result.processes.length<4)
-      throw Error("Ambiguous process set "+JSON.stringify(result.processes));
-    return result;
-  };
+  else{
+    // A replacement or extra helper invalidates both the CPU delta and
+    // the set being polled for peak memory. Do not mix the two groups.
+    let ids;
+    app.memory=()=>{
+      const result=sample(app.child.pid,before);
+      const helpers=result.processes;
+      if(helpers.some(p=>p.uncertain)||helpers.length<4)
+        throw Error("Ambiguous process set "+JSON.stringify(helpers));
+      if(target==="rust"&&![".GPU",".Networking",".WebContent"].every(role=>helpers.some(p=>p.name.endsWith(role))))
+        throw Error("Incomplete WebKit set "+JSON.stringify(helpers));
+      const key=helpers.map(p=>p.pid).sort((a,b)=>a-b).join(",");
+      if(ids&&ids!==key)throw Error("Process set changed from "+ids+" to "+key);
+      ids=key;
+      return result;
+    };
+  }
   app.initial={alive:app.events.find(e=>e.event==="alive").elapsed,ready:app.bootMs};
   return app;
 }
@@ -34,16 +45,21 @@ const {once}=require("node:events");
 async function monitor(pids) {
   if(linux)return linux.monitor(pids);
   const sub=spawn("python3",[path.join(__dirname,"memory.py"),"--sample",...pids.map(String)],{stdio:["pipe","pipe","inherit"]});
-  const started=once(sub.stdout,"data");
-  const done=once(sub,"exit");
-  await Promise.race([started,done.then(()=>{throw Error("Memory sampling unavailable");})]);
-  return async()=>{
-    const result=once(sub.stdout,"data");
+  const lines=require("node:readline").createInterface({input:sub.stdout})[Symbol.asyncIterator]();
+  const closed=once(sub,"close");
+  const ready=await Promise.race([lines.next(),closed.then(()=>({done:true}))]);
+  if(ready.value!=="ready")throw Error("Memory sampling unavailable");
+  let finished;
+  // A failed measurement can be stopped again by a caller's finally.
+  return ()=>finished||=(async()=>{
     sub.stdin.end();
-    const [json]=await result;
-    await done;
-    return JSON.parse(json);
-  };
+    const [row,[status]]=await Promise.all([lines.next(),closed]);
+    if(row.done||status!==0)throw Error("Memory sampling failed");
+    const result=JSON.parse(row.value);
+    if(!result.count||result.missing||result.parts.length!==pids.length||!(result.peak>0))
+      throw Error("Incomplete memory samples for "+pids.join(","));
+    return result;
+  })();
 }
 module.exports={start,workspace,wait,monitor};
 if(require.main===module) (async()=>{

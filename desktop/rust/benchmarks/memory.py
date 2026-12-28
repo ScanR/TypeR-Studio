@@ -19,8 +19,9 @@ if len(sys.argv)>1 and sys.argv[1]=="--sample":
     get_info.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
     get_info.restype = ctypes.c_int
     print("ready", flush=True)
-    total = peak = count = 0
+    total = peak = count = missing = 0
     parts = []
+    stopping = False
     while True:
         sizes = [info[9] for pid in ids if get_info(pid,4,ctypes.byref(info)) == 0]
         if len(sizes) == len(ids):
@@ -29,9 +30,13 @@ if len(sys.argv)>1 and sys.argv[1]=="--sample":
                 peak = sum(sizes)
                 parts = sizes
             count += 1
-        if select.select([sys.stdin],[],[],0.010)[0]:
-            print(json.dumps(dict(mean=total/max(count,1),peak=peak,count=count,parts=parts)),flush=True)
+        else:
+            missing += 1
+        if stopping:
+            print(json.dumps(dict(mean=total/max(count,1),peak=peak,count=count,parts=parts,missing=missing)),flush=True)
             raise SystemExit
+        # Include the last, possibly sub-10 ms interval of work.
+        stopping = bool(select.select([sys.stdin], [], [], 0.010)[0])
 rows = {}
 for line in subprocess.check_output(["ps", "-axo", "pid=,ppid=,comm="], text=True).splitlines():
     pid, ppid, exe = line.strip().split(None, 2)

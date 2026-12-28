@@ -123,3 +123,23 @@ test("The verdict separates system-specific memory counters",t=>{
   write(files[1],linux);
   assert.deepEqual(collect(files).failures,[]);
 });
+
+test("Mac memory reports reject lost processes instead of returning a zero peak",
+  {skip:process.platform!=="darwin"},async()=>{
+    const {monitor}=require("../benchmarks/common.cjs");
+    const valid=await monitor([process.pid]);
+    const reading=await valid();
+    assert.ok(reading.peak>0&&reading.count>0);
+    assert.deepEqual(await valid(),reading);
+    const child=require("node:child_process").spawn(process.execPath,["-e","setTimeout(()=>{},10000)"]);
+    try{
+      const closed=require("node:events").once(child,"close");
+      const partial=await monitor([process.pid,child.pid]);
+      child.kill();
+      await closed;
+      await assert.rejects(partial(),/Incomplete memory samples/);
+    }finally{if(child.exitCode===null&&child.signalCode===null)child.kill();}
+    const failed=await monitor([process.pid,2147483647]);
+    await assert.rejects(failed(),/Incomplete memory samples/);
+    await assert.rejects(failed(),/Incomplete memory samples/);
+  });
