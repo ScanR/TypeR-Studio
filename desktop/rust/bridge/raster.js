@@ -50,16 +50,34 @@
     return worker;
   };
   desktop.createFlowWorker=()=>rasterWorker("flow-worker.js");
-  desktop.screenDetector=(small,plain)=>{
+  desktop.screenDetector=(small,plain,reducePlain=false)=>{
     const w=small.width,h=small.height,n=w*h;
-    if(n>2*1024*1024||w!==plain.width||h!==plain.height)return;
+    if(n>2*1024*1024)return;
+    if(reducePlain){
+      if(platform!=="mac"||w>8192||h>4096||n<4096||w<12||h<12)return;
+    }else if(w!==plain.width||h!==plain.height)return;
     const api=planes(n);
     if(!api)return;
     try{
       const a=api.plane(0,n),b=api.plane(1,n);
       if(!a||!b)return;
-      bytes(api,a,n*4).set(small.getContext("2d").getImageData(0,0,w,h).data);
-      bytes(api,b,n*4).set(plain.getContext("2d").getImageData(0,0,w,h).data);
+      if(reducePlain){
+        // One GPU readback for both pictures. Draw the original at the
+        // same origin and quality as the standalone reduced canvas.
+        const ctx=gpuCanvas(w,2*h);
+        try{
+          ctx.imageSmoothingQuality="low";
+          ctx.drawImage(plain,0,0,w,h);
+          ctx.drawImage(small,0,h);
+          const data=ctx.getImageData(0,0,w,2*h).data;
+          if(ctx.isContextLost?.())return;
+          bytes(api,a,n*4).set(data.subarray(n*4));
+          bytes(api,b,n*4).set(data.subarray(0,n*4));
+        }finally{ctx.canvas.width=ctx.canvas.height=0;}
+      }else{
+        bytes(api,a,n*4).set(small.getContext("2d").getImageData(0,0,w,h).data);
+        bytes(api,b,n*4).set(plain.getContext("2d").getImageData(0,0,w,h).data);
+      }
       const result=api.screen_detect(w,h);
       if(result>=0)return !!result;
     }catch{ /* A canvas may have been discarded. */ }

@@ -183,3 +183,58 @@ test("Image Size and screentone display",async t=>{
   }
   assert.deepEqual(app.problems,[]);
 });
+
+test("The two screentone samples share one readback without changing colour or alpha",
+  {skip:process.platform!=="darwin"},async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const D=TypeRDesktop,PS=TypeRPhotoshop,native=D.screenDetector;
+    await D.rasterReady;
+    let seen=0,bytes=0;
+    for(const [w,h] of [[256,256],[1107,1703],[561,3065]]){
+      const source=PS.newCanvas(w,h),ctx=source.getContext("2d");
+      const image=ctx.createImageData(w,h);
+      for(let i=0;i<w*h;i++){
+        const x=i%w,y=i/w|0;
+        image.data.set([x%256,y%256,(x+3*y)%256,(x^y)%256],i*4);
+      }
+      ctx.putImageData(image,0,0);
+      D.screenDetector=(half,original,reduce)=>{
+        if(!reduce)return native(half,original);
+        const {width:w,height:h}=half;
+        if(w*h<4096)return;
+        const ref=PS.newCanvas(w,h),context=ref.getContext("2d");
+        context.imageSmoothingQuality="low";
+        context.drawImage(original,0,0,w,h);
+        const plain=context.getImageData(0,0,w,h).data;
+        const smooth=half.getContext("2d").getImageData(0,0,w,h).data;
+        const expected=native(half,ref);
+        ref.width=ref.height=0;
+        const proto=CanvasRenderingContext2D.prototype,get=proto.getImageData;
+        let reads=0,found,match=true;
+        try{
+          proto.getImageData=function(...args){
+            const result=get.apply(this,args);
+            reads++;
+            if(result.width!==w||result.height!==h*2)match=false;
+            for(let i=0;i<plain.length;i++){
+              if(result.data[i]!==plain[i]||result.data[i+plain.length]!==smooth[i])match=false;
+            }
+            bytes+=result.data.length;
+            return result;
+          };
+          found=native(half,original,true);
+        }finally{proto.getImageData=get;}
+        if(!match||reads!==1||found!==expected)throw Error("Different tone samples at "+w+" × "+h);
+        seen++;
+        return found;
+      };
+      try{PS.toned(source);}finally{D.screenDetector=native;}
+      source.width=source.height=0;
+    }
+    return {seen,bytes};
+  },undefined,45000);
+  assert.ok(report.seen>=3&&report.bytes>1_000_000);
+  assert.deepEqual(app.problems,[]);
+});

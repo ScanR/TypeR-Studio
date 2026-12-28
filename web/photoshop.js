@@ -3190,6 +3190,11 @@
       if (from !== source) from.width = from.height = 0;
       from = half;
       if (k < first) continue;
+      const detected = window.TypeRDesktop?.screenDetector?.(half, source, true);
+      if (typeof detected === "boolean") {
+        found = detected;
+        continue;
+      }
       const plain = newCanvas(half.width, half.height);
       const ctx = plain.getContext("2d");
       ctx.imageSmoothingQuality = "low";
