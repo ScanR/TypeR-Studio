@@ -260,3 +260,57 @@ test("Recovery owns the bytes it restores and never detaches a live selection",a
   assert.deepEqual(report.b,report.a);
   assert.deepEqual(app.problems,[]);
 });
+
+test("Recovery waits for a failed group and keeps its last complete page",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const store=TypeRDesktop.recoveryV1,uid="files-staged",keep={uid};
+    const save=(data,files=null)=>store.save({uid,name:"Staged",at:0,...data},new Map(),files,keep,()=>true);
+    const read=()=>store.load({uid,rev:keep.revision},{uid},new Map());
+    await save({version:1});
+    const old=keep.revision;
+    let active=0,peak=0,failed=true,together=false;
+    const pending=new Set(),done=[];
+    const file=i=>{
+      const size=i===3?8*1024*1024+57:8123+i;
+      const data=new Uint8Array(size).fill(i+1);
+      const asset=new File([data],i+".tif",{type:"image/tiff",lastModified:i+77});
+      asset.slice=(start,end)=>{
+        const part=Blob.prototype.slice.call(asset,start,end);
+        return {async arrayBuffer(){
+          peak=Math.max(peak,++active);
+          pending.add(i);
+          if(pending.has(3)&&pending.size>1)together=true;
+          try{
+            if(i===1&&failed){await Promise.resolve();throw Error("Read interrupted");}
+            if(i===0)await new Promise(r=>setTimeout(r,24));
+            return await part.arrayBuffer();
+          }finally{active--;pending.delete(i);done.push(i);}
+        }};
+      };
+      return asset;
+    };
+    const assets=Array.from({length:7},(_,i)=>file(i));
+    const page={version:2,assets,alias:assets[2],idml:{pkg:{}},package:"book"};
+    let reason="";
+    try{await save(page);}catch(error){reason=error.message;}
+    const rejected=[reason,keep.revision===old,active,done.slice().sort(),(await read()).version];
+    failed=false;
+    const chapter={parts:[file(5),file(6),file(2)]};
+    if(!await save(page,chapter))throw Error("Retry failed");
+    const result=await read();
+    if(result.version!==2||result.assets.length!==7||result.alias!==result.assets[2])throw Error("Bad references");
+    const verify=async(item,i)=>{
+      const bytes=new Uint8Array(await item.arrayBuffer());
+      if(bytes.length!==assets[i].size||item.name!==assets[i].name||item.lastModified!==i+77||
+         bytes.some(v=>v!==i+1))throw Error("Wrong asset "+i);
+    };
+    for(let i=0;i<assets.length;i++)await verify(result.assets[i],i);
+    for(const [i,n]of [5,6,2].entries())await verify(result.idml.pkg.files.parts[i],n);
+    await store.forget(keep);
+    return {rejected,peak,together,active};
+  },null,30000);
+  assert.deepEqual(report,{rejected:["Read interrupted",true,0,[0,1,2],1],peak:3,together:false,active:0});
+  assert.deepEqual(app.problems,[]);
+});

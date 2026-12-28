@@ -165,6 +165,29 @@ desktop.recoveryV1=(()=>{
     }
     return {root:add(root),table,tail,size,assets,owners};
   }
+  // Group independent single-block assets within the same in-flight
+  // limits as blocks() and fetchBlocks(). Give a larger file the whole
+  // budget, and settle the group before a failed save can be retried.
+  const oneWrite=item=>(item instanceof Blob?item.size:item.byteLength)<=chunk;
+  const oneRead=item=>item.refs.length<=1;
+  async function assetsOf(items,transfer,single,limit){
+    const rows=[];
+    for(let i=0;i<items.length;){
+      let end=i;
+      while(end<items.length&&end-i<limit&&single(items[end]))end++;
+      if(end<=i+1){
+        rows.push(await transfer(items[i++]));
+      }else{
+        const batch=await Promise.allSettled(items.slice(i,end).map(transfer));
+        for(const row of batch){
+          if(row.status!=="fulfilled")throw row.reason;
+          rows.push(row.value);
+        }
+        i=end;
+      }
+    }
+    return rows;
+  }
   async function saveAsset(item){
     if(item instanceof ArrayBuffer)return {refs:await external(new Uint8Array(item))};
     const refs=await blocks(item.size,async(i,n)=>new Uint8Array(await item.slice(i,i+n).arrayBuffer()),{scratch:true});
@@ -239,8 +262,7 @@ desktop.recoveryV1=(()=>{
   }
   const packAsset=async item=>{
     const g=graph(item);
-    const assets=[];
-    for(const part of g.assets)assets.push(await saveAsset(part));
+    const assets=await assetsOf(g.assets,saveAsset,oneWrite,3);
     const graphBytes=encoder.encode(JSON.stringify({root:g.root,table:g.table,assets}));
     const bytes=new Uint8Array(4+graphBytes.length+g.size);
     new DataView(bytes.buffer).setUint32(0,graphBytes.length,true);
@@ -253,8 +275,7 @@ desktop.recoveryV1=(()=>{
     const bytes=new Uint8Array(await readArray(refs));
     const n=new DataView(bytes.buffer).getUint32(0,true);
     const index=JSON.parse(decoder.decode(bytes.subarray(4,4+n)));
-    const assets=[];
-    for(const item of index.assets)assets.push(await loadAsset(item));
+    const assets=await assetsOf(index.assets,loadAsset,oneRead,2);
     return unpack(index,bytes.subarray(4+n),assets);
   };
   const addParts=(keys,{refs})=>{for(const [key] of refs)keys.add(key);};
@@ -272,13 +293,13 @@ desktop.recoveryV1=(()=>{
       addParts(keys,pkg);
       for(const a of pkg.assets)addParts(keys,a);
     }
-    const assets=[];
-    for(const item of g.assets){
+    const assets=await assetsOf(g.assets,async item=>{
       const immutable=item instanceof Blob?item:g.owners.get(item);
       const row=(immutable&&keep.assets?.get(immutable))||await saveAsset(item);
       if(immutable)externalAssets.set(immutable,row);
-      assets.push(row);addParts(keys,row);
-    }
+      return row;
+    },oneWrite,3);
+    for(const row of assets)addParts(keys,row);
     if(!alive())return false;
     const head=encoder.encode(JSON.stringify({uid,name,at,blocks:Array.from(keys),rev:""}));
     const json=encoder.encode(JSON.stringify({root:g.root,table:g.table,assets,pixels:Array.from(pix),pkg}));
@@ -300,13 +321,11 @@ desktop.recoveryV1=(()=>{
     const n=new DataView(bytes.buffer,bytes.byteOffset).getUint32(0,true);
     requireValid(n<=bytes.length-4);
     const index=JSON.parse(decoder.decode(bytes.subarray(4,n+4)));
-    const assets=[];
+    const assets=await assetsOf(index.assets,loadAsset,oneRead,2);
     keep.assets=new WeakMap();
-    for(const item of index.assets){
-      const asset=await loadAsset(item);
-      if(asset instanceof Blob)keep.assets.set(asset,item);
-      assets.push(asset);
-    }
+    assets.forEach((value,i)=>{
+      if(value instanceof Blob)keep.assets.set(value,index.assets[i]);
+    });
     const record=unpack(index,bytes.subarray(n+4),assets);
     requireValid(record.uid===uid);
     if(index.pkg){
