@@ -292,3 +292,74 @@ test("An immutable Linux proof reuses its prefix and drops it before any in-plac
   assert.equal(report.wrongBase,false);
   assert.deepEqual(app.problems,[]);
 });
+
+test("A Linux PSD can lend each unmasked decoder allocation to the first full paint only",
+  {skip:process.platform!=="linux"},async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const D=TypeRDesktop,PS=TypeRPhotoshop,w=610,h=455,n=w*h;
+    await D.rasterReady;
+    let seed=9034,reads=0,checked=0;
+    const surface=()=>PS.newCanvas(w,h).getContext("2d");
+    function setup(){
+      const children=["normal","multiply","color dodge","saturation"].map((blendMode,i)=>{
+        const ctx=surface(),image=ctx.createImageData(w,h);
+        const words=new Uint32Array(image.data.buffer);
+        for(let k=0;k<n;k++)words[k]=seed=Math.imul(seed,1664525)+1013904223>>>0;
+        ctx.putImageData(image,0,0);
+        const get=ctx.getImageData.bind(ctx);
+        ctx.getImageData=(...args)=>{reads++;return get(...args);};
+        return {canvas:ctx.canvas,blendMode,opacity:i===0?1:.59,imageData:{typerDecoded:true,width:w,height:h,data:image.data}};
+      });
+      const rows=children.map(({canvas,opacity:alpha},i)=>({canvas,alpha,blend:["source-over","multiply","color-dodge","saturation"][i],
+        x:0,y:0,static:true}));
+      return {page:{children,width:w,height:h},rows};
+    }
+    const stage=page=>{
+      const accept=D.layerUploads(page);
+      if(!accept||!page.children.every(node=>accept(node)))throw Error("Decoder buffers not accepted");
+    };
+    const draw=rows=>{
+      const target=surface();
+      reads=0;
+      if(!D.paintStack(target,rows,false))throw Error("First frame missing");
+      const data=target.getImageData(0,0,w,h).data;
+      target.canvas.width=0;
+      return {data,count:reads};
+    };
+    const same=(ref,out)=>{
+      for(let i=0;i<ref.length;i++)if(ref[i]!==out[i])throw Error("Pixel "+i+" / "+ref[i]+" / "+out[i]);
+      checked+=ref.length;
+    };
+    const result=[];
+    for(const mode of ["fresh","alias","detached","mutable","older"]){
+      const {page,rows}=setup();
+      stage(page);
+      if(mode==="alias")rows.splice(2,0,{...rows[0],alpha:.28});
+      if(mode==="detached")structuredClone(null,{transfer:[page.children[2].imageData.data.buffer]});
+      if(mode==="mutable"){
+        D.paintStack(surface(),rows.map(row=>({...row,static:false})),false);
+        const ctx=rows[1].canvas.getContext("2d");
+        ctx.fillStyle="#2040ac";
+        ctx.fillRect(0,0,63,88);
+      }
+      if(mode==="older")D.layerUploads({width:w,height:h});
+      const real=draw(rows);
+      result.push(real.count);
+      // Discard the cached output. The reference must read all sources.
+      D.paintStack(surface(),[{...rows[0],static:false}],false);
+      const ref=draw(rows);
+      if(ref.count!==rows.length)throw Error(mode+" reused the cached page");
+      same(ref.data,real.data);
+    }
+    const {page}=setup();
+    const [a,b]=page.children;
+    for(const invalid of [{mask:{}},{realMask:{}},{imageData:a.imageData},{imageData:{...b.imageData,typerDecoded:false}}]){
+      if(D.layerUploads({...page,children:[a,{...b,...invalid}]}))throw Error("Unsafe packet retained");
+    }
+    return {checked,result};
+  },null,30000);
+  assert.deepEqual(report,{checked:610*455*4*5,result:[0,1,1,4,4]});
+  assert.deepEqual(app.problems,[]);
+});

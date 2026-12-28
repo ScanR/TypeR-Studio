@@ -2,6 +2,31 @@
 // very same immutable scans. During an opacity drag only the last pass
 // changes. Never cache mutable brush canvases or a partially drawn result.
 {
+  // Only fresh RGBA allocations from the Rust decoder are disposable.
+  // A mask can share the layer's allocation. Leave such packets to the
+  // ordinary reader. Weak references never pin a second copy of a page.
+  let incoming;
+  desktop.layerUploads=psd=>{
+    incoming=null;
+    const {width:w,height:h,children}=psd;
+    if(!children||children.length<2||children.length>8||w*h<262144||w*h>4194304||typeof WeakRef!=="function")return;
+    if(!children.some(layer=>layer.opacity<1||layer.blendMode&&layer.blendMode!=="normal"))return;
+    const seen=new Set();
+    for(const node of children){
+      const image=node.imageData;
+      if(!image?.typerDecoded||image.width!==w||image.height!==h||node.mask||node.realMask||node.vectorMask||
+          node.effects||node.text||node.children||node.placedLayer||node.clipping||node.hidden||node.adjustment)return;
+      const {data}=image;
+      if(!(data instanceof Uint8ClampedArray)||data.length!==4*w*h||
+          data.buffer.byteLength!==data.length||seen.has(data.buffer))return;
+      seen.add(data.buffer);
+    }
+    const pending=incoming=new WeakMap();
+    return node=>{
+      pending.set(node.canvas,new WeakRef(node.imageData.data));
+      return true;
+    };
+  };
   // Three private RGBA images, at most 48 MiB between paints.
   let retained,timer,used;
   function drop(){
@@ -35,6 +60,9 @@
     return true;
   }
   function replay(ctx,rows,keep,rect){
+    // A brush edit, a patch or any other stack consumes this opportunity.
+    const pending=incoming;
+    incoming=null;
     // A formerly static bitmap can be edited in place, then become
     // immutable again. Invalidate before any patch or ordinary repaint.
     if(retained&&rows.some(r=>!r.static))drop();
@@ -61,7 +89,17 @@
       return true;
     }
     if(rect)return desktop.paintPatches(ctx,rows,keep,rect);
-    const read=i=>rows[i].canvas.getContext("2d").getImageData(0,0,w,h);
+    const read=i=>{
+      const canvas=rows[i].canvas;
+      const data=pending?.get(canvas)?.deref();
+      if(data?.length===4*n){
+        // A duplicated layer can refer to the same canvas. Only the
+        // first consumer may overwrite or transfer its decoded buffer.
+        pending.delete(canvas);
+        return new ImageData(data,w,h);
+      }
+      return canvas.getContext("2d").getImageData(0,0,w,h);
+    };
     if(!same)drop();
     const base=same?retained.lower:read(0);
     if(!same){
