@@ -162,12 +162,15 @@ desktop.chapterZip=async(file,handle,rar=false)=>{
     if(error.name==="NotSupportedError")return;
     throw error;
   }
+  const read=async entry=>{
+    const data=await call("zip/read",{...grant,member:entry.name});
+    if(data.byteLength!==entry.size)throw new DOMException(entry.name,"NotReadableError");
+    return data;
+  };
   return {
-    entries,
-    async read(entry){
-      const data=await call("zip/read",{...grant,member:entry.name});
-      if(data.byteLength!==entry.size)throw new DOMException(entry.name,"NotReadableError");
-      return data;
+    entries,read,
+    async readFile(entry,name,options){
+      return byteFile([await read(entry)],name,options);
     },
     async snapshot(){
       const current=await handle.getFile();
@@ -376,16 +379,24 @@ const firstRead = new WeakMap();
 function asBuffer() {
   const ref = firstRead.get(this);
   firstRead.delete(this);
-  const buffer = ref?.deref();
-  if (buffer?.byteLength === this.size) return Promise.resolve(buffer);
+  const buffer = ref?.buffer.deref();
+  // Querying File.size can synchronously wait for WebKit's blob registry.
+  if (buffer && buffer.byteLength === ref.size) return Promise.resolve(buffer);
   return File.prototype.arrayBuffer.call(this);
 }
-function snapshot(handle, parts, meta) {
-  const file = new File(parts, meta.name, { type: meta.type, lastModified: meta.modified });
-  if (parts.length===1 && parts[0] instanceof Uint8Array && parts[0].buffer.byteLength===meta.size) {
-    firstRead.set(file,new WeakRef(parts[0].buffer));
+// Only pass private, freshly received bytes here. An archive member has
+// its own immutable contents and never inherits the archive's file grant.
+function byteFile(parts, name, options) {
+  const file = new File(parts, name, options);
+  const [data] = parts;
+  if (parts.length===1 && data instanceof Uint8Array && data.buffer.byteLength===data.byteLength) {
+    firstRead.set(file,{buffer:new WeakRef(data.buffer),size:data.byteLength});
     Object.defineProperty(file,"arrayBuffer",{configurable:true,value:asBuffer});
   }
+  return file;
+}
+function snapshot(handle, parts, meta) {
+  const file = byteFile(parts, meta.name, { type: meta.type, lastModified: meta.modified });
   snapshots.set(handle, { file: new WeakRef(file), stamp: meta.stamp });
   fileKeys.set(file, { key:handle.key, stamp:meta.stamp });
   return file;

@@ -245,8 +245,10 @@
       isSameEntry: async (other) => other?.archive === archive && other.path === entry.name,
       async getFile() {
         const current = source.rewrite ? members.get(key(entry.name)) || entry : entry;
+        const options = { type: mime(name), lastModified: current.time ? current.time * 1000 : file.lastModified };
+        if (!current.blob && source.readFile) return source.readFile(current, name, options);
         const body = current.blob || await source.read(current);
-        return new File([body], name, { type: mime(name), lastModified: current.time ? current.time * 1000 : file.lastModified });
+        return new File([body], name, options);
       },
     });
     const entries = pages.map((entry) => {
