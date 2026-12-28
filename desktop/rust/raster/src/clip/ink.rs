@@ -173,11 +173,37 @@ fn spans(
     }
     Some(())
 }
+// The non-zero winding spans of one balloon are disjoint. A bit can
+// therefore be toggled twice to hide its own fill while drawing its
+// border. The interiors shared with other balloons stay hidden.
+#[derive(Clone, Copy, Default)]
+struct Interiors {
+    filled: u64,
+    shared: u64,
+}
+impl Interiors {
+    fn span<const OUTLINE: bool>(map: &mut [Self], start: usize, end: usize) {
+        let first = start / 64;
+        let last = (end - 1) / 64;
+        for (i, word) in map[first..=last].iter_mut().enumerate() {
+            let at = (i + first) * 64;
+            let bits = (u64::MAX << start.saturating_sub(at))
+                & (u64::MAX >> (at + 64).saturating_sub(end));
+            if OUTLINE {
+                word.filled ^= bits & !word.shared;
+            } else {
+                word.shared |= word.filled & bits;
+                word.filled |= bits;
+            }
+        }
+    }
+}
+
 pub(super) struct Canvas<'a> {
     mask: Mask,
     alpha: &'a mut [u8],
     gray: &'a mut [u8],
-    inside: Vec<u8>,
+    inside: Vec<Interiors>,
 }
 impl<'a> Canvas<'a> {
     pub(super) fn new(
@@ -198,17 +224,14 @@ impl<'a> Canvas<'a> {
     pub(super) fn fill(&mut self, item: &Drawing, budget: &mut Budget) -> Option<()> {
         let union = item.kind == Kind::Balloon;
         if union && self.inside.is_empty() {
-            self.inside.resize(self.alpha.len(), 0);
+            self.inside
+                .resize(self.alpha.len().div_ceil(64), Interiors::default());
         }
         spans(item, &self.mask, budget, |from, to| {
             self.alpha[from..to].fill(255);
             self.gray[from..to].fill(item.fill);
             if union {
-                // Overlapping balloon parts share an outer border. Only
-                // zero, one or multiple covers are needed during tracing.
-                for v in &mut self.inside[from..to] {
-                    *v = (*v + 1).min(2);
-                }
+                Interiors::span::<false>(&mut self.inside, from, to);
             }
         })
     }
@@ -228,9 +251,7 @@ impl<'a> Canvas<'a> {
         // additional full-page stencil for every vector layer.
         if union {
             spans(draw, mask, budget, |from, to| {
-                for n in &mut self.inside[from..to] {
-                    *n |= 4;
-                }
+                Interiors::span::<true>(&mut self.inside, from, to);
             })?;
         }
         let strength = if draw.opacity == 0. {
@@ -246,7 +267,7 @@ impl<'a> Canvas<'a> {
             budget.take(right - left)?;
             for i in y * mask.w + left..y * mask.w + right {
                 let coverage = std::mem::take(&mut mask.cover[i]);
-                if coverage == 0 || union && !matches!(self.inside[i], 0 | 5) {
+                if coverage == 0 || union && self.inside[i / 64].filled & (1 << (i % 64)) != 0 {
                     continue;
                 }
                 let c = f64::from(coverage) / 255. * strength;
@@ -264,9 +285,7 @@ impl<'a> Canvas<'a> {
         mask.bottom = 0;
         if union {
             spans(draw, mask, budget, |from, to| {
-                for n in &mut self.inside[from..to] {
-                    *n &= 3;
-                }
+                Interiors::span::<true>(&mut self.inside, from, to);
             })?;
         }
         Some(())
@@ -320,6 +339,37 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn drawing_a_border_excludes_only_its_own_fill() {
+        let spans = [
+            (4, 64),
+            (64, 128),
+            (74, 191),
+            (3, 5),
+            (128, 191),
+            (172, 271),
+        ];
+        let mut coverage = vec![Interiors::default(); 5];
+        for (start, end) in spans {
+            Interiors::span::<false>(&mut coverage, start, end);
+        }
+        let masked = |map: &[Interiors], i: usize| map[i / 64].filled & (1 << (i % 64)) != 0;
+        for (n, (start, end)) in spans.into_iter().enumerate() {
+            Interiors::span::<true>(&mut coverage, start, end);
+            for i in 0..320 {
+                let other = spans
+                    .iter()
+                    .enumerate()
+                    .any(|(m, &(a, b))| m != n && (a..b).contains(&i));
+                assert_eq!(masked(&coverage, i), other, "balloon {n}, pixel {i}");
+            }
+            Interiors::span::<true>(&mut coverage, start, end);
+        }
+        for i in 0..320 {
+            assert_eq!(masked(&coverage, i), (3..271).contains(&i));
         }
     }
 }
