@@ -1,33 +1,8 @@
 use core::arch::wasm32::*;
 
-/// Eight adjacent output pixels per step. The row has a transparent
-/// border on each side so every 16-byte load stays in the allocation.
-pub(super) fn convolve(src: &[f32], dst: &mut [u8], weights: &[f32]) -> usize {
-    let radius = weights.len() - 1;
-    let end = dst.len() / 8 * 8;
-    assert!(end + 2 * radius <= src.len());
-    unsafe {
-        let load = |i: usize| v128_load(src.as_ptr().add(i).cast());
-        for start in (0..end).step_by(8) {
-            let j = start + radius;
-            let mut a = f32x4_mul(load(j), f32x4_splat(weights[0]));
-            let mut b = f32x4_mul(load(j + 4), f32x4_splat(weights[0]));
-            for (i, &v) in weights.iter().enumerate().skip(1) {
-                let k = f32x4_splat(v);
-                a = f32x4_add(a, f32x4_mul(f32x4_add(load(j - i), load(j + i)), k));
-                b = f32x4_add(b, f32x4_mul(f32x4_add(load(j + 4 - i), load(j + 4 + i)), k));
-            }
-            let rounded = |v| i32x4_trunc_sat_f32x4(f32x4_add(v, f32x4_splat(0.5)));
-            let s = i16x8_narrow_i32x4(rounded(a), rounded(b));
-            let out = u8x16_narrow_i16x8(s, s);
-            v128_store64_lane::<0>(out, dst.as_mut_ptr().add(start).cast());
-        }
-    }
-    end
-}
-// The full-resolution case uses no transposed images. Keep a band of
+// A narrow Gaussian has no intermediate quantization. Keep a band of
 // horizontal results and the two edges needed by the next output band.
-pub(super) fn surface(pixels: &mut [super::Pixel], w: usize, h: usize, weights: &[f32]) {
+pub(super) fn narrow(pixels: &mut [super::Pixel], w: usize, h: usize, weights: &[f32]) {
     const LINES: usize = 48;
     let r = weights.len() - 1;
     let stride = w.next_multiple_of(8);
@@ -77,7 +52,7 @@ pub(super) fn surface(pixels: &mut [super::Pixel], w: usize, h: usize, weights: 
                         limits[pos] = (lo, hi);
                         dst[..lo].fill(0.);
                         dst[hi..].fill(0.);
-                        line(&row[lo..hi + 2 * r], weights, 1, |i, v| {
+                        narrow_line::<false>(&row[lo..hi + 2 * r], weights, 1, |i, v| {
                             v128_store(dst.as_mut_ptr().add(lo + i).cast(), v)
                         });
                     } else {
@@ -102,7 +77,7 @@ pub(super) fn surface(pixels: &mut [super::Pixel], w: usize, h: usize, weights: 
             row[hi.min(w)..].fill([0; 4]);
             let input = &band[k * stride + lo..(k + 2 * r) * stride + hi];
             unsafe {
-                line(input, weights, stride, |q, v| {
+                narrow_line::<true>(input, weights, stride, |q, v| {
                     let i = lo + q;
                     if i + 4 <= w {
                         v128_store(
@@ -124,9 +99,14 @@ pub(super) fn surface(pixels: &mut [super::Pixel], w: usize, h: usize, weights: 
         }
     }
 }
-// Output is rounded between axes. Each chunk has eight live lanes.
+// Only the vertical pass rounds. Each chunk has eight live lanes.
 #[inline(always)]
-fn line(src: &[f32], weights: &[f32], step: usize, mut set: impl FnMut(usize, v128)) {
+fn narrow_line<const ROUND: bool>(
+    src: &[f32],
+    weights: &[f32],
+    step: usize,
+    mut set: impl FnMut(usize, v128),
+) {
     let r = (weights.len() - 1) * step;
     let width = src.len() - 2 * r;
     unsafe {
@@ -141,13 +121,107 @@ fn line(src: &[f32], weights: &[f32], step: usize, mut set: impl FnMut(usize, v1
                 a = f32x4_add(a, f32x4_mul(f32x4_add(load(j - d), load(j + d)), k));
                 b = f32x4_add(b, f32x4_mul(f32x4_add(load(j + 4 - d), load(j + 4 + d)), k));
             }
-            let round = |v| f32x4_floor(f32x4_add(v, f32x4_splat(0.5)));
+            let round = |v| {
+                if ROUND {
+                    f32x4_add(v, f32x4_splat(0.5))
+                } else {
+                    v
+                }
+            };
             set(start, round(a));
             set(start + 4, round(b));
         }
     }
 }
 
+// A 16-byte source window covers eight neighbouring bilinear samples
+// at once for scales of at least one half. Out-of-range indices shuffle
+// to zero. A wider footprint uses the scalar tail.
+pub(super) struct Footprints {
+    base: usize,
+    indices: v128,
+    weights: v128,
+}
+impl Footprints {
+    pub(super) fn plan(x: &[super::Weights], n: usize) -> Vec<Self> {
+        if n < 16 {
+            return Vec::new();
+        }
+        let mut blocks = Vec::with_capacity(x.len() / 8);
+        for span in x.as_chunks::<8>().0 {
+            let base = span
+                .iter()
+                .map(|u| u.before.min(u.after))
+                .min()
+                .unwrap()
+                .min(n - 16);
+            let mut select = [255u8; 16];
+            let mut weights = [0u16; 8];
+            for (i, u) in span.iter().enumerate() {
+                for (offset, sample) in [(i, u.before), (i + 8, u.after)] {
+                    if sample < n {
+                        if sample >= base + 16 {
+                            return blocks;
+                        }
+                        select[offset] = (sample - base) as u8;
+                    }
+                }
+                weights[i] = u.f as u16;
+            }
+            // Both local arrays contain sixteen bytes.
+            let indices = unsafe { v128_load(select.as_ptr().cast()) };
+            let weights = unsafe { v128_load(weights.as_ptr().cast()) };
+            blocks.push(Self {
+                base,
+                indices,
+                weights,
+            });
+        }
+        blocks
+    }
+    #[inline]
+    fn sample(&self, row: &[u8]) -> v128 {
+        let src = &row[self.base..self.base + 16];
+        // The checked window above has room for the entire vector.
+        let q = i8x16_swizzle(unsafe { v128_load(src.as_ptr().cast()) }, self.indices);
+        let a = u16x8_extend_low_u8x16(q);
+        let b = u16x8_extend_high_u8x16(q);
+        i16x8_add(i16x8_shl(a, 8), i16x8_mul(self.weights, i16x8_sub(b, a)))
+    }
+    pub(super) fn shrink(blocks: &[Self], a: &[u8], b: &[u8], row: &mut [u8], f: u32) -> usize {
+        let top = u16x8_splat((256 - f) as u16);
+        let low = u16x8_splat(f as u16);
+        let fixed = |x, y| u32x4_shr(i32x4_add(i32x4_add(x, y), u32x4_splat(2048)), 12);
+        for (out, block) in row.as_chunks_mut::<8>().0.iter_mut().zip(blocks) {
+            let t = block.sample(a);
+            let u = block.sample(b);
+            let l = fixed(
+                u32x4_extmul_low_u16x8(t, top),
+                u32x4_extmul_low_u16x8(u, low),
+            );
+            let h = fixed(
+                u32x4_extmul_high_u16x8(t, top),
+                u32x4_extmul_high_u16x8(u, low),
+            );
+            let v = i16x8_narrow_i32x4(l, h);
+            let bias = i16x8_add(u16x8_splat(8), u16x8_gt(v, u16x8_splat(2040)));
+            let val = u16x8_shr(i16x8_add(v, bias), 4);
+            *out = u64x2_extract_lane::<0>(u8x16_narrow_i16x8(val, val)).to_le_bytes();
+        }
+        blocks.len() * 8
+    }
+    pub(super) fn widen(blocks: &[Self], row: &[u8], dst: &mut [u32]) -> usize {
+        for (out, block) in dst.as_chunks_mut::<8>().0.iter_mut().zip(blocks) {
+            let val = block.sample(row);
+            // The chunk holds exactly eight u32 values.
+            unsafe {
+                v128_store(out.as_mut_ptr().cast(), u32x4_extend_low_u16x8(val));
+                v128_store(out.as_mut_ptr().add(4).cast(), u32x4_extend_high_u16x8(val));
+            }
+        }
+        blocks.len() * 8
+    }
+}
 pub(super) fn combine(a: &[u32], b: &[u32], dst: &mut [super::Pixel], f: u32) -> usize {
     let end = dst.len() / 4 * 4;
     assert!(end <= a.len() && end <= b.len());

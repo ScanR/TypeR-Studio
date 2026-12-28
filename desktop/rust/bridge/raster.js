@@ -969,6 +969,7 @@
       const ptr=api.plane(0,n);
       if(!ptr)return false;
       bytes(api,ptr,n*4).set(data);
+      retirePixels(data);
       if(!api.feather_alpha(w,h,sigma))return false;
       const pixels=new Uint8ClampedArray(api.memory.buffer,ptr,n*4);
       ctx.putImageData(new ImageData(pixels,w,h),0,0);

@@ -41,6 +41,40 @@ test("Feathered selections fade into transparency outside the canvas",{skip:proc
   for(const [w,h]of [[1,94],[113,1],[147,174],[513,63]])for(const sigma of [.12,.45,.6,1,1.9,3.8,4]){
     await t.test(w+"×"+h+" at "+sigma+" px",()=>app.evaluate(args=>checkFeather(...args),[w,h,sigma]));
   }
+  await t.test("selection boundary matches Electron on narrow, wide and downsampled contours",async()=>{
+    // The alpha-only input is identical on every canvas backend. The first
+    // half contains all shades of gray and the second only black or white.
+    // These are the pixel and threshold digests of the Electron reference.
+    const result=await app.evaluate(async()=>{
+      const PS=TypeRPhotoshop,w=97,h=147;
+      const c=PS.newCanvas(w,h),ctx=c.getContext("2d",{willReadFrequently:true});
+      const dst=PS.newCanvas(w,h).getContext("2d",{willReadFrequently:true});
+      const source=ctx.createImageData(w,h);
+      let seed=889899;
+      for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+        seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+        source.data[4*(y*w+x)+3]=y<h/2?seed>>>24:seed>>>31?255:0;
+      }
+      ctx.putImageData(source,0,0);
+      const sizes=[.41,.5,.75,.9,1,1.3,1.5,2,2.4,2.7,3.8,4,4.1,5,8,11,36,55,113,400];
+      const exact=new Set([.5,1.3,1.5,2,3.8,4,4.1,5,8,11,36,55]);
+      const boundary=new Uint8Array(sizes.length*w*h),alpha=new Uint8Array(exact.size*w*h);
+      let pos=0,all=0;
+      for(const size of sizes){
+        if(!TypeRDesktop.featherAlpha(c,dst,w,h,size))throw Error("Contour unavailable");
+        const data=dst.getImageData(0,0,w,h).data;
+        const keep=exact.has(size);
+        for(let i=3;i<data.length;i+=4){
+          boundary[all++]=Number(data[i]>=128);
+          if(keep)alpha[pos++]=data[i];
+        }
+      }
+      const digest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+      return {boundary:await digest(boundary),alpha:await digest(alpha)};
+    });
+    assert.equal(result.boundary,"f9cd9a28d8d30a3badf8ad8041cd06c582bf91907027d60282994300849a8d79");
+    assert.equal(result.alpha,"b364fc920db4adaf6edacbefbc5066b9c48ee45608da1c0785aa9e0c7d82b882");
+  });
   await t.test("the Pen softens a path across a page edge, undo and redo keep the same mask",async()=>{
     const result=await app.evaluate(()=>{
       const PS=TypeRPhotoshop,{ops}=PS,w=615,h=230;

@@ -1,0 +1,223 @@
+//! The paired Gaussian passes operate on either an RGBA surface or
+//! a reduced, single-channel mask. Keep only a band of rows plus the
+//! filter radius, with the input alpha padded by transparent samples.
+use super::{Kernel, Pixel};
+use core::arch::wasm32::*;
+
+pub(super) trait Alpha: Copy + Default {
+    fn unpack(chunk: &[Self; 8]) -> v128;
+    fn pack(vals: v128) -> [Self; 8];
+    fn alpha(self) -> u8;
+}
+impl Alpha for Pixel {
+    #[inline]
+    fn unpack(chunk: &[Self; 8]) -> v128 {
+        // Eight RGBA pixels occupy exactly two consecutive vectors.
+        let first = unsafe { v128_load(chunk.as_ptr().cast()) };
+        let last = unsafe { v128_load(chunk.as_ptr().add(4).cast()) };
+        i8x16_shuffle::<3, 7, 11, 15, 19, 23, 27, 31, 3, 7, 11, 15, 19, 23, 27, 31>(first, last)
+    }
+    #[inline]
+    fn pack(vals: v128) -> [Self; 8] {
+        u64x2_extract_lane::<0>(vals)
+            .to_le_bytes()
+            .map(|a| [0, 0, 0, a])
+    }
+    #[inline]
+    fn alpha(self) -> u8 {
+        self[3]
+    }
+}
+impl Alpha for u8 {
+    #[inline]
+    fn unpack(chunk: &[Self; 8]) -> v128 {
+        u64x2(u64::from_le_bytes(*chunk), 0)
+    }
+    #[inline]
+    fn pack(vals: v128) -> [Self; 8] {
+        u64x2_extract_lane::<0>(vals).to_le_bytes()
+    }
+    #[inline]
+    fn alpha(self) -> u8 {
+        self
+    }
+}
+pub(super) fn surface<A: Alpha>(pixels: &mut [A], w: usize, h: usize, kernel: &Kernel) {
+    const LINES: usize = 48;
+    let r = kernel.weights.len() - 1;
+    let stride = w.next_multiple_of(16);
+    let span = stride + 2 * r;
+    let mut row = vec![0u8; span];
+    let mut band = vec![0u8; (LINES + 2 * r) * stride];
+    let mut read = 0;
+    let empty = (stride, 0usize);
+    let mut limits = vec![empty; LINES + 2 * r];
+    let mut same = vec![false; LINES + 2 * r];
+    for first in (0..h).step_by(LINES) {
+        let last = (first + LINES).min(h);
+        while read < last + r {
+            let pos = read + r - first;
+            let begin = pos * stride;
+            limits[pos] = empty;
+            same[pos] = false;
+            let (prev, current) = band.split_at_mut(begin);
+            let dst = &mut current[..stride];
+            if read >= h {
+                dst.fill(0);
+            } else {
+                let src = &pixels[read * w..(read + 1) * w];
+                let mut same_row = true;
+                let (mut start, mut end) = empty;
+                for (i, p) in src.as_chunks::<8>().0.iter().enumerate() {
+                    let v = A::unpack(p);
+                    if v128_any_true(v) {
+                        start = start.min(i * 8);
+                        end = (i + 1) * 8;
+                    }
+                    let value = u64x2_extract_lane::<0>(v).to_le_bytes();
+                    if row[r + i * 8..r + i * 8 + 8] != value {
+                        same_row = false
+                    }
+                    row[r + i * 8..r + i * 8 + 8].copy_from_slice(&value);
+                }
+                for i in w / 8 * 8..w {
+                    let a = src[i].alpha();
+                    if row[r + i] != a {
+                        same_row = false
+                    }
+                    row[r + i] = a;
+                    if a != 0 {
+                        start = start.min(i);
+                        end = i + 1;
+                    }
+                }
+                // The horizontal result is reusable even if the source RGB
+                // changed, since a selection depends only on coverage.
+                if same_row && read != 0 {
+                    same[pos] = true;
+                    limits[pos] = limits[pos - 1];
+                    dst.copy_from_slice(&prev[begin - stride..]);
+                } else if end > 0 {
+                    let lo = start.saturating_sub(r) / 16 * 16;
+                    let hi = (end + r).next_multiple_of(16).min(stride);
+                    limits[pos] = (lo, hi);
+                    dst[..lo].fill(0);
+                    dst[hi..].fill(0);
+                    for (index, (start, pairs)) in kernel.pairs.iter().enumerate() {
+                        let a = lo.max(*start);
+                        let b = hi.min(kernel.pairs.get(index + 1).map_or(hi, |s| s.0));
+                        if a >= b {
+                            continue;
+                        }
+                        line(&row[a..b + 2 * r], kernel.centre, pairs, 1, |i, v| {
+                            dst[a + i..a + i + 8]
+                                .copy_from_slice(&u64x2_extract_lane::<0>(v).to_le_bytes());
+                        });
+                    }
+                } else {
+                    dst.fill(0);
+                }
+            }
+            read += 1;
+        }
+        for y in first..last {
+            let k = y - first;
+            let (lo, hi) = limits[k..=k + 2 * r]
+                .iter()
+                .fold(empty, |(l, h), &(a, b)| (l.min(a), h.max(b)));
+            let row = &mut pixels[y * w..(y + 1) * w];
+            if hi <= lo {
+                row.fill(A::default());
+                continue;
+            }
+            row[..lo].fill(A::default());
+            row[hi.min(w)..].fill(A::default());
+            let input = &band[k * stride + lo..(k + 2 * r) * stride + hi];
+            let mut store = |q: usize, v: v128| {
+                let i = lo + q;
+                if i >= w {
+                    return;
+                }
+                let right = &mut row[i..];
+                if right.len() >= 8 {
+                    right[..8].copy_from_slice(&A::pack(v));
+                } else {
+                    right.copy_from_slice(&A::pack(v)[..w - i]);
+                }
+            };
+            // A normalized vertical kernel leaves identical rows untouched.
+            if same[k + 1..=k + 2 * r].iter().all(|v| *v) {
+                for (i, p) in input[..hi - lo].as_chunks::<8>().0.iter().enumerate() {
+                    store(i * 8, u64x2(u64::from_le_bytes(*p), 0));
+                }
+            } else {
+                line(input, kernel.centre, kernel.at(y), stride, store);
+            }
+        }
+        if last < h {
+            same.copy_within(LINES.., 0);
+            band.copy_within(LINES * stride.., 0);
+            limits.copy_within(LINES.., 0);
+        }
+    }
+}
+
+#[inline(always)]
+fn line(
+    src: &[u8],
+    centre: f32,
+    pairs: &[super::Pair],
+    step: usize,
+    mut set: impl FnMut(usize, v128),
+) {
+    let r = (pairs.last().unwrap().near + 1) * step;
+    let width = src.len() - 2 * r;
+    // Each run and the padded stride are multiples of 16. The last pair
+    // reaches furthest, by exactly r on each side, so every load below
+    // reads 16 bytes inside the slice, including for a one-pixel image.
+    assert!(width.is_multiple_of(16));
+    unsafe {
+        let lo = |x| f32x4_convert_i32x4(u32x4_extend_low_u16x8(x));
+        let hi = |x| f32x4_convert_i32x4(u32x4_extend_high_u16x8(x));
+        let splat = f32x4_splat(centre);
+        for start in (0..width).step_by(16) {
+            let load = |i: usize| v128_load(src.as_ptr().add(i).cast());
+            let j = start + r;
+            let z = load(j);
+            let u = u16x8_extend_low_u8x16(z);
+            let v = u16x8_extend_high_u8x16(z);
+            let mut a = f32x4_mul(lo(u), splat);
+            let mut b = f32x4_mul(hi(u), splat);
+            let mut c = f32x4_mul(lo(v), splat);
+            let mut d = f32x4_mul(hi(v), splat);
+            for pair in pairs {
+                let t = pair.near * step;
+                let weight = f32x4_splat(pair.weight);
+                let tap = |x, y, f: u32| {
+                    let p = u8x16_splat(f as u8);
+                    let q = u8x16_splat((256 - f) as u8);
+                    let combine = |a, b| u16x8_shr(i16x8_add(i16x8_add(a, b), u16x8_splat(8)), 4);
+                    (
+                        combine(u16x8_extmul_low_u8x16(q, x), u16x8_extmul_low_u8x16(p, y)),
+                        combine(u16x8_extmul_high_u8x16(q, x), u16x8_extmul_high_u8x16(p, y)),
+                    )
+                };
+                let (l0, l1) = tap(load(j - t), load(j - t - step), pair.left);
+                let (r0, r1) = tap(load(j + t), load(j + t + step), pair.right);
+                let u = i16x8_add(l0, r0);
+                let v = i16x8_add(l1, r1);
+                a = f32x4_add(a, f32x4_mul(lo(u), weight));
+                b = f32x4_add(b, f32x4_mul(hi(u), weight));
+                c = f32x4_add(c, f32x4_mul(lo(v), weight));
+                d = f32x4_add(d, f32x4_mul(hi(v), weight));
+            }
+            let round = |x| i32x4_trunc_sat_f32x4(f32x4_add(x, f32x4_splat(0.5)));
+            let write = |a, b| {
+                let v = i16x8_narrow_i32x4(round(a), round(b));
+                u8x16_narrow_i16x8(v, v)
+            };
+            set(start, write(a, b));
+            set(start + 8, write(c, d));
+        }
+    }
+}
