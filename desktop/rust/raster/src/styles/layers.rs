@@ -195,7 +195,7 @@ pub(super) fn mix(dst: &mut [Pixel], src: &[Pixel], mode: u32, opacity: u32, sw:
         return;
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    if mode <= 1 && dst.len().min(src.len()) >= 1024 {
+    if dst.len().min(src.len()) >= 1024 {
         return lanes::mix(dst, src, mode, opacity, sw);
     }
     scalar(dst, src, mode, opacity, sw);

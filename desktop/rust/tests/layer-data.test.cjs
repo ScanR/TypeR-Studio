@@ -169,7 +169,7 @@ test("A two-layer proof draws to the final surface and can grow into a stack",
   assert.deepEqual(app.problems,[]);
 });
 
-test("Normal and Multiply keep every alpha pair identical to the portable compositor",async t=>{
+test("All 18 blend modes match the portable compositor on every alpha pair",async t=>{
   const work=workspace(),app=await launch(work);
   t.after(async()=>{try{await app.close();}finally{work.remove();}});
   const report=await app.evaluate(async()=>{
@@ -197,15 +197,27 @@ test("Normal and Multiply keep every alpha pair identical to the portable compos
       api.composite_rgba(mode,opacity,+sw);
       return new Uint32Array(api.memory.buffer,target,n);
     };
-    for(const mode of [0,1])for(const sw of [false,true])for(const opacity of [1,2,63,127,128,203,254,255]){
+    for(let mode=0;mode<18;mode++)for(const sw of [false,true])for(const opacity of [1,2,63,127,128,203,254,255]){
       const a=calculate(plain,mode,opacity,sw),b=calculate(fast,mode,opacity,sw);
       for(let i=0;i<n;i++)if(a[i]!==b[i])throw Error([mode,sw,opacity,i,a[i],b[i]].join("/"));
       checked+=n;
     }
+    // Single painted lanes, blank runs, pure greys and high chroma at
+    // different alignments. Include pixels past the last full vector.
+    for(let i=0;i<n;i++){
+      const lane=i%4,group=i>>2,slot=(group>>1)%4;
+      foreground[i]=group%2&&lane===slot?[0xff222222,0x71ff00ff,0xff00ff00,0x010000ff][slot]:0xffffff;
+      background[i]=[0xff040404,0xff0000ff,0xdf3344ee,0x00ffffff,0x0100ffff][i%5];
+    }
+    for(let mode=0;mode<18;mode++){
+      const a=calculate(plain,mode,137,false),b=calculate(fast,mode,137,false);
+      for(let i=0;i<n;i++)if(a[i]!==b[i])throw Error(["sparse",mode,i,a[i],b[i]].join("/"));
+      checked+=n;
+    }
     return checked;
-  });
+  },null,60000);
   if(report===null){t.skip("WebAssembly SIMD unavailable");return;}
-  assert.equal(report,(65536+3)*32);
+  assert.equal(report,(65536+3)*18*17);
   assert.deepEqual(app.problems,[]);
 });
 
