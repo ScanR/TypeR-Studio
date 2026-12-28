@@ -75,6 +75,47 @@ test("Streaming and atomic replacement",async t=>{
     assert.equal(data.subarray(5119,5122).toString(),"end");
     assert.ok(data.every((byte,i)=>i>=5119&&i<=5121||byte===Math.floor(i/5120)%251+1));
   });
+  await t.test("A failed or short Blob read never commits a partial document",async()=>{
+    const initial=fs.readFileSync(file);
+    const results=await app.evaluate(async()=>{
+      const results=[];
+      for(const short of [true,false]){
+        const bytes=new Uint8Array(16*1024*1024+57);
+        const blob=new Blob([bytes]);
+        blob.slice=(start,end)=>{
+          if(!start)return Blob.prototype.slice.call(blob,start,end);
+          if(short)return new Blob([]);
+          throw new DOMException("Source disappeared","NotReadableError");
+        };
+        const out=await book.createWritable({mode:"exclusive"});
+        const result=await out.write(blob).then(()=>"written",e=>e.name);
+        results.push([result,await out.close().then(()=>"closed",()=>"aborted")]);
+      }
+      return results;
+    },null,30000);
+    assert.deepEqual(results,[["NotReadableError","aborted"],["NotReadableError","aborted"]]);
+    assert.deepEqual(fs.readFileSync(file),initial);
+    assert.deepEqual(fs.readdirSync(work.dir).filter(name=>name.startsWith(".typer-")),[]);
+  });
+  await t.test("A Blob can span several writes without detaching the caller's data",async()=>{
+    const length=19*1024*1024+79;
+    const state=await app.evaluate(async length=>{
+      const bytes=new Uint8Array(length);
+      for(let i=0;i<bytes.length;i++)bytes[i]=(i>>17)^i;
+      const blob=new Blob([bytes]);
+      const out=await book.createWritable({mode:"exclusive"});
+      await out.write("8BPS");
+      await out.write(blob);
+      await out.write(bytes.subarray(32,32+524288));
+      await out.close();
+      return [bytes.length,blob.size,bytes[524289],(await book.getFile()).size];
+    },length,30000);
+    assert.deepEqual(state,[length,length,5,4+length+524288]);
+    const data=fs.readFileSync(file);
+    assert.equal(data.subarray(0,4).toString(),"8BPS");
+    assert.ok(data.subarray(4,length+4).every((v,i)=>v===(((i>>17)^i)&255)));
+    assert.ok(data.subarray(length+4).equals(data.subarray(36,36+524288)));
+  });
   await t.test("Seek across a sparse PSB past the 32-bit boundary",{skip:process.platform==="win32"},async()=>{
     const offset=5*1024**3+123;
     await app.evaluate(async pos=>{

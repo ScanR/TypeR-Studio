@@ -448,9 +448,13 @@ class FileSystemFileHandle extends FileSystemHandle {
       source=null;
       await call("fs/abort",{id});
     };
-    const put=async bytes=>{
-      await call("fs/write",{id,offset:position,expected:size},bytes);
-      position+=bytes.byteLength;
+    const put=async(bytes,owned=false)=>{
+      const length=bytes.byteLength;
+      const saved=call("fs/write",{id,offset:position,expected:size},bytes);
+      // fetch has copied the bytes. A caller-owned view can still be reused.
+      if(owned)retirePixels(bytes);
+      await saved;
+      position+=length;
       size=Math.max(size,position);
     };
     const flush=async()=>{
@@ -481,8 +485,25 @@ class FileSystemFileHandle extends FileSystemHandle {
         // small combining buffer and transfer large blobs directly in slices.
         if(data instanceof Blob){
           await flush();
-          for(let offset=0;offset<data.size;offset+=CHUNK)
-            await put(await data.slice(offset,offset+CHUNK).arrayBuffer());
+          // Overlap one read with the previous write. Settle both before
+          // aborting a lease, and refuse a short read even without an error.
+          const total=data.size,owned=data.slice===Blob.prototype.slice;
+          if(!total)return;
+          const part=4*1024*1024;
+          const read=async at=>{
+            const end=Math.min(at+part,total);
+            const bytes=await data.slice(at,end).arrayBuffer();
+            if(bytes.byteLength!==end-at)throw new DOMException(handle.name,"NotReadableError");
+            return new Uint8Array(bytes);
+          };
+          let bytes=await read(0);
+          for(let offset=part;offset<total;offset+=part){
+            const [sent,next]=await Promise.allSettled([put(bytes,owned),read(offset)]);
+            if(sent.status==="rejected")throw sent.reason;
+            if(next.status==="rejected")throw next.reason;
+            bytes=next.value;
+          }
+          await put(bytes,owned);
           return;
         }
         const bytes=ArrayBuffer.isView(data)?new Uint8Array(data.buffer,data.byteOffset,data.byteLength):
