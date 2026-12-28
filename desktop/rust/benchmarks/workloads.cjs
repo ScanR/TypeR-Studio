@@ -166,6 +166,24 @@ async function fonts(){
   if(!first.length||!second.length)throw Error("No local fonts");
   return {ms:t1-t0,again:performance.now()-t1,count:first.length,repeat:second.length};
 }
+async function fontRefresh(){
+  const catalogue=async()=>(await window.queryLocalFonts()).map(f=>
+    JSON.stringify([f.postscriptName,f.family,f.style,f.fullName])).sort();
+  const names=await catalogue();
+  if(!names.length)throw Error("No local fonts");
+  const elapsed=[];
+  for(let i=0;i<7;i++){
+    const start=performance.now();
+    const result=await TypeRFonts.refreshInstalled();
+    elapsed.push(performance.now()-start);
+    if(result.added||result.found.length)throw Error("Installed fonts changed");
+    const updated=await catalogue();
+    if(updated.length!==names.length||updated.some((v,i)=>v!==names[i]))throw Error("Font list changed");
+  }
+  const bytes=new TextEncoder().encode(JSON.stringify(names));
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");
+  return {ms:elapsed.sort((a,b)=>a-b)[3],count:names.length,hash};
+}
 const retouch=require("./retouch.cjs");
 module.exports={
   ...Object.fromEntries(["selection","inpaint","patch","align"].map(which=>[which,"("+retouch+")('"+which+"')"])),
@@ -242,7 +260,7 @@ module.exports={
   fixer:"("+require("./fixer.cjs")+")()",
   levels:"("+require("./levels.cjs")+")("+require("../tests/levels-fixture.cjs")+")",
   filters:"("+filters+")()",grayFilters:"("+filters+")('gray')",inkFilters:"("+filters+")('ink')",
-  export:"("+exporting+")()",fonts:"("+fonts+")()",
+  export:"("+exporting+")()",fonts:"("+fonts+")()",fontRefresh:"("+fontRefresh+")()",
   detail:"("+detail+")("+JSON.stringify(extract("web/photoshop.js","  const matchTones =","  const restoreSolidBackgrounds ="))+","+require("../tests/detail-fixture.cjs")+")",
   tones:"("+tones+")("+JSON.stringify(toneSource)+")",
 };

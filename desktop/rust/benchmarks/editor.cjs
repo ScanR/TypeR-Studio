@@ -148,7 +148,7 @@ async function measure(name,task,index) {
     }
   }
   const grouped=new Set(["smart","filters","grayFilters","inkFilters","composite","blur","paint","styles","range","clean"]);
-  for(const task of ["packets","metadata","revisions","links","script","manual","frames","edits","actions","history","drop","folders","smart","contrast","vectors","clip","upscaled","upscaler","channels","spreads","textblock","asian","vision","pen","hyphen","paragraph","screen","stylus","catalog","hit","materials","layout","paper","ground","stencil","levels","fixer","filters","grayFilters","inkFilters","composite","blur","tones","detail","selection","patch","inpaint","healing","warp","align","bubbles","paint","styles","lettering","detection","range","rings","rooms","clean","outline"]){
+  for(const task of ["packets","metadata","revisions","links","script","manual","frames","fontRefresh","edits","actions","history","drop","folders","smart","contrast","vectors","clip","upscaled","upscaler","channels","spreads","textblock","asian","vision","pen","hyphen","paragraph","screen","stylus","catalog","hit","materials","layout","paper","ground","stencil","levels","fixer","filters","grayFilters","inkFilters","composite","blur","tones","detail","selection","patch","inpaint","healing","warp","align","bubbles","paint","styles","lettering","detection","range","rings","rooms","clean","outline"]){
     const unique=new Set(totals.filter(o=>o.task===task&&o.result).map(({result})=>{
       const keys=grouped.has(task)?Object.keys(result).sort():[""];
       return JSON.stringify(keys.map(key=>{
@@ -157,6 +157,6 @@ async function measure(name,task,index) {
         return [key,hash];
       }));
     }));
-    if(unique.size>1)throw Error("Pixel mismatch in "+task);
+    if(unique.size>1)throw Error("Fingerprint mismatch in "+task);
   }
 })().catch(err=>{console.error(err);process.exitCode=1;});
