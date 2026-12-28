@@ -114,6 +114,18 @@ test("Image Size and screentone display",async t=>{
       return errors.slice(0,10);
     }),[]);
   });
+  await t.test("Half-size scans retain exact colour rounding through Normal and Multiply on export",async()=>{
+    const result=await app.evaluate(require("./scale-fixture.cjs").afterResize,null,60000);
+    // Reference from the accelerated Electron editor, measured after
+    // drawing the resized translucent layer on a software export target.
+    const expected=[
+      ["4733b5fd52f26ec5243cb13d3c898a41e45c596290b299bbf60ffaafa4fe342b","ff1175f403d40041980a986424246291a04881b7955286c438ce5b074da47ad1"],
+      ["5d24d5ac5eda341cfb6bf4826a83a30120e6e4d36142073c71f6d1d5f4fc558d","f133d082547781936b8ec415196fb84739d57f8a7ebf195b094d7db8ff17571b"],
+      ["eda7cdf343ab5f73a6f8b8d2589911df5260d095f7ff98d7d37bea6fbf7216c3","b32e4f5768e19d13ef4a775b1c9aec558704e573e8e1a5fdf8a4b4118399929a"],
+      ["d716578bd5e716ec6849bf8d460d38ecf02f25901ac743d3503ce897f0163491","6f867b61dea83342b5256b2d2dedf9a82a5d4ada96a1c4115864a8d5b56854a7"]
+    ];
+    assert.deepEqual(result.map(r=>[r["source-over"][0],r.multiply[0]]),expected);
+  });
   await t.test("One non-grey or translucent pixel keeps its colour and alpha at every position",async()=>{
     const result=await app.evaluate(()=>{
       for(const [w,h]of [[4,7],[9,9],[8,6],[11,7]]){

@@ -1070,17 +1070,19 @@ const firstThumbs=new WeakMap();
   // Page-sized canvases would otherwise need two additional full copies
   // in WebAssembly. A strip includes its own filter halo. On an accelerated
   // source extract the pixels once, to avoid a GPU sync at every boundary.
-  function scaleStrips(api,source,target,dx,dy,dw,dh){
+  function scaleStrips(api,source,target,dx,dy,dw,dh,half){
     const sw=source.width,sh=source.height,w=target.width,h=target.height;
     const ctx=target.getContext("2d",platform==="windows"?undefined:{willReadFrequently:true});
     // Like a decoded scan this layer must keep the original sampling
     // and blend rules, including after an autosave or mask edit.
     if(platform!=="windows")cachedScans.add(target);
-    if(crewStrips(api,source,ctx,w,h,(y,end)=>api.scale_source(sw,sh,w,h,dx,dy,dw,dh,y,end),
+    // At exactly 50%, each output row reads two disjoint input rows.
+    // A worker copy costs more than these four-pixel SIMD averages.
+    if(!half&&crewStrips(api,source,ctx,w,h,(y,end)=>api.scale_source(sw,sh,w,h,dx,dy,dw,dh,y,end),
       (job,y,end)=>job.call("scale_strip",sw,sh,w,h,dx,dy,dw,dh,y,end)))return true;
     const sourceCtx=source.getContext("2d");
-    const chunk=Math.max(1,Math.floor(1024*1024/(w+sw*sh/h)));
-    const full=sw*sh>16*1024*1024||sourceCtx.getContextAttributes?.().willReadFrequently?null:
+    const chunk=Math.max(1,Math.floor(half?2097152/(2*sw):1048576/(w+sw*sh/h)));
+    const full=half||sw*sh>16*1024*1024||sourceCtx.getContextAttributes?.().willReadFrequently?null:
       sourceCtx.getImageData(0,0,sw,sh).data;
     let painted=0;
     try{
@@ -1093,6 +1095,7 @@ const firstThumbs=new WeakMap();
         if(!src||!dst)return false;
         const raw=full?full.subarray(first*sw*4,stop*sw*4):sourceCtx.getImageData(0,first,sw,stop-first).data;
         bytes(api,src,n*4).set(raw);
+        if(half)retirePixels(raw);
         if(!api.scale_strip(sw,sh,w,h,dx,dy,dw,dh,y,end))return false;
         const out=new Uint8ClampedArray(api.memory.buffer,dst,m*4);
         ctx.putImageData(new ImageData(out,w,end-y),0,y);
@@ -1162,12 +1165,15 @@ const firstThumbs=new WeakMap();
     if(!source.getContext || (sw===w&&sh===h&&!dx&&!dy&&dw===sw&&dh===sh))return false;
     const n=sw*sh,m=w*h;
     if(source===target||!n||!m||Math.max(n,m)>64*1024*1024||Math.max(sw,sh,w,h)>60000)return false;
-    if(reducible(source,w,h,dx,dy,dw,dh))return reduce(source,target);
+    // A hardware linear sample can round a 2x2 average one level either
+    // way. Image Size must retain the same rounding on a later export.
+    const half=platform==="mac"&&sw===2*w&&sh===2*h&&!dx&&!dy&&dw===w&&dh===h;
+    if(!half&&reducible(source,w,h,dx,dy,dw,dh))return reduce(source,target);
     const strips=n+m>=1024*1024;
     const api=planes(strips?1024*1024:Math.max(n,m));
     if(!api)return false;
     try{
-      if(strips)return scaleStrips(api,source,target,dx,dy,dw,dh);
+      if(strips)return scaleStrips(api,source,target,dx,dy,dw,dh,half&&n<=16*1024*1024&&source instanceof HTMLCanvasElement);
       const src=api.plane(0,n),dst=api.plane(1,m);
       if(!src||!dst)return false;
       const data=source.getContext("2d").getImageData(0,0,sw,sh).data;
