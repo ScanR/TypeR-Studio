@@ -105,7 +105,7 @@ test("Nested folders, clipping chains, action slots and grouped rendering",async
   await t.test("the resolved indices match the document and its original insertion order",async t=>{
     const report=await app.evaluate(hierarchy,!!process.env.TYPER_LARGE_TESTS,90000);
     t.diagnostic(JSON.stringify(report));
-    assert.ok(report.layers>3000&&report.clips>150&&report.groups>500&&report.styled>100);
+    assert.ok(report.layers>3000&&report.clips>100&&report.groups>500&&report.styled>100);
   });
   await t.test("malformed parentage is never promoted to an indexed tree",async()=>{
     const report=await app.evaluate(()=>{

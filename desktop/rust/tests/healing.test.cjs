@@ -86,6 +86,9 @@ test("Spot Healing Brush keeps the interior, dot field and soft stroke edge",asy
       return {at,called:b.called,status:b.status,changed:b.changed};
     }finally{TypeRDesktop.inpaint=real;}
   };
+  // WebKitGTK moves the canvas of the stroke to main memory after its first
+  // reads, with another antialiasing. Compare two strokes drawn alike.
+  await app.evaluate(gesture,{style:"stripe",target:true},120000);
   for(const params of [{style:"gray",target:true},{style:"dots"},{style:"diamond",target:true,selection:true},
     {style:"letter",selection:true},{style:"transparent",target:true},{style:"ramp",target:true,remove:true}]){
     await t.test("Editor "+JSON.stringify(params),async()=>{
