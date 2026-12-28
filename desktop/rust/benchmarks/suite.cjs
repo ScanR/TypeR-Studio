@@ -39,6 +39,7 @@ function runSuite([count="3",directory="reports/suite",...names],run=spawnSync){
     const data=JSON.parse(fs.readFileSync(file,"utf8"));
     const cases=single?[name]:name==="editor"?workloads:name==="save"?["color","mono","gray"]:[""];
     data.suite={iterations,cases,status};
+    if(process.platform==="linux")data.suite.memory="cgroup-v2-anon+shmem";
     fs.writeFileSync(file,JSON.stringify(data,null,2)+"\n");
     const destination=path.join(out,name+".json");
     fs.renameSync(file,destination);

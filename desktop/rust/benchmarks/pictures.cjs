@@ -18,7 +18,6 @@ async function run(name,index,model){
     await prepare(app,build,dir);
     await wait(2300);
     const mem=app.memory();
-    if(mem.processes.some(p=>p.uncertain)||mem.processes.length<4)throw Error("Invalid sample, check process ownership");
     stop=await monitor(mem.processes.map(p=>p.pid));
     const output=await app.evaluate(openPictures,{names,reference:name==="reference"},60000);
     const profile=await stop();stop=null;

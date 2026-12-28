@@ -8,12 +8,16 @@ const {execFileSync}=require("node:child_process");
 const {createHash}=require("node:crypto");
 const asar=require("@electron/asar");
 const base=path.resolve(__dirname,"../../test-output/rust");
-const original=path.resolve(process.argv[2]||path.join(base,"electron/mac-"+process.arch,"TypeR Studio.app"));
+const linux=process.platform==="linux";
+const linuxFolder=process.arch==="x64"?"linux-unpacked":"linux-"+process.arch+"-unpacked";
+const bundle=linux?linuxFolder:"mac-"+process.arch+"/TypeR Studio.app";
+const original=path.resolve(process.argv[2]||path.join(base,"electron",bundle));
 const out=path.join(base,"instrumented");
-const app=path.join(out,"TypeR Studio.app");
-if(original.startsWith(out+path.sep))throw Error("Keep the reference separate from the benchmark");
+const app=path.join(out,linux?"electron":"TypeR Studio.app");
+const archive=linux?"resources/app.asar":"Contents/Resources/app.asar";
+if(original===out||original.startsWith(out+path.sep)||out.startsWith(original+path.sep))throw Error("Keep the reference separate from the benchmark");
 const run=(bin,args)=>execFileSync(bin,args,{encoding:"utf8"});
-const dist=path.join(app,"Contents/Resources/app.asar");
+const dist=path.join(app,archive);
 const src=path.join(out,"extracted");
 const driver=String.raw`
 const testReport=(event,data=null)=>process.stdout.write(JSON.stringify({event,data})+"\n");
@@ -62,10 +66,10 @@ const patch=(file,raw,change)=>{
 };
 (async()=>{
   fs.mkdirSync(base,{recursive:true});
-  if(!fs.existsSync(path.join(original,"Contents/Resources/app.asar")))throw Error("Build the Electron reference first");
+  if(!fs.existsSync(path.join(original,archive)))throw Error("Build the Electron reference first");
   fs.rmSync(out,{force:true,recursive:true});
   fs.mkdirSync(out,{recursive:true});
-  run("cp",["-cR",original,app]);
+  run("cp",[linux?"-a":"-cR",original,app]);
   asar.extractAll(dist,src);
   const main=path.join(src,"src/main.js");
   const raw=fs.readFileSync(main,"utf8");
@@ -81,15 +85,17 @@ const patch=(file,raw,change)=>{
   asar.uncacheAll();
   await asar.createPackageWithOptions(src,dist,{unpack:"*.node"});
   asar.uncacheAll();
-  const hash=createHash("sha256").update(asar.getRawHeader(dist).headerString).digest("hex");
-  const plist=path.join(app,"Contents/Info.plist");
-  run("plutil",["-replace","ElectronAsarIntegrity","-json",JSON.stringify({"Resources/app.asar":{algorithm:"SHA256",hash}}),plist]);
-  run("plutil",["-replace","CFBundleIdentifier","-string","fr.hayasaku.typer-studio.electron.benchmark",plist]);
-  run("plutil",["-remove","CFBundleDocumentTypes",plist]);
-  run("plutil",["-remove","CFBundleURLTypes",plist]);
-  run("plutil",["-replace","LSUIElement","-bool","true",plist]);
-  run("codesign",["--force","--sign","-",app]);
-  run("codesign",["--verify","--strict",app]);
+  if(!linux){
+    const hash=createHash("sha256").update(asar.getRawHeader(dist).headerString).digest("hex");
+    const plist=path.join(app,"Contents/Info.plist");
+    run("plutil",["-replace","ElectronAsarIntegrity","-json",JSON.stringify({"Resources/app.asar":{algorithm:"SHA256",hash}}),plist]);
+    run("plutil",["-replace","CFBundleIdentifier","-string","fr.hayasaku.typer-studio.electron.benchmark",plist]);
+    run("plutil",["-remove","CFBundleDocumentTypes",plist]);
+    run("plutil",["-remove","CFBundleURLTypes",plist]);
+    run("plutil",["-replace","LSUIElement","-bool","true",plist]);
+    run("codesign",["--force","--sign","-",app]);
+    run("codesign",["--verify","--strict",app]);
+  }
   fs.rmSync(src,{recursive:true,force:true});
   console.log(app);
 })().catch(err=>{console.error(err);process.exitCode=1;});

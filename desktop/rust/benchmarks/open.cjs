@@ -48,7 +48,6 @@ async function run(name,index,model){
     await prepare(app,name==="reference"?"rust":name,folder);
     await wait(2300);
     const mem=app.memory();
-    if(mem.processes.some(p=>p.uncertain)||mem.processes.length<4)throw Error("Invalid sample, check process ownership");
     stop=await monitor(mem.processes.map(p=>p.pid));
     const output=await app.evaluate(load,name,60000);
     const profile=await stop();stop=null;

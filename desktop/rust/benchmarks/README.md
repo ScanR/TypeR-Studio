@@ -1,4 +1,6 @@
-# Comparer Electron et Rust sur Mac
+# Comparer Electron et Rust sur Mac et Linux
+
+## Sur Mac
 
 Créer la référence Electron avant de modifier le code du site. L’application de référence n’est jamais modifiée sur place. L’instrumentation s’applique à une copie opérant exclusivement dans un profil temporaire. Aucun test ne lance le logiciel installé dans Applications.
 
@@ -16,7 +18,28 @@ node scripts/bundle-mac.cjs --production --bench
 
 Pour utiliser un paquet déjà construit, passer son chemin absolu à `instrument-electron.cjs`. Sur Intel, adapter `--arm64` et le chemin du répertoire au processeur. La construction de mesure Rust ajoute le pilote à la même configuration d’optimisation que la version distribuable. Pour le poids sur disque, utiliser la version de production **sans** `--bench` et le paquet Electron d’origine.
 
-Pour tout mesurer et obtenir la liste de ce qui reste derrière Electron :
+## Sous Linux
+
+Utiliser la même session graphique pour les deux applications. Sur une machine avec systemd et cgroup v2, préparer le paquet Electron depuis la révision de référence, puis le pilote et le binaire Rust depuis la branche du port. Passer le chemin absolu du répertoire dépaqueté à `instrument-electron.cjs` si la référence se trouve dans un autre répertoire de travail.
+
+```sh
+cd desktop
+npm ci
+node scripts/build-content.js
+./node_modules/.bin/electron-builder --linux --dir -c.directories.output=test-output/rust/electron --publish never
+cd rust
+node benchmarks/instrument-electron.cjs
+cargo build --locked --profile production --features automation
+bash benchmarks/linux.sh node benchmarks/suite.cjs 3 reports/linux
+```
+
+`linux.sh` crée un groupe temporaire dans la session de l’utilisateur. Le pilote crée un sous-groupe par lancement avant d’exécuter le binaire. Les processus auxiliaires de l’application héritent de ce groupe. Le relevé du temps CPU (`cpu.stat`) comprend donc aussi les processus enfants déjà terminés. La mémoire additionne les pages anonymes et la mémoire partagée (`anon` et `shmem` de `memory.stat`). Le pic est échantillonné toutes les 10 ms. Cette mesure exclut les caches de fichiers, les exécutables mappés et les allocations du noyau. Comparer les deux applications sur le même système et conserver un répertoire de rapports par système. Les empreintes macOS et Linux ne sont pas directement comparables.
+
+Pour des essais sans carte graphique avec Xvfb, lancer par exemple `LIBGL_ALWAYS_SOFTWARE=1 bash benchmarks/linux.sh xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- node benchmarks/suite.cjs 3 reports/linux-xvfb launch layers`. Garder la mention du rendu logiciel dans le compte rendu. Ce mode mesure une configuration distincte d’un bureau avec accélération matérielle.
+
+## Lire les résultats
+
+Sur Mac, cette commande lance tous les scénarios. Sous Linux, faire précéder la première ligne de `bash benchmarks/linux.sh`.
 
 ```sh
 node benchmarks/suite.cjs 3 reports/suite

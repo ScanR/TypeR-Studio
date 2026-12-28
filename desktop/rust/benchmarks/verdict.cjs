@@ -76,6 +76,7 @@ const STEPS=[
 const INDICATIVE=/ deltaMiB$|^editor\/\w+ cpuMs$/;
 function collect(files){
   const table=new Map(),failures=[];
+  let memory;
   if(!files.length)failures.push(["suite","both","No reports"]);
   for(const file of files){
     const basename=path.basename(file,".json");
@@ -89,7 +90,12 @@ function collect(files){
       failures.push([basename,"both","Invalid run plan"]);
       continue;
     }
-    if(suite&&suite.status!==0)failures.push([basename,"both","Benchmark process failed"]);
+    if(suite){
+      if(suite.status!==0)failures.push([basename,"both","Benchmark process failed"]);
+      const source=suite.memory??"macOS-footprint";
+      memory??=source;
+      if(source!==memory)failures.push([basename,"both","Incompatible memory counters"]);
+    }
     if(!Array.isArray(samples)||!samples.some(s=>s&&!s.warmup&&s.name!=="system")){
       failures.push([basename,"both","No measurements"]);
       continue;

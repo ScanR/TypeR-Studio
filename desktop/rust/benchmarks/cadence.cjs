@@ -21,8 +21,8 @@ async function measure(){
 (async()=>{
   fs.mkdirSync(path.dirname(report),{recursive:true});
   const samples=[];
-  const names=["electron","rust","system"];
-  for(let i=0;i<runs;i++)for(const name of names.slice(i%3).concat(names.slice(0,i%3))){
+  const names=process.platform==="darwin"?["electron","rust","system"]:["electron","rust"];
+  for(let i=0;i<runs;i++)for(const name of names.slice(i%names.length).concat(names.slice(0,i%names.length))){
     const work=workspace();let app;
     try{
       const env=name==="system"?{TYPER_SYSTEM_REFRESH:"1"}:{};

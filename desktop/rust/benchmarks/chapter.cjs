@@ -56,7 +56,6 @@ async function run(name,index){
     await prepare(app,name,folder);
     await wait(2300);
     const mem=app.memory();
-    if(mem.processes.some(p=>p.uncertain)||mem.processes.length<4)throw Error("Invalid sample, check process ownership");
     stop=await monitor(mem.processes.map(p=>p.pid));
     const chapter=await app.evaluate(openChapter,pages,120000);
     const importMem=await stop();stop=null;

@@ -110,3 +110,16 @@ test("A missing measurement on both sides or a malformed suite cannot give a gre
   fs.writeFileSync(file,'{"samples":');
   assert.equal(evaluate(file).status,2);
 });
+test("The verdict separates system-specific memory counters",t=>{
+  const folder=dir(t),suite={status:0,iterations:1,cases:[""]};
+  const files=["one","two"].map(b=>path.join(folder,b+".json"));
+  const samples=["electron","rust"].map(name=>({name,index:0,ms:12,peakMiB:213}));
+  const write=(file,settings)=>fs.writeFileSync(file,JSON.stringify({samples,suite:settings}));
+  for(const file of files)write(file,suite);
+  assert.deepEqual(collect(files).failures,[]);
+  const linux={...suite,memory:"cgroup-v2-anon+shmem"};
+  write(files[0],linux);
+  assert.match(JSON.stringify(collect(files).failures),/Incompatible memory counters/);
+  write(files[1],linux);
+  assert.deepEqual(collect(files).failures,[]);
+});

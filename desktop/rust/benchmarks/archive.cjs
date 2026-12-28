@@ -81,7 +81,6 @@ async function run(name,index){
     await prepare(app,name,folder);
     await wait(2300);
     const mem=app.memory();
-    if(mem.processes.some(p=>p.uncertain)||mem.processes.length<4)throw Error("Invalid sample, check process ownership");
     stop=await monitor(mem.processes.map(p=>p.pid));
     const {ms,hash,pages:count,readMs}=await app.evaluate(loadBook,rar,90000);
     const open=await stop();stop=null;

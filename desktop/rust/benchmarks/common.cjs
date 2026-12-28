@@ -4,22 +4,35 @@ const {execFileSync}=require("node:child_process");
 const path=require("node:path");
 const memory=path.join(__dirname,"memory.py");
 const sample=(pid,before)=>JSON.parse(execFileSync("python3",[memory,...(pid?[String(pid)]:[])],{encoding:"utf8",input:before&&JSON.stringify(before)}));
-const executables={
+const linux=process.platform==="linux"?require("./linux.cjs"):null;
+const executables=linux?{
+  rust:path.resolve(process.env.CARGO_TARGET_DIR||path.join(__dirname,"../target"),"production/typer-studio"),
+  electron:path.resolve(__dirname,"../../test-output/rust/instrumented/electron/typer-studio")
+}:{
   rust:path.resolve(__dirname,"../dist",process.arch,"TypeR Studio Bench.app/Contents/MacOS/typer-studio"),
   electron:path.resolve(__dirname,"../../test-output/rust/instrumented/TypeR Studio.app/Contents/MacOS/TypeR Studio")
 };
 async function start(target,profile,env={}) {
-  const before=sample();
+  const group=linux?.make(executables[target],target);
+  const before=group?null:sample();
   // Both production applications pick the local system language. An
   // explicit test locale also changes new layers' hyphenation and PSD.
-  const app=await launch({profile,exe:executables[target],env:{TYPER_TEST:"1",...env},options:{lang:""}});
-  app.memory=()=>sample(app.child.pid,before);
+  const command=group?.command||{exe:executables[target]};
+  const app=await launch({profile,...command,env:{TYPER_TEST:"1",...env},options:{lang:""}});
+  if(group)group.attach(app);
+  else app.memory=()=>{
+    const result=sample(app.child.pid,before);
+    if(result.processes.some(p=>p.uncertain)||result.processes.length<4)
+      throw Error("Ambiguous process set "+JSON.stringify(result.processes));
+    return result;
+  };
   app.initial={alive:app.events.find(e=>e.event==="alive").elapsed,ready:app.bootMs};
   return app;
 }
 const {spawn}=require("node:child_process");
 const {once}=require("node:events");
 async function monitor(pids) {
+  if(linux)return linux.monitor(pids);
   const sub=spawn("python3",[path.join(__dirname,"memory.py"),"--sample",...pids.map(String)],{stdio:["pipe","pipe","inherit"]});
   const started=once(sub.stdout,"data");
   const done=once(sub,"exit");

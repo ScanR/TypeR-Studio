@@ -40,7 +40,6 @@ async function run(name,index,model){
     await app.evaluate(openChapter,pages+1);
     await wait(2300);
     const mem=app.memory();
-    if(mem.processes.some(p=>p.uncertain)||mem.processes.length<4)throw Error("Invalid sample, check process ownership");
     stop=await monitor(mem.processes.map(p=>p.pid));
     const result=await app.evaluate(scan,{pages,n},120000);
     const sample=await stop();stop=null;

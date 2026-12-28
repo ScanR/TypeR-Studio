@@ -14,7 +14,6 @@ async function run(name,index){
     app=await start(name,w.profile);
     await wait(2300);
     const before=app.memory();
-    if(before.processes.some(p=>p.uncertain)||before.processes.length<4)throw Error("Process ownership");
     stop=await monitor(before.processes.map(p=>p.pid));
     const saved=await app.evaluate("(async()=>{("+createSession+")("+JSON.stringify(fixture)+");return ("+flushSession+")();})()",null,120000);
     const peak=await stop();stop=null;

@@ -34,8 +34,7 @@ async function measure(name,profile,mode,i) {
     const settings=await page.evaluate(()=>[innerWidth,innerHeight,devicePixelRatio,document.visibilityState,window.TypeRApp?.booted,TypeRPhotoshop.app.docs.length]);
     if(settings[0]!==1280||settings[1]!==800||settings[3]!=="visible"||!settings[4]||settings[5])throw Error("Nonempty/hidden: "+settings);
     const helpers=memory.processes;
-    if(name==="rust" && ![".GPU",".Networking",".WebContent"].every(role=>helpers.some(p=>p.name.endsWith(role))))throw Error("Incomplete WebKit set "+JSON.stringify(helpers));
-    if(helpers.some(p=>p.uncertain)||helpers.length<4)throw Error("Ambiguous process set "+JSON.stringify(helpers));
+    if(process.platform==="darwin" && name==="rust" && ![".GPU",".Networking",".WebContent"].every(role=>helpers.some(p=>p.name.endsWith(role))))throw Error("Incomplete WebKit set "+JSON.stringify(helpers));
     const result={name,mode,warmup:i<0,index:i,settings,...page.initial,memoryMiB:memory.physical/1048576,cpuMs:memory.cpu_ns/1e6,memory};
     totals.push(result);
     console.log(name,mode,i,Math.round(result.ready)+"ms",Math.round(result.memoryMiB)+"MiB");
