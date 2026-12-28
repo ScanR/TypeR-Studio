@@ -264,10 +264,18 @@ pub(super) fn cubic(
     w: usize,
     opaque: bool,
 ) {
-    let axis: Vec<_> = (0..w).map(|i| x.cubic(i)).collect();
+    // With no subpixel offset the first tap ranges from -2 to input-2.
+    // Two copies of either end pixel give a contiguous four-pixel window,
+    // including the leftmost triple and even a one-pixel source row.
+    let axis: Vec<_> = (0..w)
+        .map(|i| {
+            let u = x.cubic(i);
+            (if u.at[2] == 0 { 0 } else { u.at[1] + 1 }, u.weights)
+        })
+        .collect();
     let mut ring: [Vec<v128>; 4] = std::array::from_fn(|_| vec![zero(); w]);
     // Expand each source sample once, even at high magnification.
-    let mut row = vec![zero(); x.input];
+    let mut row = vec![zero(); x.input + 4];
     let mut current = [usize::MAX; 4];
     let table = bytes();
     for (j, line) in out.chunks_exact_mut(w).enumerate() {
@@ -275,14 +283,18 @@ pub(super) fn cubic(
         for at in v.at {
             if current[at % 4] != at {
                 let input = &src[at * x.input..(at + 1) * x.input];
-                for (p, &px) in row.iter_mut().zip(input) {
+                for (p, &px) in row[2..].iter_mut().zip(input) {
                     *p = vector(px);
                 }
-                for (item, out) in axis.iter().zip(&mut ring[at % 4]) {
-                    *out = multiply(
-                        item.at.map(|x| row[x]),
-                        item.weights.map(|n| f32x4_splat(n)),
-                    );
+                row[0] = row[2];
+                row[1] = row[2];
+                row[x.input + 2] = row[x.input + 1];
+                row[x.input + 3] = row[x.input + 1];
+                for (&(offset, weight), out) in axis.iter().zip(&mut ring[at % 4]) {
+                    let &[a, b, c, d, ..] = &row[offset..] else {
+                        unreachable!()
+                    };
+                    *out = multiply([a, b, c, d], weight.map(|n| f32x4_splat(n)));
                 }
                 current[at % 4] = at;
             }
@@ -295,26 +307,44 @@ pub(super) fn cubic(
             .zip(c)
             .zip(d)
             .map(|(((&a, &b), &c), &d)| [a, b, c, d]);
-        if opaque {
-            // Four opaque 8-bit pixels can be narrowed in one operation.
-            let (batch, tail) = line.as_chunks_mut::<4>();
-            let mut rows =
-                inputs.map(|row| i32x4_trunc_sat_f32x4(f32x4_nearest(multiply(row, weights))));
-            for dst in batch {
-                let [a, b, c, d] = std::array::from_fn(|_| rows.next().unwrap());
-                *dst = unpack(u8x16_narrow_i16x8(
-                    i16x8_narrow_i32x4(a, b),
-                    i16x8_narrow_i32x4(c, d),
-                ));
-            }
-            for (dst, sample) in tail.iter_mut().zip(rows) {
-                let pair = i16x8_narrow_i32x4(sample, sample);
-                *dst = u32x4_extract_lane::<0>(u8x16_narrow_i16x8(pair, pair)).to_le_bytes();
-            }
-        } else {
-            for (pixel, values) in line.iter_mut().zip(inputs) {
-                *pixel = restore(scaled(values, v.weights, 1.), table);
-            }
+        // A float in [2^23, 2^24) has unit spacing. The Mitchell
+        // result fits comfortably in a signed half-word, even at
+        // overshoot. Adding the midpoint rounds ties to even and
+        // leaves the rounded integer in the low 16 bits of the float.
+        const BIAS: f32 = 12_582_912.;
+        let (batch, tail) = line.as_chunks_mut::<4>();
+        let mut rows = inputs.map(|values| {
+            let color = multiply(values, weights);
+            f32x4_add(color, f32x4_splat(BIAS))
+        });
+        for dst in batch {
+            let [a, b, c, d] = std::array::from_fn(|_| rows.next().unwrap());
+            let pixels = u8x16_narrow_i16x8(
+                i16x8_shuffle::<0, 2, 4, 6, 8, 10, 12, 14>(a, b),
+                i16x8_shuffle::<0, 2, 4, 6, 8, 10, 12, 14>(c, d),
+            );
+            // Rounding and saturation are monotone, so limit colours
+            // to alpha on four packed pixels before unpremultiplying.
+            *dst = if opaque
+                || i32x4_all_true(u32x4_ge(pixels, u32x4_splat(0xff00_0000)))
+                || !v128_any_true(pixels)
+            {
+                unpack(pixels)
+            } else {
+                let a = i8x16_shuffle::<3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15>(
+                    pixels, pixels,
+                );
+                unpack(u8x16_min(pixels, a)).map(|p| restore(p, table))
+            };
+        }
+        for (dst, sample) in tail.iter_mut().zip(rows) {
+            let sample = i32x4_sub(sample, i32x4_splat(BIAS.to_bits() as i32));
+            let pair = i16x8_narrow_i32x4(sample, sample);
+            let px = u32x4_extract_lane::<0>(u8x16_narrow_i16x8(pair, pair)).to_le_bytes();
+            *dst = restore(
+                [px[0].min(px[3]), px[1].min(px[3]), px[2].min(px[3]), px[3]],
+                table,
+            );
         }
     }
 }
