@@ -121,6 +121,37 @@ test("Feathered selections fade into transparency outside the canvas",{skip:proc
       "eea2cc0ebdc988b25c772508274a8f2c5087b18ada7b7adfe6cc3e2ce9d88d26"
     ]);
   });
+  await t.test("the last reduction covers both ends and every overlapping vector tail",async t=>{
+    const report=await app.evaluate(async()=>{
+      const compile=async scalar=>{
+        const bytes=await __typerTestCall("raster",{scalar});
+        if(!scalar&&!WebAssembly.validate(bytes))return null;
+        return (await WebAssembly.instantiate(bytes,{math:Math})).instance.exports;
+      };
+      const a=await compile(true),b=await compile(false);
+      if(!b)return null;
+      let seed=341,checked=0;
+      for(const w of [1,15,16,17,33,49,61,72,101,181,207,371,1897]){
+        const h=w===1?1019:w<50?177:137,n=w*h;
+        const pixels=new Uint32Array(n);
+        for(let i=0;i<n;i++)pixels[i]=seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+        for(const sigma of [4.001,4.1,7.99,8,8.01,8.5,8.88,8.90,9,16.3,17.65,32.1,36]){
+          const run=core=>{
+            const p=core.plane(0,n);
+            new Uint32Array(core.memory.buffer,p,n).set(pixels);
+            if(!core.feather_alpha(w,h,sigma))throw Error("Feather unavailable");
+            return new Uint32Array(core.memory.buffer,p,n);
+          };
+          const expected=run(a),actual=run(b);
+          for(let i=0;i<n;i++)if(expected[i]!==actual[i])throw Error([w,h,sigma,i,actual[i],expected[i]]);
+          checked+=n;
+        }
+      }
+      return checked;
+    });
+    if(!report){t.skip("WebAssembly SIMD unavailable");return;}
+    assert.ok(report>5_000_000);
+  });
   await t.test("the Pen softens a path across a page edge, undo and redo keep the same mask",async()=>{
     const result=await app.evaluate(()=>{
       const PS=TypeRPhotoshop,{ops}=PS,w=615,h=230;

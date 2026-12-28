@@ -222,9 +222,12 @@ fn sample_rows(
         }))
     .then_some(inner);
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    let blocks = vector::Footprints::plan(&xx, w);
+    let step = if ratio < 0.5 { 7 } else { 8 };
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let blocks = vector::Footprints::plan(&xx, w, step);
     let mut above = vec![0; w + 1];
     let mut below = vec![0; w + 1];
+    let mut previous = usize::MAX;
     for (row, y) in out.chunks_exact_mut(nw).zip(axis(h, nh, ratio, 0)) {
         let copy = |buf: &mut [u8], i: usize| {
             if i >= h {
@@ -233,8 +236,15 @@ fn sample_rows(
                 read(i, &mut buf[..w]);
             }
         };
-        copy(&mut above, y.before);
+        // Consecutive output rows can share a source row. Keep its alpha
+        // samples, especially at reductions only just below full size.
+        if y.before == previous {
+            std::mem::swap(&mut above, &mut below);
+        } else {
+            copy(&mut above, y.before);
+        }
         copy(&mut below, y.after);
+        previous = y.after;
         let mut from = 0;
         if y.f == 128
             && let Some(run) = &half
@@ -258,7 +268,7 @@ fn sample_rows(
         }
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         if from == 0 {
-            from = vector::Footprints::shrink(&blocks, &above, &below, row, y.f);
+            from = vector::Footprints::shrink(&blocks, &above, &below, row, y.f, step);
         }
         for (p, x) in row.iter_mut().zip(&xx).skip(from) {
             *p = bilinear(&above, &below, x, y.f);
@@ -284,7 +294,7 @@ fn expand(data: &[u8], w: usize, h: usize, dst: &mut [Pixel], nw: usize, nh: usi
     let mut current = [usize::MAX; 2];
     let stride = w + 2;
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    let blocks = vector::Footprints::plan(&xx, stride);
+    let blocks = vector::Footprints::plan(&xx, stride, 8);
     for (out, y) in dst.chunks_exact_mut(nw).zip(axis(h, nh, ratio, 1)) {
         for k in [y.before, y.after] {
             let slot = k & 1;

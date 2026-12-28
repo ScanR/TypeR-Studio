@@ -136,19 +136,22 @@ fn narrow_line<const ROUND: bool>(
 
 // A 16-byte source window covers eight neighbouring bilinear samples
 // at once for scales of at least one half. Out-of-range indices shuffle
-// to zero. A wider footprint uses the scalar tail.
+// to zero. The last reduction may reach 0.45, where seven samples
+// still fit a window but eight can run beyond it. Always reserve room
+// to store eight bytes. The next block or tail replaces the eighth.
 pub(super) struct Footprints {
     base: usize,
     indices: v128,
     weights: v128,
 }
 impl Footprints {
-    pub(super) fn plan(x: &[super::Weights], n: usize) -> Vec<Self> {
-        if n < 16 {
+    pub(super) fn plan(x: &[super::Weights], n: usize, step: usize) -> Vec<Self> {
+        if n < 16 || x.len() < 8 {
             return Vec::new();
         }
-        let mut blocks = Vec::with_capacity(x.len() / 8);
-        for span in x.as_chunks::<8>().0 {
+        let mut blocks = Vec::with_capacity((x.len() - 8) / step + 1);
+        for start in (0..=x.len() - 8).step_by(step) {
+            let span = &x[start..start + step];
             let base = span
                 .iter()
                 .map(|u| u.before.min(u.after))
@@ -188,11 +191,19 @@ impl Footprints {
         let b = u16x8_extend_high_u8x16(q);
         i16x8_add(i16x8_shl(a, 8), i16x8_mul(self.weights, i16x8_sub(b, a)))
     }
-    pub(super) fn shrink(blocks: &[Self], a: &[u8], b: &[u8], row: &mut [u8], f: u32) -> usize {
+    pub(super) fn shrink(
+        blocks: &[Self],
+        a: &[u8],
+        b: &[u8],
+        row: &mut [u8],
+        f: u32,
+        step: usize,
+    ) -> usize {
         let top = u16x8_splat((256 - f) as u16);
         let low = u16x8_splat(f as u16);
         let fixed = |x, y| u32x4_shr(i32x4_add(i32x4_add(x, y), u32x4_splat(2048)), 12);
-        for (out, block) in row.as_chunks_mut::<8>().0.iter_mut().zip(blocks) {
+        for (i, block) in blocks.iter().enumerate() {
+            let start = step * i;
             let t = block.sample(a);
             let u = block.sample(b);
             let l = fixed(
@@ -206,9 +217,11 @@ impl Footprints {
             let v = i16x8_narrow_i32x4(l, h);
             let bias = i16x8_add(u16x8_splat(8), u16x8_gt(v, u16x8_splat(2040)));
             let val = u16x8_shr(i16x8_add(v, bias), 4);
-            *out = u64x2_extract_lane::<0>(u8x16_narrow_i16x8(val, val)).to_le_bytes();
+            row[start..start + 8].copy_from_slice(
+                &u64x2_extract_lane::<0>(u8x16_narrow_i16x8(val, val)).to_le_bytes(),
+            );
         }
-        blocks.len() * 8
+        blocks.len() * step
     }
     pub(super) fn widen(blocks: &[Self], row: &[u8], dst: &mut [u32]) -> usize {
         for (out, block) in dst.as_chunks_mut::<8>().0.iter_mut().zip(blocks) {
