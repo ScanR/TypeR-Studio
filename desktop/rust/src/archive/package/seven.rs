@@ -3,8 +3,9 @@
 //! including compressed file lists and dictionary sizes. Skip entire
 //! unrelated blocks. Never extract user-provided paths onto the filesystem.
 use super::{MAX_COUNT, MAX_PLAIN, material, safe_name};
+use crate::util::{append_exact, read_bytes};
 use anyhow::{Context, Result, bail, ensure};
-use libdeflater::crc32;
+use libdeflater::{Crc, crc32};
 use lzma_rust2::{Lzma2Reader, LzmaReader};
 use std::io::{Read, Seek, SeekFrom};
 
@@ -109,47 +110,110 @@ struct Part {
     size: usize,
     crc: Option<u32>,
 }
+// Count and hash the decompressed bytes while the selected members are
+// written to the response. A solid block's CRC includes all skipped files.
+struct CheckedReader<'a> {
+    stream: &'a mut dyn Read,
+    read: usize,
+    crc: Option<Crc>,
+}
+
+impl Read for CheckedReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.stream.read(buf)?;
+        self.read += n;
+        if let Some(crc) = &mut self.crc {
+            crc.update(&buf[..n]);
+        }
+        Ok(n)
+    }
+}
+
 impl Block {
-    fn decode(&self, mut file: impl Read + Seek, boundary: u64, limit: usize) -> Result<Vec<u8>> {
+    fn decode<T>(
+        &self,
+        mut file: impl Read + Seek,
+        boundary: u64,
+        limit: usize,
+        consume: impl FnOnce(&mut dyn Read) -> Result<T>,
+    ) -> Result<T> {
         ensure!(self.at + self.packed as u64 <= boundary, "DataError");
         ensure!(
             self.packed <= limit + 1024 * 1024 && self.plain <= limit,
             "QuotaExceededError"
         );
         file.seek(SeekFrom::Start(self.at))?;
-        let mut input = vec![0; self.packed];
-        file.read_exact(&mut input)?;
-        ensure!(
-            self.packed_crc.is_none_or(|v| crc32(&input) == v),
-            "DataError"
-        );
+        let read = |stream: &mut dyn Read, expected: Option<u32>| {
+            let mut reader = CheckedReader {
+                stream,
+                read: 0,
+                crc: expected.map(|_| Crc::new()),
+            };
+            let value = consume(&mut reader)?;
+            ensure!(
+                reader.read == self.plain && reader.crc.map(|c| c.sum()) == expected,
+                "DataError"
+            );
+            Ok(value)
+        };
+        if let Codec::Copy = self.coder {
+            ensure!(self.packed == self.plain, "DataError");
+            if let (Some(a), Some(b)) = (self.packed_crc, self.crc) {
+                ensure!(a == b, "DataError");
+            }
+            return read(
+                &mut file.take(self.packed as u64),
+                self.crc.or(self.packed_crc),
+            );
+        }
         let dict = |n: u32| -> Result<u32> {
             // The match history can never exceed the number of decoded bytes.
             let n = (n as usize).min(self.plain).max(4096);
             ensure!(n <= DICTIONARY, "NotSupportedError");
             Ok(n as u32)
         };
-        let out = match self.coder {
-            Codec::Copy => input,
+        match self.coder {
+            Codec::Copy => unreachable!(),
             Codec::Lzma(prop, n) => {
-                let mut out = vec![0; self.plain];
-                LzmaReader::new_with_props(&input[..], self.plain as u64, prop, dict(n)?, None)?
-                    .read_exact(&mut out)?;
-                out
+                // LZMA reads individual bytes. A slice is faster here,
+                // especially with a long chain of back references.
+                let input = read_bytes(file, self.packed)?;
+                ensure!(
+                    self.packed_crc.is_none_or(|v| crc32(&input) == v),
+                    "DataError"
+                );
+                let mut decoder = LzmaReader::new_with_props(
+                    &input[..],
+                    self.plain as u64,
+                    prop,
+                    dict(n)?,
+                    None,
+                )?;
+                read(&mut decoder, self.crc)
             }
             Codec::Lzma2(n) => {
-                let mut out = vec![0; self.plain];
-                let mut decoder = Lzma2Reader::new(&input[..], dict(n)?, None);
-                decoder.read_exact(&mut out)?;
+                // A stored LZMA2 block can be as large as the result.
+                // Keep only a window on the compressed stream and verify
+                // the entire packed range, including any bytes after EOS.
+                let mut packed = file.take(self.packed as u64);
+                let mut checked = CheckedReader {
+                    stream: &mut packed,
+                    read: 0,
+                    crc: self.packed_crc.map(|_| Crc::new()),
+                };
+                let input =
+                    std::io::BufReader::with_capacity(self.packed.clamp(1, 65536), &mut checked);
+                let mut decoder = Lzma2Reader::new(input, dict(n)?, None);
+                let value = read(&mut decoder, self.crc)?;
                 ensure!(decoder.read(&mut [0])? == 0, "DataError");
-                out
+                std::io::copy(&mut checked, &mut std::io::sink())?;
+                ensure!(
+                    checked.read == self.packed && checked.crc.map(|c| c.sum()) == self.packed_crc,
+                    "DataError"
+                );
+                Ok(value)
             }
-        };
-        ensure!(
-            out.len() == self.plain && self.crc.is_none_or(|v| crc32(&out) == v),
-            "DataError"
-        );
-        Ok(out)
+        }
     }
 }
 fn streams(r: &mut List<'_>) -> Result<Vec<Block>> {
@@ -315,13 +379,14 @@ pub(super) fn read(mut file: impl Read + Seek, len: u64) -> Result<Vec<u8>> {
         "DataError"
     );
     file.seek(SeekFrom::Start(start))?;
-    let mut head = vec![0; n as usize];
-    file.read_exact(&mut head)?;
+    let mut head = read_bytes(&mut file, n as usize)?;
     ensure!(crc32(&head) == le32(&signature[28..]), "DataError");
     if head.first() == Some(&0x17) {
         let packed = streams(&mut List(&head[1..]))?;
         ensure!(packed.len() == 1, "NotSupportedError");
-        head = packed[0].decode(&mut file, start, HEADER)?;
+        head = packed[0].decode(&mut file, start, HEADER, |stream| {
+            Ok(read_bytes(stream, packed[0].plain)?)
+        })?;
     }
     let mut output = vec![0; 8];
     if head.is_empty() {
@@ -348,41 +413,58 @@ pub(super) fn read(mut file: impl Read + Seek, len: u64) -> Result<Vec<u8>> {
         blocks.iter().map(|b| b.members.len()).sum::<usize>() == all.len(),
         "DataError"
     );
+    // Plan the packet first. Reject an oversized expansion before the
+    // first decoder runs, and reserve exactly the bytes the editor needs.
     let mut at = 0;
     let mut count = 0u16;
     let mut expanded = 0;
-    for block in blocks {
+    let mut size = 8;
+    let mut selected = Vec::new();
+    for block in &blocks {
         let rows = &all[at..at + block.members.len()];
         at += rows.len();
-        if !rows.iter().any(|name| material(name)) {
-            continue;
-        }
-        expanded += block.plain;
-        ensure!(expanded <= MAX_PLAIN, "QuotaExceededError");
-        let bytes = block.decode(&mut file, start, MAX_PLAIN)?;
-        let mut cursor = 0;
-        for (name, part) in rows.iter().zip(block.members) {
-            let data = &bytes[cursor..cursor + part.size];
-            cursor += part.size;
-            if !material(name) {
-                continue;
+        let before = count;
+        for (name, part) in rows.iter().zip(&block.members) {
+            if material(name) {
+                ensure!(safe_name(name), "DataError");
+                size += part.size + 8 + name.len();
+                ensure!(size <= MAX_PLAIN, "QuotaExceededError");
+                count += 1;
             }
-            ensure!(
-                safe_name(name) && part.crc.is_none_or(|v| crc32(data) == v),
-                "DataError"
-            );
-            ensure!(
-                output.len() + data.len() + 8 + name.len() <= MAX_PLAIN,
-                "QuotaExceededError"
-            );
-            output.extend_from_slice(&(name.len() as u16).to_le_bytes());
-            output.extend_from_slice(&0u16.to_le_bytes());
-            output.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            output.extend_from_slice(name.as_bytes());
-            output.extend_from_slice(data);
-            count += 1;
+        }
+        if count != before {
+            expanded += block.plain;
+            ensure!(expanded <= MAX_PLAIN, "QuotaExceededError");
+            selected.push((block, rows));
         }
     }
+    output.try_reserve_exact(size - output.len())?;
+    for (block, rows) in selected {
+        block.decode(&mut file, start, MAX_PLAIN, |stream| {
+            for (name, part) in rows.iter().zip(&block.members) {
+                if !material(name) {
+                    let mut skip = stream.take(part.size as u64);
+                    ensure!(
+                        std::io::copy(&mut skip, &mut std::io::sink())? == part.size as u64,
+                        "DataError"
+                    );
+                    continue;
+                }
+                output.extend_from_slice(&(name.len() as u16).to_le_bytes());
+                output.extend_from_slice(&0u16.to_le_bytes());
+                output.extend_from_slice(&(part.size as u32).to_le_bytes());
+                output.extend_from_slice(name.as_bytes());
+                let begin = output.len();
+                append_exact(&mut *stream, &mut output, part.size)?;
+                ensure!(
+                    part.crc.is_none_or(|v| crc32(&output[begin..]) == v),
+                    "DataError"
+                );
+            }
+            Ok(())
+        })?;
+    }
+    ensure!(output.len() == size, "DataError");
     output[..2].copy_from_slice(&count.to_le_bytes());
     Ok(output)
 }

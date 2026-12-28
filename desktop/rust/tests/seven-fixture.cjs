@@ -22,19 +22,20 @@ function raw(method,bytes){
    {input:bytes,maxBuffer:64*1024*1024});
 }
 const codec=method=>method==="copy"?buf(1,1,0):method==="lzma"?buf(1,0x23,3,1,1,5,93,u32(1048576)):buf(1,0x21,0x21,1,16);
-function build(streams,method,offset=0){
+function build(streams,method,offset=0,badCRC){
+  const checksum=kind=>b=>u32(crc32(b)^(badCRC===kind?1:0));
   const blocks=streams.map(group=>Buffer.concat(group));
   const compressed=blocks.map(group=>raw(method,group));
   const info=buf(6,num(offset),num(blocks.length),9,...compressed.map(b=>num(b.length)),
-     10,1,...compressed.map(b=>u32(crc32(b))),0,7,11,num(blocks.length),0,...blocks.map(()=>codec(method)),
-     12,...blocks.map(b=>num(b.length)),10,1,...blocks.map(b=>u32(crc32(b))),0,8,13,...streams.map(g=>num(g.length)),9,
+     10,1,...compressed.map(checksum("packed")),0,7,11,num(blocks.length),0,...blocks.map(()=>codec(method)),
+     12,...blocks.map(b=>num(b.length)),10,1,...blocks.map(checksum("block")),0,8,13,...streams.map(g=>num(g.length)),9,
      ...streams.flatMap(g=>g.slice(0,-1).map(b=>num(b.length))),10,1,
-     ...streams.flatMap(g=>g.length===1?[]:g.map(b=>u32(crc32(b)))),0,0);
+     ...streams.flatMap(g=>g.length===1?[]:g.map(checksum("member"))),0,0);
   return {info,bytes:Buffer.concat(compressed)};
 }
-function seven(entries,{method="copy",solid=true,header,broken=false}={}){
+function seven(entries,{method="copy",solid=true,header,broken=false,badCRC}={}){
   const bodies=entries.filter(e=>e.data?.length).map(e=>e.data);
-  const {info,bytes}=build(solid?[bodies]:bodies.map(b=>[b]),method);
+  const {info,bytes}=build(solid?[bodies]:bodies.map(b=>[b]),method,0,badCRC);
   const names=buf(0,...entries.map(e=>Buffer.from(e.name+"\0","utf16le")));
   const flags=Buffer.alloc(Math.ceil(entries.length/8));
   for(let i=0;i<entries.length;i++)if(!entries[i].data?.length)flags[i>>3]|=128>>(i%8);

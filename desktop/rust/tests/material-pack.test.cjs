@@ -48,6 +48,22 @@ test("Library packs, compression, groups and nested imports",async t=>{
       });
     }
   }
+  await t.test("Solid streams keep their offsets and checksums across skipped files",async()=>{
+    const noise=Buffer.alloc(211643);
+    for(let i=0;i<noise.length;i++)noise[i]=(i*107+(i>>>8))&255;
+    const set=[
+      {name:"ignored.bin",data:noise},wanted[0],{name:"notes.txt",data:noise.subarray(0,1)},
+      wanted[1],{name:".private/pic.png",data:noise},wanted[2],{name:"tail.txt",data:noise}
+    ];
+    for(const method of ["copy","store2",...(py?["lzma","lzma2"]:[])]){
+      fs.writeFileSync(file,seven(set,{method,header:method}));
+      assert.deepEqual(await read(),expected.slice(0,3),method);
+    }
+    for(const method of ["copy","store2"])for(const badCRC of ["packed","block","member"]){
+      fs.writeFileSync(file,seven(set,{method,badCRC}));
+      assert.equal(await read(),null,method+" "+badCRC);
+    }
+  });
   await t.test("7zip written independently by libarchive",{skip:!bsd&&"bsdtar unavailable"},async()=>{
     const root=path.join(work.dir,"real");
     fs.mkdirSync(root);
