@@ -134,85 +134,81 @@ pub(super) fn fallback(name: &str) -> Option<PathBuf> {
     (path.starts_with("/System/Library/Fonts") || path.starts_with("/System/Library/AssetsV2"))
         .then_some(path)
 }
-fn descriptors(unique: bool) -> Option<CFRetained<CFArray<CTFontDescriptor>>> {
-    // Core Text returns immutable arrays of CTFontDescriptor, with an
-    // optional dictionary of string keys and boolean values.
-    unsafe {
-        let options = CFDictionary::from_slices(
-            &[kCTFontCollectionRemoveDuplicatesOption],
-            &[CFBoolean::new(true)],
-        );
-        let fonts = CTFontCollection::from_available_fonts(unique.then_some((*options).as_ref()));
-        Some(CFRetained::cast_unchecked(
-            fonts.matching_font_descriptors()?,
-        ))
-    }
+// Directory notifications and registration notifications are coalesced
+// before rebuilding the list. Mark the old registrations stale immediately
+// so a refresh that races the debounce cannot reuse them.
+static CHANGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(super) fn generation() -> usize {
+    CHANGES.load(std::sync::atomic::Ordering::Acquire)
 }
-// A focus change asks for new files even when Font Book has sent no
-// notification. Check the names and backing files before asking Core
-// Text to localize and deduplicate every face again. A real notification
-// always goes through available(), even when the file dates are unchanged.
+
+// An automatic focus check still scans all the watched directories and
+// compares all registered PostScript names. Full matching (including
+// localization and duplicate resolution) is needed after a registration
+// notification, a changed source, or when either observer is unavailable.
 pub(super) fn unchanged(
     scanned: &Inventory,
     entries: &BTreeMap<String, Entry>,
     active: &[Face],
+    before: usize,
 ) -> bool {
-    if active.is_empty() || scanned.len() > entries.len() {
+    if active.is_empty() || before == 0 || before != generation() || !same_files(scanned, entries) {
         return false;
     }
-    let Some(items) = descriptors(false) else {
-        return false;
+    // SAFETY: this API returns an immutable array of CFString names.
+    let items: CFRetained<CFArray<CFString>> = unsafe {
+        CFRetained::cast_unchecked(objc2_core_text::CTFontManagerCopyAvailablePostScriptNames())
     };
-    if items.len() > 40000 || items.len() < active.len() {
+    if items.len() != active.len() {
         return false;
     }
-    let mut files = scanned.clone();
-    let mut names = HashMap::with_capacity(active.len());
-    for d in items.iter() {
-        let Some((name, mut path)) = identity(&d) else {
-            return false;
-        };
-        if !files.contains_key(&path) {
-            let Ok(key) = path.canonicalize() else {
-                return false;
-            };
-            let Some(rev) = key.metadata().ok().and_then(|m| revision(&m)) else {
-                return false;
-            };
-            files.insert(key.clone(), rev);
-            path = key;
-        }
-        if names.contains_key(&name) {
-            let Some(chosen) = preferred(&name) else {
-                return false;
-            };
-            path = chosen;
-        }
-        names.insert(name, path);
-    }
-    same_sources(&files, entries, active, &names)
-}
-fn same_sources(
-    files: &Inventory,
-    entries: &BTreeMap<String, Entry>,
-    active: &[Face],
-    names: &HashMap<String, PathBuf>,
-) -> bool {
+    let names = items
+        .iter()
+        .map(|name| name.to_string())
+        .collect::<std::collections::HashSet<_>>();
     names.len() == active.len()
-        && files.len() == entries.len()
-        && entries
-            .values()
-            .all(|e| files.get(&e.path) == Some(&e.revision))
-        && active.iter().all(|face| {
-            entries
-                .get(&face.id)
-                .is_some_and(|e| names.get(&face.postscript_name) == Some(&e.path))
-        })
+        && active
+            .iter()
+            .all(|face| names.contains(&face.postscript_name))
+        && generation() == before
 }
-
+fn same_files(files: &Inventory, entries: &BTreeMap<String, Entry>) -> bool {
+    let mut matched = 0;
+    for entry in entries.values() {
+        if let Some(rev) = files.get(&entry.path) {
+            if rev != &entry.revision {
+                return false;
+            }
+            matched += 1;
+        } else {
+            // A language pack activated outside a watched directory.
+            if entry.path.canonicalize().ok().as_ref() != Some(&entry.path)
+                || entry
+                    .path
+                    .metadata()
+                    .ok()
+                    .and_then(|m| revision(&m))
+                    .as_ref()
+                    != Some(&entry.revision)
+            {
+                return false;
+            }
+        }
+    }
+    matched == files.len()
+}
 pub(super) fn available(files: &mut Inventory) -> Vec<Active> {
-    let Some(items) = descriptors(true) else {
-        return Vec::new();
+    // The collection returns an immutable array of CTFontDescriptor.
+    let items: CFRetained<CFArray<CTFontDescriptor>> = unsafe {
+        let options = CFDictionary::from_slices(
+            &[kCTFontCollectionRemoveDuplicatesOption],
+            &[CFBoolean::new(true)],
+        );
+        let fonts = CTFontCollection::from_available_fonts(Some((*options).as_ref()));
+        let Some(items) = fonts.matching_font_descriptors() else {
+            return Vec::new();
+        };
+        CFRetained::cast_unchecked(items)
     };
     let mut choices = BTreeMap::new();
     for d in items.iter().take(40000) {
@@ -299,6 +295,11 @@ pub(super) fn listen(send: crossbeam_channel::Sender<()>) {
         _object: *const c_void,
         _info: *const CFDictionary,
     ) {
+        use std::sync::atomic::Ordering;
+        // Zero also means the two observers are not installed yet.
+        if generation() != 0 {
+            CHANGES.fetch_add(1, Ordering::Release);
+        }
         if let Some(tx) = CHANNEL.get() {
             let _ = tx.try_send(());
         }
@@ -308,6 +309,7 @@ pub(super) fn listen(send: crossbeam_channel::Sender<()>) {
     }
     // The single desktop instance and this callback live for the entire
     // process. No pointers to borrowed or foreign data escape the call.
+    let mut count = 0;
     for center in [
         CFNotificationCenter::local_center(),
         CFNotificationCenter::distributed_center(),
@@ -315,6 +317,7 @@ pub(super) fn listen(send: crossbeam_channel::Sender<()>) {
     .into_iter()
     .flatten()
     {
+        count += 1;
         unsafe {
             center.add_observer(
                 std::ptr::addr_of!(CHANNEL).cast(),
@@ -324,6 +327,9 @@ pub(super) fn listen(send: crossbeam_channel::Sender<()>) {
                 CFNotificationSuspensionBehavior::Coalesce,
             );
         }
+    }
+    if count == 2 {
+        CHANGES.store(1, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -404,8 +410,8 @@ pub(super) fn column_axes(out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn new_files_and_changed_registrations_need_fresh_descriptions() {
-        use super::{Entry, Face, same_sources};
+    fn new_files_and_changed_sources_need_fresh_descriptions() {
+        use super::{Entry, same_files};
         let path = std::path::PathBuf::from("first.ttc");
         let revision = "one".to_owned();
         let entry = Entry {
@@ -413,37 +419,27 @@ mod tests {
             revision: revision.clone(),
             faces: vec![],
         };
-        let entries = [("previous".to_owned(), entry)].into();
-        let active = [Face {
-            postscript_name: "Face-One".into(),
-            full_name: "Face One".into(),
-            family: "Face".into(),
-            style: "One".into(),
-            id: "previous".into(),
-            revision: revision.clone(),
-            index: 0,
-            map_by_name: false,
-            serif: false,
-        }];
+        let mut entries = std::collections::BTreeMap::from([("previous".to_owned(), entry)]);
         let files = [(path.clone(), revision)].into();
-        let names = [("Face-One".to_owned(), path.clone())].into();
-        let current = |files: &_, names: &_| same_sources(files, &entries, &active, names);
-        assert!(current(&files, &names));
+        assert!(same_files(&files, &entries));
         let mut changed = files.clone();
         changed.insert(path.clone(), "new".into());
-        assert!(!current(&changed, &names));
+        assert!(!same_files(&changed, &entries));
         let mut added = files.clone();
         added.insert("extra.otf".into(), "new".into());
-        assert!(!current(&added, &names));
-        assert!(!current(&Default::default(), &names));
-        let mut replaced = names.clone();
-        replaced.insert("Face-One".into(), "other.ttc".into());
-        assert!(!current(&files, &replaced));
-        let renamed = [("Different".to_owned(), path.clone())].into();
-        assert!(!current(&files, &renamed));
-        let mut registered = names.clone();
-        registered.insert("Face-Two".into(), path);
-        assert!(!current(&files, &registered));
+        assert!(!same_files(&added, &entries));
+        assert!(!same_files(&Default::default(), &entries));
+        let extra = tempfile::NamedTempFile::new().unwrap();
+        extra.as_file().set_len(64).unwrap();
+        let entry = Entry {
+            path: extra.path().canonicalize().unwrap(),
+            revision: super::revision(&extra.as_file().metadata().unwrap()).unwrap(),
+            faces: vec![],
+        };
+        entries.insert("language-pack".to_owned(), entry);
+        assert!(same_files(&files, &entries));
+        extra.as_file().set_len(96).unwrap();
+        assert!(!same_files(&files, &entries));
     }
 
     #[test]
@@ -452,6 +448,7 @@ mod tests {
         use objc2_core_text::kCTFontManagerRegisteredFontsChangedNotification as CHANGED;
         let (send, recv) = crossbeam_channel::bounded(1);
         super::listen(send);
+        let before = super::generation();
         let center = CFNotificationCenter::local_center().unwrap();
         for _ in 0..3 {
             // The local center never notifies any other process.
@@ -461,5 +458,8 @@ mod tests {
         }
         assert_eq!(recv.try_recv(), Ok(()));
         assert!(recv.try_recv().is_err());
+        if before != 0 {
+            assert!(super::generation() >= before + 3);
+        }
     }
 }

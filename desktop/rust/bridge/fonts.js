@@ -8,7 +8,7 @@ if (permissions) {
 }
 // The native watch invalidates this snapshot as soon as the catalogue
 // changes. Keep the opaque revisions in the closures, out of the web API.
-let catalogue,windowsScan,windowsRevisions;
+let catalogue,catalogueSerial,windowsScan,windowsRevisions;
 function windowsFontFiles(){
   if(windowsScan)return windowsScan;
   const scan=call("fonts/windows").then(entries=>{
@@ -24,31 +24,36 @@ function windowsFontFiles(){
 }
 const faceReaders=new WeakMap(),mapped=new WeakSet(),serifs=new Set();
 desktop.installedFontBytes=entry=>faceReaders.get(entry.blob)?.();
-const invalidateFaces=()=>{catalogue=undefined;serifs.clear();};
+const invalidateFaces=()=>{catalogue=catalogueSerial=undefined;serifs.clear();};
 listen("fonts-changed",invalidateFaces);
-window.queryLocalFonts = async ({postscriptNames}={}) => {
+window.queryLocalFonts = async function localFonts({postscriptNames}={}) {
   // The editor asks for both lists together. Do not publish the previous
   // list while the new file inventory is replacing its index, or the
   // chosen face can be mistaken for an uninstalled font on reload.
   if(windowsScan)await windowsScan.catch(()=>null);
   const names = postscriptNames && new Set(postscriptNames);
-  const pending=catalogue ||= call("fonts/list").then(list=>list.map(({id,revision,index,mapByName,serif,...meta})=>{
-    if(serif)serifs.add(meta.postscriptName);
-    const read=async()=>{
-      const bytes=await call("fonts/read",{id,revision,index});
-      if(!bytes)throw new DOMException(meta.fullName,"NotReadableError");
-      return bytes.buffer;
-    };
-    // Preserve Blob snapshot semantics for the public font API. The
-    // renderer needs the bytes directly and already has a per-face cache.
-    const blob=async()=>new Blob([await read()]);
-    faceReaders.set(blob,read);
-    if(mapByName)mapped.add(blob);
-    return {...meta,blob};
-  }));
+  const pending=catalogue ||= call("fonts/list").then(({list,serial})=>{
+    if(catalogue!==pending)return;
+    catalogueSerial=serial;
+    return list.map(({id,revision,index,mapByName,serif,...meta})=>{
+      if(serif)serifs.add(meta.postscriptName);
+      const read=async()=>{
+        const bytes=await call("fonts/read",{id,revision,index});
+        if(!bytes)throw new DOMException(meta.fullName,"NotReadableError");
+        return bytes.buffer;
+      };
+      // Preserve Blob snapshot semantics for the public font API. The
+      // renderer needs the bytes directly and already has a per-face cache.
+      const blob=async()=>new Blob([await read()]);
+      faceReaders.set(blob,read);
+      if(mapByName)mapped.add(blob);
+      return {...meta,blob};
+    });
+  });
   let faces;
   try{faces=await pending;}
   catch(error){if(catalogue===pending)invalidateFaces();throw error;}
+  if(catalogue!==pending)return localFonts({postscriptNames:names});
   // Keep the objects mutable like the old API, isolated between callers.
   return (names?faces.filter(f=>names.has(f.postscriptName)):faces).map(f=>({...f}));
 };
@@ -138,9 +143,9 @@ Object.assign(desktop,{
   },
   windowsFontFiles,
   readWindowsFont:(id,revision)=>call("fonts/read",{id,revision}),
-  newFonts:async()=>{
-    const recent=await call("fonts/recent");
-    if(recent.length)invalidateFaces();
+  newFonts:async(full=false)=>{
+    const {recent,serial}=await call("fonts/recent",{full:full===true});
+    if(catalogue&&catalogueSerial!==serial)invalidateFaces();
     return recent;
   },
   readFont:id=>call("fonts/read",{id,recent:true}),

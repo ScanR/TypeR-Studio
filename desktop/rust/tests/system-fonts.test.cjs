@@ -71,3 +71,49 @@ test("System-only outlines keep the named face, full metrics and clean reload",m
   assert.deepEqual(app.problems,[]);
   t.diagnostic(JSON.stringify({names:report.names.length,maxProgramBytes:report.max,measurements:360}));
 });
+
+test("a Mac refresh sees a new collection, a replacement and a removal before queued updates",mac,async t=>{
+  const fs=require("node:fs"),path=require("node:path");
+  const {collection,createFaces}=require("./font-files.cjs");
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const made=await app.evaluate(createFaces);
+  const bytes=name=>Buffer.from(made["TStudioTest"+name],"base64");
+  const pair=collection([bytes("Regular"),bytes("Bold")]);
+  const dir=path.join(work.profile,"TestFonts");
+  const target=path.join(dir,"custom.ttc");
+  const scan=()=>app.evaluate(async()=>{
+    const files=await TypeRDesktop.newFonts();
+    const names=(await queryLocalFonts()).map(f=>f.postscriptName).filter(name=>name.startsWith("TStudioTest")).sort();
+    return {files,names};
+  });
+  const initial=await scan();
+  assert.deepEqual(initial,{files:[],names:[]});
+  fs.writeFileSync(target,pair);
+  const fresh=await scan();
+  assert.equal(fresh.files.length,1);
+  assert.deepEqual(fresh.names,["TStudioTestBold","TStudioTestRegular"]);
+  assert.deepEqual(await scan(),fresh);
+  const loaded=await app.evaluate(async()=>{
+    const postscriptNames=["TStudioTestBold"];
+    const [item]=await queryLocalFonts({postscriptNames});
+    window.testOldBlob=item.blob;
+    await TypeRDesktop.newFonts(true);
+    const [again]=await queryLocalFonts({postscriptNames});
+    return (await again.blob()).size>0;
+  });
+  assert.equal(loaded,true);
+  fs.writeFileSync(target,collection([bytes("New")]));
+  const changed=await scan();
+  assert.equal(changed.files.length,1);
+  assert.notEqual(changed.files[0].key,fresh.files[0].key);
+  assert.deepEqual(changed.names,["TStudioTestNew"]);
+  assert.equal(await app.evaluate(async()=>{
+    try{await window.testOldBlob();return "stale";}
+    catch(error){return error.name;}
+  }),"NotReadableError");
+  fs.unlinkSync(target);
+  const removed=await scan();
+  assert.deepEqual(removed,initial);
+  assert.equal(await app.evaluate(id=>TypeRDesktop.readFont(id),fresh.files[0].file),null);
+});

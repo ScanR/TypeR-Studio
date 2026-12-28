@@ -302,7 +302,9 @@ impl Studio {
                 };
                 Value::String(STANDARD.encode(&bytes))
             }
-            "fonts/list" | "fonts/windows" | "fonts/recent" => self.fonts.list(&method[6..]),
+            "fonts/list" | "fonts/windows" | "fonts/recent" => {
+                self.fonts.list(&method[6..], args["full"] == true)
+            }
             "fonts/read" => {
                 return Ok(match self.fonts.read(args) {
                     Ok(bytes) => Output::Bytes(bytes),

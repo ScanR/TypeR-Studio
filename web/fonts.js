@@ -1145,10 +1145,10 @@
     missing.delete(ps);
     return true;
   };
-  const readDiskFonts = async () => {
+  const readDiskFonts = async (byName) => {
     const desktop = window.TypeRDesktop;
     if (!desktop || typeof desktop.newFonts !== "function") return 0;
-    const files = await desktop.newFonts().catch(() => []);
+    const files = await desktop.newFonts(!!byName).catch(() => []);
     let added = 0;
     for (const { file, key } of files || []) {
       if (diskSeen.get(file) === key) continue;
@@ -1193,7 +1193,7 @@
     }
     refreshing = (async () => {
       const wanted = Array.from(missing);
-      const added = await readDiskFonts();
+      const added = await readDiskFonts(byName);
       if (installedListed) await useInstalled().catch(() => 0);
       // Still missing until found: the text keeps being drawn with another font meanwhile
       const back = byName ? (await Promise.all(wanted.filter((ps) => missing.has(ps)).map(lookAgain))).filter(Boolean).length : 0;

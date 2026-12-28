@@ -29,7 +29,7 @@ use ttf_parser::{name, name_id};
 const LIMIT: usize = 50 * 1024 * 1024;
 type Inventory = BTreeMap<PathBuf, String>;
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Face {
     postscript_name: String,
@@ -291,8 +291,13 @@ struct Index {
     entries: BTreeMap<String, Entry>,
     recent: HashSet<String>,
     listed: bool,
+    serial: u32,
     #[cfg(target_os = "macos")]
     active: Vec<Face>,
+    #[cfg(target_os = "macos")]
+    registry: usize,
+    #[cfg(target_os = "macos")]
+    scanned: usize,
 }
 enum Refresh {
     Initial,
@@ -397,10 +402,13 @@ impl Fonts {
         #[cfg(target_os = "macos")]
         let (files, activated) = {
             if matches!(kind, Refresh::NewFiles)
-                && active::unchanged(&files, &index.entries, &index.active)
+                && files.len() == index.scanned
+                && active::unchanged(&files, &index.entries, &index.active, index.registry)
             {
                 return;
             }
+            index.scanned = files.len();
+            index.registry = active::generation();
             let mut files = files;
             let activated = active::available(&mut files);
             (files, activated)
@@ -408,6 +416,7 @@ impl Fonts {
         if index.initial.is_none() {
             index.initial = Some(files.clone());
         }
+        let mut changed = false;
         let mut next = BTreeMap::new();
         let mut recent = HashSet::new();
         for (path, revision) in files {
@@ -423,6 +432,7 @@ impl Fonts {
             let entry = match index.entries.remove(&id) {
                 Some(e) if e.revision == revision => e,
                 _ => {
+                    changed = true;
                     let Ok(faces) = enumerate(&path, &id, &revision) else {
                         continue;
                     };
@@ -440,19 +450,28 @@ impl Fonts {
         }
         #[cfg(target_os = "macos")]
         {
-            index.active = active::resolve(activated, &next);
+            let active = active::resolve(activated, &next);
+            changed |= index.active != active;
+            index.active = active;
+        }
+        // A removed file leaves no entry in "recent". Publish the list
+        // revision as well so an immediate scan can retire stale faces
+        // before the debounced change notification arrives.
+        if changed || !index.entries.is_empty() || index.recent != recent {
+            index.serial = index.serial.wrapping_add(1);
         }
         index.entries = next;
         index.recent = recent;
         index.listed = true;
     }
-    pub fn list(&self, mode: &str) -> Value {
+    pub fn list(&self, mode: &str, full: bool) -> Value {
         if mode == "windows" && !cfg!(target_os = "windows") && !self.testing {
             return json!([]);
         }
         // A manual refresh can precede the directory notification or
         // the font cache service, notably right after installation.
         self.refresh(match mode {
+            "recent" if full => Refresh::All,
             "recent" => Refresh::NewFiles,
             "windows" => Refresh::All,
             _ => Refresh::Initial,
@@ -469,15 +488,16 @@ impl Fonts {
                     .map(|(id, e)| json!({"id":id,"revision":e.revision}))
                     .collect(),
             ),
-            "recent" => Value::Array(
-                index
+            "recent" => {
+                let recent = index
                     .entries
                     .iter()
                     .filter(|(id, _)| index.recent.contains(*id))
                     .take(500)
                     .map(|(id, e)| json!({"file":id,"key":e.revision}))
-                    .collect(),
-            ),
+                    .collect::<Vec<_>>();
+                json!({"recent":recent,"serial":index.serial})
+            }
             _ => {
                 let mut unique = BTreeMap::<_, &Face>::new();
                 #[cfg(target_os = "macos")]
@@ -500,7 +520,7 @@ impl Fonts {
                         }
                     }
                 }
-                json!(unique.into_values().collect::<Vec<_>>())
+                json!({"list":unique.into_values().collect::<Vec<_>>(),"serial":index.serial})
             }
         }
     }
