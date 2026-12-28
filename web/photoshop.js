@@ -16410,7 +16410,7 @@
     // A CPU layer can double as the size check before its first pixels.
     refuseIfTooLarge(width, height, readOften.has(bitmap) ? bitmap : null);
     if (draw) {
-      if (!draw(bitmap, preview ? window.TypeRApp?.thumbPixels?.() : 0)) {
+      if (!await draw(bitmap, preview ? window.TypeRApp?.thumbPixels?.() : 0)) {
         bitmap.width = 0;
         return;
       }

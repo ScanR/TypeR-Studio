@@ -29,7 +29,7 @@ desktop.createFilterWorker=()=>{
     terminate(){controller.abort();}
   };
 };
-let compactCanvas,expandPicture,supportsCompactPicture;
+let compactCanvas,expandPicture,drawPicture,supportsCompactPicture;
 function sendCanvas(method,args,pixels,signal){
   const packed=args.jpeg?null:compactCanvas?.(pixels);
   if(packed)args.channels=packed.channels;

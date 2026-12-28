@@ -335,7 +335,7 @@ impl Placement {
             && self.fill == 0
             && (0.0..1.).contains(&e)
             && (0.0..1.).contains(&f))
-        .then(|| super::Scale {
+        .then_some(super::Scale {
             sw: self.sw,
             sh: self.sh,
             w: self.width,
@@ -608,7 +608,7 @@ mod tests {
             .collect();
         let mut checked = 0;
         for (width, height) in [(143, 171), (61, 40), (9, 260)] {
-            for angle in [0., 0.182, 0.7, 1.5707, 1.5708, 2.9, -1.1] {
+            for angle in [0., 0.182, 0.7, 1.55, std::f64::consts::FRAC_PI_2, 2.9, -1.1] {
                 for (sx, sy, shear) in [
                     (1., 1., 0.),
                     (0.31, 0.6, 0.),

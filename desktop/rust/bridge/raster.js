@@ -783,47 +783,66 @@
   };
   // A full RGBA staging buffer would hold another 32 MiB for an 8 MP
   // scan. Put about 2 MiB at a time straight from Wasm onto the page.
+  // Whole rows of a page can come in several parts, from the top.
   const firstThumbs=new WeakMap();
-  expandPicture=(data,count,canvas,side=0)=>{
-    const channels=data.length/count;
-    if(!raster||!Number.isInteger(channels)||channels<1||channels>3||count>32*1024*1024)return;
-    const w=canvas?.width;
-    if(canvas&&(!w||w*canvas.height!==count))return;
-    const block=Math.min(count,canvas?Math.max(1,Math.floor(524288/w))*w:65536),api=planes(block);
-    if(!api?.transfer_unpack)return;
-    const src=api.plane(0,block),dst=api.plane(1,block);
-    if(!src||!dst)return;
-    const ctx=canvas?.getContext("2d");
-    if(canvas&&!ctx)return;
-    const rgba=canvas?null:new Uint8ClampedArray(count*4);
+  let thumbRun=0;
+  drawPicture=(canvas,side=0)=>{
+    const {width:w,height:h}=canvas,block=Math.max(1,Math.floor(524288/w))*w;
+    if(!raster||w*h>32*1024*1024)return;
+    const api=planes(block),ctx=canvas.getContext("2d");
+    if(!api?.transfer_unpack||!ctx||!api.plane(0,block)||!api.plane(1,block))return;
     // Gather the initial preview while the scan is already in memory.
     // Once the layer is edited the ordinary partial repaint takes over.
-    let thumb;
-    if(canvas&&side>0&&side<=160&&(channels===1||channels===3)&&api.thumb_scan){
-      const h=canvas.height,long=Math.max(w,h);
+    let thumb,row=0;
+    if(side>0&&side<=160&&api.thumb_scan){
+      const long=Math.max(w,h);
       const tw=Math.max(1,Math.round(side*w/long)),th=Math.max(1,Math.round(side*h/long));
-      if(api.thumb_start(long,side,w,h,0,0,tw,th,0,0,w,h))thumb={long,side,tw,th};
+      if(api.thumb_start(long,side,w,h,0,0,tw,th,0,0,w,h))thumb={long,side,tw,th,run:++thumbRun};
     }
-    const input=bytes(api,src,block*4);
-    for(let i=0;i<count;i+=block){
-      const size=Math.min(block,count-i);
-      input.set(data.subarray(i*channels,(i+size)*channels));
-      if(thumb&&!api.thumb_scan(size,w,channels))thumb=null;
-      if(!api.transfer_unpack(size,channels))return;
-      if(canvas){
-        const pixels=new Uint8ClampedArray(api.memory.buffer,dst,size*4);
-        ctx.putImageData(new ImageData(pixels,w,size/w),0,i/w);
-      }else rgba.set(bytes(api,dst,size*4),i*4);
-    }
-    if(thumb){
-      const ptr=api.thumb_pixels();
+    return (data,channels)=>{
+      const count=data.length/channels;
+      if(![1,2,3,4].includes(channels)||count%w||row+count/w>h)return false;
+      if(channels!==1&&channels!==3)thumb=null;
+      for(let i=0;i<count;i+=block){
+        const size=Math.min(block,count-i),part=data.subarray(i*channels,(i+size)*channels);
+        let pixels;
+        if(channels===4)pixels=new Uint8ClampedArray(part.buffer,part.byteOffset,part.length);
+        else{
+          // Another page may have used the same memory between two parts.
+          const src=api.plane(0,block),dst=api.plane(1,block);
+          bytes(api,src,part.length).set(part);
+          if(thumb?.run!==thumbRun)thumb=null;
+          if(thumb&&!api.thumb_scan(size,w,channels))thumb=null;
+          if(!api.transfer_unpack(size,channels))return false;
+          pixels=new Uint8ClampedArray(api.memory.buffer,dst,size*4);
+        }
+        ctx.putImageData(new ImageData(pixels,w,size/w),0,row);
+        row+=size/w;
+      }
+      const ptr=thumb?.run===thumbRun&&row===h&&api.thumb_pixels();
       if(ptr){
         const {tw,th}=thumb;
         const copy=new Uint8ClampedArray(api.memory.buffer,ptr,tw*th*4).slice();
         firstThumbs.set(canvas,{...thumb,image:new ImageData(copy,tw,th)});
       }
+      return true;
+    };
+  };
+  expandPicture=(data,count)=>{
+    const channels=data.length/count;
+    if(!raster||!Number.isInteger(channels)||channels<1||channels>3||count>32*1024*1024)return;
+    const block=Math.min(count,65536),api=planes(block);
+    if(!api?.transfer_unpack)return;
+    const src=api.plane(0,block),dst=api.plane(1,block);
+    if(!src||!dst)return;
+    const rgba=new Uint8ClampedArray(count*4),input=bytes(api,src,block*4);
+    for(let i=0;i<count;i+=block){
+      const size=Math.min(block,count-i);
+      input.set(data.subarray(i*channels,(i+size)*channels));
+      if(!api.transfer_unpack(size,channels))return;
+      rgba.set(bytes(api,dst,size*4),i*4);
     }
-    return canvas||rgba;
+    return rgba;
   };
   supportsCompactPicture=()=>!!raster;
   // Pixels are already in RGBA order in the editor. The same visible
@@ -929,6 +948,7 @@
     const {left,top,right,bottom}=dirty||{left:0,top:0,right:w,bottom:h};
     if(left>=right||top>=bottom)return true;
     try{
+      thumbRun++;
       const ptr=api.thumb_start(long,pixels,w,h,vx,vy,target.width,target.height,left,top,right,bottom);
       if(!ptr)return false;
       const [x,y,sw,sh,dx,dy,dw,dh]=new Uint32Array(api.memory.buffer,ptr,8);

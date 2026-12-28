@@ -1,107 +1,105 @@
-//! Use the same library as the export path. The TurboJPEG API handles
-//! malformed streams inside the codec, returning errors rather than
-//! unwinding through Rust (the release binary aborts on a panic).
-use std::ffi::{c_int, c_ulong, c_void};
+//! JPEG pages, whole or band by band. See jpeg.c for the errors.
+use std::ffi::{c_int, c_uchar, c_ulong, c_void};
+use std::ptr::NonNull;
 
 type Handle = *mut c_void;
 unsafe extern "C" {
-    fn tjInitDecompress() -> Handle;
-    fn tjDestroy(h: Handle) -> c_int;
-    fn tjDecompressHeader3(
-        h: Handle,
-        data: *const u8,
-        len: c_ulong,
+    fn typer_jpeg_open(
+        data: *const c_uchar,
+        size: c_ulong,
         width: *mut c_int,
         height: *mut c_int,
-        subsampling: *mut c_int,
         space: *mut c_int,
-    ) -> c_int;
-    fn tjDecompress2(
-        h: Handle,
-        data: *const u8,
-        len: c_ulong,
-        dest: *mut u8,
-        width: c_int,
-        pitch: c_int,
-        height: c_int,
-        pixel: c_int,
-        flags: c_int,
-    ) -> c_int;
+    ) -> Handle;
+    fn typer_jpeg_start(reader: Handle, channels: c_int) -> c_int;
+    fn typer_jpeg_rows(reader: Handle, rows: *mut c_uchar, stride: c_ulong, count: c_int) -> c_int;
+    fn typer_jpeg_close(reader: Handle);
 }
-struct Decoder(Handle);
-impl Drop for Decoder {
+
+pub(super) struct Reader<D: AsRef<[u8]>> {
+    handle: NonNull<c_void>,
+    pub width: usize,
+    pub height: usize,
+    pub channels: usize,
+    pub dpi: f64,
+    left: usize,
+    // Read by the library until the handle is closed.
+    _data: D,
+}
+// SAFETY: the library keeps its state in the handle, used by its owner only.
+unsafe impl<D: AsRef<[u8]> + Send> Send for Reader<D> {}
+impl<D: AsRef<[u8]>> Drop for Reader<D> {
     fn drop(&mut self) {
-        // SAFETY: created successfully in decode, owned only by this object.
-        unsafe {
-            tjDestroy(self.0);
+        // SAFETY: opened once in `open` and owned by this value.
+        unsafe { typer_jpeg_close(self.handle.as_ptr()) }
+    }
+}
+impl<D: AsRef<[u8]>> Reader<D> {
+    /// `data` must keep its bytes in place when it moves, as a Vec or a
+    /// slice does.
+    pub fn open(data: D, compact: bool) -> Option<Self> {
+        let bytes = data.as_ref();
+        let size = bytes.len().try_into().ok()?;
+        let dpi = super::resolution::jpeg(bytes)?;
+        let (mut width, mut height, mut space) = (0, 0, 0);
+        // SAFETY: the bytes live as long as the reader and each pointer is
+        // a distinct integer.
+        let handle = NonNull::new(unsafe {
+            typer_jpeg_open(bytes.as_ptr(), size, &mut width, &mut height, &mut space)
+        })?;
+        let mut reader = Self {
+            handle,
+            width: 0,
+            height: 0,
+            channels: 4,
+            dpi,
+            left: 0,
+            _data: data,
+        };
+        const GRAY: c_int = 1;
+        const YCBCR: c_int = 3;
+        if !(GRAY..=YCBCR).contains(&space) {
+            return None;
         }
+        reader.width = width.try_into().ok().filter(|n| (1..=60000).contains(n))?;
+        reader.height = height.try_into().ok().filter(|n| (1..=60000).contains(n))?;
+        let pixels = reader.width * reader.height;
+        if pixels > super::MAX_PIXELS {
+            return None;
+        }
+        if compact && pixels >= 262144 {
+            reader.channels = if space == GRAY { 1 } else { 3 };
+        }
+        reader.left = reader.height;
+        // SAFETY: the header has been read by this handle.
+        (unsafe { typer_jpeg_start(handle.as_ptr(), reader.channels as c_int) } != 0)
+            .then_some(reader)
+    }
+    /// Decode as many rows as the slice holds, from the top of the page.
+    pub fn rows(&mut self, out: &mut [u8]) -> Option<()> {
+        let stride = self.width * self.channels;
+        let count = out.len() / stride;
+        if !out.len().is_multiple_of(stride) || count == 0 || count > self.left {
+            return None;
+        }
+        // SAFETY: the slice holds `count` rows of `stride` samples, which
+        // the reader still has to produce.
+        let done = unsafe {
+            typer_jpeg_rows(
+                self.handle.as_ptr(),
+                out.as_mut_ptr(),
+                stride as c_ulong,
+                count as c_int,
+            )
+        };
+        self.left -= count;
+        (done != 0).then_some(())
     }
 }
 
 pub(super) fn decode(data: &[u8], compact: bool) -> Option<Vec<u8>> {
-    let size = data.len().try_into().ok()?;
-    // SAFETY: no preconditions, check allocation before use.
-    let handle = unsafe { tjInitDecompress() };
-    if handle.is_null() {
-        return None;
-    }
-    let dec = Decoder(handle);
-    let (mut width, mut height, mut sampling, mut space) = (0, 0, 0, 0);
-    // SAFETY: immutable bytes live through both calls. All out-parameters
-    // are distinct c_int locations and the handle is unique to this thread.
-    if unsafe {
-        tjDecompressHeader3(
-            dec.0,
-            data.as_ptr(),
-            size,
-            &mut width,
-            &mut height,
-            &mut sampling,
-            &mut space,
-        )
-    } != 0
-        || !(0..=2).contains(&space)
-    {
-        return None;
-    }
-    let dpi = super::resolution::jpeg(data)?;
-    const TJCS_GRAY: c_int = 2;
-    const TJPF_GRAY: c_int = 6;
-    const TJPF_RGB: c_int = 0;
-    const TJPF_RGBA: c_int = 7;
-    let (channels, format) = if compact && i64::from(width) * i64::from(height) >= 262144 {
-        if space == TJCS_GRAY {
-            (1, TJPF_GRAY)
-        } else {
-            (3, TJPF_RGB)
-        }
-    } else {
-        (4, TJPF_RGBA)
-    };
-    let mut out = super::packet(
-        width.try_into().ok()?,
-        height.try_into().ok()?,
-        dpi,
-        channels,
-    )?;
-    const TJFLAG_ACCURATEDCT: c_int = 4096;
-    const TJFLAG_STOPONWARNING: c_int = 8192;
-    const TJFLAG_LIMITSCANS: c_int = 32768;
-    // SAFETY: width and height are the exact header dimensions, positive
-    // and bounded by packet. Pitch matches the selected pixel format. No
-    // scaling or output padding is requested.
-    let status = unsafe {
-        tjDecompress2(
-            dec.0,
-            data.as_ptr(),
-            size,
-            out[super::HEAD..].as_mut_ptr(),
-            width,
-            width * channels as i32,
-            height,
-            format,
-            TJFLAG_ACCURATEDCT | TJFLAG_STOPONWARNING | TJFLAG_LIMITSCANS,
-        )
-    };
-    (status == 0).then_some(out)
+    let mut reader = Reader::open(data, compact)?;
+    let mut out = super::packet(reader.width, reader.height, reader.dpi, reader.channels)?;
+    reader.rows(&mut out[super::HEAD..])?;
+    Some(out)
 }

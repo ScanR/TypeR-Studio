@@ -29,6 +29,7 @@ pub struct Studio {
     pub files: Files,
     pub fonts: Arc<crate::fonts::Fonts>,
     uploads: crate::archive::Uploads,
+    pages: Arc<crate::picture::Bands>,
     psd_sources: crate::psd::snapshot::Book,
     recovery: crate::recovery::Store,
     quick: crate::engine::QuickSelection,
@@ -59,6 +60,7 @@ impl Studio {
         let assets = updates.choose()?;
         Ok(Arc::new(Self {
             uploads: Default::default(),
+            pages: Default::default(),
             psd_sources: Default::default(),
             recovery: crate::recovery::Store::new(&profile),
             quick: Default::default(),
@@ -123,6 +125,14 @@ impl Studio {
                 ))?));
             }
             "raster" => return Ok(Output::Bytes(raster(args["scalar"] == true)?)),
+            // Transport alone, for the benchmarks.
+            #[cfg(feature = "automation")]
+            "test/bytes" => {
+                let size = args["size"].as_u64().context("size")? as usize;
+                return Ok(Output::Bytes(vec![7; size.min(1 << 28)]));
+            }
+            #[cfg(feature = "automation")]
+            "test/sink" => json!(body.len()),
             "flow" => return crate::flow::inspect(&self.files, args),
             "decode/text-block" => crate::psd::text::read(args)?,
             "encode/text-block" => crate::psd::text::write(args)?,
@@ -145,6 +155,13 @@ impl Studio {
                     &self.files,
                     &self.psd_sources,
                     args,
+                )?));
+            }
+            "decode/page" => {
+                return Ok(Output::Bytes(self.pages.request(
+                    &self.files,
+                    args,
+                    bytes,
                 )?));
             }
             "decode/picture" => {
@@ -581,6 +598,7 @@ impl Studio {
                 .name(format!("studio-io-{i}"))
                 .spawn(move || {
                     use crossbeam_channel::RecvTimeoutError::Timeout;
+                    urgent();
                     use std::sync::atomic::Ordering::Relaxed;
                     let mut busy = false;
                     loop {

@@ -193,6 +193,9 @@ fn run() -> Result<()> {
     let mut picks = std::collections::VecDeque::<Vec<PathBuf>>::new();
     #[cfg(all(feature = "automation", not(windows)))]
     let mut samples = std::collections::VecDeque::new();
+    let _ = rayon::ThreadPoolBuilder::new()
+        .start_handler(|_| urgent())
+        .build_global();
     let profile = profile()?;
     let initial = instance::Launch::args();
     let Some(instance) = instance::Instance::claim(&profile, &initial)? else {

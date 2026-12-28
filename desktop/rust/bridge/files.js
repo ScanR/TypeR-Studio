@@ -251,26 +251,54 @@ desktop.writePreset=async(format,record)=>{
   const bytes=new TextEncoder().encode(JSON.stringify(record));
   if(bytes.length<=64*1024*1024)return call("preset/write",{format},bytes);
 };
+// A scan is drawn while its last rows are still being decoded. Every band
+// is requested at once and answered when it is ready.
+let streams=0;
+async function pageBands(file,grant){
+  const parts=4,stream=++streams;
+  const raw=grant?null:new Uint8Array(await file.arrayBuffer());
+  const bands=Array.from({length:parts},(_,part)=>
+    call("decode/page",{...grant,stream,part,parts},part?null:raw));
+  // An early failure leaves the other answers unread.
+  for(const band of bands)band.catch(()=>{});
+  // Channels of the band, its samples, then for the first one the page.
+  const first=await bands[0],view=new DataView(first.buffer,first.byteOffset+first.length-16,16);
+  bands[0]=first.subarray(0,-16);
+  return {width:view.getUint32(0,true),height:view.getUint32(4,true),resolution:view.getFloat64(8,true)||null,
+    draw:async(canvas,side)=>{
+      try{
+        const add=drawPicture?.(canvas,side);
+        if(!add)return false;
+        for(let i=0;i<parts;i++){
+          const band=await bands[i];
+          bands[i]=null;
+          if(!add(band.subarray(4),band[0]))return false;
+        }
+        return true;
+      }catch{return false;}
+    }};
+}
 desktop.readPicture=async(file,{layer=false}={})=>{
   if(!file?.size||file.size>64*1024*1024||!/\.(?:png|jpe?g|webp)$/i.test(file.name))return;
   try{
     const grant=fileKeys.get(file);
+    if(layer&&drawPicture&&platform!=="windows"&&supportsCompactPicture?.()&&file.size>=196608&&/\.jpe?g$/i.test(file.name)){
+      try{return await pageBands(file,grant);}catch{ /* Not a plain scan. Decode it whole. */ }
+    }
     const raw=grant?null:new Uint8Array(await file.arrayBuffer());
     const bytes=await call("decode/picture",{...grant,compact:!!supportsCompactPicture?.()},raw);
     if(!bytes||bytes.length<20)return;
     const view=new DataView(bytes.buffer,bytes.byteOffset,16);
-    const width=view.getUint32(0,true),height=view.getUint32(4,true);
-    if(!width||!height||width*height>32*1024*1024)return;
-    const rgba=bytes.length===16+width*height*4;
-    const resolution=view.getFloat64(8,true)||null;
-    if(!rgba&&layer&&platform==="mac"&&width*height>=1024*1024){
+    const width=view.getUint32(0,true),height=view.getUint32(4,true),count=width*height;
+    if(!width||!height||count>32*1024*1024)return;
+    const resolution=view.getFloat64(8,true)||null,data=bytes.subarray(16),channels=data.length/count;
+    if(layer&&drawPicture&&platform==="mac"&&count>=1024*1024){
       return {width,height,resolution,draw:(canvas,side)=>{
-        try{return !!expandPicture?.(bytes.subarray(16),width*height,canvas,side);}
+        try{return !!drawPicture(canvas,side)?.(data,channels);}
         catch{return false;}
       }};
     }
-    const pixels=rgba?new Uint8ClampedArray(bytes.buffer,bytes.byteOffset+16,width*height*4):
-      expandPicture?.(bytes.subarray(16),width*height);
+    const pixels=channels===4?new Uint8ClampedArray(data.buffer,data.byteOffset,data.length):expandPicture?.(data,count);
     if(!pixels)return;
     return {image:new ImageData(pixels,width,height),width,height,resolution};
   }catch{return;}

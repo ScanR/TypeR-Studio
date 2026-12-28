@@ -160,3 +160,13 @@ pub fn settle() {
         libc::malloc_trim(0);
     }
 }
+
+/// Someone is waiting for this thread. Without it macOS may start the work
+/// on an efficiency core, at a low clock.
+pub fn urgent() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: only changes the class of the calling thread.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+}

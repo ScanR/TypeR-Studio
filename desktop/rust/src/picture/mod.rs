@@ -1,7 +1,9 @@
 //! Bounded decoding for RGB and monochrome still images. A failed
 //! fast path leaves the original File and its normal decoder intact.
+mod bands;
 mod jpeg;
 mod resolution;
+pub use bands::Bands;
 mod scanlines;
 
 use crate::files::{Files, Key};
@@ -36,7 +38,7 @@ fn canvas_srgb(bytes: &[u8]) -> bool {
             == "12afb4d9953adee0607d347daee5b78b18d6b3cab2d572b88970703f5edb37bc"
 }
 
-fn webp(bytes: &[u8]) -> Option<Vec<u8>> {
+fn webp(bytes: &[u8], compact: bool) -> Option<Vec<u8>> {
     use webp_turbo::{AlphaOutput, DecodeLimits, read};
     let picture = read(
         bytes,
@@ -58,14 +60,60 @@ fn webp(bytes: &[u8]) -> Option<Vec<u8>> {
     picture
         .write_rgba8(&mut out[HEAD..], AlphaOutput::Straight)
         .ok()?;
-    Some(out)
+    Some(if compact { opaque(out) } else { out })
+}
+
+/// Most pages saved with an alpha channel do not use it, nor any colour.
+/// Send the page only the samples it needs, a quarter or three quarters.
+fn opaque(mut packet: Vec<u8>) -> Vec<u8> {
+    use rayon::prelude::*;
+    const BLOCK: usize = 16 * 1024;
+    let pixels = packet[HEAD..].as_chunks::<4>().0;
+    let count = pixels.len();
+    if count < 262144 || count * 4 != packet.len() - HEAD {
+        return packet;
+    }
+    // The first blocks settle most cutouts and colour covers.
+    let gray = |part: &[[u8; 4]]| part.iter().all(|p| p[0] == p[1] && p[1] == p[2]);
+    let solid = |part: &[[u8; 4]]| part.iter().fold(255, |a, p| a & p[3]) == 255;
+    if !pixels.par_chunks(BLOCK).all(solid) {
+        return packet;
+    }
+    let channels = if pixels.par_chunks(BLOCK).all(gray) {
+        1
+    } else {
+        3
+    };
+    // Whole rows are not needed here. Pack independent blocks, then close
+    // the gaps in the same allocation.
+    let body = &mut packet[HEAD..];
+    body.par_chunks_mut(4 * BLOCK).for_each(|block| {
+        for i in 0..block.len() / 4 {
+            for c in 0..channels {
+                block[i * channels + c] = block[i * 4 + c];
+            }
+        }
+    });
+    for (i, start) in (0..count).step_by(BLOCK).enumerate().skip(1) {
+        let size = BLOCK.min(count - start);
+        body.copy_within(
+            i * 4 * BLOCK..i * 4 * BLOCK + size * channels,
+            start * channels,
+        );
+    }
+    packet.truncate(HEAD + count * channels);
+    packet.shrink_to_fit();
+    packet
 }
 
 fn png(data: &[u8], compact: bool) -> Option<Vec<u8>> {
     let (dpi, gamma) = resolution::png(data)?;
     let compact = compact && gamma.is_none();
     let mut pixels = match data.get(24..29)? {
-        [8, 6, 0, 0, 0] => scanlines::decode::<4>(data, dpi)?,
+        [8, 6, 0, 0, 0] => {
+            let pixels = scanlines::decode::<4>(data, dpi)?;
+            if compact { opaque(pixels) } else { pixels }
+        }
         [8, kind @ (0 | 2 | 4), 0, 0, 0] if compact => {
             // A colour key or an optional palette requires the regular
             // PNG reader. Never drop transparency while reducing traffic.
@@ -158,24 +206,28 @@ fn decode_for_view(bytes: &[u8], compact: bool) -> Option<Vec<u8>> {
     }
     match bytes.get(..4)? {
         b"\x89PNG" => png(bytes, compact),
-        b"RIFF" if bytes.get(8..12)? == b"WEBP" => webp(bytes),
+        b"RIFF" if bytes.get(8..12)? == b"WEBP" => webp(bytes, compact),
         [0xff, 0xd8, 0xff, _] => jpeg::decode(bytes, compact),
         _ => None,
     }
 }
-pub fn read(files: &Files, args: &Value, body: &[u8]) -> Result<Vec<u8>> {
-    let compact = args["compact"] == true;
-    if !body.is_empty() {
-        return decode_for_view(body, compact).context("NotSupportedError");
-    }
+/// The file itself, unless it changed since the editor listed it.
+fn load(files: &Files, args: &Value) -> Result<Vec<u8>> {
     let key: Key = serde_json::from_value(args["key"].clone())?;
     let expected = args["stamp"].as_str().context("NotReadableError")?;
     files.inspect(&key, Some(expected), |mut file, len| {
         ensure!(len <= MAX_INPUT as u64, "NotSupportedError");
         let mut bytes = vec![0; len as usize];
         file.read_exact(&mut bytes)?;
-        decode_for_view(&bytes, compact).context("NotSupportedError")
+        Ok(bytes)
     })
+}
+pub fn read(files: &Files, args: &Value, body: &[u8]) -> Result<Vec<u8>> {
+    let compact = args["compact"] == true;
+    if !body.is_empty() {
+        return decode_for_view(body, compact).context("NotSupportedError");
+    }
+    decode_for_view(&load(files, args)?, compact).context("NotSupportedError")
 }
 #[cfg(test)]
 mod tests {
@@ -230,6 +282,47 @@ mod tests {
                 invalid[at] ^= 1;
                 assert!(decode(&invalid).is_none());
             }
+        }
+    }
+    #[test]
+    fn unused_alpha_and_colour_are_dropped_before_the_transfer() {
+        let (w, h) = (701u32, 433u32);
+        let make = |edit: &dyn Fn(usize, &mut [u8; 4])| {
+            let pixels: Vec<u8> = (0..w * h)
+                .flat_map(|i| {
+                    let v = i.wrapping_mul(2654435761).to_le_bytes()[2];
+                    let mut p = [v, v, v, 255];
+                    edit(i as usize, &mut p);
+                    p
+                })
+                .collect();
+            let data = file(
+                w,
+                h,
+                ColorType::Rgba,
+                BitDepth::Eight,
+                Filter::Paeth,
+                &pixels,
+            );
+            let full = decode(&data).unwrap();
+            assert_eq!(full[HEAD..], pixels);
+            let small = decode_for_view(&data, true).unwrap();
+            assert_eq!(small[..HEAD], full[..HEAD]);
+            (pixels, small[HEAD..].to_vec())
+        };
+        let last = (w * h - 1) as usize;
+        let (page, gray) = make(&|_, _| {});
+        assert!(gray.iter().eq(page.iter().step_by(4)));
+        for at in [0, 16384, 98304, last] {
+            let (page, colour) = make(&|i, p| p[1] ^= u8::from(i == at));
+            assert_eq!(colour.len(), 3 * page.len() / 4);
+            assert!(
+                page.chunks(4)
+                    .zip(colour.chunks(3))
+                    .all(|(a, b)| a[..3] == *b)
+            );
+            let (page, alpha) = make(&|i, p| p[3] -= u8::from(i == at));
+            assert_eq!(page, alpha);
         }
     }
     #[test]
