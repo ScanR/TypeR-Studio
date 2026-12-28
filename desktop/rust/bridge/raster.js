@@ -1,5 +1,16 @@
 // Initial previews belong to immutable canvases from the native decoders.
 const firstThumbs=new WeakMap();
+// A lost graphics context can be temporary. The next edit may create
+// a fresh one after the immediate software fallback. Never repaint in
+// a timer, and stop retrying if the replacement fails too.
+function graphicsRetry(){
+  let retryAt=0;
+  return {
+    blocked:()=>retryAt!==0&&performance.now()<retryAt,
+    fail(){retryAt=retryAt?Infinity:performance.now()+800;},
+    success(){retryAt=0;}
+  };
+}
 // Rust/WebAssembly for work that must complete in the current pointer event.
 // Fetch once from the native host. Each brush instance owns its tiles, so
 // drawing a library thumbnail cannot damage a live stroke in another document.
@@ -1392,12 +1403,18 @@ const firstThumbs=new WeakMap();
     }
     return {draw,frame,release,ready};
   }
-  let transformer,unavailable=false;
+  let transformer;
+  const transformRetry=graphicsRetry();
+  function discardTransform(){
+    transformRetry.fail();
+    try{transformer?.release();}catch{ /* Lost context. */ }
+    transformer=null;
+  }
   desktop.prepareTransform=()=>{
-    if(platform!=="mac"||transformer||unavailable)return;
+    if(platform!=="mac"||transformer||transformRetry.blocked())return;
     const api=planes(1);
     if(!api)return;
-    try{transformer=transformSurface(api);}catch{unavailable=true;}
+    try{transformer=transformSurface(api);}catch{discardTransform();}
   };
 
   // The first drawing with a program costs the graphics process several
@@ -1408,7 +1425,7 @@ const firstThumbs=new WeakMap();
   desktop.rehearse=async()=>{
     if(platform!=="mac"||!raster)return;
     desktop.prepareTransform();
-    for(let i=0;i<40&&transformer&&!unavailable;i++){
+    for(let i=0;i<40&&transformer;i++){
       try{
         if(transformer.ready()){
           const api=planes(4096),a=gpuCanvas(64,64),b=gpuCanvas(64,64);
@@ -1420,7 +1437,7 @@ const firstThumbs=new WeakMap();
           transformer.release();
           break;
         }
-      }catch{unavailable=true;transformer=null;}
+      }catch{discardTransform();}
       await idle(25);
     }
     await idle();
@@ -1477,24 +1494,22 @@ const firstThumbs=new WeakMap();
       target.getContext("2d").putImageData(new ImageData(out,width,height),0,0);
       return true;
     }
-    if(platform==="mac"&&!unavailable&&m>=512*1024&&m*4>=n&&m+n<=24*1024*1024){
+    if(platform==="mac"&&m>=512*1024&&m*4>=n&&m+n<=24*1024*1024&&!transformRetry.blocked()){
       const ptr=api.transform_setup(width,height,sx,sy,w,h,a,b,c,d,tx,ty,background);
       if(ptr){
         desktop.prepareTransform();
-        const discard=()=>{
-          unavailable=true;
-          transformer?.release();
-          transformer=null;
-        };
         const params=new Float32Array(api.memory.buffer,ptr,20).slice();
         try{
           // An enlargement uses the cubic filter, which only the shader has.
           // A strong reduction loses precision in the texture unit.
           const plain=!params[18]&&Math.min(params[6],params[7])>=.4&&(reduces ??= checkReduction());
           if(plain?transformer?.frame(source,target,params,[sx,sy,w,h],[a,b,c,d,tx,ty],fill):
-            transformer?.draw(source,target,params))return true;
+            transformer?.draw(source,target,params)){
+            transformRetry.success();
+            return true;
+          }
         }catch{
-          discard();
+          discardTransform();
           // The interior may have been drawn before the edge pass failed.
           target.getContext("2d").clearRect(0,0,width,height);
         }

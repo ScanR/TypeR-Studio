@@ -4,7 +4,7 @@
   const modes=["source-over","multiply","screen","darken","lighten","exclusion","difference","overlay","hard-light","lighter","soft-light","color-burn","color-dodge","hue","saturation","color","luminosity","source-atop"];
   const heavy=new Set(["color-burn","color-dodge","soft-light","hue","saturation","color","luminosity"]);
   const budget=36*1024*1024; // texels, including the output surface
-  const uploads=new WeakMap();
+  let uploads=new WeakMap();
   function compositor(){
     const surface=document.createElement("canvas");
     surface.width=surface.height=1;
@@ -87,12 +87,23 @@
       gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,width,height);
       return tex;
     }
+    // A valid texture size doesn't guarantee a full-sized drawing buffer.
+    // Avoid uploading or retaining a cropped page. Smaller pages can still
+    // use this context, even after a large allocation has failed.
+    let rejected;
     function resize(width,height){
-      if(w===width&&h===height)return;
-      if(width>limit||height>limit)throw Error("Stack too large");
+      if(w===width&&h===height)return true;
+      if(width>limit||height>limit)return false;
+      if(rejected?.w===width&&rejected.h===height&&performance.now()<rejected.until)return false;
       drop();
       surface.width=w=width;surface.height=h=height;
+      if(gl.drawingBufferWidth!==w||gl.drawingBufferHeight!==h){
+        rejected={w,h,until:performance.now()+2600};
+        drop();
+        return false;
+      }
       gl.viewport(0,0,w,h);
+      return true;
     }
     // A two-layer proof goes straight to the output. Allocate a plane
     // only for a pass that another layer will sample, leaving the
@@ -150,8 +161,7 @@
       return texture;
     }
     function render(width,height,rows,rect){
-      if(!ready())return;
-      resize(width,height);
+      if(!ready()||!resize(width,height))return;
       // Only a completely drawn stack of immutable page images is
       // reusable. A dirty area or a live brush must never poison the next
       // full repaint. Changing dimensions, order or opacity invalidates it.
@@ -232,25 +242,34 @@
     function stage(width,height,canvas){
       const size=canvas.width*canvas.height;
       if(canvas.width>width||canvas.height>height||size<65536||size>budget-4*width*height)return false;
-      resize(width,height);
+      if(!resize(width,height))return false;
       bind({canvas,static:true});
       return true;
     }
     return {render,drop,invalidate,cached,retainedFrame,stage,ready,used:()=>w>0};
   }
-  let gpu,release,disabled=false;
+  let gpu,release;
+  const retry=graphicsRetry();
+  function discardStack(){
+    retry.fail();
+    clearTimeout(release);
+    // No immutable data may survive an edit during the software fallback.
+    uploads=new WeakMap();
+    try{gpu?.drop();}catch{ /* Lost context. */ }
+    gpu=null;
+  }
   function expire(){
     clearTimeout(release);
     release=setTimeout(()=>gpu?.drop(),2600);
   }
   desktop.prepareStack=(w,h)=>{
-    if(disabled||gpu||w*h<262144||w*h>budget/4||w>16384||h>16384)return;
+    if(gpu||retry.blocked()||w*h<262144||w*h>budget/4||w>16384||h>16384)return;
     try{gpu=compositor();}
-    catch{disabled=true;}
+    catch{discardStack();}
   };
   desktop.rehearseStack=async(make,idle)=>{
     desktop.prepareStack(512,512);
-    for(let i=0;i<40&&gpu&&!disabled&&!gpu.used();i++){
+    for(let i=0;i<40&&gpu&&!gpu.used();i++){
       try{
         if(gpu.ready()){
           const row=(mode,base)=>({canvas:make(64,64).canvas,mode,opacity:128,software:false,x:0,y:0,static:false,base});
@@ -258,13 +277,13 @@
           gpu.drop();
           return;
         }
-      }catch{disabled=true;gpu.drop();}
+      }catch{discardStack();}
       await idle(25);
     }
   };
   desktop.layerUploads=psd=>{
     const {width:w,height:h}=psd;
-    if(disabled||!psd.children?.length||w*h<262144||w*h>budget/4||w>16384||h>16384)return;
+    if(retry.blocked()||!psd.children?.length||w*h<262144||w*h>budget/4||w>16384||h>16384)return;
     const targets=new Set();
     let mixed=false;
     for(const node of psd.children){
@@ -281,7 +300,7 @@
     expire();
     let remaining=budget-4*w*h;
     return node=>{
-      if(disabled||!targets.has(node))return;
+      if(!gpu||!targets.has(node))return;
       const {data,width,height}=node.imageData;
       if(!(data instanceof Uint8ClampedArray)||node.canvas?.width!==width||node.canvas.height!==height)return;
       uploads.set(node.canvas,new WeakRef(data));
@@ -289,7 +308,7 @@
       if(width*height>remaining)return true;
       remaining-=width*height;
       try{return !gpu.stage(w,h,node.canvas);}
-      catch{disabled=true;gpu.drop();}
+      catch{discardStack();}
     };
   };
   function show(ctx,canvas,left,top,right,bottom){
@@ -297,21 +316,27 @@
     ctx.save();
     try{
       ctx.globalAlpha=1;
-      ctx.globalCompositeOperation="source-over";
-      ctx.clearRect(left,top,w,h);
+      // Replace the clipped region in one draw. A failed transfer must
+      // leave any previous pixels intact for the software compositor.
+      if(left||top||right!==ctx.canvas.width||bottom!==ctx.canvas.height){
+        const clip=new Path2D();
+        clip.rect(left,top,w,h);
+        ctx.clip(clip);
+      }
+      ctx.globalCompositeOperation="copy";
       ctx.drawImage(canvas,left,top,w,h,left,top,w,h);
     }finally{ctx.restore();}
     return true;
   }
   desktop.paintStack=(ctx,rows,keep,rect)=>{
-    if(gpu&&!disabled)gpu.invalidate(rows);
+    gpu?.invalidate(rows);
     // Redrawing part of a static stack (e.g. behind a text caret) can
     // replay the already rounded frame. Check before reading each source
     // back to the CPU. Live brush pixels still take the sparse path.
     const {width:w,height:h}=ctx.canvas;
-    const reuse=!!(rect&&!keep&&!disabled&&gpu?.retainedFrame(w,h)&&rows.every(r=>r.static));
+    const reuse=!!(rect&&!keep&&gpu?.retainedFrame(w,h)&&rows.every(r=>r.static));
     if(!reuse&&desktop.paintPatches(ctx,rows,keep,rect))return true;
-    if(platform!=="mac"||disabled)return false;
+    if(platform!=="mac"||retry.blocked())return false;
     if(w*h<262144||w*h>budget/4||w>16384||h>16384)return false;
     const left=Math.max(0,rect?.left??0),right=Math.min(w,rect?.right??w);
     const top=Math.max(0,rect?.top??0),bottom=Math.min(h,rect?.bottom??h);
@@ -341,10 +366,12 @@
       gpu ||= compositor();
       expire();
       canvas ||= gpu.render(w,h,commands,rect&&{left,right,top,bottom});
-      return canvas?show(ctx,canvas,left,top,right,bottom):false;
+      if(!canvas)return false;
+      const painted=show(ctx,canvas,left,top,right,bottom);
+      retry.success();
+      return painted;
     }catch{
-      disabled=true;
-      gpu?.drop();
+      discardStack();
       return false;
     }
   };
