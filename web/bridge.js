@@ -281,6 +281,7 @@
 
   let bundle = {};
   let pageSwitch = null;
+  let scriptStore;
   let pageGeneration = 0;
   let latestOpen = 0;
   const openingPages = new Set();
@@ -623,14 +624,8 @@
       }
     },
     unlinkPages() {
-      const button = document.querySelector('[data-tour="import-pages"].is-active');
-      if (!button) return;
-      fromApp = true;
-      try {
-        button.click();
-      } finally {
-        fromApp = false;
-      }
+      // The footer button can be hidden in Settings.
+      if (scriptStore?.getState().images.length) scriptStore.dispatch({ type: "setImages", images: [] });
     },
   };
 
@@ -978,7 +973,17 @@
       const held = [event.metaKey && "W", event.ctrlKey && "C", event.altKey && "A", event.shiftKey && "S"].filter(Boolean).join("");
       if (watcherLine) watcherLine(`MB|${name === "MOUSE5" ? 6 : 5}|${held}|Photoshop`);
     },
-    connectScriptStore: (store) => window.TypeRScriptSync.connect(store, switchScriptPages, scriptSync),
+    connectScriptStore: (store) => {
+      scriptStore = store;
+      return window.TypeRScriptSync.connect(store, switchScriptPages, scriptSync);
+    },
+    linkedScript() {
+      const state = scriptStore?.getState();
+      if (!state?.images.length || !state.text.trim()) return null;
+      const tab = state.tabs.find((one) => one.id === state.currentTabId);
+      return tab && { id: tab.id, name: tab.name };
+    },
+    unlinkFolder: () => scriptSync.unlinkFolder?.(),
     get txtSync() { return scriptSync.txt; },
     switchingPages: () => Boolean(pageSwitch),
     quickAction: (id) => window.parent.TypeRApp.panelQuickAction(id),
