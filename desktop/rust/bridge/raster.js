@@ -1179,7 +1179,7 @@
       gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);
       const find=name=>gl.getUniformLocation(edge,name);
       at={whole:gl.getUniformLocation(whole,"mapping[0]"),edge:find("mapping[0]"),
-        sides:find("sides"),extent:find("extent"),erase:find("erase")};
+        sides:find("sides"),extent:find("extent"),shift:find("shift"),erase:find("erase")};
       gl.useProgram(edge);
       gl.uniform1i(find("rows"),0);
       gl.uniform1i(find("columns"),1);
@@ -1229,8 +1229,8 @@
     }
     // Disjoint boxes around the four sides, one band of rows at a time.
     // Only these parts of the sheet have to be put on the picture.
-    function outline([a,b,c,d,e,f],w,h,width,height){
-      const corners=[[e,f],[a*w+e,b*w+f],[a*w+c*h+e,b*w+d*h+f],[c*h+e,d*h+f]],boxes=[],step=96,reach=4;
+    function outline([a,b,c,d,e,f],w,h,width,height,step){
+      const corners=[[e,f],[a*w+e,b*w+f],[a*w+c*h+e,b*w+d*h+f],[c*h+e,d*h+f]],boxes=[],reach=4;
       for(let top=0;top<height;top+=step){
         const bottom=Math.min(height,top+step),spans=[];
         for(let i=0;i<4;i++){
@@ -1257,7 +1257,21 @@
     function frame(source,target,params,[sx,sy,w,h],matrix,fill){
       const width=target.width,height=target.height,sw=source.width,sh=source.height;
       if(Math.max(width,height,sw,sh)>limit||Math.min(w,h)<48||!ready())return false;
-      open(width,height);
+      // Pack both the erase mask and the new pixels into one small
+      // surface. A shelf holds one band of the outline, in canvas order.
+      const step=64,boxes=outline(matrix,w,h,width,height,step);
+      const span=Math.min(limit,2048);
+      let pitch=0,x=0,row=0;
+      for(const r of boxes){
+        const n=r[2]-r[0];
+        if(x&&x+n>span){row+=step;x=0;}
+        r.push(x,row);
+        x+=n;
+        pitch=Math.max(pitch,x);
+      }
+      const half=row+step,tall=2*half;
+      if(tall>limit||!pitch)return false;
+      open(pitch,tall);
       const near=(edge,size)=>Math.max(0,Math.min(size-16,edge-8));
       const top=near(sy,sh),bottom=Math.max(top+16,near(sy+h,sh)),left=near(sx,sw),right=Math.max(left+16,near(sx+w,sw));
       const from=source.getContext("2d"),bands=[];
@@ -1283,17 +1297,25 @@
           ctx.setTransform(...matrix);
           ctx.drawImage(source,sx,sy,w,h,0,0,w,h);
           ctx.resetTransform();
-          const boxes=outline(matrix,w,h,width,height);
-          for(const pass of ["destination-out","lighter"]){
-            gl.uniform1i(at.erase,pass==="lighter"?0:1);
-            gl.clearColor(0,0,0,0);
-            gl.clear(gl.COLOR_BUFFER_BIT);
-            gl.drawArrays(gl.TRIANGLES,0,3);
-            ctx.globalCompositeOperation=pass;
-            for(const [x,y,right,bottom]of boxes)ctx.drawImage(sheet,x,y,right-x,bottom-y,x,y,right-x,bottom-y);
+          gl.clearColor(0,0,0,0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          // WebGL viewports start at the bottom of the sheet. 'shift'
+          // restores the page coordinates in each packed rectangle.
+          for(let offset=0;offset<tall;offset+=half){
+            gl.uniform1i(at.erase,offset?0:1);
+            for(const [x,y,right,bottom,dx,dy]of boxes){
+              const stripHeight=bottom-y,top=tall-dy-offset;
+              gl.viewport(dx,top-stripHeight,right-x,stripHeight);
+              gl.uniform2i(at.shift,x-dx,y+top);
+              gl.drawArrays(gl.TRIANGLES,0,3);
+            }
+          }
+          desktop.checkSurface(gl);
+          for(let offset=0;offset<tall;offset+=half){
+            ctx.globalCompositeOperation=offset?"lighter":"destination-out";
+            for(const [x,y,right,bottom,dx,dy]of boxes)ctx.drawImage(sheet,dx,dy+offset,right-x,bottom-y,x,y,right-x,bottom-y);
           }
         }finally{ctx.restore();}
-        desktop.checkSurface(gl);
         return true;
       }finally{for(const tex of bands)gl.deleteTexture(tex);}
     }

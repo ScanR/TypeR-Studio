@@ -27,6 +27,7 @@ uniform highp sampler2D columns;
 uniform ivec4 sides;
 uniform ivec2 extent;
 uniform bool erase;
+uniform ivec2 shift;
 vec4 tap(ivec2 p){
  p=clamp(p,ivec2(0),extent-1);
  if(p.y<sides.x+16)return associate(texelFetch(rows,ivec2(p.x,max(0,p.y-sides.x)),0));
@@ -47,7 +48,14 @@ vec4 cubic(float t){
 // Distances and the projection use the same local axes as the
 // CPU sampler. Sampling in source pixels avoids seams at high zoom.
 void main(){
+#ifdef RIM
+ // Translate on the integer pixel grid before adding half a pixel.
+ // Folding the offset into the inverse transform changes edge rounding.
+ ivec2 pos=ivec2(gl_FragCoord.xy)*ivec2(1,-1)+shift;
+ vec2 uv=vec2(pos)+vec2(.5,-.5);
+#else
  vec2 uv=vec2(gl_FragCoord.x,dest.y-gl_FragCoord.y);
+#endif
  vec2 p=uv.x*inverseMap.xy+uv.y*inverseMap.zw+bias;
  vec2 dist=min(p,box-p)*normal;
 #ifdef RIM
