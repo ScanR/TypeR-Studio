@@ -96,6 +96,19 @@ async function main(){
     await page.keyboard.press("Enter");
     await page.waitForFunction(t=>text().params.layerText.textKey===t,chosen);
     console.log("TextShapeR on canvas OK");
+    const choice = panel.locator(".preview-textshaper-choice").first();
+    const layout = await choice.locator(".preview-textshaper-line").evaluateAll(lines=>lines.map(l=>l.textContent).join("\r"));
+    await choice.click();
+    await page.waitForFunction(t=>text().params.layerText.textKey===t,layout);
+    const position = ()=>page.evaluate(()=>{
+      const {xMid,yMid} = PS.boxOf(text(),doc);
+      return [xMid,yMid,text().params.layerText.textKey];
+    });
+    const [x,y] = await position();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Shift+ArrowDown");
+    assert.deepEqual(await position(),[x+1,y+10,layout]);
+    console.log("Arrow keys move the layer after a TextShapeR click OK");
     await page.evaluate(()=>{window.read = TypeRApp.lettering.review.action();});
     const paper = page.locator(".letter-page canvas");
     await paper.waitFor();

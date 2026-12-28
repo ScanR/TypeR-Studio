@@ -426,7 +426,12 @@ window.TypeRLettering = function (host) {
     };
     panel.addEventListener("keydown",keys,options);
     panel.addEventListener("click",e => {
-      if (e.target.closest(selector)) clear();
+      const choice = e.target.closest(selector);
+      if (choice) {
+        clear();
+        // Once applied, arrows should move the layer again.
+        choice.blur();
+      }
       const row = e.target.closest(".text-line[data-line-index]");
       const field = e.target.closest("textarea.text-area");
       if (field && field.selectionStart !== field.selectionEnd) return;
