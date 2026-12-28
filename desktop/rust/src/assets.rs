@@ -526,6 +526,10 @@ fn packed_resources_match_their_inputs() {
         cfg!(target_os = "macos")
     );
     assert_eq!(
+        script.contains(include_str!("../bridge/layers-cpu.js")),
+        cfg!(target_os = "linux")
+    );
+    assert_eq!(
         script.contains(include_str!("../bridge/clipboard.js")),
         cfg!(not(windows))
     );

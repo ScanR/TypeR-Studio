@@ -168,3 +168,115 @@ test("A two-layer proof draws to the final surface and can grow into a stack",
   assert.deepEqual(report,{simple:0,third:1,frames:2,changed:true,restored:true});
   assert.deepEqual(app.problems,[]);
 });
+
+test("Normal and Multiply keep every alpha pair identical to the portable compositor",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const module=async scalar=>new WebAssembly.Instance(await WebAssembly.compile(
+      await __typerTestCall("raster",{scalar})),{math:Math}).exports;
+    const plain=await module(true);
+    let fast;
+    try{fast=await module(false);}catch(error){
+      if(error instanceof WebAssembly.CompileError)return null;
+      throw error;
+    }
+    const n=65536+3;
+    const foreground=new Uint32Array(n),background=new Uint32Array(n);
+    let seed=9034,checked=0;
+    for(let i=0;i<n;i++){
+      seed=Math.imul(seed,1664525)+1013904223>>>0;
+      foreground[i]=seed&0x00ffffff|i<<24;
+      seed=Math.imul(seed,1664525)+1013904223>>>0;
+      background[i]=seed&0x00ffffff|(i>>8)<<24;
+    }
+    const calculate=(api,mode,opacity,sw)=>{
+      const source=api.plane(0,n),target=api.plane(1,n);
+      new Uint32Array(api.memory.buffer,source,n).set(foreground);
+      new Uint32Array(api.memory.buffer,target,n).set(background);
+      api.composite_rgba(mode,opacity,+sw);
+      return new Uint32Array(api.memory.buffer,target,n);
+    };
+    for(const mode of [0,1])for(const sw of [false,true])for(const opacity of [1,2,63,127,128,203,254,255]){
+      const a=calculate(plain,mode,opacity,sw),b=calculate(fast,mode,opacity,sw);
+      for(let i=0;i<n;i++)if(a[i]!==b[i])throw Error([mode,sw,opacity,i,a[i],b[i]].join("/"));
+      checked+=n;
+    }
+    return checked;
+  });
+  if(report===null){t.skip("WebAssembly SIMD unavailable");return;}
+  assert.equal(report,(65536+3)*32);
+  assert.deepEqual(app.problems,[]);
+});
+
+test("An immutable Linux proof reuses its prefix and drops it before any in-place brush edit",
+  {skip:process.platform!=="linux"},async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const D=TypeRDesktop,PS=TypeRPhotoshop,w=619,h=469;
+    await D.rasterReady;
+    let seed=381,checked=0;
+    const image=(sw=true)=>{
+      const canvas=PS.newCanvas(w,h),ctx=canvas.getContext("2d",{willReadFrequently:sw});
+      const data=ctx.createImageData(w,h);
+      const words=new Uint32Array(data.data.buffer);
+      for(let i=0;i<words.length;i++)words[i]=seed=Math.imul(seed,1664525)+1013904223>>>0;
+      ctx.putImageData(data,0,0);
+      return canvas;
+    };
+    const source=(blend,alpha=1,sw=true)=>({canvas:image(sw),blend,alpha,x:0,y:0,static:true});
+    const rows=[source("source-over"),source("multiply",.68,false),source("soft-light",.75),source("color",.59)];
+    const ctx=image().getContext("2d");
+    let reads=0;
+    for(const {canvas} of rows){
+      const c=canvas.getContext("2d"),read=c.getImageData.bind(c);
+      c.getImageData=(...args)=>{reads++;return read(...args);};
+    }
+    const compare=(name,area)=>{
+      const base=PS.newCanvas(w,h).getContext("2d",{willReadFrequently:true});
+      const reference=base.getImageData(0,0,w,h);
+      base.drawImage(rows[0].canvas,0,0);
+      for(const row of rows.slice(1)){
+        if(!D.composeLayer(base,row.canvas,0,0,row.blend,row.alpha))throw Error("Reference");
+      }
+      const expected=base.getImageData(0,0,w,h).data;
+      reads=0;
+      if(area){
+        ctx.putImageData(reference,0,0);
+      }
+      const handled=D.paintStack(ctx,rows,false,area);
+      if(!handled)throw Error("Missing proof "+name);
+      const actual=ctx.getImageData(0,0,w,h).data;
+      for(let i=0;i<actual.length;i++){
+        const x=(i>>2)%w,y=Math.floor(i/4/w);
+        const inside=!area||x>=area.left&&x<area.right&&y>=area.top&&y<area.bottom;
+        if(actual[i]!== (inside?expected[i]:0))throw Error([name,i,actual[i],expected[i]].join("/"));
+      }
+      checked+=actual.length;
+      base.canvas.width=0;
+      return reads;
+    };
+    const cold=compare("cold"),warm=compare("warm");
+    const area={left:35,right:462,top:117,bottom:378};
+    const partial=compare("partial",area);
+    rows.at(-1).alpha=.878;
+    const last=compare("last");
+    rows[1].alpha=.522;
+    const earlier=compare("earlier");
+    rows[2].canvas.getContext("2d").clearRect(0,5,333,220);
+    rows[2].static=false;
+    D.paintStack(ctx,rows,false,area);
+    rows[2].static=true;
+    const changed=compare("changed");
+    rows.reverse();
+    const wrongBase=D.paintStack(ctx,rows,false);
+    return {checked,cold,warm,partial,last,earlier,changed,wrongBase};
+  });
+  t.diagnostic(JSON.stringify(report));
+  assert.equal(report.checked,619*469*4*6);
+  assert.ok(report.cold>0&&report.earlier>0&&report.changed>0);
+  assert.deepEqual([report.warm,report.partial,report.last],[0,0,0]);
+  assert.equal(report.wrongBase,false);
+  assert.deepEqual(app.problems,[]);
+});

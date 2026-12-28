@@ -4,6 +4,8 @@ pub(crate) mod blend;
 mod layers;
 mod mask;
 mod overlays;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+pub(crate) mod packed;
 use std::cell::RefCell;
 type Pixel = [u8; 4];
 type Color = [f64; 3];

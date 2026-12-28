@@ -194,6 +194,15 @@ pub(super) fn mix(dst: &mut [Pixel], src: &[Pixel], mode: u32, opacity: u32, sw:
     if mode > 17 || opacity == 0 || opacity > 255 {
         return;
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if mode <= 1 && dst.len().min(src.len()) >= 1024 {
+        return lanes::mix(dst, src, mode, opacity, sw);
+    }
+    scalar(dst, src, mode, opacity, sw);
+}
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod lanes;
+fn scalar(dst: &mut [Pixel], src: &[Pixel], mode: u32, opacity: u32, sw: bool) {
     for (p, &q) in dst.iter_mut().zip(src) {
         if q[3] != 0 {
             *p = straight(merge(premultiply(*p), premultiply(q), mode, opacity, sw));

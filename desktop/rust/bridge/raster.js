@@ -300,7 +300,6 @@ const firstThumbs=new WeakMap();
     ctx.putImageData(image,left,top);
     return true;
   };
-  if(platform==="linux")desktop.paintStack=(...args)=>desktop.paintPatches(...args);
   // Composite in page coordinates, restricted to the editor's known
   // rectangular clip. putImageData deliberately bypasses the state stack.
   // Never send a transformed source or an unknown clip through this path.

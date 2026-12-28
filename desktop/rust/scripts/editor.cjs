@@ -9,6 +9,7 @@ function editor(platform){
   const desktop=[bridge("runtime")];
   if(platform!=="win32")desktop.push(bridge("clipboard"));
   desktop.push(bridge("engine"),bridge("crew"),bridge("raster"));
+  if(platform==="linux")desktop.push(bridge("layers-cpu"));
   if(platform==="darwin"){
     desktop.push("{const VERTEX="+JSON.stringify(loadSource("raster/src/styles/layers.vert"))+
       ",FRAGMENT="+JSON.stringify(loadSource("raster/src/styles/layers.frag"))+";",bridge("layers"),"}");
