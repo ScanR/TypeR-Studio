@@ -28,7 +28,10 @@ function startupFiles(){
   const tags=page.matchAll(/^\s*<(?:script src|link rel="stylesheet" href)="([^"]+)"/gm);
   const names=["web/desktop.css","web/desktop.js"];
   for(const [,src] of tags)names.push(path.posix.normalize("web/"+src.split("?")[0]));
-  return new Set(names.filter(name=>files[name]&&/\.(?:css|js)$/.test(name)));
+  // A worker can request these again after the page has loaded. Keep
+  // them independently readable even when the shared stream is gone.
+  const shared=new Set(["web/screentones.js","web/deform.js","web/brush-engine.js","web/patch-blend.js","web/inpaint.js"]);
+  return new Set(names.filter(name=>files[name]&&!shared.has(name)&&/\.(?:css|js)$/.test(name)));
 }
 
 // Keep related translations together and put French and the panel's
