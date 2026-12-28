@@ -74,8 +74,8 @@
     function drop(){
       for(const entry of retained)gl.deleteTexture(entry.texture);
       if(scratch)gl.deleteTexture(scratch);
-      for(const frame of frames)gl.deleteFramebuffer(frame);
-      for(const tex of planes)gl.deleteTexture(tex);
+      for(const frame of frames)if(frame)gl.deleteFramebuffer(frame);
+      for(const tex of planes)if(tex)gl.deleteTexture(tex);
       scratch=null;snapshot=prefix=null;retained=[];frames=[];planes=[];w=h=used=0;
       surface.width=surface.height=1;
     }
@@ -93,16 +93,18 @@
       drop();
       surface.width=w=width;surface.height=h=height;
       gl.viewport(0,0,w,h);
-      gl.activeTexture(gl.TEXTURE0);
-      for(let i=0;i<2;i++){
-        const tex=plane(w,h);
-        planes.push(tex);
-        const f=gl.createFramebuffer();
-        gl.bindFramebuffer(gl.FRAMEBUFFER,f);
-        gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0);
-        if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error("Missing frame");
-        frames.push(f);
-      }
+    }
+    // A two-layer proof goes straight to the output. Allocate a plane
+    // only for a pass that another layer will sample, leaving the
+    // current backdrop bound on texture unit 0.
+    function prepareFrame(index){
+      if(frames[index])return;
+      gl.activeTexture(gl.TEXTURE1);
+      const tex=planes[index] ||= plane(w,h);
+      const f=frames[index]=gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER,f);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0);
+      if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error("Missing frame");
     }
     // Upload unassociated RGBA bytes. The PSD worker may have just handed
     // them to us. Otherwise read them back, which is three times faster
@@ -166,6 +168,14 @@
       // caller supplies its previous pixels as the first opaque pass.
       let read=0,raw=false;
       const first=rows[0];
+      if(!prefix){
+        // Pass 1 writes to plane 1, pass 2 to plane 0. The final pass
+        // always draws into the output instead. A transparent background
+        // needs plane 0 from the start for the initial clear.
+        const passes=rows.length-(first.base?1:0);
+        if(!first.base||passes>=3)prepareFrame(0);
+        if(passes>=2)prepareFrame(1);
+      }
       if(prefix){
         read=prefix.read;
         i=rows.length-1;
@@ -179,6 +189,7 @@
         gl.activeTexture(gl.TEXTURE0);
         if(cached&&cached!==scratch)gl.bindTexture(gl.TEXTURE_2D,cached);
         else{
+          planes[0] ||= plane(w,h);
           gl.bindTexture(gl.TEXTURE_2D,planes[0]);
           upload(first);
         }
@@ -207,8 +218,10 @@
         gl.uniform1i(software,r.software?1:0);
         gl.uniform2i(origin,r.x,h-r.y-r.canvas.height);gl.uniform2i(extent,r.canvas.width,r.canvas.height);
         gl.drawArrays(gl.TRIANGLES,0,3);
-        read=next;
-        gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,planes[read]);
+        if(!last){
+          read=next;
+          gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,planes[read]);
+        }
       }
       desktop.checkSurface(gl);
       if(!rect&&rows.every(r=>r.static))snapshot=record(rows);

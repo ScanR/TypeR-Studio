@@ -122,3 +122,49 @@ test("A six-layer PSD can be reopened and partially repainted without moving any
   }
   assert.deepEqual(app.problems,[]);
 });
+
+test("A two-layer proof draws to the final surface and can grow into a stack",
+  {skip:process.platform!=="darwin"},async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const D=TypeRDesktop,PS=TypeRPhotoshop,w=803,h=619;
+    if(!document.createElement("canvas").getContext("webgl2"))return null;
+    const source=(i)=>{
+      const canvas=PS.newCanvas(w,h),ctx=canvas.getContext("2d");
+      ctx.fillStyle=["#16336681","#efac2082","#0e3873e8"][i];
+      ctx.fillRect(i*127,i*93,w-i*127-53,h-i*93-11);
+      return {canvas,x:0,y:0,alpha:i===0?1:.56,blend:i===2?"multiply":"source-over",static:true};
+    };
+    const rows=[source(0),source(1)],target=PS.newCanvas(w,h).getContext("2d",{willReadFrequently:true});
+    const proto=WebGL2RenderingContext.prototype,original=proto.createFramebuffer;
+    let frames=0;
+    proto.createFramebuffer=function(...args){frames++;return original.apply(this,args);};
+    try{
+      D.prepareStack(w,h);
+      target.fillStyle="red";
+      target.fillRect(0,0,w,h);
+      let ready=false;
+      for(let i=0;i<100&&!ready;i++){
+        ready=D.paintStack(target,rows,false,null);
+        if(!ready)await new Promise(r=>setTimeout(r,25));
+      }
+      if(!ready)throw Error("GPU unavailable");
+      const read=()=>target.getImageData(0,0,w,h).data;
+      const before=read(),simple=frames;
+      if(before[3]!==129||before[before.length-1]!==0)throw Error("Old page visible");
+      rows.push(source(2));
+      if(!D.paintStack(target,rows,false,null))throw Error("Stack unavailable");
+      const changed=read().some((v,i)=>v!==before[i]);
+      const third=frames;
+      rows.push(source(1));
+      if(!D.paintStack(target,rows,false,null))throw Error("Fourth layer unavailable");
+      rows.length=2;
+      if(!D.paintStack(target,rows,false,null))throw Error("Repaint failed");
+      return {simple,third,frames,changed,restored:read().every((v,i)=>v===before[i])};
+    }finally{proto.createFramebuffer=original;}
+  });
+  if(!report)return t.skip("No WebGL 2");
+  assert.deepEqual(report,{simple:0,third:1,frames:2,changed:true,restored:true});
+  assert.deepEqual(app.problems,[]);
+});
