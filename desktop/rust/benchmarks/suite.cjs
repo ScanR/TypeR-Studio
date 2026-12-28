@@ -15,11 +15,17 @@ function runSuite([count="3",directory="reports/suite",...names],run=spawnSync){
   // A killed process may leave a partial report, or none at all. Never
   // substitute an old file, even when reusing the same output directory.
   const temp=fs.mkdtempSync(path.join(out,".run-"));
+  // Publish the exact run plan before starting any child. Old JSON files
+  // can stay in this folder but must never fill a hole after a crash.
+  const id=require("node:crypto").randomUUID();
+  const planned=wanted.filter(name=>jobs.includes(name)||!wanted.includes("editor"));
+  const index=path.join(temp,"suite.index");
+  fs.writeFileSync(index,JSON.stringify({run:id,jobs:planned})+"\n");
+  fs.renameSync(index,path.join(out,"suite.index"));
   const files=[];
   let failed=false;
-  for(const name of wanted){
+  for(const name of planned){
     const single=!jobs.includes(name);
-    if(single&&wanted.includes("editor"))continue;
     const script=single?"editor":name==="rar"?"archive":name;
     const iterations=name==="launch"?2*runs+1:runs;
     const extra=single?[name]:name==="rar"?["--rar"]:[];
@@ -38,7 +44,7 @@ function runSuite([count="3",directory="reports/suite",...names],run=spawnSync){
     if(!fs.existsSync(file))continue;
     const data=JSON.parse(fs.readFileSync(file,"utf8"));
     const cases=single?[name]:name==="editor"?workloads:name==="save"?["color","mono","gray"]:[""];
-    data.suite={iterations,cases,status};
+    data.suite={run:id,iterations,cases,status};
     if(process.platform==="linux")data.suite.memory="cgroup-v2-anon+shmem";
     fs.writeFileSync(file,JSON.stringify(data,null,2)+"\n");
     const destination=path.join(out,name+".json");

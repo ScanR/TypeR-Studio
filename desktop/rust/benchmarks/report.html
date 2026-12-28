@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TypeR Studio · Mesures Electron et Rust</title>
+<style>
+:root{color-scheme:light dark;--ink:var(--foreground,light-dark(#1d2634,#f0f3f5));--soft:var(--muted-foreground,light-dark(#647186,#aeb8c7));--line:var(--border,light-dark(#dce2e9,#39404c));--shade:var(--secondary,light-dark(#eef1f6,#262e39));--a:var(--chart-3,light-dark(#7d8fc2,#a4baff));--b:var(--chart-2,light-dark(#008873,#5ed7bb));--ok:var(--success,light-dark(#00705e,#6fe0b0));--warn:var(--destructive,light-dark(#b33727,#fe9785));--r:var(--radius,10px)}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font:13px/1.45 var(--font-sans,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);font-variant-numeric:tabular-nums}
+main{max-width:950px;margin:0 auto}
+p{margin:0}
+button,input,select{font:inherit;color:inherit;min-height:31px;border:1px solid var(--line);border-radius:8px;padding:4px 10px;background:transparent}
+button,select,summary{cursor:pointer}
+button:disabled{opacity:.42;cursor:default}
+button:hover:not(:disabled),button[aria-pressed=true]{background:var(--shade);border-color:transparent}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--ring,var(--a));outline-offset:2px}
+button[aria-pressed=true]{font-weight:650}
+input{min-width:100px;flex:1 1 144px}
+#meta{color:var(--soft);font-size:12px;padding:4px 0 11px}
+.facts{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.fact{display:flex;align-items:baseline;gap:7px;line-height:1.2}
+.fact strong{font-size:27px;font-weight:650;letter-spacing:-.7px}
+.fact span{font-size:12px;color:var(--soft)}
+.worse{color:var(--warn)}
+.better{color:var(--ok)}
+.near{color:var(--soft)}
+.strip{display:flex;overflow:hidden;height:6px;border-radius:4px;margin:9px 0 12px}
+.strip span+span{border-left:2px solid var(--background,Canvas)}
+.strip span{background:currentColor}
+#error{border-left:3px solid var(--warn);padding-left:9px;font-size:12px;margin:6px 0;color:var(--warn)}
+nav,header,footer,.legend{display:flex;gap:5px;flex-wrap:wrap;align-items:center}
+nav{margin:14px 0 7px}
+nav button{font-size:12px}
+header{justify-content:space-between;color:var(--soft);font-size:11px;padding:6px 0 8px}
+i{display:inline-block;width:10px;height:7px;border-radius:2px;margin:0 3px 0 10px}
+.el{background:var(--a)}
+.rs{background:var(--b)}
+.grid{display:grid;grid-template-columns:minmax(150px,1.3fr) minmax(110px,1fr) 80px 80px 61px;gap:10px;align-items:center}
+.grid>span:nth-last-child(-n+3){text-align:right}
+.head{font-size:11px;color:var(--soft);padding-bottom:6px}
+.head>span:nth-child(2){text-align:left}
+.head i{margin-left:0}
+.metric{border-top:1px solid var(--line)}
+summary{list-style:none;padding:10px 0;min-height:44px}
+summary::-webkit-details-marker{display:none}
+summary:hover .name{text-decoration:underline;text-underline-offset:2px}
+.name{font-weight:550;overflow-wrap:anywhere;line-height:1.32}
+.name small{font-weight:400;font-size:10px;margin-left:4px;color:var(--soft)}
+.tracks{display:flex;flex-direction:column;justify-content:center;gap:3px;height:22px;border-left:1px solid var(--line)}
+.tracks b{height:6px;border-radius:0 3px 3px 0}
+.num,.change{white-space:nowrap;font-size:12px}
+.num small{color:var(--soft);font-size:10px}
+.change{font-weight:650}
+.note,.sample{font-size:11.5px;color:var(--soft);line-height:1.6}
+.sample{border-left:2px solid var(--line);padding-left:10px;margin:0 0 11px 2px;overflow-wrap:anywhere}
+.sample b{font-weight:600;color:var(--ink)}
+footer{justify-content:space-between;gap:8px;border-top:1px solid var(--line);padding:10px 0}
+#page{font-size:12px;color:var(--soft)}
+#method{padding:9px 0 0}
+#method summary{padding:1px 0;color:var(--soft);min-height:25px}
+#method summary::before{content:"+ ";font-weight:bold}
+#method[open] summary::before{content:"− "}
+#method p{margin-bottom:5px}
+@media(max-width:600px){.grid{grid-template-columns:1fr 72px 72px 53px;gap:5px}
+.grid .name{grid-column:1/-1}
+.head>span:first-child{display:none}
+.fact{flex-direction:column;gap:3px}
+.fact strong{font-size:24px}
+.fact span{font-size:11px}
+.num,.change{font-size:11.5px}
+.metric summary{padding:7px 0}
+.tracks{height:18px}
+.tracks b{height:5px}
+nav{gap:4px}
+nav button{font-size:11.5px;padding:3px 7px}
+input{width:123px;flex-basis:100%}
+#method{padding-bottom:5px}
+}
+</style></head>
+<body><main>
+<p id="meta">TypeR Studio · Comparatif Electron et Rust</p>
+<p class="note" id="empty">Pour générer le comparatif depuis le dossier desktop/rust, lance <code>node benchmarks/report.cjs reports/suite reports/comparatif.html</code>.</p>
+<div class="facts"><div class="fact"><strong class="better"></strong><span>En faveur de Rust</span></div><div class="fact"><strong class="near"></strong><span>Dans la marge</span></div><div class="fact"><strong class="worse"></strong><span>En faveur d’Electron</span></div></div>
+<div class="strip" aria-hidden="true"></div>
+<p class="note" id="intro"></p>
+<p id="error" hidden></p>
+<nav aria-label="Filtrer les mesures"></nav>
+<header><span>Échelle propre à chaque ligne · Médianes</span><span id="amount" aria-live="polite"></span></header>
+<div class="grid head"><span>Opération</span><span></span><span><i class="el"></i>Electron</span><span><i class="rs"></i>Rust</span><span>Écart</span></div>
+<section id="rows" aria-label="Résultats"></section>
+<footer><button id="prev">Précédent</button><span id="page"></span><button id="next">Suivant</button></footer>
+<p class="note">Ouvre une ligne pour voir chaque essai. Un écart négatif indique une baisse par rapport à Electron. Seule la cadence gagne à augmenter.</p>
+<details id="method"><summary>Méthode et limites</summary><p class="note">Les deux éditions travaillent sur les mêmes documents dans des profils de test séparés. Les valeurs sont des médianes par application. Le poids des paquets, lorsqu’il est disponible, figure à part et ne compte pas dans le total. Le contrôle utilise les valeurs avant arrondi.</p>
+<p class="note">Pour séparer un gain ou un retard des fluctuations, l’écart doit dépasser 3 % et, selon l’unité, 1 ms ou 4 Mio. Ce seuil est une règle de lecture des résultats. Il ne garantit aucune différence statistiquement significative.</p>
+<p class="note">Les sous-étapes dont l’opération complète est en avance ou dans la marge, les écarts de mémoire par rapport au repos et les temps processeur qui incluent la fabrication des images de test figurent parmi les mesures indicatives selon les règles de la suite. Ils sont exclus des totaux. Les tailles des fichiers sont comptées séparément.</p>
+<p class="note" id="allcounts"></p>
+<p class="note" id="info"></p></details>
+</main><script>
+"use strict";
+const report=/*DATA*/null;
+if(report)show(report);
+function show(report){
+  document.getElementById("empty").remove();
+
+  const $=id=>document.getElementById(id);
+  function add(host,type,text,cls){
+    const node=document.createElement(type);
+    if(text!=null)node.textContent=text;
+    if(cls)node.className=cls;
+    host.append(node);return node;
+  }
+  const names={MiB:"Mio",frames:"im.",fps:"i/s",ms:"ms"};
+  const statusNames={worse:"Electron devant",near:"Dans la marge",better:"Rust devant"};
+  const fmt=(n,d=1)=>n.toLocaleString("fr-FR",{maximumFractionDigits:d});
+  const format=n=>fmt(n,n===0?0:Math.abs(n)<1?3:Math.abs(n)<10?2:1);
+  const rel=row=>row.e===0?row.r===0?0:Infinity:100*(row.r-row.e)/Math.abs(row.e);
+  const feature=report.featured.map(key=>report.rows.find(row=>row.key===key)).filter(Boolean);
+  const main=report.rows.filter(v=>!v.step&&!v.file&&!v.key.endsWith("baselineMiB"));
+  const modes=[
+    ["Sélection",feature.length?feature:main.length?main:report.rows],
+    ["Retards",main.filter(v=>v.state==="worse").sort((a,b)=>Math.abs(rel(b))-Math.abs(rel(a)))],
+    ["Mémoire",main.filter(v=>v.unit==="MiB"&&!v.key.endsWith("baselineMiB")).sort((a,b)=>b.r-a.r)],
+    ["Processeur",report.rows.filter(v=>/cpu/i.test(v.key))],
+    ["Indications",report.rows.filter(v=>v.step)],
+    ["Tout",report.rows]
+  ];
+  $("meta").textContent=report.source;
+  $("info").textContent=report.description;
+  $("intro").textContent=fmt(report.total)+" mesures hors mémoire initiale. Plusieurs portent sur une même opération.";
+  $("allcounts").textContent="La suite inclut aussi "+fmt(report.baselines)+" mesures de mémoire avant essai, souvent répétées. Avec ces relevés, Rust est devant sur "+fmt(report.withBaselines[0])+" mesures, dans la marge sur "+fmt(report.withBaselines[1])+" et derrière sur "+fmt(report.withBaselines[2])+".";
+  if(report.errors.length){
+    $("error").hidden=false;
+    $("error").textContent="Campagne incomplète. "+report.errors.length+(report.errors.length===1?" anomalie dans les résultats. ":" anomalies dans les résultats. ")+report.errors.slice(0,5).join(", ");
+  }
+  const facts=document.querySelectorAll(".fact strong");
+  for(const [i,n] of report.counts.entries()){
+    facts[i].textContent=fmt(n);
+    if(n)add(document.querySelector(".strip"),"span",null,facts[i].className).style.flexGrow=n;
+  }
+  const items=8,buttons=[];
+  let mode=0,index=0;
+  for(const [i,[name]] of modes.entries()){
+    const b=add(document.querySelector("nav"),"button",name);
+    b.onclick=()=>{mode=i;index=0;search.value="";draw();};
+    buttons.push(b);
+  }
+  const search=add(document.querySelector("nav"),"input");
+  search.type="search";
+  search.setAttribute("aria-label","Rechercher dans toutes les mesures");
+  search.placeholder="Chercher partout…";
+  search.addEventListener("input",()=>{index=0;mode=modes.length-1;draw();});
+  const fold=s=>s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+  function measure(v){
+    const card=add($("rows"),"details",null,"metric");
+    const line=add(card,"summary",null,"grid");
+    const title=add(line,"span",v.name||v.key,"name");
+    if(v.step)add(title,"small","indicatif");
+    const bars=add(line,"span",null,"tracks");
+    bars.setAttribute("aria-hidden","true");
+    for(const [x,cls] of [[v.e,"el"],[v.r,"rs"]]){
+        add(bars,"b",null,cls).style.width=(100*Math.abs(x)/Math.max(Math.abs(v.e),Math.abs(v.r),1e-8))+"%";
+        const value=add(line,"span",format(x),"num");
+        add(value,"small"," "+names[v.unit]);
+    }
+    const d=rel(v),diff=!Number.isFinite(d)?"n.d.":(d>0?"+":d<0?"−":"")+fmt(Math.abs(d))+" %";
+    const change=add(line,"span",diff,"change "+v.state);
+    change.title=statusNames[v.state];
+    line.setAttribute("aria-label",(v.name||v.key)+". Electron "+format(v.e)+", Rust "+format(v.r)+" "+names[v.unit]+". "+statusNames[v.state]);
+    const detail=add(card,"div",null,"sample");
+    add(detail,"b",v.key+" · "+v.n+(v.n===1?" mesure":" mesures")+" · "+statusNames[v.state]);
+    for(const [label,values]of [["Electron",v.es],["Rust",v.rs]]){
+        add(detail,"div",label+"  "+values.map(x=>v.file?fmt(Math.round(x*1048576)):fmt(x,3)).join("  /  ")+" "+(v.file?"octets":names[v.unit]));
+    }
+  }
+  function draw(){
+    for(const [i,b]of buttons.entries())b.setAttribute("aria-pressed",String(i===mode));
+    const query=fold(search.value.trim());
+    const list=modes[mode][1].filter(r=>!query||fold(r.key+" "+r.name+" "+names[r.unit]).includes(query));
+    $("rows").replaceChildren();
+    const begin=index*items,end=Math.min(begin+items,list.length);
+    for(const row of list.slice(begin,end))measure(row);
+    if(!list.length)add($("rows"),"p","Aucune mesure pour ce filtre.","note");
+    $("amount").textContent=list.length+(list.length===1?" résultat":" résultats");
+    $("prev").disabled=index===0;
+    $("next").disabled=end>=list.length;
+    $("page").textContent=list.length?(begin+1)+" à "+end+" sur "+list.length:"";
+    document.querySelector("footer").style.display=list.length<=items?"none":"flex";
+  }
+  $("prev").onclick=()=>{index--;draw();};
+  $("next").onclick=()=>{index++;draw();};
+  draw();
+}
+</script></body></html>

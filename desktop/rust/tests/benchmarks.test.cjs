@@ -156,3 +156,81 @@ test("A failed memory poll still closes the app and removes its private profile"
   await assert.rejects(finish(profile,{async close(){throw Error("Close failed");}}),/Close failed/);
   assert.deepEqual(calls,["remove"]);
 });
+
+test("Reopening a results folder cannot count old, partial or interrupted runs",t=>{
+  const folder=dir(t);
+  const old=path.join(folder,"launch.json"),fresh=path.join(folder,"brush.json");
+  fs.writeFileSync(old,JSON.stringify({samples:pair}));
+  const run=(_,args)=>{
+    const [script,,file]=args;
+    if(script.endsWith("launch.cjs"))return {status:null,signal:"SIGTERM"};
+    if(script.endsWith("editor.cjs"))fs.writeFileSync(file,JSON.stringify({samples:pair}));
+    return {status:0};
+  };
+  assert.equal(runSuite(["1",folder,"launch","brush"],run),2);
+  assert.deepEqual(JSON.parse(fs.readFileSync(old)).samples,pair);
+  const failed=evaluate(folder);
+  assert.equal(failed.status,2,failed.stdout);
+  assert.match(failed.stdout,/launch.*different run/);
+  const previous=fs.readFileSync(fresh);
+  assert.equal(runSuite(["1",folder,"brush"],run),0);
+  const ready=evaluate(folder);
+  assert.equal(ready.status,0,ready.stdout);
+  assert.match(ready.stdout,/1 measures, 0 ahead, 1 within tolerance, 0 behind, 0 errors/);
+  const index=path.join(folder,"suite.index");
+  const plan=fs.readFileSync(index);
+  fs.unlinkSync(index);
+  assert.match(evaluate(folder).stdout,/Missing suite index/);
+  assert.equal(evaluate(fresh).status,0);
+  fs.writeFileSync(index,plan);
+  fs.writeFileSync(fresh,previous);
+  assert.equal(evaluate(folder).status,2);
+  fs.unlinkSync(fresh);
+  assert.equal(evaluate(folder).status,2);
+  fs.writeFileSync(path.join(folder,"suite.index"),"{");
+  assert.equal(evaluate(folder).status,2);
+  fs.writeFileSync(path.join(folder,"suite.index"),JSON.stringify({run:"x",jobs:["../escape"]}));
+  assert.match(evaluate(folder).stdout,/Invalid suite index/);
+});
+
+test("Individual and legacy reports stay readable without a suite index",t=>{
+  const folder=dir(t);
+  const file=path.join(folder,"brush.json");
+  fs.writeFileSync(file,JSON.stringify({samples:pair}));
+  assert.equal(evaluate(folder).status,0);
+  assert.equal(evaluate(file).status,0);
+});
+
+test("The portable chart uses the verdict, separates sizes and includes all samples",t=>{
+  const {write}=require("../benchmarks/report.cjs");
+  const folder=dir(t),file=path.join(folder,"editor.json"),html=path.join(folder,"report.html");
+  const samples=["electron","rust"].flatMap((name,i)=>[0,1,2].map(index=>({
+    ...row(name,index,{ms:12-6*i+index,hash:"test-only-fingerprint"}),
+    baselineMiB:200-i*50,peakMiB:250+i*25,cpuMs:25
+  })));
+  fs.writeFileSync(file,JSON.stringify({samples,suite:{iterations:3,cases:["brush"],status:0}}));
+  const source="TypeR </script><script>window.injected=true</script> $&";
+  const opts={source,packages:[["installed",2**22,2**21]]};
+  const stats=write(folder,html,opts);
+  assert.deepEqual(stats.errors,[]);
+  assert.deepEqual(stats.counts,[1,0,1]);
+  assert.deepEqual(stats.withBaselines,[2,0,1]);
+  assert.equal(stats.total,2);
+  assert.equal(stats.baselines,1);
+  assert.equal(stats.rows.find(s=>s.key==="package installed").r,2);
+  assert.equal(stats.rows.find(s=>s.key==="editor/brush cpuMs").step,true);
+  const time=stats.rows.find(s=>s.key==="editor/brush ms");
+  assert.deepEqual([time.es,time.rs,time.e,time.r],[[12,13,14],[6,7,8],13,7]);
+  const output=fs.readFileSync(html,"utf8");
+  assert.equal(output.includes("test-only-fingerprint"),false);
+  assert.equal(output.split("</script>").length,2);
+  const script=output.match(/<script>([\s\S]+?)<\/script>/)[1];
+  assert.doesNotThrow(()=>new Function(script));
+  assert.equal(JSON.parse(script.match(/const report=(.+);/)[1]).source,source);
+  assert.throws(()=>write(folder,file,opts),/HTML/);
+  assert.throws(()=>write(folder,html,{packages:[["zip",0,1]]}),/size/);
+  samples.pop();
+  fs.writeFileSync(file,JSON.stringify({samples}));
+  const incomplete=write(folder,html);
+  assert.ok(incomplete.errors.length);
+});

@@ -75,6 +75,18 @@ node benchmarks/editor.cjs 5 reports/editor.json
 
 Pour cibler un problème, ajouter les noms de scénarios à la dernière commande, par exemple `node benchmarks/editor.cjs 3 reports/brush.json brush preset psd`. Les fichiers de `reports` sont des sorties locales. Ils peuvent contenir des identifiants de processus et ne sont pas inclus dans le dépôt.
 
+### Comparatif interactif
+
+```sh
+node benchmarks/report.cjs reports/suite reports/comparatif.html
+```
+
+Ouvrir le fichier HTML local pour filtrer les mesures et dérouler les essais. Les compteurs reprennent les règles de `verdict.cjs`. Les valeurs de mémoire avant essai sont isolées pour éviter de compter plusieurs fois le repos de l’application. Les totaux avec ces valeurs figurent dans « Méthode et limites ». Un rapport incomplet reste consultable avec un avertissement et un code de sortie 2.
+
+La suite enregistre la liste des scénarios demandés dans `suite.index` dès le lancement. Garder ce fichier avec les résultats JSON. Une nouvelle lecture du dossier exclut les autres campagnes et signale tout fichier manquant ou issu d’une exécution précédente. Un ancien dossier sans identifiant de campagne reste lisible. Si des fichiers récents portent un identifiant mais que leur index a disparu, la comparaison les signale. Pour isoler une seule opération, passer le fichier JSON voulu à la place du dossier.
+
+Un troisième argument facultatif indique un fichier JSON de présentation, placé hors du dossier des mesures. Les champs `source` et `description` identifient la machine et les deux révisions. Le champ `packages` accepte des lignes de trois valeurs, le type (`installed`, `zip` ou `dmg`), la taille en octets d’Electron et celle de Rust. Utiliser les paquets sans instrumentation et la même méthode de comptage pour les deux. Ces tailles restent hors du verdict.
+
 ## Mesures
 
 * Chaque couple inverse l’ordre des applications à la répétition suivante. Les deux éditeurs signalent `alive` puis `ready` sur leur sortie standard. Le chronomètre part au lancement du processus. La visite guidée et les annonces sont désactivées. Le pilote refuse une fenêtre masquée, un document initial ou une taille différente de 1 280 × 800.

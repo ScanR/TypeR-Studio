@@ -74,16 +74,51 @@ const STEPS=[
 // What a task adds to the memory of the idle application, and the processor
 // time of the page's process with the preparation of the test in it.
 const INDICATIVE=/ deltaMiB$|^editor\/\w+ cpuMs$/;
-function collect(files){
+function reports(inputs,failures){
+  const files=[];
+  for(const entry of inputs){
+    if(!fs.statSync(entry,{throwIfNoEntry:false})?.isDirectory()){
+      files.push({file:entry});
+      continue;
+    }
+    const index=path.join(entry,"suite.index");
+    if(!fs.existsSync(index)){
+      // Individual benchmarks and old suites have no run plan.
+      for(const name of fs.readdirSync(entry).filter(f=>f.endsWith(".json")).sort())
+        files.push({file:path.join(entry,name),legacy:true});
+      continue;
+    }
+    let plan;
+    try{plan=JSON.parse(fs.readFileSync(index,"utf8"));}catch{}
+    if(typeof plan?.run!=="string"||!plan.run||!Array.isArray(plan.jobs)||!plan.jobs.length||
+      new Set(plan.jobs).size!==plan.jobs.length||
+      !plan.jobs.every(name=>typeof name==="string"&&/^[a-zA-Z0-9_-]+$/.test(name))){
+      failures.push([path.basename(entry),"both","Invalid suite index"]);
+      continue;
+    }
+    for(const job of plan.jobs)files.push({file:path.join(entry,job+".json"),run:plan.run});
+  }
+  return files;
+}
+function collect(inputs){
   const table=new Map(),failures=[];
+  const files=reports(inputs,failures);
   let memory;
   if(!files.length)failures.push(["suite","both","No reports"]);
-  for(const file of files){
+  for(const {file,run,legacy}of files){
     const basename=path.basename(file,".json");
     let report;
     try{report=JSON.parse(fs.readFileSync(file,"utf8"));}
     catch{failures.push([basename,"both","Unreadable report"]);continue;}
     const {samples,suite}=report??{};
+    if(legacy&&suite?.run){
+      failures.push([basename,"both","Missing suite index"]);
+      continue;
+    }
+    if(run&&suite?.run!==run){
+      failures.push([basename,"both","Report from a different run"]);
+      continue;
+    }
     if(suite!==undefined&&(!Number.isSafeInteger(suite?.iterations)||suite.iterations<1||
       !Array.isArray(suite.cases)||!suite.cases.length||new Set(suite.cases).size!==suite.cases.length||
       !suite.cases.every(entry=>typeof entry==="string"))){
@@ -189,8 +224,7 @@ function judge(table){
 module.exports={collect,judge,median};
 if(require.main===module){
   const args=process.argv.slice(2),all=args.includes("--all");
-  const files=args.filter(a=>!a.startsWith("--")).flatMap(entry=>fs.statSync(entry).isDirectory()?
-    fs.readdirSync(entry).filter(f=>f.endsWith(".json")).sort().map(f=>path.join(entry,f)):[entry]);
+  const files=args.filter(a=>!a.startsWith("--"));
   const {table,failures}=collect(files),rows=judge(table);
   const show=rows.filter(r=>all||r.worse).sort((a,b)=>a.indicative-b.indicative||b.ratio-a.ratio);
   const fmt=v=>v===0?"0":v<.1?v.toPrecision(2):v.toFixed(v>=100?0:v<1?2:1);
