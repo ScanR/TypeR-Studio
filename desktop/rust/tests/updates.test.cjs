@@ -71,12 +71,33 @@ test("signed, incremental offline releases",async t=>{
     changed.set(css,cache);
     assert.equal(await hasMark(),false);
   });
-  await t.test("A newer signed site must still understand the open documents",async()=>{
-    changed.set("web/session.js",Buffer.from("window.TypeRSession={};"));
+  await t.test("Check the session reader before fetching the rest of a newer site",async()=>{
+    const session="web/session.js",index="web/desktop-update.json";
+    const seen=async()=>{
+      requests.length=0;
+      const status=await check(page);
+      return [status,requests.slice()];
+    };
+    const { [session]:omitted,...missing }=files;
+    assert.ok(omitted);
+    manifest=publish({files:missing});
+    assert.deepEqual(await seen(),["none",[index]]);
+    changed.set(session,Buffer.from("window.TypeRSession={};"));
+    manifest=publish({},true);
+    assert.deepEqual(await seen(),["failed",[index,session]]);
     manifest=publish();
-    assert.equal(await check(page),"none");
-    changed.delete("web/session.js");
+    assert.deepEqual(await seen(),["none",[index,session]]);
+    // The next check still validates the signature. A different manifest
+    // carrying the same rejected reader need not download it a second time.
+    changed.set(html,Buffer.from("<!doctype html><title>unusable</title>"));
+    manifest=publish();
+    assert.deepEqual(await seen(),["none",[index]]);
+    manifest.signature=Buffer.alloc(64,2).toString("base64");
+    assert.deepEqual(await seen(),["failed",[index]]);
+    changed.delete(html);
+    changed.delete(session);
     assert.equal(await hasMark(),false);
+    assert.deepEqual(fs.readdirSync(path.join(work.profile,"content")).filter(n=>n.startsWith(".download-")),[]);
   });
   await t.test("valid retry, changed files only, no duplicate update",async()=>{
     manifest=publish();
@@ -96,10 +117,24 @@ test("signed, incremental offline releases",async t=>{
     assert.equal(await page.evaluate(()=>TypeRDesktop.autoUpdates.get()),false);
     assert.equal(await check(page),"none");
   });
+  await t.test("A compatible replacement reader is validated and staged once",async()=>{
+    const session="web/session.js",index="web/desktop-update.json";
+    changed.set(session,Buffer.concat([fs.readFileSync(path.join(REPO,session)),Buffer.from("\n/* compatible */")]));
+    manifest=publish();
+    requests.length=0;
+    assert.equal(await check(page),"ready");
+    assert.deepEqual(requests,[index,session]);
+    await page.close();
+    page=await boot();
+    assert.equal(await hasMark(),true);
+    assert.ok(await page.evaluate(async()=>(await (await fetch("session.js")).text()).includes("/* compatible */")));
+  });
   await t.test("failed boot rolls back to confirmed revision and refuses repeat",async()=>{
     changed.set(html,Buffer.from("<!doctype html><title>broken boot</title>"));
     manifest=publish();
+    requests.length=0;
     assert.equal(await check(page),"ready");
+    assert.deepEqual(requests,["web/desktop-update.json",html]);
     await page.close();
     page=await boot("test-dom");
     assert.equal(await page.evaluate(()=>document.title),"broken boot");

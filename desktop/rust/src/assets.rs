@@ -92,17 +92,17 @@ impl Assets {
                 .filter(|(k, _)| k.starts_with("assets/fonts/"))
                 .all(|(k, v)| self.matches(k, v))
     }
+    pub const SESSION: &str = "web/session.js";
     pub fn supports_recovery(&self) -> Result<bool> {
-        const SESSION: &str = "web/session.js";
         const CAPABILITY: &[u8] = b".recoveryV1";
-        let Some(entry) = self.info.files.get(SESSION) else {
+        let Some(entry) = self.info.files.get(Self::SESSION) else {
             return Ok(false);
         };
-        if SEED.matches(SESSION, entry) {
+        if SEED.matches(Self::SESSION, entry) {
             return Ok(true);
         }
         Ok(self
-            .read(SESSION)?
+            .read(Self::SESSION)?
             .windows(CAPABILITY.len())
             .any(|part| part == CAPABILITY))
     }

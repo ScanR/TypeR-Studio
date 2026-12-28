@@ -2,7 +2,7 @@
 // resources identical to the embedded release need no duplicate on disk.
 use crate::{
     Message,
-    assets::{Assets, Manifest, check_bytes, valid_path},
+    assets::{Asset, Assets, Manifest, check_bytes, valid_path},
     net,
     protocol::Studio,
     util::*,
@@ -37,6 +37,9 @@ struct State {
     confirmed: bool,
     tries: usize,
     refused: Vec<String>,
+    // Scoped to this process. A newer shell can support another reader.
+    #[serde(skip)]
+    unsupported_reader: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -228,6 +231,9 @@ impl Updates {
             MAX_MANIFEST,
         )?;
         let release = check_manifest(&self.key, &signed)?;
+        let Some(reader) = release.files.get(Assets::SESSION) else {
+            return Ok("none");
+        };
         {
             let s = self.state.lock().unwrap();
             let latest =
@@ -237,6 +243,7 @@ impl Updates {
             if release.built_at <= latest.max(active.info.built_at)
                 || s.refused.contains(&release.id)
                 || !supports(&release.min_shell)
+                || s.unsupported_reader.as_ref() == Some(&reader.sha256)
                 || release.id == active.info.id
             {
                 return Ok("none");
@@ -247,10 +254,40 @@ impl Updates {
             .prefix(".download-")
             .tempdir_in(&self.root)?;
         let seed = Assets::embedded();
+        let candidate = Assets {
+            info: release,
+            folder: Some(building.path().to_owned()),
+        };
+        let release = &candidate.info;
+        let stage = |name: &str, entry: &Asset| -> Result<()> {
+            let path = building.path().join(name);
+            fs::create_dir_all(path.parent().unwrap())?;
+            if active.matches(name, entry)
+                && let Some(root) = &active.folder
+                && active.read(name).is_ok()
+                && fs::hard_link(root.join(name), &path).is_ok()
+            {
+                return Ok(());
+            }
+            let data = load(&format!("{name}?v={}", release.id), entry.size)?;
+            check_bytes(entry, &data)?;
+            fs::write(&path, data)?;
+            Ok(())
+        };
+        // An Electron-only site can be newer but unable to restore open
+        // documents. Authenticate that file before fetching unrelated ones.
+        let reader = &release.files[Assets::SESSION];
+        if !seed.matches(Assets::SESSION, reader) {
+            stage(Assets::SESSION, reader)?;
+            if !candidate.supports_recovery()? {
+                self.state.lock().unwrap().unsupported_reader = Some(reader.sha256.clone());
+                return Ok("none");
+            }
+        }
         let entries = release
             .files
             .iter()
-            .filter(|(name, entry)| !seed.matches(name, entry))
+            .filter(|(name, entry)| name.as_str() != Assets::SESSION && !seed.matches(name, entry))
             .collect::<Vec<_>>();
         let next = AtomicUsize::new(0);
         let error = Mutex::new(None);
@@ -264,22 +301,7 @@ impl Updates {
                         if error.lock().unwrap().is_some() {
                             break;
                         }
-                        let result = (|| -> Result<()> {
-                            let path = building.path().join(name);
-                            fs::create_dir_all(path.parent().unwrap())?;
-                            if active.matches(name, entry)
-                                && let Some(root) = &active.folder
-                                && active.read(name).is_ok()
-                                && fs::hard_link(root.join(name), &path).is_ok()
-                            {
-                                return Ok(());
-                            }
-                            let data = load(&format!("{name}?v={}", release.id), entry.size)?;
-                            check_bytes(entry, &data)?;
-                            fs::write(&path, data)?;
-                            Ok(())
-                        })();
-                        if let Err(e) = result {
+                        if let Err(e) = stage(name, entry) {
                             *error.lock().unwrap() = Some(e);
                             break;
                         }
@@ -289,16 +311,6 @@ impl Updates {
         });
         if let Some(e) = error.into_inner().unwrap() {
             return Err(e);
-        }
-        // A newer site for the Electron branch can still contain an
-        // older reader which would make the user's open pages disappear.
-        if !(Assets {
-            info: release.clone(),
-            folder: Some(building.path().to_owned()),
-        })
-        .supports_recovery()?
-        {
-            return Ok("none");
         }
         fs::write(building.path().join(SIGNED), signed)?;
         let target = self.root.join(&release.id);
@@ -315,6 +327,7 @@ impl Updates {
             confirmed: false,
             tries: 0,
             refused: s.refused.clone(),
+            unsupported_reader: s.unsupported_reader.clone(),
         };
         write_json(&self.root.join("state.json"), &updated)?;
         *s = updated;
