@@ -7,7 +7,9 @@ test("Streaming host-compressed channels into the PSD worker",async t=>{
   const work=workspace(),app=await launch(work);
   t.after(async()=>{try{await app.close();}finally{work.remove();}});
   const file=fs.readFileSync(path.resolve(__dirname,"../bridge/psd.js"),"utf8");
-  const code=file.slice(file.indexOf("  desktop.preparePsd="),file.indexOf("\n}\n// Pass one compact"));
+  const engine=fs.readFileSync(path.resolve(__dirname,"../bridge/engine.js"),"utf8");
+  const code=engine.slice(engine.indexOf("function retirePixels("),engine.indexOf("function sendCanvas("))+
+    file.slice(file.indexOf("  desktop.preparePsd="),file.indexOf("\n}\n// Pass one compact"));
   const summary=await app.evaluate(async({code,factory})=>{
     if(!await TypeRDesktop.rasterReady)throw Error("missing raster module");
     const make=Function("return ("+factory+")")();
@@ -71,6 +73,31 @@ test("Streaming host-compressed channels into the PSD worker",async t=>{
           if(result.length!==reference.length||!result.every((v,i)=>v===reference[i]))throw Error("channel difference "+JSON.stringify({spec,mode}));
           bytes+=result.length;count++;
         }
+      }
+      // A retry is still needed if the same snapshot belongs to another
+      // host job or has already left the page through the ordinary transfer.
+      for(const mode of ["both","after","before","attached"]){
+        const job=make({kind:"dense",width:516,height:512,layers:0});
+        const data=job.psd.children[0].imageData.data;
+        job.psd.imageData.data=data;
+        const reference=(await save(regular,job)).result;
+        const desktop={},list=[],done=[];
+        const call=async()=>{if(mode!=="before")await new Promise(yes=>done.push(yes));throw Error("retry");};
+        Function("desktop","call","compactCanvas",code)(desktop,call,null);
+        const codec=desktop.preparePsd(job.psd,job.options);
+        await codec.add(job.psd,list,-1);
+        if(mode==="attached")list.push(data.buffer);
+        else await codec.add(job.psd.children[0],list,0);
+        if(mode==="after"){
+          done.pop()();
+          await new Promise(yes=>setTimeout(yes,1));
+          if(list.length!==1)throw Error("first failed channel not returned");
+        }
+        job.pending=codec.stream(list);
+        const reading=save(actual,job,list);
+        done.reverse().forEach(release=>release());
+        const bytes=(await reading).result;
+        if(bytes.length!==reference.length||!bytes.every((v,i)=>v===reference[i]))throw Error("shared channel "+mode);
       }
       for(const mode of ["bad-count","duplicate","unknown","error"]){
         const job=make({kind:"dense",width:40,height:30,layers:0});

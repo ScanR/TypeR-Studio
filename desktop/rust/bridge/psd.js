@@ -252,7 +252,11 @@
         const compact=compactCanvas?.(data,true);
         const shared=!!compact&&!gray&&features?.sharedGray===true;
         const request={width,height,target,large,gray,trim,channels:compact?.channels,shared,writer};
-        packet=await call("encode/psd",request,compact?.data||data);
+        const pending=call("encode/psd",request,compact?.data||data);
+        // fetch has taken its own copy. Only compactCanvas owns the short
+        // buffer. The original RGBA may still be needed to retry the save.
+        if(compact)retirePixels(compact.data);
+        packet=await pending;
       }
       catch{ /* Send the original snapshot to the worker for compression. */ }
       // Remove the task synchronously with delivery. A .finally()
@@ -260,18 +264,14 @@
       // could acquire a port and the worker would never get a message.
       tasks.delete(job);queued-=data.byteLength;
       if(job.deliver){
-        job.deliver(packet?{typerChannels:packet}:{imageData:image},packet?.buffer||data.buffer);
-        // stream() hands the snapshot to the worker. On a retry it
-        // already travels through the port. On success only the packet
-        // travels, so release the uncompressed allocation here.
-        if(packet&&job.exclusive&&data.byteLength){
-          try{structuredClone(null,{transfer:[data.buffer]});}catch{ /* Collected normally. */ }
-        }
+        const retry=job.retry;
+        job.deliver(packet?{typerChannels:packet}:{imageData:retry},packet?.buffer||retry.data.buffer);
+        if(packet)retirePixels(retry.data);
       }else if(packet){
         transfer.push(packet.buffer);
         delete node.imageData;
         node.typerChannels=packet;
-      }else transfer.push(data.buffer);
+      }else if(!transfer.includes(data.buffer))transfer.push(data.buffer);
     }
     const outstanding=()=>Array.from(tasks,job=>job.pending);
     return {
@@ -288,8 +288,11 @@
         for(const job of tasks){
           const id=next++;
           const buffer=job.image.data.buffer;
-          job.exclusive=!transfer.includes(buffer)&&
-            !Array.from(tasks).some(other=>other!==job&&other.image.data.buffer===buffer);
+          // Posting the tree or another failed job can detach this buffer
+          // before we hear back. Give a shared snapshot its own retry copy.
+          const shared=transfer.includes(buffer)||
+            Array.from(tasks).some(other=>other!==job&&other.image.data.buffer===buffer);
+          job.retry=shared?{...job.image,data:new Uint8ClampedArray(job.image.data)}:job.image;
           delete job.node.imageData;
           job.node.typerPending=id;
           job.deliver=(image,buffer)=>{
