@@ -93,5 +93,39 @@ test("Bounds and caret positions of horizontal lines and vertical columns",async
     assert.ok(result.count<12,JSON.stringify(result));
     t.diagnostic(JSON.stringify(result));
   });
+
+  await t.test("Native horizontal metrics only set the measurement font on a browser fallback",async()=>{
+    const result=await app.evaluate(()=>{
+      const D=TypeRDesktop,PS=TypeRPhotoshop;
+      const proto=CanvasRenderingContext2D.prototype,font=Object.getOwnPropertyDescriptor(proto,"font");
+      const layout=D.layout,original=D.measureGlyphs;
+      const style=PS.ops.newText(200,100,"b").params.layerText.textStyleRange[0].textStyle;
+      const measure=size=>PS.lineWidth([{ch:"A",style:{...style,size,impliedFontSize:size}}],{resolution:72});
+      let writes=0,handled=0;
+      try{
+        D.layout=null;D.measureGlyphs=()=>undefined;
+        const expected=[31,67].map(measure);
+        D.layout=layout;
+        Object.defineProperty(proto,"font",{...font,set(value){writes++;font.set.call(this,value);}});
+        D.measureGlyphs=(_font,_style,_text,size)=>{
+          if(size===31||size===67)return;
+          handled++;
+          return {width:13,actualBoundingBoxAscent:10,actualBoundingBoxDescent:2,
+            actualBoundingBoxLeft:0,actualBoundingBoxRight:13};
+        };
+        const before=[17,22,44].map(measure),eager=writes;
+        const fallback=[measure(31),measure(67)];
+        return {handled,before,eager,expected,fallback,writes};
+      }finally{
+        Object.defineProperty(proto,"font",font);
+        D.layout=layout;D.measureGlyphs=original;
+      }
+    });
+    assert.equal(result.handled,3);
+    assert.deepEqual(result.before,[13,13,13]);
+    assert.deepEqual(result.fallback,result.expected);
+    assert.equal(result.eager,0);
+    assert.equal(result.writes,2);
+  });
   assert.deepEqual(app.problems,[]);
 });

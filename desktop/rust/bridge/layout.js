@@ -1171,6 +1171,8 @@
       return engine(null,api=>{
         const position=new Float64Array(api.memory.buffer,api.row_start(+column,lib.tab),5);
         const placed=[];
+        // Editors installed before lazy font selection use set() and runMetrics().
+        const measure=lib.measure||lib.runMetrics;
         let cursor=0;
         if(stops)stops[0]=0;
         const mark=(from,to,inside,next)=>{
@@ -1183,12 +1185,12 @@
           const spacing=column?lib.spacingOf(style):0;
           let pair=0;
           if(!column){
-            lib.set(style,size);
+            if(!lib.measure)lib.set(style,size);
             const before=runs[i-1];
             if(before?.style.kerning&&!style.kerning&&style.autoKern!=="manual"&&before.text&&run.text&&lib.sameLetters(before.style,style,resolution)){
               const l=lib.shownText({text:before.text.slice(-1),style});
               const r=lib.shownText({text:run.text[0],style});
-              pair=lib.runMetrics(l+r,style,size).width-lib.runMetrics(l,style,size).width-lib.runMetrics(r,style,size).width;
+              pair=measure(l+r,style,size).width-measure(l,style,size).width-measure(r,style,size).width;
             }
           }
           api.row_style(size,style.horizontalScale||100,style.verticalScale||100,shift,style.kerning||0,spacing,pair);
@@ -1196,7 +1198,7 @@
             const parts=style.kerning&&size?lib.lettersOf(run.text):run.text.includes("\t")?run.text.split(/(\t)/).filter(Boolean):[run.text];
             for(const text of parts){
               if(text==="\t"){api.row_tab();continue;}
-              const shown=lib.shownText({text,style}),m=lib.runMetrics(shown,style,size);
+              const shown=lib.shownText({text,style}),m=measure(shown,style,size);
               const a=m.actualBoundingBoxAscent,d=m.actualBoundingBoxDescent;
               api.row_text(m.width,m.actualBoundingBoxLeft,m.actualBoundingBoxRight,a,d,m.fontBoundingBoxAscent||a,m.fontBoundingBoxDescent||d,0,0);
               placed.push({run,shown,text,x:position[0],size,scaleX:position[2],scaleY:position[3],shift});

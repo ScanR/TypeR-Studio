@@ -521,13 +521,21 @@
   // `stops`: filled with how far along the line the caret is after each character of its
   // text (inside characters set side by side, where they start)
   let rowMetrics;
+  const prepareRow = (style, size) => {
+    setRunFont(measureCtx, style, size);
+    measureCtx.textAlign = "left";
+  };
   const composedRow = (runs, resolution, column, stops) => window.TypeRDesktop?.layout?.row?.(
     runs, resolution, column, stops, rowMetrics ||= {
       tab: TAB_STOP, sizePxOf, shownText, sameLetters, spacingOf, lettersOf, runMetrics,
-      columnMetrics, columnPieces, uprightBaseOf, uprightGlyph,
-      set(style, size) {
-        setRunFont(measureCtx, style, size);
-        measureCtx.textAlign = "left";
+      columnMetrics, columnPieces, uprightBaseOf, uprightGlyph, set: prepareRow,
+      // Horizontal runs measured by Rust don't need a CSS font or a
+      // canvas. Set both only for the run that needs browser metrics.
+      measure(shown, style, size) {
+        const metrics = nativeMetrics(shown, style, size);
+        if (metrics) return metrics;
+        prepareRow(style, size);
+        return measureCtx.measureText(shown);
       },
     });
   const measureColumn = (runs, resolution, stops) => {
@@ -608,9 +616,9 @@
 
   // GTK's canvas can round every letter to a whole pixel. Use one font
   // measurement for fitting a line, placing it and walking its caret.
-  const runMetrics = (shown, style, size) =>
-    window.TypeRDesktop?.measureGlyphs?.(Fonts.resolve(style), style, shown, size, spacingOf(style), false, false, languageTagOf(style)) ||
-    measureCtx.measureText(shown);
+  const nativeMetrics = (shown, style, size) =>
+    window.TypeRDesktop?.measureGlyphs?.(Fonts.resolve(style), style, shown, size, spacingOf(style), false, false, languageTagOf(style));
+  const runMetrics = (shown, style, size) => nativeMetrics(shown, style, size) || measureCtx.measureText(shown);
 
   const measureRuns = (runs, resolution) => {
     if (runs.length && runs[0].vertical) return measureColumn(runs, resolution);
