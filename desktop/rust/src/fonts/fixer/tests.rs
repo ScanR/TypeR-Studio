@@ -1,12 +1,12 @@
 use super::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+fn font_path(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/fonts")
+        .join(format!("{name}.woff2"))
+}
 fn load(name: &str) -> Vec<u8> {
-    std::fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/fonts")
-            .join(format!("{name}.woff2")),
-    )
-    .unwrap()
+    std::fs::read(font_path(name)).unwrap()
 }
 fn checksum(data: &[u8]) -> u32 {
     data.as_chunks::<4>()
@@ -16,15 +16,22 @@ fn checksum(data: &[u8]) -> u32 {
 }
 #[test]
 fn export_bundled_letters_and_add_a_non_bmp_shape() {
-    for name in [
+    // Private fonts are not part of a clone or an installed package.
+    // Always exercise the distributed faces, plus local extras if present.
+    let local = ["fight-to-the-finish-bold", "wild-words-roman"];
+    let shipped = [
         "wildjess-normal",
         "wildjess-italic",
         "wildjess-bolditalic",
         "bangers-400",
-        "fight-to-the-finish-bold",
-        "wild-words-roman",
+        "jetbrains-mono-latin-wght-normal",
+        "outfit-latin-wght-normal",
         "dela",
-    ] {
+    ];
+    for name in shipped
+        .into_iter()
+        .chain(local.into_iter().filter(|name| font_path(name).is_file()))
+    {
         let raw = load(name);
         let source = sfnt(&raw).unwrap();
         let mut face = Face::read(&source).unwrap();
