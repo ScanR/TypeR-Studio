@@ -63,3 +63,41 @@ test("Exact alpha and grayscale before the PNG encoder, including pen pressure a
   }
   assert.deepEqual(app.problems,[]);
 });
+test("A pending vector PNG does not lend its pixels to the next import",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const factory=String(require("./vectors.cjs").vectors);
+  const seen=await app.evaluate(async factory=>{
+    const source=await (await fetch("csp-worker.js")).text();
+    const reader=source.slice(source.indexOf("const vectorReader = "),source.indexOf("const materialImages = "));
+    const module=await WebAssembly.compile(await __typerTestCall("raster",{}));
+    let resume;
+    const gate=new Promise(ok=>{resume=ok;});
+    const views=[];
+    function encode(api,out,w,h){
+      const [start,size,,,thumb,n]=new Uint32Array(api.memory.buffer,out,6);
+      const arrays=[new Uint8Array(api.memory.buffer,start,size),new Uint8Array(api.memory.buffer,thumb,n)];
+      // Growing the same Wasm memory can replace its current ArrayBuffer.
+      views.push(api.memory);
+      const before=arrays.map(a=>a.slice());
+      return gate.then(()=>{
+        for(let i=0;i<2;i++){
+          if(!arrays[i].length||arrays[i].some((v,j)=>v!==before[i][j]))throw Error("Pending image changed");
+        }
+        return [w,h];
+      });
+    }
+    const render=new Function("module","materialPng",reader+"\nreturn vectorReader(module);")(module,encode);
+    const {pages,styles,graphs}=new Function("return ("+factory+")")()({});
+    const first=render(pages[0].lists,styles,graphs,true);
+    const second=render(pages[3].lists,styles,graphs,true);
+    resume();
+    const [a,b]=await Promise.all([first.typerPacked,second.typerPacked]);
+    if(a[0]===b[0]||a[0]!==first.width||b[1]!==second.height)throw Error("Invalid crop");
+    const third=render(pages[1].lists,styles,graphs,true);
+    await third.typerPacked;
+    return [views[0]!==views[1],views[1]===views[2]];
+  },factory);
+  assert.deepEqual(seen,[true,true]);
+  assert.deepEqual(app.problems,[]);
+});

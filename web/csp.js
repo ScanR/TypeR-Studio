@@ -782,7 +782,7 @@
       };
       const records = [list(layer.VectorNormalFillIndex), list(layer.VectorNormalBalloonIndex), list(layer.VectorNormalStrokeIndex)];
       if (!records.some(Boolean)) return null;
-      const rendered = root.TypeRClipVectors?.(records, vectors.styles, vectors.graphs);
+      const rendered = root.TypeRClipVectors?.(records, vectors.styles, vectors.graphs, true);
       if (rendered !== undefined) return rendered;
       const [fills, balloons, strokes] = records.map(data => data ? vectorObjects(data) : null);
       return vectorPicture({ fills, balloons, strokes }, vectors.styles, vectors.graphs);
@@ -821,6 +821,7 @@
       const box = shown && inkBox(shown);
       if (box) return { picture: cropPicture(shown, box), tiling: false };
       const traced = vectorsOf(layer);
+      if (traced?.typerPacked) return { picture: traced, tiling: false };
       const inked = traced && inkBox(traced);
       return inked ? { picture: cropPicture(traced, inked), tiling: false } : null;
     };

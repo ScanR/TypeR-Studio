@@ -230,7 +230,7 @@ const importFiles = async (id, files) => {
           read++;
           const { picture, tiling } = loaded;
           const set = entry.group || stem(name);
-          const compressed = self.TypeRMaterialImages?.(picture, tiling);
+          const compressed = picture.typerPacked || self.TypeRMaterialImages?.(picture, tiling);
           const [png, thumb] = await (compressed || Promise.all([pngOfPicture(picture), thumbOfPicture(picture, tiling)]));
           send({ type: "material", name: material.name || stem(name), group: material.group ? `${set} / ${material.group}` : set, width: picture.width, height: picture.height, pageWidth: doc.width, pageHeight: doc.height, tiling, png, thumb });
         }
@@ -314,7 +314,7 @@ const catalogReader = (module, bytes, encoding) => {
 // little-endian lengths keep all views local to this one layer.
 const vectorReader = (module) => {
   let scratch;
-  return (lists, styles, graphs) => {
+  return (lists, styles, graphs, material = false) => {
     const api = scratch || new WebAssembly.Instance(module, { math: Math }).exports;
     scratch = null;
     if (!api.clip_vectors_input || styles.size > 65536 || graphs.size > 65536) return;
@@ -332,22 +332,34 @@ const vectorReader = (module) => {
     const blob = data => {
       word(data?.byteLength || 0);
       if (data?.byteLength) { bytes.set(data, offset); offset += data.byteLength; }
-  };
-  lists.forEach(blob);
-  word(styles.size);
-  for (const [id, row] of styles) { word(id); word(+!!row.AntiAlias); blob(row.SizeEffector); }
-  word(graphs.size);
-  for (const [id, row] of graphs) { word(id); word(row.ControlNumber || 0); blob(row.ControlPoints); }
-  if (offset !== length) return;
-  const picture = api.clip_vectors_render();
-  if (!picture) return;
-  const [width, height, bits, ink, color] = new Uint32Array(api.memory.buffer, picture, 5);
-  const pixels = new Uint8Array(api.memory.buffer);
-  const size = width * height;
-  const result = { width, height, alpha: pixels.slice(ink, ink + size), gray: pixels.slice(color, color + size) };
-  if (bits) result.bits = true;
-  if (api.memory.buffer.byteLength <= 32 * 1024 * 1024) scratch = api;
-  return result;
+    };
+    lists.forEach(blob);
+    word(styles.size);
+    for (const [id, row] of styles) { word(id); word(+!!row.AntiAlias); blob(row.SizeEffector); }
+    word(graphs.size);
+    for (const [id, row] of graphs) { word(id); word(row.ControlNumber || 0); blob(row.ControlPoints); }
+    if (offset !== length) return;
+    const picture = api.clip_vectors_render();
+    if (!picture) return;
+    const [width, height, bits, ink, color] = new Uint32Array(api.memory.buffer, picture, 5);
+    if (material && api.clip_vectors_material) {
+      const out = api.clip_vectors_material();
+      if (!out) return null;
+      const [w, h] = new Uint32Array(api.memory.buffer, out + 24, 2);
+      // Do not reuse the instance while either encoder is reading it,
+      // including when another import starts in the same worker.
+      const typerPacked = materialPng(api, out, w, h, bits, false).then(pair => {
+        if (api.memory.buffer.byteLength <= 32 * 1024 * 1024) scratch = api;
+        return pair;
+      });
+      return { width: w, height: h, typerPacked };
+    }
+    const pixels = new Uint8Array(api.memory.buffer);
+    const size = width * height;
+    const result = { width, height, alpha: pixels.slice(ink, ink + size), gray: pixels.slice(color, color + size) };
+    if (bits) result.bits = true;
+    if (api.memory.buffer.byteLength <= 32 * 1024 * 1024) scratch = api;
+    return result;
   };
 };
 
@@ -365,11 +377,30 @@ const materialImages = (module) => (picture, tiling) => {
   if (color) raw.set(color, offset + size);
   const out = api.clip_image_output(width, height, planes, (bits ? 1 : 0) | (tiling ? 2 : 0));
   if (!out) return;
+  return materialPng(api, out, width, height, bits, rgb);
+};
+
+// Feed the worker's immutable packed rows directly to the compressor.
+// Keep the original stream fallback for WebViews without CompressionStream.
+const materialDeflate = async bytes => {
+  if (typeof CompressionStream !== "function") return deflate(bytes);
+  try {
+    const stream = new ReadableStream({ start(c) { c.enqueue(bytes); c.close(); } });
+    return new Uint8Array(await new Response(stream.pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
+  } catch {
+    return deflate(bytes);
+  }
+};
+
+// The last two fields of a vector result give the size of its cropped
+// ink. The encoder reads the original planes with their original stride.
+const materialPng = (api, out, width, height, bits, rgb) => {
   const [start, length, w, h, thumbStart, thumbSize] = new Uint32Array(api.memory.buffer, out, 6);
   const pixels = new Uint8Array(api.memory.buffer, start, length);
   const thumb = new Uint8Array(api.memory.buffer, thumbStart, thumbSize);
   return Promise.all([
-    bits ? pngOf(width, height, 2, 3, pixels, bitPalette()) : pngOf(width, height, 8, rgb ? 6 : 4, pixels),
+    bits ? pngOf(width, height, 2, 3, pixels, bitPalette(), materialDeflate)
+         : pngOf(width, height, 8, rgb ? 6 : 4, pixels, [], materialDeflate),
     pngOfRgba(w, h, thumb),
   ]);
 };

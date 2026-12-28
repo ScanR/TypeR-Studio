@@ -9,7 +9,7 @@ struct Workspace {
     data: Vec<u8>,
     raw: Vec<u8>,
     thumbnail: Vec<u8>,
-    output: [u32; 6],
+    output: [u32; 8],
 }
 thread_local! {static ACTIVE:RefCell<Workspace>=RefCell::default();}
 
@@ -26,6 +26,7 @@ pub extern "C" fn clip_image_input(length: usize) -> *mut u8 {
 struct Image<'a> {
     width: usize,
     height: usize,
+    stride: usize,
     alpha: &'a [u8],
     color: &'a [u8],
     planes: usize,
@@ -51,9 +52,11 @@ impl Image<'_> {
             2 * self.width
         };
         dst.clear();
-        dst.resize((size + 1) * self.height, 0);
+        let length = (size + 1) * self.height;
+        dst.reserve_exact(length);
+        dst.resize(length, 0);
         for (y, row) in dst.chunks_exact_mut(size + 1).enumerate() {
-            let first = y * self.width;
+            let first = y * self.stride;
             let alpha = &self.alpha[first..first + self.width];
             if bits {
                 for (i, &a) in alpha.iter().enumerate() {
@@ -111,7 +114,7 @@ impl Image<'_> {
                 let mut n = 0u32;
                 for sy in (top..bottom).step_by(((bottom - top) / 6).max(1)) {
                     for sx in (left..right).step_by(((right - left) / 6).max(1)) {
-                        let i = sy * self.width + sx;
+                        let i = sy * self.stride + sx;
                         let opacity = u32::from(self.alpha[i]);
                         a += opacity;
                         n += 1;
@@ -159,20 +162,114 @@ pub extern "C" fn clip_image_output(
         let image = Image {
             width,
             height,
+            stride: width,
             alpha,
             color,
             planes,
         };
-        image.pack(flags & 1 != 0, &mut s.raw);
-        let [w, h] = image.thumb(flags & 2 != 0, &mut s.thumbnail);
-        s.output = [
-            s.raw.as_ptr() as usize as u32,
-            s.raw.len() as u32,
-            w as u32,
-            h as u32,
-            s.thumbnail.as_ptr() as usize as u32,
-            s.thumbnail.len() as u32,
-        ];
-        s.output.as_ptr()
+        encode(image, flags, &mut s.raw, &mut s.thumbnail, &mut s.output)
     })
+}
+fn encode(
+    image: Image<'_>,
+    flags: u32,
+    raw: &mut Vec<u8>,
+    thumbnail: &mut Vec<u8>,
+    output: &mut [u32; 8],
+) -> *const u32 {
+    image.pack(flags & 1 != 0, raw);
+    let [w, h] = image.thumb(flags & 2 != 0, thumbnail);
+    *output = [
+        raw.as_ptr() as usize as u32,
+        raw.len() as u32,
+        w as u32,
+        h as u32,
+        thumbnail.as_ptr() as usize as u32,
+        thumbnail.len() as u32,
+        image.width as u32,
+        image.height as u32,
+    ];
+    output.as_ptr()
+}
+
+/// A vector material is cropped to its ink before it enters the library.
+/// Keep the original stride and pass both planes straight to the encoders.
+fn cropped<'a>(width: usize, alpha: &'a [u8], gray: &'a [u8]) -> Option<Image<'a>> {
+    if width == 0 || !alpha.len().is_multiple_of(width) || alpha.len() != gray.len() {
+        return None;
+    }
+    let mut left = width;
+    let mut right = 0;
+    let mut top = alpha.len() / width;
+    let mut bottom = 0;
+    for (y, row) in alpha.chunks_exact(width).enumerate() {
+        let Some(first) = row.iter().position(|&a| a != 0) else {
+            continue;
+        };
+        top = top.min(y);
+        bottom = y + 1;
+        left = left.min(first);
+        right = right.max(row.iter().rposition(|&a| a != 0)? + 1);
+    }
+    if top >= bottom {
+        return None;
+    }
+    let start = top * width + left;
+    Some(Image {
+        width: right - left,
+        height: bottom - top,
+        stride: width,
+        alpha: &alpha[start..],
+        color: &gray[start..],
+        planes: 1,
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn clip_vectors_material() -> *const u32 {
+    super::READER.with_borrow(|v| {
+        let [w, h, bits, ..] = v.metadata;
+        if (w as usize).checked_mul(h as usize) != Some(v.alpha.len()) {
+            return std::ptr::null();
+        }
+        let Some(image) = cropped(w as usize, &v.alpha, &v.gray) else {
+            return std::ptr::null();
+        };
+        ACTIVE.with_borrow_mut(|s| encode(image, bits, &mut s.raw, &mut s.thumbnail, &mut s.output))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cropped_stride_preserves_hidden_color_edges_and_thumbnail() {
+        assert!(cropped(4, &[0; 8], &[255; 8]).is_none());
+        let mut a = [0; 40];
+        a[11] = 255;
+        a[29] = 128;
+        let g = std::array::from_fn::<_, 40, _>(|i| (i * 3) as u8);
+        let art = cropped(8, &a, &g).unwrap();
+        assert_eq!([art.width, art.height, art.stride], [3, 3, 8]);
+        let tight = Image {
+            width: 3,
+            height: 3,
+            stride: 3,
+            planes: 1,
+            alpha: &[255, 0, 0, 0, 0, 0, 0, 0, 128],
+            color: &[33, 36, 39, 57, 60, 63, 81, 84, 87],
+        };
+        let (mut reference, mut rows) = (Vec::new(), Vec::new());
+        for bits in [false, true] {
+            art.pack(bits, &mut rows);
+            tight.pack(bits, &mut reference);
+            assert_eq!(rows, reference);
+        }
+        assert_eq!(
+            art.thumb(false, &mut rows),
+            tight.thumb(false, &mut reference)
+        );
+        assert_eq!(rows, reference);
+    }
 }

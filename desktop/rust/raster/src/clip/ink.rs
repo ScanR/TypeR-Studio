@@ -37,8 +37,16 @@ impl Mask {
         budget.take((bottom - top) * (right - left))?;
         self.top = self.top.min(top);
         self.bottom = self.bottom.max(bottom);
+        let outer = if soft { r + 0.5 } else { r };
         for y in top..bottom {
             let dy = y as f64 + 0.5 - cy;
+            // Keep the original f64 coverage test on the boundary.
+            let span = (outer * outer - dy * dy).max(0.).sqrt();
+            let left = left.max((cx - span).floor() as usize);
+            let right = right.min((cx + span).ceil() as usize);
+            if left >= right {
+                continue;
+            }
             let range = &mut self.edges[y];
             range[0] = range[0].min(left);
             range[1] = range[1].max(right);
@@ -50,7 +58,7 @@ impl Mask {
                 let dx = (left + i) as f64 + 0.5 - cx;
                 let d = (dx * dx + dy * dy).sqrt();
                 let strength = if soft {
-                    ((r - d + 0.5).clamp(0., 1.) * 255.) as u8
+                    ((r - d + 0.5) * 255.) as u8
                 } else if d <= r {
                     255
                 } else {
@@ -262,5 +270,56 @@ impl<'a> Canvas<'a> {
             })?;
         }
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipped_disc_rows_keep_all_boundaries_and_partial_coverage() {
+        for soft in [false, true] {
+            for r in [
+                0.0625,
+                0.499999999,
+                0.5,
+                0.75,
+                1.,
+                2.5,
+                3.125,
+                6.,
+                21.5,
+                6000.,
+            ] {
+                for (cx, cy) in [
+                    (-1.25, 0.),
+                    (0., 0.5),
+                    (4.5, 7.5),
+                    (5.00000000001, 4.),
+                    (7.5, 8.99999999999),
+                    (14.21, 14.234),
+                    (15.5, 14.5),
+                    (5998.5, -12.),
+                ] {
+                    let mut mask = Mask::new(15, 14, [0., 0.]);
+                    mask.disc(cx, cy, r, soft, &mut Budget(MAX_WORK)).unwrap();
+                    for (i, &got) in mask.cover.iter().enumerate() {
+                        let dx = (i % 15) as f64 + 0.5 - cx;
+                        let dy = (i / 15) as f64 + 0.5 - cy;
+                        let d = (dx * dx + dy * dy).sqrt();
+                        let expected = if soft {
+                            ((r - d + 0.5).clamp(0., 1.) * 255.) as u8
+                        } else {
+                            u8::from(d <= r) * 255
+                        };
+                        assert_eq!(
+                            got, expected,
+                            "pixel {i}, center {cx} {cy}, radius {r}, soft {soft}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

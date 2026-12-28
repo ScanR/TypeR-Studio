@@ -204,6 +204,7 @@ module.exports={
   get hyphen(){return require("./hyphen.cjs");},
   get catalog(){return require("./catalog.cjs");},
   get materials(){return require("./materials.cjs");},
+  get clip(){return require("./clip.cjs").script;},
   spreads:"("+require("./spreads.cjs")+")("+JSON.stringify(require("../tests/indesign-spreads.cjs").build({spreads:12,columns:20,art:false,linked:false}).toString("base64"))+")",
   layout:"("+require("./layout.cjs")+")("+JSON.stringify(pagePng())+")",
   paper:"("+require("./paper.cjs")+")("+require("../tests/paper-fixture.cjs")+")",

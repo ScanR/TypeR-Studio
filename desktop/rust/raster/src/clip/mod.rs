@@ -89,6 +89,11 @@ pub extern "C" fn clip_vectors_input(size: usize) -> *mut u8 {
         return std::ptr::null_mut();
     }
     READER.with_borrow_mut(|s| {
+        s.metadata = [0; 5];
+        let extra = size.saturating_sub(s.packet.len());
+        if s.packet.try_reserve_exact(extra).is_err() {
+            return std::ptr::null_mut();
+        }
         s.packet.resize(size, 0);
         s.packet.as_mut_ptr()
     })
@@ -96,6 +101,7 @@ pub extern "C" fn clip_vectors_input(size: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn clip_vectors_render() -> *const u32 {
     READER.with_borrow_mut(|s| {
+        s.metadata = [0; 5];
         let Some((w, h, bits)) = render(&s.packet, &mut s.alpha, &mut s.gray) else {
             return std::ptr::null();
         };
@@ -143,6 +149,8 @@ fn render(data: &[u8], alpha: &mut Vec<u8>, gray: &mut Vec<u8>) -> Option<(usize
     }
     alpha.clear();
     gray.clear();
+    alpha.try_reserve_exact(w * h).ok()?;
+    gray.try_reserve_exact(w * h).ok()?;
     alpha.resize(w * h, 0);
     gray.resize(w * h, 0);
     let mut canvas = ink::Canvas::new(w, h, left, top, alpha, gray);
