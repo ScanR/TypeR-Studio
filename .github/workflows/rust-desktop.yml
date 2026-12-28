@@ -73,6 +73,9 @@ jobs:
         run: xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- npm run test:rust
       - name: Production build without publication
         run: npm run dist:rust
+      - name: Check both Mac distributions and launch the extracted application
+        if: runner.os == 'macOS'
+        run: node rust/tests/package-mac.cjs --launch
       - name: Verify the Windows installer and start its extracted application
         if: runner.os == 'Windows'
         run: node rust/tests/package-windows.cjs

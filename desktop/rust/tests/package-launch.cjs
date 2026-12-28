@@ -17,6 +17,7 @@ async function launch(root,bin,args,kind,{image,notices,installed=bin}={}){
     TYPER_USER_DATA:path.join(home,"profile"),TYPER_EXCHANGE_DIR:exchange,TYPER_NO_UPDATE:"1"};
   for(const name of ["TYPER_RUST_AUTOMATION","VERBOSE","APPIMAGE","APPDIR","OWD","ARGV0"])delete env[name];
   if(process.platform==="win32")env.WEBVIEW2_USER_DATA_FOLDER=path.join(env.TYPER_USER_DATA,"WebView");
+  if(process.platform==="darwin")env.CFFIXED_USER_HOME=home;
   fs.mkdirSync(exchange,{recursive:true});
   // A .deb opened by another AppImage must still publish its own path.
   if(image&&!args.length)Object.assign(env,{APPIMAGE:image,APPDIR:path.dirname(bin)});
