@@ -362,9 +362,10 @@ window.TypeRStudioTools = function (host) {
     switchDoc(doc);
     if (doc.state.layers[index]) ops.selectLayer(doc.state.layers[index].id);
   };
-  async function report(issues) {
+  async function report(issues,batch = false) {
+    if (!issues.length) return batch || toast(T("Nothing found."));
     const body = element("div", "studio-list");
-    const result = await ask("Find and Replace…", [], { body, cancel:false, ok:"OK", ready(inputs,form,done) {
+    const result = await ask("Preflight…", [], { body, cancel:batch ? T("Cancel") : false, ok:batch ? T("Continue") : "OK", ready(inputs,form,done) {
       issues.forEach(({item,index,label},i) => {
         const row = element("button","btn",item.name+" · "+label);
         row.type = "button";
@@ -374,6 +375,36 @@ window.TypeRStudioTools = function (host) {
     }});
     const issue = issues[result?.i];
     if (issue) await moveTo(issue.item,issue.index);
+    return Boolean(result && !issue);
+  }
+  async function preflight(items) {
+    const batch = !!items;
+    if (!batch) {
+      const reply = await ask("Preflight…",[scopeFields()]);
+      if (!reply) return;
+      items = pagesFor(reply.scope);
+    }
+    const issues = [];
+    await eachPage(items,(doc,item) => {
+      const depth = doc.psd?.source?.bitsPerChannel;
+      if (doc.psd?.source?.colorMode === 4 && !doc.savedConversion) issues.push({ item, label:"CMYK → "+T("RGB Color") });
+      if (batch) item.needsCopy = host.needsCopy(doc);
+      if (depth > 8 && !doc.savedConversion) issues.push({ item, label:fill(T("This file is {depth} bits per channel: it will be saved in 8 bits."),{depth}) });
+      doc.state.layers.forEach((l,index) => {
+        const flag = (reason) => issues.push({item,index,label:l.name+" · "+T(reason)});
+        if (l.kind === "text") {
+          if (missing(l)) flag("Missing fonts");
+          if (PS.layoutLayer(l,doc).cutsText) flag("Text cut off: enlarge its box");
+        }
+        if (l.adjustment && !C.supported(l.raw?.adjustment)) flag("Adjustment layer: kept in the file, not shown here.");
+        const fx = l.raw?.effects;
+        if (fx && !fx.disabled) {
+          if (fx.bevel && fx.bevel.enabled !== false && !l.effects?.bevel) flag("Bevel & Emboss");
+          if (fx.stroke?.filter(f => f.enabled !== false).length > (l.stroke ? 1+PS.aroundOf(l.stroke).length : 0)) flag("Stroke");
+        }
+      });
+    });
+    return report(issues,batch);
   }
   function replaced(layer, hits, replacement) {
     const lt = { ...layer.params.layerText };
@@ -438,7 +469,7 @@ window.TypeRStudioTools = function (host) {
       if (!changed.length) return null;
       for (const index of changed) {
         const layer = layers[index];
-        if (PS.layoutLayer(layer,doc).overflow) issues.push({item,index,label:layer.name+" · "+T("Text overflow")});
+        if (PS.layoutLayer(layer,doc).cutsText) issues.push({item,index,label:layer.name+" · "+T("Text cut off: enlarge its box")});
         if (missing(layer)) issues.push({item,index,label:layer.name+" · "+T("Missing fonts")});
       }
       return {layers};
@@ -1344,12 +1375,12 @@ window.TypeRStudioTools = function (host) {
   const lettering = window.TypeRLettering({ ...host, command, ask, check, number, choice, text, element, named, texts,
     eachPage, pagesFor, pick, editPages, replaced, textOf, open, chapterPages, scopeFields });
   return {
-    lettering, runFilter:filter, adjustment, invertAbove, drawGuides, layout, smartBlur, editContents, updateContents,
+    lettering, preflight, runFilter:filter, adjustment, invertAbove, drawGuides, layout, smartBlur, editContents, updateContents,
     isContents: (doc) => contents.has(doc),
     detachContents: (doc) => contents.delete(doc),
     smart: () => !host.maskPainting() && activeLayers().length === 1 && PS.isSmart(activeLayer()),
     view:[command("Guides and Grid…",guides),{...command("Rulers",toggleRulers,hasDoc,"Cmd+R"),check:() => rulers}],
-    file:[lettering.review],
+    file:[command("Preflight…",preflight), lettering.review],
     edit:[command("Find and Replace…",replace,hasDoc,"Shift+Cmd+H"),
       {...command("Perspective",() => deform(false),canFilter),id:"perspectivePixels"},command("Warp…",() => deform(false,true),canFilter)],
     layer:[

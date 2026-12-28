@@ -20214,11 +20214,6 @@
       batchSaving = false;
     }
   };
-  const convertedPsd = async (item) => {
-    const file = item.page ? await chapterFile(item.page) : item.file || (await item.handle.getFile());
-    const head = new DataView(await file.slice(0, 26).arrayBuffer());
-    return head.byteLength === 26 && (head.getUint16(22) > 8 || head.getUint16(24) === 4);
-  };
   const batchSaveNow = async () => {
     const choice = await askBatchSave();
     if (!choice) return;
@@ -20232,12 +20227,10 @@
     // A dropped folder can be read, not yet written to
     if (root && root.queryPermission && (await root.queryPermission({ mode: "readwrite" })) !== "granted" && (await root.requestPermission({ mode: "readwrite" })) !== "granted") return;
     const formats = BATCH_FORMATS.filter((format) => settings.formats[format.id]);
-    // Which PSDs would lose their 16 bits or their CMYK: saved beside the original, never over
-    // it. A closed one is only rewritten by an action, and its header is enough to tell.
-    for (const item of items) {
-      item.needsCopy = item.doc ? needsCopy(item.doc)
-        : Boolean(action && settings.formats.psd && /\.ps[db]$/i.test(item.name)) && (await convertedPsd(item).catch(() => false));
-    }
+    // A straight copy of a closed PSD needs no rendering. Check everything
+    // else before the first write, while it is still possible to stop the lot.
+    const check = items.filter(item => item.doc || action || formats.some(format => format.id !== "psd"));
+    if (check.length && !(await studio.preflight(check))) return;
     // Each format's subfolder, or none. Two formats given one name share its folder, written
     // as the first one has it: Windows and macOS see "Export" and "export" as one folder.
     const spelt = new Map();
@@ -24729,7 +24722,7 @@
   const clearKeys = () => { const clear = SHORTCUTS.find((one) => one.id === "Edit:Clear"); return (clear && clear.item.keys) || ""; };
   const selectTextItem = { label: "Text", id: "Select: Text", keys: "Alt+Shift+D", enabled: () => hasDoc() && !textFind.running && TextMask.available(), action: () => selectText() };
   const studio = window.TypeRStudioTools({ T, fill, dialog, toast, working, activeLayer, activeLayers, hasDoc, hasSelection,
-    pickedDocs, stage:ui.stage, toDoc, toScreen, view, canvas:() => docCanvas, composed:doc=>doc===composedDoc && !needCompose, readPage:file=>Flow?.readPage(file), recordStep, chapter: () => chapter, pageKey, chapterFile, switchDoc, toHex, maskPainting, redraw: () => schedule(false), hud,
+    pickedDocs, stage:ui.stage, toDoc, toScreen, view, canvas:() => docCanvas, composed:doc=>doc===composedDoc && !needCompose, readPage:file=>Flow?.readPage(file), needsCopy, recordStep, chapter: () => chapter, pageKey, chapterFile, switchDoc, toHex, maskPainting, redraw: () => schedule(false), hud,
     // Whether a press can take a guide, and whether it can take one already on the page
     guidePress: (event) => event.button === 0 && !spacing && !pinch && !pointers.size && !pageBusy(),
     movesGuides: (event) => (app.tool === "move" || moveLent(event)) && !hitHandle(event), finish: () => { if (editing) endEdit(); } });

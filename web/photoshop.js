@@ -1243,6 +1243,8 @@
     let top = Infinity;
     let bottom = -Infinity;
     let overflow = false;
+    // Letters are missing from the page, not only the empty lines that end the text
+    let cutsText = false;
     let contentBottom = 0;
     lines.forEach((runs, index) => {
       const justify = frame && !vertical && paragraph.justify && (!runs.lastInParagraph || paragraph.justify === "all") &&
@@ -1275,6 +1277,7 @@
       // of 5 real texts that Photoshop shows.
       if (frame && !frame.autoHeight && index > 0 && baseline - firstOffset + capitals > frame.height) {
         overflow = true;
+        cutsText ||= runs.some((run) => run.text.trim());
         return;
       }
       // As in Photoshop, the spaces that end a line are left out of its width: in "Un \rcygne ?",
@@ -1360,7 +1363,7 @@
     }
     const box = rectFrom(left, top, right, bottom);
     const set = frame ? { width: frame.width, height: frame.autoHeight ? contentBottom : frame.height } : null;
-    const layout = { lines: out, box, frame: set, overflow, contentHeight: contentBottom, firstOffset, shift, wrapped: lines };
+    const layout = { lines: out, box, frame: set, overflow, cutsText, contentHeight: contentBottom, firstOffset, shift, wrapped: lines };
     // Turned: `box` and `frame` are where the text shows around its anchor, a box's top
     // right corner. `straight` keeps them as the lines were set, and `lines` stay so: they
     // are turned when they are drawn (see drawLines) and where the caret goes (see caretLines).
@@ -1408,6 +1411,7 @@
       box: rectFrom(b.left + ax, b.top + ay, b.right + ax, b.bottom + ay),
       frame: relative.frame ? rectFrom(ax, ay, ax + relative.frame.width, ay + relative.frame.height) : null,
       overflow: relative.overflow,
+      cutsText: relative.cutsText,
       contentHeight: relative.contentHeight,
     };
     if (!relative.vertical) return layout;
