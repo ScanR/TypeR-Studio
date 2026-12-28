@@ -59,6 +59,11 @@ const desktop = {
     // Opening a document can trigger a preset, preflight or a detection
     // request as soon as the host sees ready. Include Wasm compilation.
     Promise.all([desktop.rasterReady,desktop.layoutReady]).then(()=>send("ready"));
+    // The first command on a page should be as fast as the next ones.
+    const stop=window.TypeRPhotoshop?.on?.(()=>{
+      if(!window.TypeRPhotoshop.app.docs.length)return;
+      setTimeout(()=>{stop?.();desktop.rehearse?.().catch(console.warn);},50);
+    });
   },
   setMenu:model=>send("menu",model),
   menuSubmenus:true,
@@ -96,6 +101,30 @@ const desktop = {
   takeCrashes:()=>call("crashes"),
   readImage:file=>call("read-image",{file}),
 };
+// Work which only decorates the interface, such as the thumbnail of a full
+// page. Run it after the page itself is on screen, a few milliseconds at a
+// time, and also in a window that is not displayed.
+if(platform!=="windows"){
+  const later=[];
+  let waiting=false;
+  const run=()=>{
+    const end=performance.now()+4;
+    do{
+      try{later.shift()?.();}catch(error){console.warn(error);}
+    }while(later.length&&performance.now()<end);
+    waiting=later.length>0;
+    if(waiting)setTimeout(run,8);
+  };
+  desktop.afterPaint=fn=>{
+    later.push(fn);
+    if(waiting)return;
+    waiting=true;
+    let begun=false;
+    const start=()=>{if(!begun){begun=true;run();}};
+    requestAnimationFrame(()=>setTimeout(start));
+    setTimeout(start,120);
+  };
+}
 Object.defineProperty(window,"TypeRDesktop",{value:desktop});
 listen("close",async()=>{
   // The panel has its own pending storage writes. Flush it before the editor.

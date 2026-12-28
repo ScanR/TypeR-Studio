@@ -572,14 +572,45 @@ impl Studio {
         // Keep disk access and decompression off the window queue. Bound the
         // backlog so a burst of large images cannot exhaust the machine.
         let (tx, rx) = crossbeam_channel::bounded::<(Request<Vec<u8>>, RequestAsyncResponder)>(256);
+        let heavy = Arc::new(std::sync::atomic::AtomicBool::new(false));
         for i in 0..thread::available_parallelism().map_or(4, |c| c.get().clamp(2, 6)) {
             let state = self.clone();
             let rx = rx.clone();
+            let heavy = heavy.clone();
             thread::Builder::new()
                 .name(format!("studio-io-{i}"))
                 .spawn(move || {
-                    for (request, reply) in rx {
-                        reply.respond(state.handle(request));
+                    use crossbeam_channel::RecvTimeoutError::Timeout;
+                    use std::sync::atomic::Ordering::Relaxed;
+                    let mut busy = false;
+                    loop {
+                        let next = if busy {
+                            rx.recv_timeout(std::time::Duration::from_secs(2))
+                        } else {
+                            rx.recv().map_err(Into::into)
+                        };
+                        match next {
+                            Ok((request, reply)) => {
+                                let sent = request.body().len();
+                                drained(|| {
+                                    let answer = state.handle(request);
+                                    if sent.max(answer.body().len()) >= 1024 * 1024 {
+                                        heavy.store(true, Relaxed);
+                                    }
+                                    reply.respond(answer);
+                                });
+                                busy = true;
+                            }
+                            // Pages have been read or saved, and nothing
+                            // else came. Keep none of their memory.
+                            Err(Timeout) => {
+                                busy = false;
+                                if heavy.swap(false, Relaxed) {
+                                    settle();
+                                }
+                            }
+                            Err(_) => break,
+                        }
                     }
                 })
                 .expect("I/O pool");
@@ -600,7 +631,7 @@ impl Studio {
                         .name("studio-substitute".into())
                         .spawn(move || {
                             for (request, reply) in rx {
-                                reply.respond(host.handle(request));
+                                drained(|| reply.respond(host.handle(request)));
                             }
                         });
                     tx
@@ -695,6 +726,10 @@ pub enum Output {
 }
 fn raster(scalar: bool) -> Result<Vec<u8>> {
     use std::io::Read;
+    #[cfg(feature = "automation")]
+    if let Some(file) = std::env::var_os("TYPER_TEST_RASTER").filter(|_| !scalar) {
+        return Ok(std::fs::read(file)?);
+    }
     let pack = include_bytes!(concat!(env!("OUT_DIR"), "/kernels.br"));
     let first = u32::from_le_bytes(pack[..4].try_into()?) as usize;
     let second = u32::from_le_bytes(pack[4..8].try_into()?) as usize;

@@ -62,6 +62,8 @@ impl Plane {
 struct Source {
     stride: usize,
     rows: usize,
+    /// First row held in the input when only a band of it was copied.
+    first: usize,
     left: usize,
     top: usize,
     width: usize,
@@ -114,6 +116,7 @@ impl Source {
         };
         let (l, r, u) = at(x, self.stride);
         let (t, b, v) = at(y, self.rows);
+        let (t, b) = (t - self.first, b - self.first);
         let (a, b, c, d) = (
             src[t * self.stride + l],
             src[t * self.stride + r],
@@ -146,6 +149,7 @@ impl Source {
         let column = at(y, self.rows);
         let mut values = [zero(); 4];
         for (i, p) in column.at.into_iter().zip(&mut values) {
+            let i = i - self.first;
             horizontal(
                 &src[i * self.stride..(i + 1) * self.stride],
                 &row,
@@ -155,7 +159,7 @@ impl Source {
         scaled(values, column.weights, cover as f32)
     }
 
-    fn warp(&self, src: &mut [Pixel], out: &mut [Pixel], width: usize, plane: Plane) {
+    fn warp(&self, src: &mut [Pixel], out: &mut [Pixel], width: usize, start: usize, plane: Plane) {
         let size = [self.width as f64, self.height as f64];
         // Beyond the antialias fringe the fill is constant, even at
         // a clipped corner. Use a whole pixel to keep rounding clear.
@@ -177,6 +181,7 @@ impl Source {
             *p = super::premultiply(*p);
         }
         for (j, row) in out.chunks_exact_mut(width).enumerate() {
+            let j = j + start;
             let px = plane.c * (j as f64 + 0.5) + plane.e;
             let py = plane.d * (j as f64 + 0.5) + plane.f;
             let outer = plane.clip(0..width, [px, py], size, margin);
@@ -207,6 +212,7 @@ impl Source {
                     [plane.a, plane.b],
                     [px, py],
                     [self.left, self.top],
+                    self.first * self.stride,
                 );
                 let coords = |i: usize| {
                     let x = plane.a * ((i + start) as f64 + 0.5) + px;
@@ -216,7 +222,7 @@ impl Source {
                 if plane.cubic {
                     for (i, pixel) in strip.iter_mut().enumerate() {
                         let (u, v) = coords(i);
-                        let sample = super::vector::mitchell(src, self.stride, u, v);
+                        let sample = super::vector::mitchell(src, self.stride, self.first, u, v);
                         *pixel = if self.fill == 0 {
                             super::vector::restore(sample, transfer)
                         } else {
@@ -300,6 +306,118 @@ impl Source {
     }
 }
 
+/// Whole parameters of a transform, shared by the page and its bands.
+#[derive(Clone, Copy)]
+struct Placement {
+    sw: usize,
+    sh: usize,
+    width: usize,
+    height: usize,
+    left: usize,
+    top: usize,
+    w: usize,
+    h: usize,
+    matrix: [f64; 6],
+    fill: u32,
+}
+impl Placement {
+    // A plain reduction or enlargement follows Image Size exactly.
+    fn scale(&self) -> Option<super::Scale> {
+        let [a, b, c, d, e, f] = self.matrix;
+        (b == 0.
+            && c == 0.
+            && a > 0.
+            && d > 0.
+            && self.sw == self.w
+            && self.sh == self.h
+            && self.top == 0
+            && self.left == 0
+            && self.fill == 0
+            && (0.0..1.).contains(&e)
+            && (0.0..1.).contains(&f))
+        .then(|| super::Scale {
+            sw: self.sw,
+            sh: self.sh,
+            w: self.width,
+            h: self.height,
+            dx: e as f32,
+            dy: f as f32,
+            dw: (a * self.sw as f64) as f32,
+            dh: (d * self.sh as f64) as f32,
+        })
+    }
+    fn source(&self, first: usize) -> Source {
+        Source {
+            stride: self.sw,
+            rows: self.sh,
+            first,
+            left: self.left,
+            top: self.top,
+            width: self.w,
+            height: self.h,
+            fill: self.fill,
+        }
+    }
+    fn valid(&self) -> bool {
+        self.source(0).contains()
+            && area(self.sw, self.sh).is_some()
+            && area(self.width, self.height).is_some()
+            && self.sw.max(self.sh).max(self.width).max(self.height) <= 60000
+    }
+    /// Source rows read by a band of the result, with the reach of the
+    /// cubic filter and of the projection onto a sheared edge.
+    fn rows(&self, start: usize, end: usize) -> Option<std::ops::Range<usize>> {
+        if start >= end || end > self.height {
+            return None;
+        }
+        if let Some(scale) = self.scale() {
+            return scale.rows(start, end);
+        }
+        if !self.valid() {
+            return None;
+        }
+        let m = Plane::inverse(self.matrix)?;
+        let reach = 4. + 1. / m.normal_y + (m.along_y / m.normal_x).abs();
+        let at = |x: usize, y: usize| m.b * x as f64 + m.d * y as f64 + m.f + self.top as f64;
+        let ends = [
+            at(0, start),
+            at(self.width, start),
+            at(0, end),
+            at(self.width, end),
+        ];
+        let low = ends.into_iter().fold(f64::INFINITY, f64::min) - reach;
+        let high = ends.into_iter().fold(f64::NEG_INFINITY, f64::max) + reach;
+        let first = (low.max(0.) as usize).min(self.sh - 1);
+        Some(first..(high.max(0.).ceil() as usize).clamp(first + 1, self.sh))
+    }
+    fn paint(&self, band: Option<(usize, usize)>) -> u32 {
+        if let Some(scale) = self.scale() {
+            return scale.paint(band);
+        }
+        let (start, end, rows) = match band {
+            Some((start, end)) => match self.rows(start, end) {
+                Some(rows) => (start, end, rows),
+                None => return 0,
+            },
+            None => (0, self.height, 0..self.sh),
+        };
+        pixels::with(|p| {
+            if !self.valid()
+                || area(self.sw, rows.len()) != Some(p.src.len())
+                || area(self.width, end - start) != Some(p.dst.len())
+            {
+                return 0;
+            }
+            let Some(plane) = Plane::inverse(self.matrix) else {
+                return 0;
+            };
+            self.source(rows.start)
+                .warp(&mut p.src, &mut p.dst, self.width, start, plane);
+            1
+        })
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn transform_pixels(
     sw: usize,
@@ -318,52 +436,89 @@ pub extern "C" fn transform_pixels(
     f: f64,
     fill: u32,
 ) -> u32 {
-    if b == 0.
-        && c == 0.
-        && a > 0.
-        && d > 0.
-        && sw == w
-        && sh == h
-        && top == 0
-        && left == 0
-        && fill == 0
-        && (0.0..1.).contains(&e)
-        && (0.0..1.).contains(&f)
-    {
-        return super::scale_pixels(
-            sw,
-            sh,
-            width,
-            height,
-            e as f32,
-            f as f32,
-            (a * sw as f64) as f32,
-            (d * sh as f64) as f32,
-        );
+    Placement {
+        sw,
+        sh,
+        width,
+        height,
+        left,
+        top,
+        w,
+        h,
+        matrix: [a, b, c, d, e, f],
+        fill,
     }
-    pixels::with(|p| {
-        let picture = Source {
-            stride: sw,
-            rows: sh,
-            left,
-            top,
-            width: w,
-            height: h,
-            fill,
-        };
-        if !picture.contains()
-            || area(sw, sh) != Some(p.src.len())
-            || area(width, height) != Some(p.dst.len())
-            || sw.max(sh).max(width).max(height) > 60000
-        {
-            return 0;
-        }
-        let Some(plane) = Plane::inverse([a, b, c, d, e, f]) else {
-            return 0;
-        };
-        picture.warp(&mut p.src, &mut p.dst, width, plane);
-        1
-    })
+    .paint(None)
+}
+/// Half-open source rows of a band, packed in two u16s.
+#[unsafe(no_mangle)]
+pub extern "C" fn transform_source(
+    sw: usize,
+    sh: usize,
+    width: usize,
+    height: usize,
+    left: usize,
+    top: usize,
+    w: usize,
+    h: usize,
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+    e: f64,
+    f: f64,
+    fill: u32,
+    start: usize,
+    end: usize,
+) -> u32 {
+    Placement {
+        sw,
+        sh,
+        width,
+        height,
+        left,
+        top,
+        w,
+        h,
+        matrix: [a, b, c, d, e, f],
+        fill,
+    }
+    .rows(start, end)
+    .map_or(0, |r| r.start as u32 | ((r.end as u32) << 16))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn transform_strip(
+    sw: usize,
+    sh: usize,
+    width: usize,
+    height: usize,
+    left: usize,
+    top: usize,
+    w: usize,
+    h: usize,
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+    e: f64,
+    f: f64,
+    fill: u32,
+    start: usize,
+    end: usize,
+) -> u32 {
+    Placement {
+        sw,
+        sh,
+        width,
+        height,
+        left,
+        top,
+        w,
+        h,
+        matrix: [a, b, c, d, e, f],
+        fill,
+    }
+    .paint(Some((start, end)))
 }
 // Pass precomputed coefficients to the desktop GPU in one upload.
 // A new transform replaces this small block, never the active surfaces.
@@ -431,5 +586,120 @@ mod gpu {
             *out = params.map(|v| v as f32);
             out.as_ptr()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bands_match_the_whole_page_for_every_kind_of_transform() {
+        let (sw, sh) = (97, 131);
+        let mut seed = 913u32;
+        let art: Vec<Pixel> = (0..sw * sh)
+            .map(|i| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let mut p = seed.to_le_bytes();
+                if i % 3 == 0 {
+                    p[3] = 255;
+                }
+                p
+            })
+            .collect();
+        let mut checked = 0;
+        for (width, height) in [(143, 171), (61, 40), (9, 260)] {
+            for angle in [0., 0.182, 0.7, 1.5707, 1.5708, 2.9, -1.1] {
+                for (sx, sy, shear) in [
+                    (1., 1., 0.),
+                    (0.31, 0.6, 0.),
+                    (1.7, 1.4, 0.2),
+                    (0.9, 2.2, -1.3),
+                ] {
+                    let (sin, cos) = f64::sin_cos(angle);
+                    let matrix = [
+                        cos * sx,
+                        sin * sx,
+                        (-sin + shear * cos) * sy,
+                        (cos + shear * sin) * sy,
+                        width as f64 * 0.4 - 11.3,
+                        height as f64 * 0.2 + 3.7,
+                    ];
+                    for (left, top, w, h, fill) in [
+                        (0, 0, sw, sh, 0),
+                        (5, 9, 70, 101, 0),
+                        (0, 0, sw, sh, 1),
+                        (3, 0, 80, 131, 2),
+                    ] {
+                        let job = Placement {
+                            sw,
+                            sh,
+                            width,
+                            height,
+                            left,
+                            top,
+                            w,
+                            h,
+                            matrix,
+                            fill,
+                        };
+                        pixels::with(|p| {
+                            p.src.clone_from(&art);
+                            p.dst = vec![[9; 4]; width * height];
+                        });
+                        assert_eq!(job.paint(None), 1);
+                        let whole = pixels::with(|p| p.dst.clone());
+                        let mut bands = Vec::new();
+                        for start in (0..height).step_by(13) {
+                            let end = height.min(start + 13);
+                            let rows = job.rows(start, end).unwrap();
+                            pixels::with(|p| {
+                                p.src = art[rows.start * sw..rows.end * sw].to_vec();
+                                p.dst = vec![[7; 4]; width * (end - start)];
+                            });
+                            assert_eq!(job.paint(Some((start, end))), 1);
+                            pixels::with(|p| bands.extend_from_slice(&p.dst));
+                        }
+                        assert!(
+                            bands == whole,
+                            "{width}x{height} {matrix:?} {left} {top} {fill}"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 336);
+    }
+    #[test]
+    fn a_band_rejects_foreign_buffers_and_bounds() {
+        let job = Placement {
+            sw: 20,
+            sh: 30,
+            width: 25,
+            height: 35,
+            left: 0,
+            top: 0,
+            w: 20,
+            h: 30,
+            matrix: [0.8, 0.6, -0.6, 0.8, 12., 0.],
+            fill: 0,
+        };
+        for (start, end) in [(0, 0), (4, 3), (35, 36), (0, 36), (3, usize::MAX)] {
+            assert!(job.rows(start, end).is_none());
+            assert_eq!(job.paint(Some((start, end))), 0);
+        }
+        pixels::plane(0, 20 * 30 - 1);
+        pixels::plane(1, 25 * 35);
+        assert_eq!(job.paint(None), 0);
+        assert_eq!(job.paint(Some((0, 35))), 0);
+        assert!(
+            Placement {
+                matrix: [0.; 6],
+                ..job
+            }
+            .rows(0, 5)
+            .is_none()
+        );
+        assert!(Placement { w: 21, ..job }.rows(0, 5).is_none());
     }
 }

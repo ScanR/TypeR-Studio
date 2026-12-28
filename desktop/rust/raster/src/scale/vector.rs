@@ -432,10 +432,18 @@ pub(super) struct Projection {
     slope: v128,
     bias: v128,
     offset: v128,
+    /// Samples before the band of the source that is held in memory.
+    skip: usize,
 }
 impl Projection {
-    pub(super) fn new([a, b]: [f64; 2], [x, y]: [f64; 2], [left, top]: [usize; 2]) -> Self {
+    pub(super) fn new(
+        [a, b]: [f64; 2],
+        [x, y]: [f64; 2],
+        [left, top]: [usize; 2],
+        skip: usize,
+    ) -> Self {
         Self {
+            skip,
             slope: f64x2(a, b),
             bias: f64x2(x, y),
             offset: f64x2(left as f64, top as f64),
@@ -456,7 +464,7 @@ impl Projection {
     #[inline]
     pub(super) fn color(&self, src: &[Pixel], stride: usize, x: usize) -> Pixel {
         let (u, v) = self.tap(x);
-        let i = (u >> 8) + (v >> 8) * stride;
+        let i = (u >> 8) + (v >> 8) * stride - self.skip;
         let j = i + stride;
         let pair = two_rows(src[i], src[i + 1], src[j], src[j + 1], (u & 255) as u32);
         finish(pair, u32x4_splat((v & 255) as u32))
@@ -464,7 +472,7 @@ impl Projection {
     #[inline]
     pub(super) fn ink(&self, src: &[Pixel], stride: usize, x: usize) -> Pixel {
         let (u, v) = self.tap(x);
-        let i = (u >> 8) + (v >> 8) * stride;
+        let i = (u >> 8) + (v >> 8) * stride - self.skip;
         let j = i + stride;
         let k = (u & 255) as u32;
         let t = (v & 255) as u32;
@@ -476,10 +484,10 @@ impl Projection {
 }
 
 #[inline]
-pub(super) fn mitchell(src: &[Pixel], stride: usize, x: f64, y: f64) -> Pixel {
+pub(super) fn mitchell(src: &[Pixel], stride: usize, first: usize, x: f64, y: f64) -> Pixel {
     let i = x as usize;
     let j = y as usize;
-    let start = (j - 1) * stride + i - 1;
+    let start = (j - 1 - first) * stride + i - 1;
     let wx = super::weights((x - i as f64) as f32).map(|k| f32x4_splat(k));
     let wy = super::weights((y - j as f64) as f32);
     let sample = |j: usize| {

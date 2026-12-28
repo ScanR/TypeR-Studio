@@ -57,6 +57,7 @@ fn main() {
         "resources/licenses",
         "scripts/pack.cjs",
         "scripts/pack-cache.cjs",
+        "scripts/editor.cjs",
         "../src/upscale-cuda.json",
         "../src/upscale-trt.json",
         "../src/provider-bytes.js",

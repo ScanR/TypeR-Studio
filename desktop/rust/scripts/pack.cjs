@@ -109,21 +109,7 @@ function packed(name,raw){
   length.writeUInt32LE(raw.length);
   previous.store(out,name,process.env.PROFILE==="release"?11:6,raw,length);
 }
-const loadSource=name=>fs.readFileSync(path.join(__dirname,"..",name),"utf8");
-const bridge=name=>loadSource("bridge/"+name+".js");
-const desktop=[bridge("runtime")];
-if(platform!=="win32")desktop.push(bridge("clipboard"));
-desktop.push(bridge("engine"),bridge("raster"));
-if(platform==="darwin"){
-  desktop.push("{const VERTEX="+JSON.stringify(loadSource("raster/src/styles/layers.vert"))+
-    ",FRAGMENT="+JSON.stringify(loadSource("raster/src/styles/layers.frag"))+";",bridge("layers"),"}");
-}
-desktop.push(...["layout","tiles","psd","local-ai","upscale","accounts"].map(bridge));
-if(platform!=="win32")desktop.push(bridge("large"));
-desktop.push(...["files","recovery","fonts","photoshop"].map(bridge));
-const setup=desktop.join("\n")+"\n";
-new Function("platform","credential","menuKey","nativeInstaller","origin",'"use strict";\n'+setup);
-packed("editor.br",Buffer.from(setup));
+packed("editor.br",Buffer.from(require("./editor.cjs").editor(platform)));
 const layout=fs.readFileSync(path.join(out,"wasm/wasm32-unknown-unknown/production/typer_layout.wasm"));
 if(!WebAssembly.validate(layout))throw Error("Invalid WebAssembly layout engine");
 packed("layout.br",layout);

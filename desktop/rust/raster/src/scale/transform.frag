@@ -1,4 +1,3 @@
-#version 300 es
 precision highp float;
 precision highp int;
 uniform vec4 mapping[5];
@@ -12,11 +11,35 @@ uniform vec4 mapping[5];
 #define dest mapping[4].xy
 #define magnify mapping[4].z
 #define paint mapping[4].w
-uniform highp sampler2D image;
 out vec4 color;
-vec4 tap(ivec2 p){
- return texelFetch(image,clamp(p,ivec2(0),textureSize(image,0)-1),0);
+// Textures hold straight RGBA8, as read back from the page. Associate the
+// alpha with the same integer rounding as the CPU sampler.
+vec4 associate(vec4 straight){
+ uvec4 ink=uvec4(straight*255.+.5);
+ return vec4((ink.rgb*ink.a+127u)/255u,ink.a)/255.;
 }
+#ifdef RIM
+// Only the pixels along the four sides, over a picture whose inside is
+// already drawn. Two rows and two columns of 16 pixels are enough, at
+// `sides` (top, bottom, left, right) in a picture of `extent`.
+uniform highp sampler2D rows;
+uniform highp sampler2D columns;
+uniform ivec4 sides;
+uniform ivec2 extent;
+uniform bool erase;
+vec4 tap(ivec2 p){
+ p=clamp(p,ivec2(0),extent-1);
+ if(p.y<sides.x+16)return associate(texelFetch(rows,ivec2(p.x,max(0,p.y-sides.x)),0));
+ if(p.y>=sides.y)return associate(texelFetch(rows,ivec2(p.x,min(31,16+p.y-sides.y)),0));
+ if(p.x<sides.z+16)return associate(texelFetch(columns,ivec2(max(0,p.x-sides.z),p.y),0));
+ return associate(texelFetch(columns,ivec2(clamp(16+p.x-sides.w,16,31),p.y),0));
+}
+#else
+uniform highp sampler2D image;
+vec4 tap(ivec2 p){
+ return associate(texelFetch(image,clamp(p,ivec2(0),textureSize(image,0)-1),0));
+}
+#endif
 vec4 cubic(float t){
  float t2=t*t;float t3=t2*t;
  return vec4(1.-9.*t+15.*t2-7.*t3,16.-36.*t2+21.*t3,1.+9.*t+27.*t2-21.*t3,-6.*t2+7.*t3)/18.;
@@ -27,6 +50,10 @@ void main(){
  vec2 uv=vec2(gl_FragCoord.x,dest.y-gl_FragCoord.y);
  vec2 p=uv.x*inverseMap.xy+uv.y*inverseMap.zw+bias;
  vec2 dist=min(p,box-p)*normal;
+#ifdef RIM
+ if(min(dist.x,dist.y)>1.25)discard;
+ if(erase){color=vec4(1.);return;}
+#endif
  float coverage=min(1.,min(dist.x,dist.y)+.5);
  if(coverage<=0.){
     color=paint==0.?vec4(0.):paint==2.?vec4(1.):vec4(0.,0.,0.,1.);

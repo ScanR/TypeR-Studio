@@ -167,7 +167,12 @@ pub fn init(studio: &Studio) -> Result<String> {
         menu_key = studio.menu_key,
         installer = json!(studio.updates.native.installer)
     );
-    let code = crate::assets::unpack(include_bytes!(concat!(env!("OUT_DIR"), "/editor.br")))?;
+    #[allow(unused_mut)]
+    let mut code = crate::assets::unpack(include_bytes!(concat!(env!("OUT_DIR"), "/editor.br")))?;
+    #[cfg(feature = "automation")]
+    if let Some(file) = std::env::var_os("TYPER_TEST_EDITOR").filter(|_| studio.testing) {
+        code = std::fs::read(file)?;
+    }
     setup.reserve_exact(code.len() + 8);
     setup.push_str(std::str::from_utf8(&code)?);
     #[cfg(feature = "automation")]

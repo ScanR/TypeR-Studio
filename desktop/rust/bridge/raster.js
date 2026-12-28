@@ -12,6 +12,7 @@
       raster=await WebAssembly.compile(bytes);
     }
     rasterBytes=bytes;
+    crew.enlist(raster);
   }
   const load=()=>loading ||= compileRaster().catch(error=>{
     loading=null;console.warn("TypeR raster engine",error);
@@ -919,7 +920,9 @@
       }
     }
     const source=canvas.getContext("2d");
-    if(!source.getContextAttributes?.().willReadFrequently)return false;
+    // From an accelerated page WebKit builds every smaller copy first, for
+    // ten times the cost of reading the pixels once.
+    if(!source.getContextAttributes?.().willReadFrequently&&(dirty||canvas.width*canvas.height<1e6))return false;
     const api=planes(512*1024);
     if(!api?.thumb_start)return false;
     const {width:w,height:h}=canvas;
@@ -944,19 +947,67 @@
       return true;
     }catch{return false;}
   };
+  // Put computed bands on a canvas. The staging array is reused, since a
+  // canvas never accepts shared memory.
+  function bandPainter(ctx,width,limit){
+    const stage=new Uint8ClampedArray(limit);
+    return (bytes,y)=>{
+      const part=stage.subarray(0,bytes.length);
+      part.set(bytes);
+      ctx.putImageData(new ImageData(part,width,bytes.length/(4*width)),0,y);
+    };
+  }
+  // Compute a picture on every thread, band by band. `rows` comes from the
+  // kernel, which knows what its filter reads. Sheared bands overlap in the
+  // source, so their rows are read once and shared.
+  function crewStrips(api,source,ctx,w,h,rows,kernel,grain=524288){
+    if(!crew.present())return false;
+    const sw=source.width,sh=source.height,src=source.getContext("2d");
+    if(w*h+sw*sh<393216)return false;
+    const step=Math.max(8,Math.min(h,Math.floor(grain/Math.max(w,sw*sh/h))));
+    const bands=[];
+    let own=0,read=0,size=4*w*step+64;
+    for(let y=0;y<h;y+=step){
+      const end=Math.min(h,y+step),range=rows(y,end),first=range&65535,stop=range>>>16;
+      if(stop<=first||stop>sh)return false;
+      bands.push([y,end,first,stop]);
+      read+=stop-first;
+      own=Math.max(own,4*sw*(stop-first));
+    }
+    if(bands.length<2)return false;
+    const overlap=read>sh*1.25;
+    if(overlap?sw*sh>24*1024*1024:own>16*1024*1024)return false;
+    const part=Math.max(1,Math.ceil(1048576/sw));
+    const paint=bandPainter(ctx,w,4*w*step);
+    return crew.run(api,{count:bands.length,size:overlap?size:size+own,
+      common:overlap&&{bytes:4*sw*sh,parts:Math.ceil(sh/part),needs:i=>Math.ceil(bands[i][3]/part),
+        load:(i,view)=>view.set(src.getImageData(0,i*part,sw,Math.min(part,sh-i*part)).data,4*sw*i*part)},
+      prepare(i,job){
+        const [y,end,first,stop]=bands[i],n=sw*(stop-first);
+        if(overlap)job.share(0,n,4*sw*first,4*n);
+        else job.input(0,n,src.getImageData(0,first,sw,stop-first).data);
+        job.size(1,w*(end-y));
+        kernel(job,y,end);
+        job.output(1,4*w*(end-y));
+      },
+      finish:(i,bytes)=>paint(bytes,bands[i][0])
+    });
+  }
   // Page-sized canvases would otherwise need two additional full copies
   // in WebAssembly. A strip includes its own filter halo. On an accelerated
   // source extract the pixels once, to avoid a GPU sync at every boundary.
   function scaleStrips(api,source,target,dx,dy,dw,dh){
     const sw=source.width,sh=source.height,w=target.width,h=target.height;
-    const sourceCtx=source.getContext("2d");
-    const chunk=Math.max(1,Math.floor(1024*1024/(w+sw*sh/h)));
-    const full=sw*sh>16*1024*1024||sourceCtx.getContextAttributes?.().willReadFrequently?null:
-      sourceCtx.getImageData(0,0,sw,sh).data;
     const ctx=target.getContext("2d",platform==="windows"?undefined:{willReadFrequently:true});
     // Like a decoded scan this layer must keep the original sampling
     // and blend rules, including after an autosave or mask edit.
     if(platform!=="windows")cachedScans.add(target);
+    if(crewStrips(api,source,ctx,w,h,(y,end)=>api.scale_source(sw,sh,w,h,dx,dy,dw,dh,y,end),
+      (job,y,end)=>job.call("scale_strip",sw,sh,w,h,dx,dy,dw,dh,y,end)))return true;
+    const sourceCtx=source.getContext("2d");
+    const chunk=Math.max(1,Math.floor(1024*1024/(w+sw*sh/h)));
+    const full=sw*sh>16*1024*1024||sourceCtx.getContextAttributes?.().willReadFrequently?null:
+      sourceCtx.getImageData(0,0,sw,sh).data;
     let painted=0;
     try{
       for(let y=0;y<h;y+=chunk){
@@ -978,6 +1029,58 @@
       if(painted&&painted<h)ctx.clearRect(0,0,w,painted);
     }
   }
+  // The low quality of WebKit is the plain texture unit which the kernel
+  // reproduces. A page is then reduced without leaving the graphics
+  // process, one level away at most, where a sum falls between two values.
+  // Never use a higher quality: once a page has been displayed it is drawn
+  // from filtered copies, up to 79 levels away. The running system is
+  // checked against the kernel, which remains for anything else.
+  let reduces;
+  function gpuCanvas(w,h){
+    const canvas=document.createElement("canvas");
+    canvas.width=w;canvas.height=h;
+    return canvas.getContext("2d");
+  }
+  function reduce(source,target){
+    const ctx=target.getContext("2d");
+    ctx.imageSmoothingEnabled=true;
+    ctx.imageSmoothingQuality="low";
+    ctx.drawImage(source,0,0,target.width,target.height);
+    return true;
+  }
+  function checkReduction(){
+    const w=320,h=240,api=planes(w*h);
+    if(platform!=="mac"||!api)return false;
+    const from=gpuCanvas(w,h),data=from.createImageData(w,h),words=new Uint32Array(data.data.buffer);
+    let seed=20261;
+    for(let i=0;i<words.length;i++){
+      seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+      words[i]=i%w<w/2?seed|0xff000000:seed;
+    }
+    from.putImageData(data,0,0);
+    for(const [dw,dh]of [[160,120],[247,186],[105,76]]){
+      const at=api.plane(0,w*h),out=api.plane(1,dw*dh);
+      bytes(api,at,4*w*h).set(from.getImageData(0,0,w,h).data);
+      if(!api.scale_pixels(w,h,dw,dh,0,0,dw,dh))return false;
+      const exact=bytes(api,out,4*dw*dh),to=gpuCanvas(dw,dh);
+      reduce(from.canvas,to.canvas);
+      const got=to.getImageData(0,0,dw,dh).data;
+      for(let i=0;i<got.length;i+=4){
+        const a=got[i+3],b=exact[i+3];
+        // Associated colours carry one more rounding than opaque ones.
+        const limit=255*(a===255&&b===255?1:2);
+        if(Math.abs(a-b)>1)return false;
+        for(let k=0;k<3;k++)if(Math.abs(got[i+k]*a-exact[i+k]*b)>limit)return false;
+      }
+    }
+    return true;
+  }
+  const reducible=(source,w,h,dx,dy,dw,dh)=>{
+    const sw=source.width,sh=source.height;
+    if(platform!=="mac"||!(source instanceof HTMLCanvasElement)||dx||dy||Math.abs(dw-w)>1e-6||Math.abs(dh-h)>1e-6||w>sw&&h>sh||
+      sw*sh<1024*1024||Math.max(sw,sh,w,h)>16384)return false;
+    try{return reduces ??= checkReduction();}catch{return reduces=false;}
+  };
   // Match the sampling of Image Size for the pixels and their masks. Keep
   // a direct copy for unscaled layers and for artwork beyond the work budget.
   desktop.scalePicture=(source,target,dx,dy,dw,dh)=>{
@@ -985,6 +1088,7 @@
     if(!source.getContext || (sw===w&&sh===h&&!dx&&!dy&&dw===sw&&dh===sh))return false;
     const n=sw*sh,m=w*h;
     if(source===target||!n||!m||Math.max(n,m)>64*1024*1024||Math.max(sw,sh,w,h)>60000)return false;
+    if(reducible(source,w,h,dx,dy,dw,dh))return reduce(source,target);
     const strips=n+m>=1024*1024;
     const api=planes(strips?1024*1024:Math.max(n,m));
     if(!api)return false;
@@ -1001,6 +1105,36 @@
     }catch{return false;}
   };
 
+  // Reading a canvas first is three times faster than handing it to WebGL,
+  // which redraws it on the CPU. Strips keep the graphics process busy
+  // while the rest of the page is still on its way. A new texture takes
+  // its pixels in one call, or WebGL clears it before the first strip.
+  const uploadPixels=(gl,{data,width,height},fresh)=>{
+    const rows=fresh?height:Math.max(1,Math.floor(524288/width));
+    for(let y=0;y<height;y+=rows){
+      const n=Math.min(rows,height-y);
+      gl.texSubImage2D(gl.TEXTURE_2D,0,0,y,width,n,gl.RGBA,gl.UNSIGNED_BYTE,
+        new Uint8Array(data.buffer,data.byteOffset+y*width*4,n*width*4));
+    }
+  };
+  desktop.uploadPixels=uploadPixels;
+  // Asking WebGL for an error waits for the whole frame on the graphics
+  // process. Ask once it is certainly done. If a frame was incomplete,
+  // compute it again on the CPU and show the page anew.
+  desktop.proveSurface=gl=>{
+    const repairs=[];
+    let timer;
+    return repair=>{
+      repairs.push(repair);
+      timer ||= setTimeout(()=>{
+        timer=null;
+        const list=repairs.splice(0);
+        if(!gl.isContextLost()&&gl.getError()===gl.NO_ERROR)return;
+        for(const repair of list)try{repair();}catch(error){console.warn("TypeR GPU",error);}
+        dispatchEvent(new Event("resize"));
+      },80);
+    };
+  };
   // A full-size tilted layer can stay on the GPU. Compile on the
   // first preview and use the scalar or SIMD sampler until it is ready.
   function transformSurface(api){
@@ -1010,60 +1144,127 @@
     if(!gl)throw Error("No GL context");
     const parallel=gl.getExtension("KHR_parallel_shader_compile");
     const limit=gl.getParameter(gl.MAX_TEXTURE_SIZE);
-    const program=gl.createProgram();
-    function attach(type,code){
-      const shader=gl.createShader(type);
-      gl.shaderSource(shader,code);
-      gl.compileShader(shader);
-      gl.attachShader(program,shader);
-      gl.deleteShader(shader);
+    const code=new TextDecoder().decode(bytes(api,api.transform_shader(),api.transform_shader_size()));
+    function build(define){
+      const program=gl.createProgram();
+      for(const [type,source]of [
+        [gl.VERTEX_SHADER,"#version 300 es\nvoid main(){gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0.,1.);}"],
+        [gl.FRAGMENT_SHADER,"#version 300 es\n"+define+code]]){
+        const shader=gl.createShader(type);
+        gl.shaderSource(shader,source);
+        gl.compileShader(shader);
+        gl.attachShader(program,shader);
+        gl.deleteShader(shader);
+      }
+      gl.linkProgram(program);
+      return program;
     }
-    attach(gl.VERTEX_SHADER,"#version 300 es\nvoid main(){gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0.,1.);}");
-    attach(gl.FRAGMENT_SHADER,new TextDecoder().decode(bytes(api,api.transform_shader(),api.transform_shader_size())));
-    gl.linkProgram(program);
-    let mapping,timer;
+    const whole=build(""),edge=build("#define RIM\n");
+    let at,timer,texture,held="";
+    const proof=desktop.proveSurface(gl);
     function ready(){
       if(gl.isContextLost())throw Error("Lost GPU surface");
-      if(mapping)return true;
-      if(parallel&&!gl.getProgramParameter(program,parallel.COMPLETION_STATUS_KHR))return false;
-      if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
-      gl.useProgram(program);
-      mapping=gl.getUniformLocation(program,"mapping[0]");
+      if(at)return true;
+      const programs=[whole,edge];
+      if(parallel&&!programs.every(p=>gl.getProgramParameter(p,parallel.COMPLETION_STATUS_KHR)))return false;
+      for(const p of programs)if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));
       gl.disable(gl.DITHER);
       gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);
+      const find=name=>gl.getUniformLocation(edge,name);
+      at={whole:gl.getUniformLocation(whole,"mapping[0]"),edge:find("mapping[0]"),
+        sides:find("sides"),extent:find("extent"),erase:find("erase")};
+      gl.useProgram(edge);
+      gl.uniform1i(find("rows"),0);
+      gl.uniform1i(find("columns"),1);
       return true;
     }
     function release(){
+      if(texture)gl.deleteTexture(texture);
+      texture=null;held="";
       sheet.width=sheet.height=1;
       timer=null;
     }
-    function draw(source,target,params){
-      const w=target.width,h=target.height;
-      if(Math.max(w,h,source.width,source.height)>limit||!ready())return false;
+    function plane(){
+      const tex=gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D,tex);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+      return tex;
+    }
+    function open(w,h){
       if(sheet.width!==w)sheet.width=w;
       if(sheet.height!==h)sheet.height=h;
       if(gl.drawingBufferWidth!==w||gl.drawingBufferHeight!==h)throw Error("Unsupported GPU size");
       gl.viewport(0,0,w,h);
-      const texture=gl.createTexture();
-      try{
-        gl.bindTexture(gl.TEXTURE_2D,texture);
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
-        gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,source.width,source.height);
-        gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,source);
-        gl.uniform4fv(mapping,params);
-        gl.drawArrays(gl.TRIANGLES,0,3);
-        if(gl.getError()!==gl.NO_ERROR||gl.isContextLost())throw Error("Incomplete transform");
-        target.getContext("2d").drawImage(sheet,0,0);
-        return true;
-      }finally{
-        gl.deleteTexture(texture);
-        clearTimeout(timer);
-        timer=setTimeout(release,2400);
-      }
+      gl.activeTexture(gl.TEXTURE0);
+      clearTimeout(timer);
+      timer=setTimeout(release,2400);
     }
-    return {draw,release};
+    function draw(source,target,params,repair){
+      const w=target.width,h=target.height;
+      if(Math.max(w,h,source.width,source.height)>limit||!ready())return false;
+      open(w,h);
+      const size=source.width+"x"+source.height,fresh=held!==size;
+      if(fresh){
+        if(texture)gl.deleteTexture(texture);
+        texture=plane();
+        gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,source.width,source.height);
+        held=size;
+      }else gl.bindTexture(gl.TEXTURE_2D,texture);
+      uploadPixels(gl,source.getContext("2d").getImageData(0,0,source.width,source.height),fresh);
+      gl.useProgram(whole);
+      gl.uniform4fv(at.whole,params);
+      gl.drawArrays(gl.TRIANGLES,0,3);
+      target.getContext("2d").drawImage(sheet,0,0);
+      proof(repair);
+      return true;
+    }
+    // The plain filter of WebKit is the one of the kernel, except for the
+    // pixels crossed by a side, where each has its own antialiasing. Draw
+    // the picture inside the graphics process and put exact sides on it.
+    function frame(source,target,params,[sx,sy,w,h],matrix,fill,repair){
+      const width=target.width,height=target.height,sw=source.width,sh=source.height;
+      if(Math.max(width,height,sw,sh)>limit||Math.min(w,h)<48||!ready())return false;
+      open(width,height);
+      const near=(edge,size)=>Math.max(0,Math.min(size-16,edge-8));
+      const top=near(sy,sh),bottom=Math.max(top+16,near(sy+h,sh)),left=near(sx,sw),right=Math.max(left+16,near(sx+w,sw));
+      const from=source.getContext("2d"),bands=[];
+      const strip=(unit,width,height,parts)=>{
+        gl.activeTexture(gl.TEXTURE0+unit);
+        bands.push(plane());
+        gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,width,height);
+        for(const [x,y,...box]of parts)gl.texSubImage2D(gl.TEXTURE_2D,0,x,y,gl.RGBA,gl.UNSIGNED_BYTE,from.getImageData(...box));
+      };
+      try{
+        strip(0,sw,32,[[0,0,0,top,sw,16],[0,16,0,bottom,sw,16]]);
+        strip(1,32,sh,[[0,0,left,0,16,sh],[16,0,right,0,16,sh]]);
+        gl.useProgram(edge);
+        gl.uniform4fv(at.edge,params);
+        gl.uniform4i(at.sides,top,bottom,left,right);
+        gl.uniform2i(at.extent,sw,sh);
+        const ctx=target.getContext("2d");
+        ctx.save();
+        try{
+          if(fill){ctx.fillStyle=fill;ctx.fillRect(0,0,width,height);}
+          ctx.imageSmoothingEnabled=true;
+          ctx.imageSmoothingQuality="low";
+          ctx.setTransform(...matrix);
+          ctx.drawImage(source,sx,sy,w,h,0,0,w,h);
+          ctx.resetTransform();
+          for(const pass of ["destination-out","lighter"]){
+            gl.uniform1i(at.erase,pass==="lighter"?0:1);
+            gl.clearColor(0,0,0,0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.drawArrays(gl.TRIANGLES,0,3);
+            ctx.globalCompositeOperation=pass;
+            ctx.drawImage(sheet,0,0);
+          }
+        }finally{ctx.restore();}
+        proof(repair);
+        return true;
+      }finally{for(const tex of bands)gl.deleteTexture(tex);}
+    }
+    return {draw,frame,release,ready};
   }
   let transformer,unavailable=false;
   desktop.prepareTransform=()=>{
@@ -1071,6 +1272,35 @@
     const api=planes(1);
     if(!api)return;
     try{transformer=transformSurface(api);}catch{unavailable=true;}
+  };
+
+  // The first drawing with a program costs the graphics process several
+  // frames. Pay for it once the editor is idle, on a tiny picture.
+  const idle=(ms=0)=>new Promise(resolve=>setTimeout(resolve,ms));
+  let rehearsed=false;
+  desktop.rehearse=async()=>{
+    if(!raster||rehearsed)return;
+    rehearsed=true;
+    crew.warm();
+    if(platform!=="mac")return;
+    try{reduces ??= checkReduction();}catch{reduces=false;}
+    await idle();
+    desktop.prepareTransform();
+    for(let i=0;i<40&&transformer&&!unavailable;i++){
+      try{
+        if(transformer.ready()){
+          const api=planes(4096),a=gpuCanvas(64,64),b=gpuCanvas(64,64);
+          const ptr=api.transform_setup(64,64,0,0,64,64,.9,.2,-.2,.9,3,3,0);
+          const params=new Float32Array(api.memory.buffer,ptr,20).slice(),fail=()=>{unavailable=true;};
+          transformer.draw(a.canvas,b.canvas,params,fail);
+          transformer.frame(a.canvas,b.canvas,params,[0,0,64,64],[.9,.2,-.2,.9,3,3],undefined,fail);
+          break;
+        }
+      }catch{unavailable=true;transformer=null;}
+      await idle(25);
+    }
+    await idle();
+    await desktop.rehearseStack?.(gpuCanvas,idle);
   };
 
   // Geometry is in page coordinates. Retain the pixels just outside
@@ -1100,30 +1330,44 @@
     const api=planes(Math.max(n,m));
     if(!api)return false;
     const background=fill==="#fff"?2:fill==="#000"?1:0;
-    if(platform==="mac"&&!unavailable&&m>=512*1024&&m*4>=n&&m+n<=24*1024*1024){
-      const ptr=api.transform_setup(width,height,sx,sy,w,h,a,b,c,d,tx,ty,background);
-      if(ptr){
-        desktop.prepareTransform();
-        try{
-          if(transformer?.draw(source,target,new Float32Array(api.memory.buffer,ptr,20)))return true;
-        }catch{
-          unavailable=true;
-          transformer?.release();
-          transformer=null;
-        }
+    const layout=[sw,sh,width,height,sx,sy,w,h,a,b,c,d,tx,ty,background];
+    function compute(){
+      if(crew.present()){
+        cacheScan(target);
+        if(crewStrips(api,source,target.getContext("2d"),width,height,(y,end)=>api.transform_source(...layout,y,end),
+          (job,y,end)=>job.call("transform_strip",...layout,y,end),262144))return true;
       }
-    }
-    try{
       const src=api.plane(0,n),dst=api.plane(1,m);
       if(!src||!dst)return false;
       const data=source.getContext("2d").getImageData(0,0,sw,sh).data;
       bytes(api,src,n*4).set(data);
-      if(!api.transform_pixels(sw,sh,width,height,sx,sy,w,h,a,b,c,d,tx,ty,background))return false;
+      if(!api.transform_pixels(...layout))return false;
       const out=new Uint8ClampedArray(api.memory.buffer,dst,m*4);
       cacheScan(target);
       target.getContext("2d").putImageData(new ImageData(out,width,height),0,0);
       return true;
-    }catch{return false;}
+    }
+    if(platform==="mac"&&!unavailable&&m>=512*1024&&m*4>=n&&m+n<=24*1024*1024){
+      const ptr=api.transform_setup(width,height,sx,sy,w,h,a,b,c,d,tx,ty,background);
+      if(ptr){
+        desktop.prepareTransform();
+        const discard=()=>{
+          unavailable=true;
+          transformer?.release();
+          transformer=null;
+        };
+        const params=new Float32Array(api.memory.buffer,ptr,20).slice(),repair=()=>{discard();target.getContext("2d").clearRect(0,0,width,height);compute();};
+        try{
+          // An enlargement uses the cubic filter, which only the shader has.
+          // A strong reduction loses precision in the texture unit.
+          const plain=!params[18]&&Math.min(params[6],params[7])>=.4&&(reduces ??= checkReduction());
+          if(plain?transformer?.frame(source,target,params,[sx,sy,w,h],[a,b,c,d,tx,ty],fill,repair):
+            transformer?.draw(source,target,params,repair))return true;
+        }catch{discard();}
+      }
+    }
+    try{return compute();}
+    catch{return false;}
   };
 
   function anchors(data,at,n){

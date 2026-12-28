@@ -14,7 +14,8 @@ async function measure(name,task,index) {
   let app,stop;
   try{
     app=await start(name,temp.profile);
-    await wait(1150);
+    // Graphics drivers release their start-up memory within two seconds.
+    await wait(2300);
     const mem=app.memory();
     if(mem.processes.some(p=>p.uncertain)||mem.processes.length<4)throw Error("Invalid sample, check process ownership");
     stop=await monitor(mem.processes.map(p=>p.pid));

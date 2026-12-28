@@ -2,6 +2,7 @@
 //! process registrations and named variable faces. Keep the path private
 //! and use the same file ids and revision checks as for an installed font.
 use super::{Entry, Face, Inventory, ext, revision};
+use crate::util::drained;
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL,
 };
@@ -137,7 +138,7 @@ pub(super) fn available(files: &mut Inventory) -> Vec<Active> {
     };
     let mut choices = BTreeMap::new();
     for d in items.iter().take(40000) {
-        let Some(mut item) = Active::read(&d) else {
+        let Some(mut item) = drained(|| Active::read(&d)) else {
             continue;
         };
         if !files.contains_key(&item.path) {
@@ -153,7 +154,9 @@ pub(super) fn available(files: &mut Inventory) -> Vec<Active> {
             files.insert(path.clone(), rev);
             item.path = path;
         }
-        if choices.contains_key(&item.name) && item.preferred().as_ref() != Some(&item.path) {
+        if choices.contains_key(&item.name)
+            && drained(|| item.preferred()).as_ref() != Some(&item.path)
+        {
             continue;
         }
         choices.insert(item.name.clone(), item);

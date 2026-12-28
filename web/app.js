@@ -14238,19 +14238,33 @@
       // A layer past the graphics card's largest texture (a webtoon strip's) is made small by
       // the processor, where it is: sent whole to the card, it holds up the end of each stroke
       const ctx = canvas.getContext("2d", cpu ? { willReadFrequently: true } : undefined);
-      const only = !layer.bitmap && vVersion > 0 && PS.touchedSince ? PS.touchedSince(visual.canvas, 0, vVersion) : null;
-      const drawn = window.TypeRDesktop?.layerThumb?.(canvas, vCanvas, vx, vy, Math.max(doc.width, doc.height), pixels, only);
-      if (!drawn && only && only.right > only.left && only.bottom > only.top) {
-        const sx = only.left;
-        const sy = only.top;
-        const sw = only.right - sx;
-        const sh = only.bottom - sy;
-        ctx.imageSmoothingQuality = sw * sh > 4e6 ? "medium" : "high";
-        ctx.drawImage(visual.canvas, sx, sy, sw, sh, (visual.x + sx) * scale, (visual.y + sy) * scale, sw * scale, sh * scale);
-      } else if (!drawn) {
-        ctx.imageSmoothingQuality = visual.canvas.width * visual.canvas.height > 4e6 ? "medium" : "high";
-        ctx.drawImage(visual.canvas, visual.x * scale, visual.y * scale, visual.canvas.width * scale, visual.canvas.height * scale);
-      }
+      const paint = (version) => {
+        if (!canvas.width) return;
+        const only = !layer.bitmap && version > 0 && PS.touchedSince ? PS.touchedSince(visual.canvas, 0, version) : null;
+        const drawn = window.TypeRDesktop?.layerThumb?.(canvas, vCanvas, vx, vy, Math.max(doc.width, doc.height), pixels, only);
+        if (!drawn && only && only.right > only.left && only.bottom > only.top) {
+          const sx = only.left;
+          const sy = only.top;
+          const sw = only.right - sx;
+          const sh = only.bottom - sy;
+          ctx.imageSmoothingQuality = sw * sh > 4e6 ? "medium" : "high";
+          ctx.drawImage(visual.canvas, sx, sy, sw, sh, (visual.x + sx) * scale, (visual.y + sy) * scale, sw * scale, sh * scale);
+        } else if (!drawn) {
+          ctx.imageSmoothingQuality = visual.canvas.width * visual.canvas.height > 4e6 ? "medium" : "high";
+          ctx.drawImage(visual.canvas, visual.x * scale, visual.y * scale, visual.canvas.width * scale, visual.canvas.height * scale);
+        }
+      };
+      // The desktop app can show the page first. Until then the row keeps its last picture.
+      if (vCanvas.width * vCanvas.height >= 1e6 && window.TypeRDesktop?.afterPaint) {
+        const last = kept && kept.canvas && kept.canvas.width === canvas.width && kept.canvas.height === canvas.height;
+        if (last) ctx.drawImage(kept.canvas, 0, 0);
+        window.TypeRDesktop.afterPaint(() => {
+          // A stroke may have ended meanwhile
+          const now = thumbs.get(layer.id);
+          if (last) ctx.clearRect(0, 0, canvas.width, canvas.height);
+          paint(now && now.canvas === canvas ? now.vVersion : vVersion);
+        });
+      } else paint(vVersion);
     }
     if (kept && kept.canvas) {
       kept.canvas.width = 0;

@@ -86,11 +86,12 @@ test("The layer list follows each edit and its history",async t=>{
       eval(body);check(label);
     },{body,label});
   });
-  await t.test("Rapid brush edits keep the row and display the latest layer on the next frame",
+  await t.test("Rapid brush edits keep the row and display the latest layer after the next frame",
       {skip:process.platform==="win32"},async t=>{
     const result=await app.evaluate(async()=>{
       const PS=TypeRPhotoshop,{ops}=PS;
-      const frame=()=>new Promise(requestAnimationFrame);
+      // The page comes first. A thumbnail follows once the frame is out.
+      const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>setTimeout(()=>TypeRDesktop.afterPaint(resolve))));
       const doc=ops.newDocument({name:"Ink",width:1700,height:2400,resolution:72,background:"#ffffff"});
       const layer=PS.newRaster("Ink");
       PS.commitEdit(doc,"Layer",{layers:doc.state.layers.concat(layer),activeIds:[layer.id]});

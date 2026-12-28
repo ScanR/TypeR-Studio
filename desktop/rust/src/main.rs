@@ -146,7 +146,41 @@ fn deliver(studio: &Studio, view: &WebView, paths: &mut Vec<PathBuf>) {
     }
 }
 
+/// Lets the editor share memory with its own threads. WebKit reads this once,
+/// when it starts the page's process. Without it the kernels stay on one
+/// thread and nothing else changes.
+#[cfg(target_os = "linux")]
+fn share_memory() {
+    const NAME: &str = "JSC_useSharedArrayBuffer";
+    if std::env::var_os("TYPER_ONE_THREAD").is_none() && std::env::var_os(NAME).is_none() {
+        // SAFETY: called first in the process, before any thread exists.
+        unsafe { std::env::set_var(NAME, "1") };
+    }
+}
+/// macOS copies the environment of its helper processes before `main`.
+/// Finder and `open` take the name from Info.plist. Only a direct start of
+/// the executable needs this one replacement of the process image.
+#[cfg(target_os = "macos")]
+fn share_memory() {
+    use std::os::unix::process::CommandExt;
+    const NAME: &str = "__XPC_JSC_useSharedArrayBuffer";
+    if std::env::var_os("TYPER_ONE_THREAD").is_some() || std::env::var_os(NAME).is_some() {
+        return;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut args = std::env::args_os();
+        let mut next = std::process::Command::new(exe);
+        if let Some(name) = args.next() {
+            next.arg0(name);
+        }
+        let error = next.args(args).env(NAME, "1").exec();
+        eprintln!("TypeR Studio threads: {error}");
+    }
+}
+
 fn run() -> Result<()> {
+    #[cfg(not(windows))]
+    share_memory();
     let testing =
         cfg!(feature = "automation") && std::env::var_os("TYPER_RUST_AUTOMATION").is_some();
     if testing {

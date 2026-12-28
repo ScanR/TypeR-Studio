@@ -18,6 +18,7 @@ module.exports=async function pages(){
   const lower=picture(0,true);
   const items=Array.from({length:5},(_,i)=>picture(i+1));
   const result={};
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
   for(const [name,stack]of Object.entries({
       normal:[["normal",.55]], multiply:[["multiply",1]], dodge:[["color dodge",1]], tint:[["color",.8]],
       stack:[["normal",.35],["multiply",1],["soft light",.77],["color dodge",.5],["saturation",.85]]

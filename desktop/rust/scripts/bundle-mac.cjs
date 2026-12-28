@@ -59,6 +59,8 @@ try{
     NSHighResolutionCapable:true,NSPrincipalClass:"NSApplication",NSSupportsAutomaticGraphicsSwitching:true,
     NSHumanReadableCopyright:pkg.build.copyright,LSApplicationCategoryType:pkg.build.mac.category,
     LSMinimumSystemVersion:"13.0",
+    // Read by share_memory() in src/main.rs.
+    LSEnvironment:{__XPC_JSC_useSharedArrayBuffer:"1"},
     ...(bench?{LSUIElement:true}:{
       ...pkg.build.mac.extendInfo,
       CFBundleURLTypes:pkg.build.protocols.map(p=>({CFBundleURLName:p.name,CFBundleURLSchemes:p.schemes,CFBundleTypeRole:"Editor"})),

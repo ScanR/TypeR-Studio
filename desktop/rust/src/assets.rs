@@ -180,6 +180,13 @@ impl Assets {
         let Ok(mut data) = self.read(&file) else {
             return empty(404);
         };
+        // An automation build can try the site's sources without relinking.
+        #[cfg(feature = "automation")]
+        if let Some(root) = std::env::var_os("TYPER_TEST_SITE")
+            && let Ok(bytes) = fs::read(Path::new(&root).join(&file))
+        {
+            data = bytes.into();
+        }
         if file == "web/vendor/ag-psd.js" && req.uri().query() == Some("typer-rust=1") {
             data = psd_writer(data);
         }

@@ -117,8 +117,9 @@ uvec4 composite(uvec4 dest,uvec4 fg){
   }else rgb=(base+blend(p,q,a,b)*k+32512u)/65025u;
   return uvec4(min(rgb,uvec3(alpha)),alpha);
 }
+// Uploads are straight RGBA8 with the first row on top. An intermediate
+// frame is associated and already in the orientation of the target.
 uniform bool straightBase;
-uniform bool straightSource;
 uvec4 samplePixel(sampler2D image,ivec2 location,int height,bool raw){
   if(raw)location.y=height-1-location.y;
   uvec4 ink=uvec4(texelFetch(image,location,0)*255.+.5);
@@ -129,6 +130,6 @@ void main(){
   ivec2 dst=ivec2(gl_FragCoord.xy),src=dst-origin;
   uvec4 d=samplePixel(backdrop,dst,textureSize(backdrop,0).y,straightBase);
   if(any(lessThan(src,ivec2(0)))||any(greaterThanEqual(src,extent))){result=vec4(d)/255.;return;}
-  uvec4 s=samplePixel(source,src,extent.y,straightSource);
+  uvec4 s=samplePixel(source,src,extent.y,true);
   result=vec4(composite(d,s))/255.;
 }

@@ -132,3 +132,31 @@ pub fn hidden(exe: &Path) -> std::process::Command {
     command.stdin(std::process::Stdio::null());
     command
 }
+
+/// Free what a system call leaves for later on this thread. AppKit only does
+/// it on the window's thread. On any other one, the objects behind every
+/// font, response or file URL would otherwise stay until the thread ends.
+pub fn drained<T>(work: impl FnOnce() -> T) -> T {
+    #[cfg(target_os = "macos")]
+    return objc2::rc::autoreleasepool(|_| work());
+    #[cfg(not(target_os = "macos"))]
+    work()
+}
+
+/// Give the pages which a finished job left empty back to the system. The
+/// allocator keeps them for a next job that may never come.
+pub fn settle() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: a null zone means every zone, and any thread may call this.
+    unsafe {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: glibc takes its own locks.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}

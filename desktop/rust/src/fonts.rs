@@ -362,10 +362,12 @@ impl Fonts {
             for dir in fonts.extra() {
                 let _ = watcher.watch(dir, RecursiveMode::NonRecursive);
             }
-            fonts.refresh(false);
+            drained(|| fonts.refresh(false));
+            settle();
             while recv.recv().is_ok() {
                 while recv.recv_timeout(Duration::from_millis(450)).is_ok() {}
-                fonts.refresh(true);
+                drained(|| fonts.refresh(true));
+                settle();
                 if proxy
                     .send_event(Message::Emit("fonts-changed", Value::Null))
                     .is_err()
