@@ -3963,11 +3963,15 @@
     releaseCanvas(visual.canvas);
     if (visual.under) visual.under.forEach((item) => releaseCanvas(item.canvas));
   };
+  const releaseRasterMark = (mark) => {
+    if (mark.pixels) mark.pixels.release();
+    else releaseCanvas(mark.canvas);
+  };
   const forgetRaster = (id, entry) => {
     rasterBytes -= entry.bytes;
     rasterCache.delete(id);
     releaseCanvas(entry.canvas);
-    entry.marks.forEach((mark) => releaseCanvas(mark.canvas));
+    entry.marks.forEach(releaseRasterMark);
     entry.marks.length = 0;
     if (entry.undos) {
       entry.undos.forEach((patch) => patch.tiles.forEach((tile) => releaseCanvas(tile.canvas)));
@@ -4001,10 +4005,9 @@
       }
       while (entry.marks.length && rasterBytes > budget) {
         const gone = entry.marks.shift();
-        const bytes = gone.canvas.width * gone.canvas.height * 4;
-        releaseCanvas(gone.canvas);
-        entry.bytes -= bytes;
-        rasterBytes -= bytes;
+        releaseRasterMark(gone);
+        entry.bytes -= gone.bytes;
+        rasterBytes -= gone.bytes;
       }
     }
   };
@@ -4292,13 +4295,15 @@
   const markRaster = (entry, ops) => {
     if (entry.marks.some((item) => item.count === ops.length)) return;
     const { width, height } = entry.canvas;
-    const { canvas, left, top } = paintSnapshot(entry);
-    entry.marks.push({ canvas, left, top, width, height, ops, count: ops.length, bitmap: entry.bitmap, cx0: entry.cx0, cy0: entry.cy0 });
-    let change = canvas.width * canvas.height * 4;
+    const pixels = readOften.has(entry.canvas) && window.TypeRDesktop?.capturePaint?.(entry.ctx, entry.paintedTiles, UNDO_TILE);
+    const snapshot = pixels ? { pixels } : paintSnapshot(entry);
+    const bytes = pixels ? pixels.bytes : snapshot.canvas.width * snapshot.canvas.height * 4;
+    entry.marks.push({ ...snapshot, bytes, width, height, ops, count: ops.length, bitmap: entry.bitmap, cx0: entry.cx0, cy0: entry.cy0 });
+    let change = bytes;
     if (entry.marks.length > 2) {
       const gone = entry.marks.shift();
-      change -= gone.canvas.width * gone.canvas.height * 4;
-      releaseCanvas(gone.canvas);
+      change -= gone.bytes;
+      releaseRasterMark(gone);
     }
     entry.bytes += change;
     rasterBytes += change;
@@ -4371,7 +4376,8 @@
       // Undo starts from the nearest picture saved along the way, not from the first stroke
       const reusableMarks = entry ? entry.marks.filter((item) => item.bitmap === layer.bitmap && item.count <= paint.length && item.ops.every((op, i) => op === paint[i])) : [];
       const mark = reusableMarks.filter((item) => item.cx0 === cx0 && item.cy0 === cy0 && item.width === canvas.width && item.height === canvas.height).pop();
-      if (mark) ctx.drawImage(mark.canvas, mark.left, mark.top);
+      if (mark?.pixels) mark.pixels.draw(ctx);
+      else if (mark) ctx.drawImage(mark.canvas, mark.left, mark.top);
       ctx.translate(-cx0, -cy0);
       if (layer.bitmap && !mark) ctx.drawImage(asCanvas(layer.bitmap), left, top);
       const previous = rasterCache.get(layer.id);
@@ -4380,15 +4386,16 @@
         rasterBytes -= previous.bytes;
         rasterCache.delete(layer.id);
         releaseCanvas(previous.canvas);
-        previous.marks.forEach((item) => { if (!keep.has(item)) releaseCanvas(item.canvas); });
+        previous.marks.forEach((item) => { if (!keep.has(item)) releaseRasterMark(item); });
         previous.marks.length = 0;
         if (previous.undos) {
           previous.undos.forEach((patch) => patch.tiles.forEach((tile) => releaseCanvas(tile.canvas)));
           previous.undos.length = 0;
         }
       }
-      const markBytes = reusableMarks.reduce((sum, item) => sum + item.canvas.width * item.canvas.height * 4, 0);
-      entry = { canvas, ctx, cx0, cy0, cx1, cy1, bitmap: layer.bitmap, paint: mark ? paint.slice(0, mark.count) : NONE, version: 0, docId: doc.id, marks: reusableMarks, undos: [], paintedTiles: !layer.bitmap && !mark ? new Set() : null, bytes: canvas.width * canvas.height * 4 + markBytes };
+      const markBytes = reusableMarks.reduce((sum, item) => sum + item.bytes, 0);
+      const paintedTiles = mark?.pixels?.keys ? new Set(mark.pixels.keys) : !layer.bitmap && !mark ? new Set() : null;
+      entry = { canvas, ctx, cx0, cy0, cx1, cy1, bitmap: layer.bitmap, paint: mark ? paint.slice(0, mark.count) : NONE, version: 0, docId: doc.id, marks: reusableMarks, undos: [], paintedTiles, bytes: canvas.width * canvas.height * 4 + markBytes };
       rasterCache.set(layer.id, entry);
       rasterBytes += entry.bytes;
       keepRasterInBudget();

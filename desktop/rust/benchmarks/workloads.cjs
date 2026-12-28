@@ -173,6 +173,7 @@ module.exports={
   smart:"("+require("../tests/smart-filter.cjs")+")({benchmark:true})",
   channels:"("+require("./channels.cjs")+")("+require("../tests/channels.cjs")+")",
   brush:"("+brush+")('history')",preset:"("+brush+")('preset')",
+  sparse:"("+require("./sparse.cjs")+")()",
   composite:"("+require("./composite.cjs")+")()",
   blur:require("./blur.cjs"),
   detection:"("+require("./detection.cjs")+")("+require("../tests/textmask-fixture.cjs")+")",

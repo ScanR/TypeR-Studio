@@ -56,3 +56,48 @@ if(platform==="mac"){
     if(bytes)return {tiles,bytes};
   };
 }
+
+// An undo checkpoint of a software paint layer. Empty tiles are already
+// tracked to undo individual strokes. Keep just the occupied runs if
+// strokes are far apart, without allocating a second page-sized canvas.
+if(desktop.pixelUndo){
+  desktop.capturePaint=(ctx,tiles,step)=>{
+    const {width:w,height:h}=ctx.canvas;
+    const keys=tiles?.size?Array.from(tiles).sort((a,b)=>a-b):null;
+    const blocks=[];
+    if(keys){
+      // Merge touching tiles horizontally and identical runs vertically.
+      // A dense rectangle still needs just one read and one restore.
+      const above=new Map();
+      for(let i=0;i<keys.length;i++){
+        const key=keys[i];
+        const x=key%65536*step,y=Math.floor(key/65536)*step;
+        while(keys[i+1]===keys[i]+1&&keys[i+1]%65536!==0)i++;
+        const width=Math.min(w-x,(keys[i]-key+1)*step),height=Math.min(h-y,step);
+        if(width<=0||height<=0||x<0||y<0)return null;
+        const prev=above.get(x);
+        if(prev&&prev.y+prev.h===y&&prev.w===width)prev.h+=height;
+        else{
+          const block={x,y,w:width,h:height};
+          above.set(x,block);
+          blocks.push(block);
+        }
+      }
+    }else blocks.push({x:0,y:0,w,h});
+    let bytes=0;
+    for(const r of blocks){
+      r.pixels=ctx.getImageData(r.x,r.y,r.w,r.h);
+      bytes+=r.pixels.data.byteLength;
+    }
+    return {
+      keys,bytes,
+      draw(to){
+        for(const r of blocks)to.putImageData(r.pixels,r.x,r.y);
+      },
+      release(){
+        try{structuredClone(null,{transfer:blocks.map(r=>r.pixels.data.buffer)});}catch{ /* Collected normally. */ }
+        blocks.length=0;
+      }
+    };
+  };
+}

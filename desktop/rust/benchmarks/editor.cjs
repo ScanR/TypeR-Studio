@@ -48,6 +48,12 @@ async function measure(name,task,index) {
     }
   }
   if(totals.some(o=>o.errors?.length))throw Error("Page errors recorded in "+report);
+  const sparse=totals.filter(o=>o.task==="sparse"&&o.result);
+  for(const {name,result}of sparse){
+    const ref=sparse.find(o=>o.name===name).result;
+    if(ref.hash!==result.hash||!result.hash||Math.abs(sparse[0].result.mass-result.mass)>result.mass*.005||
+       (name==="rust"&&result.firstDifference!==-1))throw Error("Stroke checkpoint changed for "+name);
+  }
   const contours=totals.filter(o=>o.task==="contours"&&o.result).map(o=>o.result);
   for(const item of contours.slice(1)){
     const first=contours[0];
