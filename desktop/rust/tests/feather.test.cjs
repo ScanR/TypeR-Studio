@@ -75,6 +75,52 @@ test("Feathered selections fade into transparency outside the canvas",{skip:proc
     assert.equal(result.boundary,"f9cd9a28d8d30a3badf8ad8041cd06c582bf91907027d60282994300849a8d79");
     assert.equal(result.alpha,"b364fc920db4adaf6edacbefbc5066b9c48ee45608da1c0785aa9e0c7d82b882");
   });
+  await t.test("fractional samples keep the same selection across texture-size boundaries",async()=>{
+    // Binary membership recorded from the accelerated Electron editor.
+    // The same cases exercise the portable kernel and all SIMD lanes.
+    const rows=await app.evaluate(async()=>{
+      const fixtures=[
+        [1024,211,[.75,1,1.5,2.4,3.8,4]],
+        [2611,207,[.75,1.5,2.4,2.7,3.8]],
+        [4200,67,[.75,1,1.5,2.4,3.8,8]],
+        [89,4201,[.75,1.3,1.5,2.4,3.8,4,8]]
+      ];
+      const result=[];
+      for(const scalar of [true,false]){
+        const bytes=await __typerTestCall("raster",{scalar});
+        if(!scalar&&!WebAssembly.validate(bytes))continue;
+        const {exports:core}=(await WebAssembly.instantiate(bytes,{math:Math})).instance;
+        const hashes=[];
+        for(const [w,h,sizes] of fixtures){
+          const n=w*h,source=new Uint8Array(4*n),mask=new Uint8Array(n*sizes.length);
+          let seed=889899;
+          for(let i=0;i<n;i++){
+            seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+            source[i*4+3]=Math.floor(i/w)<h/2?seed>>>24:seed>>>31?255:0;
+          }
+          const pointer=core.plane(0,n);
+          let at=0;
+          for(const sigma of sizes){
+            new Uint8Array(core.memory.buffer,pointer,4*n).set(source);
+            if(!core.feather_alpha(w,h,sigma))throw Error("Feather unavailable");
+            const data=new Uint8Array(core.memory.buffer,pointer,4*n);
+            for(let i=3;i<data.length;i+=4)mask[at++]=Number(data[i]>=128);
+          }
+          const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",mask));
+          hashes.push(Array.from(digest,x=>x.toString(16).padStart(2,"0")).join(""));
+        }
+        result.push(hashes);
+      }
+      return result;
+    });
+    assert.ok(rows.length);
+    for(const hashes of rows)assert.deepEqual(hashes,[
+      "43561b6f6c7ffe09aec8868b37e4efde0ee60aef47d8d67ec90bc6b619bded27",
+      "67a776b53f632f8da3631c7d5bf4507a129f6b7f8742716ce438a8bc7e57ba28",
+      "eefa49c8da6a68d2fe844366fa38c1846fc1031291d0d9977a6dfe411b6a4c08",
+      "eea2cc0ebdc988b25c772508274a8f2c5087b18ada7b7adfe6cc3e2ce9d88d26"
+    ]);
+  });
   await t.test("the Pen softens a path across a page edge, undo and redo keep the same mask",async()=>{
     const result=await app.evaluate(()=>{
       const PS=TypeRPhotoshop,{ops}=PS,w=615,h=230;

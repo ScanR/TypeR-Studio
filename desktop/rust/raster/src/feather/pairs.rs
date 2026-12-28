@@ -1,7 +1,7 @@
 //! The paired Gaussian passes operate on either an RGBA surface or
 //! a reduced, single-channel mask. Keep only a band of rows plus the
 //! filter radius, with the input alpha padded by transparent samples.
-use super::{Kernel, Pixel};
+use super::{Kernel, Pair, Pixel, TextureAxis};
 use core::arch::wasm32::*;
 
 pub(super) trait Alpha: Copy + Default {
@@ -47,11 +47,107 @@ impl Alpha for u8 {
         self
     }
 }
-pub(super) fn surface<A: Alpha>(pixels: &mut [A], w: usize, h: usize, kernel: &Kernel) {
+// Horizontal lanes can have different fractions within a single vector.
+// For vertical filtering all lanes are at the same row. The complement
+// of a nonzero byte p is 256 - p, or -p modulo 256.
+#[derive(Clone, Copy)]
+struct Tap {
+    offset: usize,
+    lp: v128,
+    lq: v128,
+    rp: v128,
+    rq: v128,
+    weight: v128,
+}
+impl Tap {
+    fn new(pair: Pair, step: usize, l: v128, r: v128) -> Self {
+        Self {
+            offset: pair.near * step,
+            lp: l,
+            lq: i8x16_neg(l),
+            rp: r,
+            rq: i8x16_neg(r),
+            weight: f32x4_splat(pair.weight),
+        }
+    }
+    fn across(axis: TextureAxis, x: usize, pair: Pair) -> Self {
+        let (mut l, mut r) = ([0u8; 16], [0u8; 16]);
+        for i in 0..16 {
+            [l[i], r[i]] = axis.sample(x + i, pair);
+        }
+        // SAFETY: the two arrays each hold one full unaligned vector.
+        unsafe {
+            Self::new(
+                pair,
+                1,
+                v128_load(l.as_ptr().cast()),
+                v128_load(r.as_ptr().cast()),
+            )
+        }
+    }
+    fn vertical(axis: TextureAxis, y: usize, pair: Pair, stride: usize) -> Self {
+        let [l, r] = axis.sample(y, pair);
+        Self::new(pair, stride, u8x16_splat(l), u8x16_splat(r))
+    }
+}
+
+// Reuse an invariant set across a run of whole vectors. A power-of-two
+// texture usually needs only a few such runs. A fractional address may
+// vary in every group, in which case a single table is cheaper to scan.
+struct Span {
+    start: usize,
+    end: usize,
+    at: usize,
+}
+fn horizontal(axis: TextureAxis, stride: usize, pairs: &[Pair]) -> (Vec<Tap>, Vec<Span>) {
+    let count = pairs.len();
+    let mut weights = Vec::with_capacity(count * stride / 16);
+    let mut spans: Vec<Span> = Vec::new();
+    for x in (0..stride).step_by(16) {
+        let start = weights.len();
+        weights.extend(pairs.iter().map(|&pair| Tap::across(axis, x, pair)));
+        if spans.len() > 3 {
+            continue;
+        }
+        if let Some(last) = spans.last_mut() {
+            let prev = &weights[last.at..last.at + count];
+            if weights[start..]
+                .iter()
+                .zip(prev)
+                .all(|(a, b)| !v128_any_true(v128_or(v128_xor(a.lp, b.lp), v128_xor(a.rp, b.rp))))
+            {
+                last.end = x + 16;
+                continue;
+            }
+        }
+        spans.push(Span {
+            start: x,
+            end: x + 16,
+            at: start,
+        });
+    }
+    if spans.len() > 3 {
+        spans.clear();
+    }
+    (weights, spans)
+}
+pub(super) fn surface<A: Alpha>(
+    pixels: &mut [A],
+    w: usize,
+    h: usize,
+    kernel: &Kernel,
+    x_edge: usize,
+    y_edge: usize,
+) {
     const LINES: usize = 48;
     let r = kernel.weights.len() - 1;
     let stride = w.next_multiple_of(16);
     let span = stride + 2 * r;
+    let ax = TextureAxis::new(w, x_edge);
+    let ay = TextureAxis::new(h, y_edge);
+    let count = kernel.pairs.len();
+    let (across, spans) = horizontal(ax, stride, &kernel.pairs);
+    let mut column = Vec::with_capacity(count);
     let mut row = vec![0u8; span];
     let mut band = vec![0u8; (LINES + 2 * r) * stride];
     let mut read = 0;
@@ -108,16 +204,21 @@ pub(super) fn surface<A: Alpha>(pixels: &mut [A], w: usize, h: usize, kernel: &K
                     limits[pos] = (lo, hi);
                     dst[..lo].fill(0);
                     dst[hi..].fill(0);
-                    for (index, (start, pairs)) in kernel.pairs.iter().enumerate() {
-                        let a = lo.max(*start);
-                        let b = hi.min(kernel.pairs.get(index + 1).map_or(hi, |s| s.0));
-                        if a >= b {
-                            continue;
-                        }
-                        line(&row[a..b + 2 * r], kernel.centre, pairs, 1, |i, v| {
+                    let mut run = |a: usize, b: usize, taps: &[Tap]| {
+                        line(&row[a..b + 2 * r], kernel.centre, taps, count, 1, |i, v| {
                             dst[a + i..a + i + 8]
                                 .copy_from_slice(&u64x2_extract_lane::<0>(v).to_le_bytes());
                         });
+                    };
+                    if spans.is_empty() {
+                        run(lo, hi, &across[lo / 16 * count..hi / 16 * count]);
+                    } else {
+                        for span in &spans {
+                            let (a, b) = (span.start.max(lo), span.end.min(hi));
+                            if a < b {
+                                run(a, b, &across[span.at..span.at + count]);
+                            }
+                        }
                     }
                 } else {
                     dst.fill(0);
@@ -156,7 +257,14 @@ pub(super) fn surface<A: Alpha>(pixels: &mut [A], w: usize, h: usize, kernel: &K
                     store(i * 8, u64x2(u64::from_le_bytes(*p), 0));
                 }
             } else {
-                line(input, kernel.centre, kernel.at(y), stride, store);
+                column.clear();
+                column.extend(
+                    kernel
+                        .pairs
+                        .iter()
+                        .map(|&pair| Tap::vertical(ay, y, pair, stride)),
+                );
+                line(input, kernel.centre, &column, count, stride, store);
             }
         }
         if last < h {
@@ -171,11 +279,12 @@ pub(super) fn surface<A: Alpha>(pixels: &mut [A], w: usize, h: usize, kernel: &K
 fn line(
     src: &[u8],
     centre: f32,
-    pairs: &[super::Pair],
+    weights: &[Tap],
+    count: usize,
     step: usize,
     mut set: impl FnMut(usize, v128),
 ) {
-    let r = (pairs.last().unwrap().near + 1) * step;
+    let r = weights.last().unwrap().offset + step;
     let width = src.len() - 2 * r;
     // Each run and the padded stride are multiples of 16. The last pair
     // reaches furthest, by exactly r on each side, so every load below
@@ -185,21 +294,6 @@ fn line(
         let lo = |x| f32x4_convert_i32x4(u32x4_extend_low_u16x8(x));
         let hi = |x| f32x4_convert_i32x4(u32x4_extend_high_u16x8(x));
         let splat = f32x4_splat(centre);
-        // A maximum radius of 12 gives at most six pairs. Broadcast each
-        // coefficient once for the whole line, outside the pixel loop.
-        let empty = i32x4_splat(0);
-        let mut weights = [(0, empty, empty, empty, empty, empty); 6];
-        let weights = &mut weights[..pairs.len()];
-        for (tap, pair) in weights.iter_mut().zip(pairs) {
-            *tap = (
-                pair.near * step,
-                u8x16_splat(pair.left as u8),
-                u8x16_splat((256 - pair.left) as u8),
-                u8x16_splat(pair.right as u8),
-                u8x16_splat((256 - pair.right) as u8),
-                f32x4_splat(pair.weight),
-            );
-        }
         for start in (0..width).step_by(16) {
             let load = |i: usize| v128_load(src.as_ptr().add(i).cast());
             let j = start + r;
@@ -217,7 +311,20 @@ fn line(
                     f32x4_mul(hi(v), splat),
                 )
             };
-            for &(t, lp, lq, rp, rq, weight) in weights.iter() {
+            let base = if weights.len() > count {
+                start / 16 * count
+            } else {
+                0
+            };
+            for &Tap {
+                offset: t,
+                lp,
+                lq,
+                rp,
+                rq,
+                weight,
+            } in &weights[base..base + count]
+            {
                 let tap = |x, y, p, q| {
                     let combine = |a, b| u16x8_shr(i16x8_add(i16x8_add(a, b), u16x8_splat(8)), 4);
                     (
