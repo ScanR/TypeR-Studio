@@ -1,6 +1,7 @@
 //! Bounded decoding for RGB and monochrome still images. A failed
 //! fast path leaves the original File and its normal decoder intact.
 mod bands;
+mod compact;
 mod jpeg;
 mod resolution;
 pub use bands::Bands;
@@ -8,6 +9,7 @@ mod scanlines;
 
 use crate::files::{Files, Key};
 use anyhow::{Context, Result, ensure};
+use compact::compact_rgba;
 use serde_json::Value;
 use std::io::{Cursor, Read};
 
@@ -61,57 +63,6 @@ fn webp(bytes: &[u8], compact: bool) -> Option<Vec<u8>> {
         .write_rgba8(&mut out[HEAD..], AlphaOutput::Straight)
         .ok()?;
     Some(if compact { compact_rgba(out) } else { out })
-}
-
-/// Most pages saved with an alpha channel do not use it, nor any colour.
-/// Send only the distinct channels and always keep a nontrivial alpha.
-fn compact_rgba(mut packet: Vec<u8>) -> Vec<u8> {
-    use rayon::prelude::*;
-    const BLOCK: usize = 16 * 1024;
-    let pixels = packet[HEAD..].as_chunks::<4>().0;
-    let count = pixels.len();
-    if count < 262144 || count * 4 != packet.len() - HEAD {
-        return packet;
-    }
-    // The first blocks settle most cutouts and colour covers.
-    let gray = |part: &[[u8; 4]]| part.iter().all(|p| p[0] == p[1] && p[1] == p[2]);
-    let solid = |part: &[[u8; 4]]| part.iter().fold(255, |a, p| a & p[3]) == 255;
-    let channels = match (
-        pixels.par_chunks(BLOCK).all(solid),
-        pixels.par_chunks(BLOCK).all(gray),
-    ) {
-        (true, true) => 1,
-        (false, true) => 2,
-        (true, false) => 3,
-        (false, false) => return packet,
-    };
-    // Whole rows are not needed here. Pack independent blocks, then close
-    // the gaps in the same allocation.
-    let body = &mut packet[HEAD..];
-    body.par_chunks_mut(4 * BLOCK).for_each(|block| {
-        for i in 0..block.len() / 4 {
-            let [r, g, b, a] = block[4 * i..4 * i + 4].try_into().unwrap();
-            let start = i * channels;
-            block[start] = r;
-            if channels == 2 {
-                block[start + 1] = a;
-            }
-            if channels == 3 {
-                block[start + 1] = g;
-                block[start + 2] = b;
-            }
-        }
-    });
-    for (i, start) in (0..count).step_by(BLOCK).enumerate().skip(1) {
-        let size = BLOCK.min(count - start);
-        body.copy_within(
-            i * 4 * BLOCK..i * 4 * BLOCK + size * channels,
-            start * channels,
-        );
-    }
-    packet.truncate(HEAD + count * channels);
-    packet.shrink_to_fit();
-    packet
 }
 
 fn png(data: &[u8], compact: bool) -> Option<Vec<u8>> {
