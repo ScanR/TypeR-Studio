@@ -18,7 +18,7 @@ const PARTS: usize = 6;
 type Band = Option<Vec<u8>>;
 /// The number of channels, then the samples. Most scans are stored in
 /// colour without having any: each band only travels with what it uses.
-fn band(page: &mut Reader<Vec<u8>>, size: usize) -> Band {
+fn band(page: &mut Reader<'_>, size: usize) -> Band {
     let mut out = vec![0; HEAD + size];
     let mut channels = page.channels;
     if size > 0 {
@@ -89,11 +89,11 @@ impl Bands {
             };
             ensure!(bytes.len() <= MAX_INPUT, "NotSupportedError");
             ensure!(bytes.starts_with(&[0xff, 0xd8, 0xff]), "NotSupportedError");
-            let mut page = Reader::open(bytes, true).context("NotSupportedError")?;
+            let mut page = Reader::open(bytes.into(), true).context("NotSupportedError")?;
             // Eight rows at least, the height of a block.
             let step = page.height.div_ceil(parts).max(8).next_multiple_of(8);
             let stride = page.width * page.channels;
-            let rows = move |i: usize, page: &Reader<Vec<u8>>| {
+            let rows = move |i: usize, page: &Reader<'_>| {
                 stride * (page.height.min((i + 1) * step) - page.height.min(i * step))
             };
             let size = rows(0, &page);

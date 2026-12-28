@@ -1,4 +1,5 @@
 //! JPEG pages, whole or band by band. See jpeg.c for the errors.
+use std::borrow::Cow;
 use std::ffi::{c_int, c_uchar, c_ulong, c_void};
 use std::ptr::NonNull;
 
@@ -16,7 +17,7 @@ unsafe extern "C" {
     fn typer_jpeg_close(reader: Handle);
 }
 
-pub(super) struct Reader<D: AsRef<[u8]>> {
+pub(super) struct Reader<'a> {
     handle: NonNull<c_void>,
     pub width: usize,
     pub height: usize,
@@ -24,20 +25,20 @@ pub(super) struct Reader<D: AsRef<[u8]>> {
     pub dpi: f64,
     left: usize,
     // Read by the library until the handle is closed.
-    _data: D,
+    _data: Cow<'a, [u8]>,
 }
 // SAFETY: the library keeps its state in the handle, used by its owner only.
-unsafe impl<D: AsRef<[u8]> + Send> Send for Reader<D> {}
-impl<D: AsRef<[u8]>> Drop for Reader<D> {
+unsafe impl Send for Reader<'_> {}
+impl Drop for Reader<'_> {
     fn drop(&mut self) {
         // SAFETY: opened once in `open` and owned by this value.
         unsafe { typer_jpeg_close(self.handle.as_ptr()) }
     }
 }
-impl<D: AsRef<[u8]>> Reader<D> {
-    /// `data` must keep its bytes in place when it moves, as a Vec or a
-    /// slice does.
-    pub fn open(data: D, compact: bool) -> Option<Self> {
+impl<'a> Reader<'a> {
+    // libjpeg keeps a pointer into this buffer. Only accept a borrowed
+    // slice or an owned Vec, whose allocations stay put as the handle moves.
+    pub fn open(data: Cow<'a, [u8]>, compact: bool) -> Option<Self> {
         let bytes = data.as_ref();
         let size = bytes.len().try_into().ok()?;
         let dpi = super::resolution::jpeg(bytes)?;
@@ -98,7 +99,7 @@ impl<D: AsRef<[u8]>> Reader<D> {
 }
 
 pub(super) fn decode(data: &[u8], compact: bool) -> Option<Vec<u8>> {
-    let mut reader = Reader::open(data, compact)?;
+    let mut reader = Reader::open(Cow::Borrowed(data), compact)?;
     let mut out = super::packet(reader.width, reader.height, reader.dpi, reader.channels)?;
     reader.rows(&mut out[super::HEAD..])?;
     Some(out)

@@ -32,6 +32,16 @@ void typer_jpeg_close(struct reader *r) {
   jpeg_destroy_decompress(&r->image);
   free(r);
 }
+/* Keep the owning pointer outside the frame that handles a libjpeg
+ * jump, including failures during initialization of the decompressor. */
+static int read_header(struct reader *r, const unsigned char *data, unsigned long size) {
+  if (setjmp(r->leave)) return 0;
+  jpeg_create_decompress(&r->image);
+  r->progress.progress_monitor = watch;
+  r->image.progress = &r->progress;
+  jpeg_mem_src(&r->image, data, size);
+  return jpeg_read_header(&r->image, TRUE) == JPEG_HEADER_OK;
+}
 /* The bytes must outlive the reader. `space` is a J_COLOR_SPACE. */
 struct reader *typer_jpeg_open(const unsigned char *data, unsigned long size, int *width, int *height, int *space) {
   struct reader *r = calloc(1, sizeof *r);
@@ -41,15 +51,10 @@ struct reader *typer_jpeg_open(const unsigned char *data, unsigned long size, in
   r->errors.emit_message = message;
   r->errors.output_message = quiet;
   r->image.client_data = r;
-  if (setjmp(r->leave)) {
+  if (!read_header(r, data, size)) {
     typer_jpeg_close(r);
     return NULL;
   }
-  jpeg_create_decompress(&r->image);
-  r->progress.progress_monitor = watch;
-  r->image.progress = &r->progress;
-  jpeg_mem_src(&r->image, data, size);
-  if (jpeg_read_header(&r->image, TRUE) != JPEG_HEADER_OK) stop((j_common_ptr)&r->image);
   *width = (int)r->image.image_width;
   *height = (int)r->image.image_height;
   *space = (int)r->image.jpeg_color_space;
