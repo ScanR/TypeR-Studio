@@ -367,73 +367,91 @@ function graphicsRetry(){
     }
     return true;
   };
-  // Composite in page coordinates, restricted to the editor's known
-  // rectangular clip. putImageData deliberately bypasses the state stack.
-  // Never send a transformed source or an unknown clip through this path.
-  desktop.composeLayer=(ctx,canvas,x,y,mode,alpha=1,rect)=>{
+  // Write one band at a time. Effects can have a non-rectangular clip,
+  // so only their final transfer needs a canvas with the clip in force.
+  const blendBands=(ctx,canvas,x,y,mode,alpha,rect,effect)=>{
     if(!raster||!canvas?.getContext||!layerBlends.includes(mode)||!Number.isFinite(alpha)||alpha<0||alpha>1)return false;
     const {a,b,c,d,e,f}=ctx.getTransform();
     if(a!==1||b!==0||c!==0||d!==1||!Number.isInteger(x+e)||!Number.isInteger(y+f))return false;
     const left=Math.max(x,-e,rect?.left??-Infinity),top=Math.max(y,-f,rect?.top??-Infinity);
     const right=Math.min(x+canvas.width,ctx.canvas.width-e,rect?.right??Infinity);
     const bottom=Math.min(y+canvas.height,ctx.canvas.height-f,rect?.bottom??Infinity);
-    const w=right-left,h=bottom-top;
+    const w=right-left,h=bottom-top,dx=left+e,dy=top+f;
     if(w<=0||h<=0||alpha===0)return true;
-    if(w>32767||![w,h,left+e,top+f].every(Number.isInteger))return false;
+    if(w>32767||![w,h,dx,dy].every(Number.isInteger))return false;
     const src=canvas.getContext("2d");
     if(!src||src===ctx)return false;
-    const sw=softwareBlend(src)&&softwareBlend(ctx);
-    const step=Math.max(1,Math.floor(524288/w));
-    for(let i=0;i<h;i+=step){
-      const size=Math.min(step,h-i);
-      const above=src.getImageData(left-x,top-y+i,w,size);
-      const dst=ctx.getImageData(left+e,top+f+i,w,size);
-      if(!desktop.blendRgba(dst.data,above.data,mode,alpha,sw))return false;
-      ctx.putImageData(dst,left+e,top+f+i);
+    const sw=!effect&&softwareBlend(src)&&softwareBlend(ctx);
+    const step=Math.min(h,Math.floor(524288/w),effect?8192:h);
+    let tile,temp,i=0;
+    try{
+      if(effect){
+        tile=document.createElement("canvas");
+        tile.width=w;
+        tile.height=step;
+        temp=tile.getContext("2d",{willReadFrequently:true});
+        if(!temp)return false;
+      }
+      for(;i<h;i+=step){
+        const rows=Math.min(step,h-i);
+        const above=src.getImageData(left-x,top-y+i,w,rows);
+        const dst=ctx.getImageData(dx,dy+i,w,rows);
+        // Both inputs are copied into the kernel before its output is
+        // read. Use the source buffer for the result, keeping the original
+        // destination available to restore a failed transfer.
+        if(!desktop.blendRgba(above.data,above.data,mode,alpha,sw,dst.data))break;
+        if(!effect){
+          ctx.putImageData(above,dx,dy+i);
+        }else{
+          temp.putImageData(above,0,0);
+          ctx.save();
+          try{
+            ctx.resetTransform();
+            ctx.globalCompositeOperation="source-over";
+            ctx.clearRect(dx,dy+i,w,rows);
+            try{
+              ctx.drawImage(tile,0,0,w,rows,dx,dy+i,w,rows);
+            }catch{
+              ctx.putImageData(dst,dx,dy+i);
+              break;
+            }
+          }finally{ctx.restore();}
+        }
+        retirePixels(dst.data);
+        retirePixels(above.data);
+      }
+    }catch{
+      // The completed prefix is already on the destination.
+    }finally{
+      if(tile)tile.width=0;
     }
+    if(i>=h)return true;
+    if(!i)return false;
+    // Returning false now would make the caller blend the prefix twice.
+    // Draw the same source through the browser, clipped to the remainder.
+    const rest=new Path2D();
+    rest.rect(dx,dy+i,w,h-i);
+    ctx.save();
+    try{
+      ctx.resetTransform();
+      ctx.clip(rest);
+      ctx.globalAlpha=alpha;
+      ctx.globalCompositeOperation=mode;
+      ctx.drawImage(canvas,x+e,y+f);
+    }finally{ctx.restore();}
     return true;
   };
+  // putImageData bypasses the state stack. Use this only when the editor
+  // knows the rectangular clip and the source is untransformed.
+  desktop.composeLayer=(ctx,canvas,x,y,mode,alpha=1,rect)=>blendBands(ctx,canvas,x,y,mode,alpha,rect,false);
   desktop.placeLayer=(ctx,canvas,x,y,mode,alpha,rect)=>{
     if(platform==="windows")return false;
     // Leave common, already bit-identical display operations on the GPU.
     if(alpha===1&&["source-over","screen","darken","lighten","overlay","lighter"].includes(mode))return false;
     return desktop.composeLayer(ctx,canvas,x,y,mode,alpha,rect);
   };
-  desktop.drawEffect=(ctx,canvas,x,y,mode)=>{
-    if(!raster||mode!=="multiply"&&mode!=="hard-light")return false;
-    const {a,b,c,d,e,f}=ctx.getTransform();
-    if(a!==1||b!==0||c!==0||d!==1||!Number.isInteger(x+e)||!Number.isInteger(y+f))return false;
-    const left=Math.max(x+e,0),top=Math.max(y+f,0);
-    const w=Math.min(x+e+canvas.width,ctx.canvas.width)-left;
-    const h=Math.min(y+f+canvas.height,ctx.canvas.height)-top;
-    if(w<=0||h<=0)return true;
-    if(w>32767)return false;
-    const tile=document.createElement("canvas");
-    tile.width=w;
-    tile.height=Math.max(1,Math.min(h,Math.floor(524288/w),8192));
-    const temp=tile.getContext("2d",{willReadFrequently:true});
-    const src=canvas.getContext("2d");
-    ctx.save();
-    try{
-      ctx.resetTransform();
-      ctx.globalCompositeOperation="source-over";
-      for(let pos=0;pos<h;pos+=tile.height){
-        const rows=Math.min(tile.height,h-pos);
-        const dst=ctx.getImageData(left,top+pos,w,rows);
-        const part=src.getImageData(left-x-e,top-y-f+pos,w,rows);
-        desktop.blendRgba(dst.data,part.data,mode);
-        temp.putImageData(dst,0,0);
-        // Keep the destination's clip in force, including partial redraws.
-        // putImageData on the destination would ignore it.
-        ctx.clearRect(left,top+pos,w,rows);
-        ctx.drawImage(tile,0,0,w,rows,left,top+pos,w,rows);
-      }
-    }finally{
-      ctx.restore();
-      tile.width=0;
-    }
-    return true;
-  };
+  desktop.drawEffect=(ctx,canvas,x,y,mode)=>
+    (mode==="multiply"||mode==="hard-light")&&blendBands(ctx,canvas,x,y,mode,1,null,true);
 
   // A layer's alpha crosses the bridge once. Each effect uses that same
   // coverage and a reusable mask. Only the finished RGBA planes come back.

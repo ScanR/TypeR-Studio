@@ -3,6 +3,124 @@
 // A later correction could overwrite a second tool or miss a quick save.
 const {launch,workspace}=require("./driver.cjs");
 const assert=require("node:assert/strict"),test=require("node:test");
+test("An interrupted blend finishes each row once and preserves the clip",{skip:process.platform==="win32"},async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const D=TypeRDesktop,PS=TypeRPhotoshop,w=1053,h=1109;
+    await D.rasterReady;
+    const context=(sw,sh)=>PS.newCanvas(sw,sh).getContext("2d",{willReadFrequently:true});
+    const src=context(1038,1123);
+    src.fillStyle="rgba(197,25,87,.66)";src.fillRect(0,0,1038,1123);
+    src.clearRect(314,80,5,952);
+    const x=2,y=-8,rect={left:18,top:13,right:w-50,bottom:h-16};
+    const out=[];
+    let checked=0;
+    // The part above the interrupted row must keep its native blend.
+    // The rest must match a single browser paint of the same source.
+    for(const effect of [false,true]){
+      const mode=effect?"multiply":"source-over",alpha=effect?1:.73;
+      const paint=fault=>{
+        const c=context(w,h);
+        c.fillStyle="rgba(22,169,231,.61)";c.fillRect(0,0,w,h);
+        c.fillStyle="#030912";c.fillRect(512,488,39,88);
+        c.translate(5,3);
+        const area=new Path2D();
+        area.rect(rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top);
+        if(effect)area.rect(405,300,301,454);
+        c.clip(area,"evenodd");
+        c.globalAlpha=effect?1:.26;c.globalCompositeOperation="xor";
+        const blend=D.blendRgba,read=src.getImageData,write=c.drawImage,put=c.putImageData;
+        let calls=0,transfers=0,reads=0,ok=false,problem=null;
+        if(fault&&fault!=="browser"){
+          D.blendRgba=function(...args){
+            calls++;
+            if(fault==="start"&&calls===1||fault==="refuse"&&calls===2||fault==="tail"&&calls===3)return false;
+            if(fault==="throw"&&calls===2)throw Error("Blend unavailable");
+            return blend.apply(this,args);
+          };
+          src.getImageData=function(...args){
+            if(++reads===2&&fault==="read")throw Error("Read unavailable");
+            return read.apply(this,args);
+          };
+          c.putImageData=function(...args){
+            if(fault==="put"&&calls===2)throw Error("Write unavailable");
+            return put.apply(this,args);
+          };
+          c.drawImage=function(...args){
+            if(++transfers===2&&fault==="copy")throw Error("Transfer unavailable");
+            return write.apply(this,args);
+          };
+        }
+        try{
+          if(fault!=="browser")ok=effect?D.drawEffect(c,src.canvas,x,y,mode):D.composeLayer(c,src.canvas,x,y,mode,alpha,rect);
+        }catch(e){problem=e.message;}
+        finally{
+          D.blendRgba=blend;src.getImageData=read;c.drawImage=write;c.putImageData=put;
+        }
+        if(!problem&&(c.getTransform().e!==5||c.getTransform().f!==3||
+          c.globalCompositeOperation!=="xor"||c.globalAlpha!==(effect?1:.26)))problem="State changed";
+        if(!ok){c.globalAlpha=alpha;c.globalCompositeOperation=mode;c.drawImage(src.canvas,x,y);}
+        const pixels=c.getImageData(0,0,w,h).data;
+        c.canvas.width=0;
+        return {ok,pixels,problem};
+      };
+      const direct=paint(null),fallback=paint("browser");
+      if(!direct.ok||direct.problem)throw Error(direct.problem||"No blend");
+      const size=Math.floor(524288/(effect?src.canvas.width:rect.right-rect.left));
+      for(const fault of ["start","refuse","tail","throw","read",effect?"copy":"put"]){
+        const {pixels,problem}=paint(fault);
+        const end=fault==="start"?0:(size*(fault==="tail"?2:1)+(effect?0:rect.top+3))*w*4;
+        let mismatch=0;
+        for(let i=0;i<pixels.length;i++){
+          if(pixels[i]!== (i<end?direct.pixels:fallback.pixels)[i])mismatch++;
+        }
+        checked+=pixels.length;
+        if(mismatch||problem)out.push({effect,fault,mismatch,problem});
+      }
+    }
+    return {checked,out};
+  });
+  assert.equal(report.checked,1053*1109*4*12);
+  assert.deepEqual(report.out,[]);
+  assert.deepEqual(app.problems,[]);
+});
+test("An effect retains its original curved clip and leaves the current path untouched",
+  {skip:process.platform==="win32"},async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const D=TypeRDesktop,PS=TypeRPhotoshop,w=227,h=161;
+    await D.rasterReady;
+    const context=()=>PS.newCanvas(w,h).getContext("2d",{willReadFrequently:true});
+    const src=context();
+    src.fillStyle="rgba(210,144,9,.63)";
+    src.fillRect(0,0,w,h);
+    const paint=direct=>{
+      const c=context();
+      c.fillStyle="rgba(80,30,170,.65)";
+      c.fillRect(0,0,w,h);
+      const clip=new Path2D();
+      clip.arc(119.4,88.6,67.1,0,Math.PI*2);
+      c.clip(clip);
+      c.beginPath();c.rect(68,76,15,19);
+      if(direct){
+        if(!D.drawEffect(c,src.canvas,0,0,"hard-light"))throw Error("No effect");
+      }else{
+        const tile=context(),img=c.getImageData(0,0,w,h);
+        if(!D.blendRgba(img.data,src.getImageData(0,0,w,h).data,"hard-light"))throw Error("No reference");
+        tile.putImageData(img,0,0);
+        c.clearRect(0,0,w,h);c.drawImage(tile.canvas,0,0);
+      }
+      c.fillStyle="#004488";c.fill();
+      return c.getImageData(0,0,w,h).data;
+    };
+    const a=paint(false),b=paint(true);
+    return a.findIndex((value,i)=>value!==b[i]);
+  });
+  assert.equal(report,-1);
+  assert.deepEqual(app.problems,[]);
+});
 for(const mode of ["stack","edges","cubic"])test("A GPU error cannot enter the document or its history: "+mode,
   {skip:process.platform!=="darwin"},async t=>{
   const work=workspace(),app=await launch(work);
