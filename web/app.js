@@ -17328,7 +17328,40 @@
       if (app.docs.includes(doc)) return;
     }
   };
-  const closeAllDocs = () => closeDocs(app.docs);
+  const closeAllDocs = async () => {
+    await closeDocs(app.docs);
+    // A cancelled or failed save leaves the remaining tabs and their chapter together.
+    if (app.docs.length || (!chapter && !pagesComing)) return;
+    const book = chapter;
+    const bridge = panelBridge();
+    const script = book && bridge?.linkedScript?.();
+    if (script) {
+      const psds = book.pages.every((page) => /\.psd$/i.test(page.file.name));
+      const question = T(psds ? "Unlink the PSDs from the script “{name}”?" : "Unlink the pages from the script “{name}”?");
+      const body = document.createDocumentFragment();
+      const prompt = document.createElement("p");
+      prompt.style.overflowWrap = "anywhere";
+      prompt.textContent = fill(question, { name: script.name || T("Script") });
+      const hint = document.createElement("p");
+      hint.className = "modal__hint";
+      hint.style.marginInlineStart = "0";
+      hint.textContent = T("If you keep the link, the pages will still appear in Flow mode.");
+      body.append(prompt, hint);
+      const unlink = await dialog({
+        title: T("Close All"), body,
+        cancel: T("Keep linked"),
+        ok: T("Unlink pages"),
+      });
+      if (!unlink || chapter !== book || bridge.linkedScript()?.id !== script.id) return;
+    }
+    // Dropping a script's folder normally brings the previous chapter back. Close both here.
+    if (workFolderOpen) {
+      sharedChapter = null;
+      workFolderOpen = false;
+      bridge?.unlinkFolder?.();
+    }
+    setPages(null);
+  };
   const stepDoc = (direction) => {
     const at = app.docs.indexOf(app.doc);
     if (app.docs.length > 1) switchDoc(app.docs[(at + direction + app.docs.length) % app.docs.length]);
@@ -18124,14 +18157,16 @@
     const pages = chapter ? chapter.pages.filter((page) => page.handle && page.handle.kind === "file") : [];
     const { at, output } = chapter || {};
     const archive = chapter?.pages[0]?.handle?.archive;
-    keepingChapter = setTimeout(() => {
+    const write = () => {
       folderStore("readwrite", (store) => {
         if (archive?.target) return store.put({ at, archive: archive.target, stamp: archive.stamp, id: archive.id }, "chapter");
         if (pages.length > 1) return store.put({ at, output, pages: pages.map((page) => ({ name: page.file.name, handle: page.handle })) }, "chapter");
         return store.delete("chapter");
       })
         .catch((error) => console.warn("TypeR web: the chapter can't be kept", error));
-    }, 300);
+    };
+    if (chapter) keepingChapter = setTimeout(write, 300);
+    else write();
   }
   const keptChapter = folderStore("readonly", (store) => store.get("chapter")).catch(() => null);
   // While the pages come back: a page TypeR asks for meanwhile waits for them (openFile in
@@ -24913,7 +24948,7 @@
       null,
       // Close and Save go for the pages picked, in Flow or in the tabs, when there are
       { label: "Close", title: pickedTitle("Close", "Close {count} Pages"), keys: DESKTOP ? "Cmd+W" : "Alt+Cmd+W", enabled: hasDoc, action: () => closePicked() },
-      { label: "Close All", keys: DESKTOP ? "Alt+Cmd+W" : "Alt+Shift+Cmd+W", enabled: hasDoc, action: closeAllDocs },
+      { label: "Close All", keys: DESKTOP ? "Alt+Cmd+W" : "Alt+Shift+Cmd+W", enabled: () => hasDoc() || Boolean(chapter), action: closeAllDocs },
       null,
       { label: "Save", title: pickedTitle("Save", "Save {count} Pages"), keys: "Cmd+S", enabled: hasDoc, action: () => savePicked() },
       { label: "Save As…", keys: "Shift+Cmd+S", enabled: hasDoc, action: () => saveAs() },
