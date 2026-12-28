@@ -148,6 +148,11 @@ fn segment(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn round_spacing() -> f64 {
+    TIP.with_borrow(|tip| tip.rest)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn round_soft(
     w: usize,
     h: usize,
@@ -158,6 +163,7 @@ pub extern "C" fn round_soft(
     rgb: u32,
     first: bool,
     clipped: bool,
+    resume: f64,
 ) -> *const u8 {
     if w == 0
         || h == 0
@@ -198,6 +204,11 @@ pub extern "C" fn round_soft(
                 let a = (x - left, y - top);
                 tip.paint(surface.ink(), w, a.0, a.1, color);
                 surface.clip(a, a);
+            } else if resume.abs() <= 2. * spacing {
+                // Step arithmetic can leave a tiny negative remainder.
+                // Each tile starts at the same distance. A continuation
+                // within a single tile passes NaN to keep advancing.
+                tip.rest = resume;
             }
             for pair in p.grid.windows(2) {
                 let mut hit = false;

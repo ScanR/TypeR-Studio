@@ -174,6 +174,7 @@ module.exports={
   channels:"("+require("./channels.cjs")+")("+require("../tests/channels.cjs")+")",
   brush:"("+brush+")('history')",preset:"("+brush+")('preset')",
   sparse:"("+require("./sparse.cjs")+")()",
+  liveBrush:"("+require("./live-brush.cjs")+")()",
   composite:"("+require("./composite.cjs")+")()",
   blur:require("./blur.cjs"),
   detection:"("+require("./detection.cjs")+")("+require("../tests/textmask-fixture.cjs")+")",

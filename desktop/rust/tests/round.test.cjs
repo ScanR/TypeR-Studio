@@ -44,6 +44,12 @@ test("Round brush coverage in previews, history and replayed paint",async t=>{
           if(step&&i%step===0){
             const art=PS.visualOf(layer,doc);
             art.canvas.getContext("2d").getImageData(Math.round(x)-art.x,Math.round(y)-art.y,1,1);
+            if(spec.live&&i&&i%300===0){
+              const partial={...doc.liveStroke.op,points:doc.liveStroke.op.points.slice()};
+              const a=shot(layer),b=shot(PS.newRaster("Intermediate",{...layer,id:PS.newId(),paint:[partial]}));
+              const index=a.findIndex((v,j)=>v!==b[j]);
+              if(index>=0)throw Error("Live stroke "+JSON.stringify([i,index,a[index],b[index]]));
+            }
           }
         }
         ops.endStroke();
@@ -81,6 +87,13 @@ test("Round brush coverage in previews, history and replayed paint",async t=>{
       const spec={size,hardness,opacity,layerOrigin:true,base:true,clip:size===9?"rect":null,step:5};
       await t.test(JSON.stringify(spec),async()=>assert.ok((await app.evaluate(fixture,spec,45000)).native));
     }
+  }
+  for(const hardness of [100,31]){
+    const spec={size:47,opacity:.57,hardness,width:504,height:361,points:1201,step:6,live:true,base:true,
+      layerOrigin:true,clip:hardness===100?"fence":null};
+    await t.test("Long overlapping stroke, intermediate pixels, undo and replay at hardness "+hardness,async()=>{
+      assert.ok((await app.evaluate(fixture,spec,60000)).native);
+    });
   }
   if(process.env.TYPER_LARGE_TESTS==="1"){
     for(const spec of [{size:337,width:2801,height:2561,opacity:.46,base:true,layerOrigin:true,points:155,step:16},

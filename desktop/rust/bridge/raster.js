@@ -652,6 +652,7 @@
       if(checkpoint)submit();
     };
   };
+  let liveCoverage;
   desktop.roundPath=(ctx,op,canvasLike,mask=false)=>{
     const soft=op.hardness<100;
     if(!raster||op.source||!(op.hardness>=0)||!(op.size>=1&&op.size<=(soft?4096:131072)))return;
@@ -667,10 +668,12 @@
     const rgb=color?(channel(color.red??color.r)<<16)|(channel(color.green??color.g)<<8)|channel(color.blue??color.b):0;
     const radius=op.size*.5;
     const reach=soft?radius+1:radius;
+    let trail;
     let sent=0;
     return (live,done=true,paper=null)=>{
       const points=op.points,n=points.length;
       if(sent===n)return;
+      const previous=sent;
       let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
       for(let i=sent?sent-1:0;i<n;i++){
         const [x,y]=points[i];
@@ -682,9 +685,18 @@
       top=Math.max(0,m.f+Math.max(Math.floor(top-reach),clip?clip.y:-Infinity));
       right=Math.min(ctx.canvas.width,m.e+Math.min(Math.ceil(right+reach+.01),clip?clip.x+clip.width:Infinity));
       bottom=Math.min(ctx.canvas.height,m.f+Math.min(Math.ceil(bottom+reach),clip?clip.y+clip.height:Infinity));
-      if(!(right>left&&bottom>top))return;
+      if(!(right>left&&bottom>top)){trail=null;return;}
       const width=Math.min(right-left,512),height=Math.min(bottom-top,512);
       const api=paper?.api||planes(width*height);
+      // A live gesture owns the ink coverage until another stroke starts
+      // or the module is reclaimed. Never apply the accumulated opacity
+      // twice. On a miss, redraw the entire path over the saved paper.
+      if(trail&&(trail!==liveCoverage||trail.instance.deref()!==api))trail=null;
+      const resume=!!trail,begin=resume?previous-1:0;
+      if(!previous&&!done&&live&&op.size<=512&&ctx.canvas.width<=131072&&ctx.canvas.height<=131072&&api.round_reset){
+        api.round_reset();
+        trail=liveCoverage={instance:new WeakRef(api)};
+      }
       const tile=(direct||paper)?null:inkBuffer(ctx,width,height);
       const save=!!tile||!!(live&&(!done||live.fade));
       if(save)ctx.save();
@@ -699,18 +711,24 @@
             values[k*2]=points[i+k][0];values[k*2+1]=points[i+k][1];
           }
         };
-        if(n<=65536)copy(0,n);
+        if(n-begin<=65536)copy(begin,n-begin);
+        const rest=trail?.space;
         for(let y=top;y<bottom;y+=height)for(let x=left;x<right;x+=width){
           const h=Math.min(height,bottom-y),w=Math.min(width,right-x);
           if(stencil)inkSelection(api,stencil,x-m.e-clip.x,y-m.f-clip.y,w,h);
           let ptr;
-          for(let i=0;i<n;){
+          if(resume&&!api.round_load(x,y,w,h,rgb))throw Error("Invalid ink tile");
+          for(let i=begin;i<n;){
             const count=Math.min(65536,n-i);
-            if(n>65536)copy(i,count);
-            ptr=soft?api.round_soft(w,h,x-m.e,y-m.f,op.size,op.hardness,rgb,!i,!!stencil):
-              api.round_layer(w,h,x-m.e,y-m.f,radius,rgb,!i,!!stencil);
+            if(n-begin>65536)copy(i,count);
+            ptr=soft?api.round_soft(w,h,x-m.e,y-m.f,op.size,op.hardness,rgb,!resume&&!i,!!stencil,resume&&i===begin?rest:NaN):
+              api.round_layer(w,h,x-m.e,y-m.f,radius,rgb,!resume&&!i,!!stencil);
             if(i+count===n)break;
             i+=count-1;
+          }
+          if(trail&&!done){
+            if(soft)trail.space=api.round_spacing();
+            if(!api.round_store(x,y,w,h))trail=null;
           }
           if(direct||paper){
             let base=paper;

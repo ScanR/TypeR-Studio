@@ -2,6 +2,7 @@
 //! pixel, measured normal to the segment rather than along a scan line.
 //! Fill the solid interior with a span and only shade its two fringes.
 mod paint;
+mod preview;
 mod soft;
 use crate::pixels;
 type Pixel = [u8; 4];

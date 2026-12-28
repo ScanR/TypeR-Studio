@@ -73,6 +73,16 @@ async function measure(name,task,index) {
     if(ref.points!==run.points||ref.count!==run.count||Math.abs(ref.checksum-run.checksum)>0.001)
       throw Error("Letter placement changed for "+k);
   }
+  const long=totals.filter(o=>o.task==="liveBrush"&&o.result);
+  for(const {name,result}of long){
+    const previous=long.find(o=>o.name===name).result;
+    for(const [k,ref]of Object.entries(long[0].result)){
+      const sample=result[k];
+      if(!(sample.mass>0)||Math.abs(sample.mass-ref.mass)>ref.mass*.001||
+          !sample.hash||!sample.previews||sample.hash!==previous[k].hash||sample.previews!==previous[k].previews)
+        throw Error("Long brush stroke or preview changed for "+name+" "+k);
+    }
+  }
   const strokes=totals.filter(o=>o.task==="round"&&o.result).map(o=>o.result);
   for(const out of strokes.slice(1))for(const [k,ref]of Object.entries(strokes[0])){
     if(Math.abs(out[k].mass-ref.mass)>ref.mass*.005)throw Error("Round brush coverage changed for "+k);
