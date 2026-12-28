@@ -1,0 +1,34 @@
+"use strict";
+const {test}=require("node:test");
+const assert=require("node:assert/strict");
+const fs=require("node:fs"),os=require("node:os"),path=require("node:path");
+const {reference}=require("./reference.cjs");
+
+test("Only a complete, matching Electron capture can stand in for local rendering",async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"typer-graphics-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const dir=path.join(root,"round"),suite="compare-round.cjs";
+  const evaluate=x=>({image:x}),sample={h:4,w:3};
+  let connects=0,closes=0;
+  const connect=async()=>{connects++;return {problems:[],evaluate:(fn,x)=>fn(x),close:()=>closes++};};
+  const capture=await reference(connect,suite,["--record",dir]);
+  const replay=()=>reference(connect,suite,["--compare",dir]);
+  await assert.rejects(replay(),{code:"ENOENT"});
+  const result=await capture.evaluate(evaluate,sample);
+  capture.complete();
+  await capture.close();
+  await assert.rejects(reference(connect,suite,["--record",dir]),{code:"EEXIST"});
+  await assert.rejects(reference(connect,"compare-layers.cjs",["--compare",dir]),/compare-round/);
+  const target=await replay();
+  assert.throws(()=>target.complete(),/Incomplete/);
+  await assert.rejects(target.evaluate(evaluate,{...sample,w:2}),/Different/);
+  await assert.rejects(target.evaluate(x=>x,sample),/Different/);
+  assert.deepEqual(await target.evaluate(evaluate,sample),result);
+  target.complete();
+  await assert.rejects(target.evaluate(evaluate,sample),/Different/);
+  await target.close();
+  fs.appendFileSync(path.join(dir,"0.json.gz"),"!");
+  const damaged=await replay();
+  await assert.rejects(damaged.evaluate(evaluate,sample),/Damaged/);
+  assert.deepEqual([connects,closes],[1,1]);
+});

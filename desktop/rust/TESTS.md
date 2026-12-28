@@ -160,6 +160,8 @@ Après la préparation des [applications de mesure](benchmarks/README.md), les c
 node tests/transfer.cjs
 node tests/compare-blends.cjs
 node tests/compare-layers.cjs
+node tests/compare-round.cjs
+node tests/compare-feather.cjs
 node tests/compare-sfx.cjs
 node tests/compare-typography.cjs
 node tests/compare-glyphs.cjs
@@ -174,6 +176,19 @@ TYPER_LARGE_TESTS=1 node tests/compare-transforms.cjs
 node tests/compare-jpeg.cjs
 node tests/compare-webp.cjs
 ```
+
+### Comparer deux machines sur les mêmes pixels
+
+Electron peut choisir d’autres filtres de rendu quand il ne dispose pas de GPU, par exemple sous Xvfb. Pour isoler cette différence, enregistrer les résultats d’Electron sur la machine de référence puis copier le répertoire produit sur la machine à tester. Conserver les mêmes versions des scénarios et les mêmes options, y compris `TYPER_LARGE_TESTS`. La comparaison locale sans option reste utile pour mesurer ce que voient les utilisateurs de cette machine.
+
+```sh
+# Sur la machine de référence
+TYPER_LARGE_TESTS=1 node tests/compare-transforms.cjs --record reports/rotations
+# Sur la machine à tester
+TYPER_LARGE_TESTS=1 node tests/compare-transforms.cjs --compare reports/rotations
+```
+
+Les comparateurs `transforms`, `layers`, `round` et `feather` demandent chacun un répertoire neuf sous un dossier existant. Ils vérifient les empreintes des données, du code de rendu du scénario et de ses paramètres, puis les mêmes seuils que lors du test local. Le comparateur `scale` accepte les mêmes options avec un fichier compressé à la place du répertoire. Toutes ces commandes exécutent réellement la version Rust. Pour utiliser le paquet de mesure, définir `TYPER_BENCH_RELEASE=1` et, sous Linux, lancer la commande via `bash benchmarks/linux.sh`.
 
 Les essais ci-dessous sont volontaires. Prévoir le réseau et plusieurs gigaoctets d’espace libre pour les poids et les moteurs. Ils sont séparés de la CI et n’appellent pas de génération payante.
 

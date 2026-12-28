@@ -3,7 +3,7 @@
 // premultiplied colours and coverage count, including subpixel endpoints.
 const assert=require("node:assert/strict");
 const {launch,workspace}=require("./driver.cjs");
-const {start}=require("../benchmarks/common.cjs");
+const {start}=require("./reference.cjs");
 const render=require("./round-brush.cjs");
 const specs=["dot","straight","flat","vertical","line","wave","loop","step","edge"].flatMap(kind=>[
   ...[[1,100],[3,100],[4.5,100],[13,100],[24,100],[81,100],[56,65],[40,0],[7,85],[1,1],[9,0],[21,47]].map(([size,hardness])=>({kind,size,hardness})),
@@ -67,6 +67,7 @@ const evaluate=(a,b)=>{
     }
     console.log(JSON.stringify({masks:stroke.cases.length,pixels,maximum,mean:total/pixels}));
     assert.ok(maximum<=12&&total/pixels<.06);
+    electron.complete?.();
     assert.deepEqual(electron.problems,[]);assert.deepEqual(rust.problems,[]);
   }finally{
     try{await electron?.close();}finally{await rust?.close();ref.remove();other.remove();}

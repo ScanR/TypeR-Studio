@@ -2,7 +2,7 @@
 const assert=require("node:assert/strict");
 const target=process.env.TYPER_BENCH_RELEASE?"rust":null;
 const {launch,workspace}=require("./driver.cjs");
-const {start}=require("../benchmarks/common.cjs");
+const {start}=require("./reference.cjs");
 const exercise=async({list,software})=>{
   const code=await(await fetch("photoshop.js")).text(),PS=TypeRPhotoshop;
   const first=code.indexOf("  const canFilter ="),end=code.indexOf("  const softened =",first);
@@ -47,6 +47,7 @@ async function run(name,list){
       if(name==="rust")assert.equal(sample.active,true);
       data.push(...sample.results.map(line=>Buffer.from(line,"base64")));
     }
+    app.complete?.();
     return data;
   }finally{await app?.close();tmp.remove();}
 }

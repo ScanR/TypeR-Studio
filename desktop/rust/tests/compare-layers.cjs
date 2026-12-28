@@ -1,7 +1,7 @@
 "use strict";
 const path=require("node:path"),assert=require("node:assert/strict");
 const {launch,workspace}=require("./driver.cjs");
-const {start}=require("../benchmarks/common.cjs");
+const {start}=require("./reference.cjs");
 const {operators,compose,compare,page}=require("./layer-fixture.cjs");
 const {PNG}=require(path.resolve(path.dirname(require.resolve("playwright-core/package.json")),"lib/utilsBundle.js"));
 const ag=require("../../../web/vendor/ag-psd.js");
@@ -38,6 +38,7 @@ async function run(target){
       }
     }
     assert.deepEqual(app.problems,[]);
+    app.complete?.();
     return {groups,exports};
   }finally{if(app)await app.close();work.remove();}
 }

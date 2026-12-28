@@ -3,7 +3,7 @@
 // default mask colour. Normalize to visible, premultiplied components.
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {launch,workspace}=require("./driver.cjs");
-const {start}=require("../benchmarks/common.cjs");
+const {start}=require("./reference.cjs");
 const {matrixCases,transform}=require("./transform.cjs");
 const large=!!process.env.TYPER_LARGE_TESTS;
 const specs=["flat","bars","color","alpha"].flatMap(kind=>matrixCases.map(([name,matrix])=>({w:83,h:67,kind,name,matrix})));
@@ -62,6 +62,7 @@ function diff(before,after){
           results.push({spec,...row,good});
         }
         assert.deepEqual(page.problems,[]);
+        page.complete?.();
       }finally{if(page)await page.close();work.remove();}
     }
     const sum=k=>results.reduce((a,r)=>a+r[k],0);
