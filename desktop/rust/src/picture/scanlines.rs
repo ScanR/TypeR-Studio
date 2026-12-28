@@ -1,4 +1,4 @@
-//! Single allocation for non-interlaced 8-bit grayscale, RGB and alpha images.
+//! Non-interlaced 8-bit grayscale, RGB and alpha images.
 //! The samples start after the PNG filter bytes and move towards the
 //! beginning of the same allocation as the filters are undone.
 use libdeflater::{Decompressor, crc32};
@@ -37,7 +37,78 @@ pub(super) fn sub<const N: usize>(row: &mut [u8]) {
         }
     }
 }
-pub(super) fn decode<const N: usize>(bytes: &[u8], dpi: f64) -> Option<Vec<u8>> {
+// Up subtracts each channel of the previous row independently. An opaque
+// grayscale scan has equal RGB residuals and no alpha residual below the
+// first row. Prove this while unpacking, leaving the full input available
+// for the ordinary decoder if even the last pixel is different.
+fn gray_rows(raw: &[u8], w: usize, h: usize, dpi: f64) -> Option<Vec<u8>> {
+    use super::HEAD;
+    // On a colour cover or a cutout, usually even the first sample
+    // suffices to rule this out before allocating an extra plane.
+    let &[mode, r, g, b, a] = raw.first_chunk()?;
+    if r != g || g != b || mode == 3 || a != 255 {
+        return None;
+    }
+    let mut out = super::packet(w, h, dpi, 1)?;
+    let pixels = &mut out[HEAD..];
+    for (y, encoded) in raw.chunks_exact(4 * w + 1).enumerate() {
+        let residuals = encoded[1..].as_chunks::<4>().0;
+        let (before, tail) = pixels.split_at_mut(y * w);
+        let row = &mut tail[..w];
+        let mut bad = 0;
+        match encoded[0] {
+            2 if y > 0 => {
+                let up = &before[before.len() - w..];
+                for ((v, &[r, g, b, a]), &above) in row.iter_mut().zip(residuals).zip(up) {
+                    bad |= (r ^ g) | (g ^ b) | a;
+                    *v = above.wrapping_add(r);
+                }
+            }
+            0 | 2 => {
+                for (v, &[r, g, b, a]) in row.iter_mut().zip(residuals) {
+                    bad |= (r ^ g) | (g ^ b) | !a;
+                    *v = r;
+                }
+            }
+            // Paeth on the first row is equivalent to Sub.
+            1 | 4 if y == 0 || encoded[0] == 1 => {
+                for (i, (v, &[r, g, b, a])) in row.iter_mut().zip(residuals).enumerate() {
+                    let alpha = if i == 0 { 255 } else { 0 };
+                    bad |= (r ^ g) | (g ^ b) | (alpha ^ a);
+                    *v = r;
+                }
+                sub::<1>(row);
+            }
+            _ => return None,
+        }
+        if bad != 0 {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+#[test]
+fn mixed_gray_rows_reject_incomplete_proofs() {
+    let rows = [
+        4, 255, 255, 255, 255, 5, 5, 5, 0, 2, 1, 1, 1, 0, 254, 254, 254, 0, 0, 2, 2, 2, 255, 88,
+        88, 88, 255, 1, 4, 4, 4, 255, 12, 12, 12, 0,
+    ];
+    let packet = gray_rows(&rows, 2, 4, 96.).unwrap();
+    assert_eq!(&packet[super::HEAD..], &[255, 4, 0, 2, 2, 88, 4, 16]);
+    for i in 0..rows.len() {
+        let mut changed = rows;
+        if i % 9 == 0 {
+            changed[i] = 3;
+        } else {
+            changed[i] ^= 1;
+        }
+        assert!(gray_rows(&changed, 2, 4, 96.).is_none());
+    }
+}
+
+pub(super) fn decode<const N: usize>(bytes: &[u8], dpi: f64, compact: bool) -> Option<Vec<u8>> {
     use super::{HEAD, MAX_PIXELS};
     let format = match N {
         1 => 0,
@@ -56,7 +127,7 @@ pub(super) fn decode<const N: usize>(bytes: &[u8], dpi: f64) -> Option<Vec<u8>> 
     if !(1..=60000).contains(&w) || !(1..=60000).contains(&h) || w * h > MAX_PIXELS {
         return None;
     }
-    if N != 4 && w * h < 262144 {
+    if N != 4 && (!compact || w * h < 262144) {
         return None;
     }
     let step = N * w;
@@ -111,6 +182,13 @@ pub(super) fn decode<const N: usize>(bytes: &[u8], dpi: f64) -> Option<Vec<u8>> 
         return None;
     }
     drop(more);
+    if N == 4
+        && compact
+        && w * h >= 262144
+        && let Some(page) = gray_rows(data, w, h, dpi)
+    {
+        return Some(page);
+    }
     for y in 0..h {
         let at = y * step;
         let mode = data[at + y];
@@ -143,5 +221,9 @@ pub(super) fn decode<const N: usize>(bytes: &[u8], dpi: f64) -> Option<Vec<u8>> 
         }
     }
     out.truncate(HEAD + step * h);
-    Some(out)
+    Some(if N == 4 && compact {
+        super::compact_rgba(out)
+    } else {
+        out
+    })
 }

@@ -60,12 +60,12 @@ fn webp(bytes: &[u8], compact: bool) -> Option<Vec<u8>> {
     picture
         .write_rgba8(&mut out[HEAD..], AlphaOutput::Straight)
         .ok()?;
-    Some(if compact { opaque(out) } else { out })
+    Some(if compact { compact_rgba(out) } else { out })
 }
 
 /// Most pages saved with an alpha channel do not use it, nor any colour.
-/// Send the page only the samples it needs, a quarter or three quarters.
-fn opaque(mut packet: Vec<u8>) -> Vec<u8> {
+/// Send only the distinct channels and always keep a nontrivial alpha.
+fn compact_rgba(mut packet: Vec<u8>) -> Vec<u8> {
     use rayon::prelude::*;
     const BLOCK: usize = 16 * 1024;
     let pixels = packet[HEAD..].as_chunks::<4>().0;
@@ -76,21 +76,29 @@ fn opaque(mut packet: Vec<u8>) -> Vec<u8> {
     // The first blocks settle most cutouts and colour covers.
     let gray = |part: &[[u8; 4]]| part.iter().all(|p| p[0] == p[1] && p[1] == p[2]);
     let solid = |part: &[[u8; 4]]| part.iter().fold(255, |a, p| a & p[3]) == 255;
-    if !pixels.par_chunks(BLOCK).all(solid) {
-        return packet;
-    }
-    let channels = if pixels.par_chunks(BLOCK).all(gray) {
-        1
-    } else {
-        3
+    let channels = match (
+        pixels.par_chunks(BLOCK).all(solid),
+        pixels.par_chunks(BLOCK).all(gray),
+    ) {
+        (true, true) => 1,
+        (false, true) => 2,
+        (true, false) => 3,
+        (false, false) => return packet,
     };
     // Whole rows are not needed here. Pack independent blocks, then close
     // the gaps in the same allocation.
     let body = &mut packet[HEAD..];
     body.par_chunks_mut(4 * BLOCK).for_each(|block| {
         for i in 0..block.len() / 4 {
-            for c in 0..channels {
-                block[i * channels + c] = block[i * 4 + c];
+            let [r, g, b, a] = block[4 * i..4 * i + 4].try_into().unwrap();
+            let start = i * channels;
+            block[start] = r;
+            if channels == 2 {
+                block[start + 1] = a;
+            }
+            if channels == 3 {
+                block[start + 1] = g;
+                block[start + 2] = b;
             }
         }
     });
@@ -110,17 +118,14 @@ fn png(data: &[u8], compact: bool) -> Option<Vec<u8>> {
     let (dpi, gamma) = resolution::png(data)?;
     let compact = compact && gamma.is_none();
     let mut pixels = match data.get(24..29)? {
-        [8, 6, 0, 0, 0] => {
-            let pixels = scanlines::decode::<4>(data, dpi)?;
-            if compact { opaque(pixels) } else { pixels }
-        }
+        [8, 6, 0, 0, 0] => scanlines::decode::<4>(data, dpi, compact)?,
         [8, kind @ (0 | 2 | 4), 0, 0, 0] if compact => {
             // A colour key or an optional palette requires the regular
             // PNG reader. Never drop transparency while reducing traffic.
             match kind {
-                0 => scanlines::decode::<1>(data, dpi),
-                4 => scanlines::decode::<2>(data, dpi),
-                _ => scanlines::decode::<3>(data, dpi),
+                0 => scanlines::decode::<1>(data, dpi, true),
+                4 => scanlines::decode::<2>(data, dpi, true),
+                _ => scanlines::decode::<3>(data, dpi, true),
             }
             .or_else(|| read_png(data, dpi, true))?
         }
@@ -287,7 +292,7 @@ mod tests {
     #[test]
     fn unused_alpha_and_colour_are_dropped_before_the_transfer() {
         let (w, h) = (701u32, 433u32);
-        let make = |edit: &dyn Fn(usize, &mut [u8; 4])| {
+        let make = |filter: Filter, edit: &dyn Fn(usize, &mut [u8; 4])| {
             let pixels: Vec<u8> = (0..w * h)
                 .flat_map(|i| {
                     let v = i.wrapping_mul(2654435761).to_le_bytes()[2];
@@ -296,14 +301,7 @@ mod tests {
                     p
                 })
                 .collect();
-            let data = file(
-                w,
-                h,
-                ColorType::Rgba,
-                BitDepth::Eight,
-                Filter::Paeth,
-                &pixels,
-            );
+            let data = file(w, h, ColorType::Rgba, BitDepth::Eight, filter, &pixels);
             let full = decode(&data).unwrap();
             assert_eq!(full[HEAD..], pixels);
             let small = decode_for_view(&data, true).unwrap();
@@ -311,18 +309,34 @@ mod tests {
             (pixels, small[HEAD..].to_vec())
         };
         let last = (w * h - 1) as usize;
-        let (page, gray) = make(&|_, _| {});
-        assert!(gray.iter().eq(page.iter().step_by(4)));
-        for at in [0, 16384, 98304, last] {
-            let (page, colour) = make(&|i, p| p[1] ^= u8::from(i == at));
-            assert_eq!(colour.len(), 3 * page.len() / 4);
-            assert!(
-                page.chunks(4)
-                    .zip(colour.chunks(3))
-                    .all(|(a, b)| a[..3] == *b)
-            );
-            let (page, alpha) = make(&|i, p| p[3] -= u8::from(i == at));
-            assert_eq!(page, alpha);
+        for filter in [Filter::NoFilter, Filter::Sub, Filter::Up, Filter::Paeth] {
+            let (page, gray) = make(filter, &|_, _| {});
+            assert!(gray.iter().eq(page.iter().step_by(4)));
+            for at in [0, 16384, 98304, last] {
+                let (page, colour) = make(filter, &|i, p| p[1] ^= u8::from(i == at));
+                assert_eq!(colour.len(), 3 * page.len() / 4);
+                assert!(
+                    page.chunks(4)
+                        .zip(colour.chunks(3))
+                        .all(|(a, b)| a[..3] == *b)
+                );
+                let (page, alpha) = make(filter, &|i, p| p[3] -= u8::from(i == at));
+                assert_eq!(page.len(), alpha.len() * 2);
+                assert!(
+                    page.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(alpha.as_chunks::<2>().0)
+                        .all(|(p, a)| [p[0], p[3]] == *a)
+                );
+                let (page, rgba) = make(filter, &|i, p| {
+                    if i == at {
+                        p[3] = 0;
+                        p[2] ^= 127
+                    }
+                });
+                assert_eq!(rgba, page);
+            }
         }
     }
     #[test]
@@ -351,9 +365,9 @@ mod tests {
             ] {
                 let b = file(w, h, kind, BitDepth::Eight, filter, &samples);
                 let read = |b: &[u8]| match n {
-                    1 => scanlines::decode::<1>(b, 112.),
-                    2 => scanlines::decode::<2>(b, 112.),
-                    _ => scanlines::decode::<3>(b, 112.),
+                    1 => scanlines::decode::<1>(b, 112., true),
+                    2 => scanlines::decode::<2>(b, 112., true),
+                    _ => scanlines::decode::<3>(b, 112., true),
                 };
                 let bytes = read(&b).unwrap();
                 assert_eq!(&bytes[HEAD..], &samples);
@@ -374,7 +388,7 @@ mod tests {
             .write_image_data(&vec![47; (w * h) as usize])
             .unwrap();
         writer.finish().unwrap();
-        assert!(scanlines::decode::<1>(&b, 0.).is_none());
+        assert!(scanlines::decode::<1>(&b, 0., true).is_none());
         let img = decode_for_view(&b, true).unwrap();
         assert_eq!(img.len(), HEAD + 2 * (w * h) as usize);
         assert!(img[HEAD..].as_chunks::<2>().0.iter().all(|p| *p == [47, 0]));

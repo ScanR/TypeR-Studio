@@ -103,6 +103,26 @@ test("JPEG, PNG and WebP sources",async t=>{
       if(name.endsWith(".png")&&r.fast)assert.equal(r.raw,hash(PNG.sync.read(fs.readFileSync(path.join(dir,name))).data));
     }
   });
+  await t.test("Large RGBA scans preserve grayscale, hidden colour and the very last alpha",async()=>{
+    const width=1151,height=939,count=width*height;
+    const data=Buffer.alloc(4*count);
+    for(let i=0;i<count;i++){
+      const shade=(i*757+(i/width|0))&255;
+      data[4*i]=data[4*i+1]=data[4*i+2]=shade;
+      data[4*i+3]=255;
+    }
+    for(const mode of ["paper","edge","alpha","hidden"]){
+      const name="grayscale-"+mode+".png";
+      if(mode==="edge")data[data.length-1]=254;
+      if(mode==="alpha")for(let i=3;i<data.length;i+=4)data[i]=(i>>>6)&255;
+      if(mode==="hidden"){data[data.length-1]=0;data[data.length-2]^=127;}
+      fs.writeFileSync(path.join(dir,name),PNG.sync.write({width,height,data},{filterType:2,colorType:6}));
+      const result=await app.evaluate(name=>openPicture(name),name);
+      assert.equal(result.raw,hash(data),mode);
+      assert.ok(result.same&&result.bg,mode);
+      assert.deepEqual(result.size,[width,height]);
+    }
+  });
   await t.test("A moved original cannot overwrite the bytes captured by an earlier selection",async()=>{
     const file=path.join(dir,"standard.png");
     await app.evaluate(async()=>{
