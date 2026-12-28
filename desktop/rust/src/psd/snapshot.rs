@@ -195,8 +195,16 @@ impl Book {
                 "NotSupportedError"
             );
             let source = view.data(offset, len)?;
+            let side = if cfg!(target_os = "macos") {
+                args["side"]
+                    .as_u64()
+                    .filter(|n| *n <= 160)
+                    .unwrap_or_default() as u32
+            } else {
+                0
+            };
             shape
-                .merged(&source, count, alpha)
+                .merged(&source, count, alpha, side)
                 .context("NotSupportedError")
         })
     }

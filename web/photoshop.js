@@ -21194,7 +21194,7 @@
         // Told by the file's first bytes, before anything is decoded
         const head = new DataView(await file.slice(0, 26).arrayBuffer());
         if (head.byteLength >= 26 && head.getUint32(0) === 0x38425053) refuseIfTooLarge(head.getUint32(18), head.getUint32(14));
-        const indexed = file.metadataOnly && await window.TypeRPSD.readIndexed?.(file, name);
+        const indexed = file.metadataOnly && await window.TypeRPSD.readIndexed?.(file, name, aside ? 0 : window.TypeRApp?.thumbPixels?.());
         const read = indexed || await window.TypeRPSD.read(await file.arrayBuffer(), name, file);
         const doc = ops.addDoc(Object.assign(read, { name, path: key, handle, stamp }));
         emit("psd-opened", { doc, missing: read.missingFonts, notes: read.notes });

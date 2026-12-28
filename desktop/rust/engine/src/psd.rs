@@ -86,7 +86,7 @@ impl Image {
     // Flattened PSDs keep all row lengths together, followed by all
     // planes. Decode directly from the shared table, without moving
     // each compressed row into a separate channel allocation.
-    pub fn merged(self, source: &[u8], count: usize, alpha: bool) -> Option<Vec<u8>> {
+    pub fn merged(self, source: &[u8], count: usize, alpha: bool, preview: u32) -> Option<Vec<u8>> {
         let size = self.byte_len()?;
         let colors = if self.gray { 1 } else { 3 };
         let needed = colors + usize::from(alpha);
@@ -96,7 +96,14 @@ impl Image {
         let (mode, data) = source.split_at_checked(2)?;
         let mode = u16::from_be_bytes(mode.try_into().ok()?);
         let unit = size / 4;
-        let mut output = Vec::with_capacity(unit);
+        // The private thumbnail is optional. Its small tail must not
+        // force reallocating and copying an entire page after decoding.
+        let side = if preview <= 160 && self.bytes == 1 && self.width.max(self.height) <= 60000 {
+            preview
+        } else {
+            0
+        };
+        let mut output = Vec::with_capacity(unit + (side * side) as usize);
         let number = |i: usize| if i == colors { 3 } else { i };
         match mode {
             0 | 2 => {
@@ -147,6 +154,9 @@ impl Image {
                 self.append(&channels, &mut output)?;
             }
             _ => return None,
+        }
+        if side > 0 {
+            typer_channels::thumbnail::append_webkit(&mut output, self.width, self.height, side);
         }
         Some(output.into_flattened())
     }

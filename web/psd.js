@@ -1311,7 +1311,7 @@
     const item = listOfXmp(xmp,"studio").find(r => r?.kind === "reading" && Array.isArray(r.data?.notes));
     return item && readingData(item.data);
   };
-  const readIndexed = async (file, name) => {
+  const readIndexed = async (file, name, thumb = 0) => {
     if (!window.TypeRDesktop?.psdIndex || !file.metadataOnly) return;
     if (!await startWorker() || !workerFeatures.indexedLayers) return;
     const source = await window.TypeRDesktop.psdIndex(file).catch(() => null);
@@ -1321,10 +1321,11 @@
     try {
       const psd = await askWorker("read", { buffer, indexed: true, decoder: reader.port, directComposite: !!reader.composite }, [buffer, reader.port]);
       if (typeof psd.typerMergedAlpha === "boolean") {
-        psd.imageData = await reader.composite(psd.typerMergedAlpha, psd.width, psd.height);
+        psd.imageData = await reader.composite(psd.typerMergedAlpha, psd.width, psd.height, thumb);
         delete psd.typerMergedAlpha;
       }
       withCanvases(psd, original);
+      reader.keepPreview?.(psd.canvas);
       return await read(null, name, null, false, psd);
     } catch {
       source.abort();

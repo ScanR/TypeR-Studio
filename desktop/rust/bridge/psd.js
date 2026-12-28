@@ -218,11 +218,24 @@
         port1.postMessage({buffer:bytes.buffer},[bytes.buffer]);
       }catch{port1.postMessage({});}
     };
+    let thumbnail;
     return {port:port2,close:()=>port1.close(),
-      composite:async(alpha,w,h)=>{
-        const bytes=await call("decode/psd-merged",{...ref,alpha});
-        if(bytes.byteLength!==w*h*4)throw new DOMException("Composite","DataError");
-        return {typerImage:true,typerDecoded:true,width:w,height:h,data:new Uint8ClampedArray(bytes.buffer,bytes.byteOffset,bytes.byteLength)};
+      keepPreview(canvas){if(thumbnail&&canvas)firstThumbs.set(canvas,thumbnail);},
+      composite:async(alpha,w,h,thumb=0)=>{
+        const long=Math.max(w,h),size=w*h*4;
+        const side=platform==="mac"&&Number.isInteger(thumb)&&thumb>0&&thumb<=160&&
+          size>=4*1024*1024&&size<=64*1024*1024&&long<=60000?thumb:0;
+        const bytes=await call("decode/psd-merged",{...ref,alpha,side});
+        thumbnail=null;
+        if(bytes.byteLength!==size){
+          const tw=Math.max(1,Math.round(side*w/long)),th=Math.max(1,Math.round(side*h/long));
+          if(!side||bytes.byteLength!==size+tw*th*4)throw new DOMException("Composite","DataError");
+          // withCanvases retires the packet as soon as the full-sized
+          // pixels have been drawn. Only the small independent copy lives on.
+          const copy=new Uint8ClampedArray(bytes.buffer,bytes.byteOffset+size,tw*th*4).slice();
+          thumbnail={image:new ImageData(copy,tw,th),long,side,tw,th};
+        }
+        return {typerImage:true,typerDecoded:true,width:w,height:h,data:new Uint8ClampedArray(bytes.buffer,bytes.byteOffset,size)};
       }};
   };
   desktop.preparePsd=(psd,options,features,writer)=>{

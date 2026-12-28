@@ -1,3 +1,5 @@
+// Initial previews belong to immutable canvases from the native decoders.
+const firstThumbs=new WeakMap();
 // Rust/WebAssembly for work that must complete in the current pointer event.
 // Fetch once from the native host. Each brush instance owns its tiles, so
 // drawing a library thumbnail cannot damage a live stroke in another document.
@@ -836,7 +838,6 @@
   // A full RGBA staging buffer would hold another 32 MiB for an 8 MP
   // scan. Put about 2 MiB at a time straight from Wasm onto the page.
   // Whole rows of a page can come in several parts, from the top.
-  const firstThumbs=new WeakMap();
   let thumbRun=0;
   drawPicture=(canvas,side=0)=>{
     const {width:w,height:h}=canvas,block=Math.max(1,Math.floor(524288/w))*w;

@@ -4,6 +4,7 @@
 use rayon::prelude::*;
 
 pub mod template;
+pub mod thumbnail;
 pub const LIMIT: usize = 32 * 1024 * 1024;
 
 /// Encode one plane of a packed or interleaved row. At the start of

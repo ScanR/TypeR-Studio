@@ -228,6 +228,50 @@ test("Indexed editing of PSDs and PSBs",async t=>{
     assert.deepEqual(result.details,[2,w,h,true]);
     assert.deepEqual(result.direct,result.legacy);
   });
+  if(process.platform==="darwin")await t.test("The first PSD thumbnail matches the canvas, then yields to pixel edits",async()=>{
+    const names=[];
+    for(const [w,h,big,mode,pack] of [[1024,1536,false,3,false],[1575,1092,true,1,true],[1307,2187,false,3,true]]){
+      const name="small-"+w+(big?".psb":".psd");
+      sample(path.join(dir,name),{w,h,mode,pack,big});
+      names.push(name);
+    }
+    const result=await app.evaluate(async names=>{
+      const D=TypeRDesktop,PS=TypeRPhotoshop;
+      let compared=0,staged=0,second=0,changed=0;
+      for(const name of names){
+        const src=await D.openSource(await benchDirectory.getFileHandle(name));
+        for(const side of [20,28,44,56,132]){
+          const psd=await TypeRPSD.readIndexed(src,name,side);
+          const canvas=psd.layers[0].bitmap,ctx=canvas.getContext("2d");
+          const long=Math.max(canvas.width,canvas.height),scale=side/long;
+          const original=ctx.getImageData;
+          let reads=0;
+          ctx.getImageData=function(...args){reads++;return original.apply(this,args);};
+          try{
+            const draw=()=>{
+              const thumb=PS.newCanvas(Math.max(1,Math.round(canvas.width*scale)),Math.max(1,Math.round(canvas.height*scale)));
+              if(!D.layerThumb(thumb,canvas,0,0,long,side,null))throw Error("Missing thumbnail");
+              return thumb.getContext("2d").getImageData(0,0,thumb.width,thumb.height).data;
+            };
+            const first=draw();
+            if(!reads)staged++;
+            const check=draw();
+            second+=+(reads>0);
+            if(!first.every((v,i)=>v===check[i]))throw Error("Thumbnail changed for "+name+" at "+side);
+            compared+=first.length;
+            ctx.fillStyle="#0013ff";
+            ctx.fillRect(0,0,canvas.width,canvas.height);
+            const edited=draw();
+            if(first.some((v,i)=>v!==edited[i]))changed++;
+          }finally{ctx.getImageData=original;canvas.width=0;}
+        }
+      }
+      return {staged,compared,second,changed};
+    },names,60000);
+    t.diagnostic(JSON.stringify(result));
+    assert.equal(result.staged,15);assert.equal(result.second,15);assert.equal(result.changed,15);
+    assert.ok(result.compared>100000);
+  });
   await t.test("Reload releases pinned originals and a pending exclusive save",async()=>{
     const file=path.join(dir,"uncommitted.psd");
     fs.writeFileSync(file,layered({w,h,compression:0,alpha:false}));
