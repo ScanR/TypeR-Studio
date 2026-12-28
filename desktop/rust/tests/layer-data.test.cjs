@@ -76,6 +76,22 @@ async function layers(){
       rows[2].static=true;
       check(rows);
     }
+    // Difficult half steps can occur only a few times in a full page.
+    // They must survive a full repaint and its opacity preview exactly.
+    for(const opaque of [false,true]){
+      const background=picture(w,h),foreground=picture(w,h);
+      if(opaque){
+        const {imageData,canvas}=background;
+        for(let i=3;i<imageData.data.length;i+=4)imageData.data[i]=255;
+        canvas.getContext("2d").putImageData(imageData,0,0);
+      }
+      const base={canvas:background.canvas,x:0,y:0,alpha:1,blend:"source-over",static:true};
+      const before=changed;
+      for(const blend of ["soft-light","color-burn","color-dodge"]){
+        for(const k of [255,178,204,45])check([base,{...base,canvas:foreground.canvas,blend,alpha:k/255}]);
+        if(changed!==before)throw Error(blend+" changed "+(changed-before)+" components, opaque="+opaque);
+      }
+    }
     // Alpha rounds to 255. This layer is still the complete output.
     check([{...first[0],alpha:.99999,blend:"source-over"}]);
     return {uploads,stages,passes,worst,changed,total};
@@ -88,7 +104,7 @@ test("Straight PSD bytes and premultiplied canvases share a stack without changi
   const report=await app.evaluate(layers);
   if(!report){t.skip("WebGL 2 unavailable");return;}
   t.diagnostic(JSON.stringify(report));
-  assert.equal(report.passes,41);
+  assert.equal(report.passes,65);
   assert.equal(report.stages,12);
   assert.ok(report.uploads>=report.stages);
   assert.ok(report.worst<=1);

@@ -34,28 +34,44 @@ fn colour(p: u32, q: u32, a: u32, b: u32, mode: u32) -> u32 {
         _ => 0,
     }
 }
+// Round the associated channel once, after applying opacity. A half
+// step lost in a division can turn into a much larger change in the
+// next layer (e.g. at the edge of a colour dodge).
 #[inline]
-fn nonlinear(p: f64, q: f64, a: f64, b: f64, mode: u32) -> f64 {
-    match mode {
-        10 => {
-            let d = p / a;
-            let ramp = if q * 2. <= b {
-                d * (1. - d)
-            } else if d <= 0.25 {
-                ((16. * d - 12.) * d + 3.) * d
-            } else {
-                d.sqrt() - d
-            };
-            p * b + (2. * q - b) * a * ramp
-        }
-        11 if p == a => a * b,
-        11 if q == 0. => 0.,
-        11 => b * (a - (a - p) * b / q).max(0.),
-        12 if p == 0. => 0.,
-        12 if q == b => a * b,
-        12 => b * a.min(p * b / (b - q)),
-        _ => 0.,
+fn soft_light(p: u32, q: u32, a: u32, b: u32, k: u32) -> u8 {
+    // The p*b term in soft light cancels the corresponding part of
+    // the backdrop. All inputs are premultiplied and a is nonzero.
+    let center = p * 65025 + q * k * (255 - a);
+    if 2 * q <= b {
+        let n = center * a - (b - 2 * q) * k * p * (a - p);
+        return ((n + 65025 * a / 2) / (65025 * a)) as u8;
     }
+    let factor = (2 * q - b) * k;
+    if 4 * p <= a {
+        let ramp = p * (16 * p * p + 3 * a * (a - 4 * p));
+        let n = u64::from(center) * u64::from(a * a) + u64::from(factor) * u64::from(ramp);
+        let d = u64::from(65025 * a * a);
+        return ((n + d / 2) / d) as u8;
+    }
+    let value = f64::from(center - factor * p) + f64::from(factor) * f64::from(a * p).sqrt();
+    (value / 65025. + 0.5) as u8
+}
+#[inline]
+fn burn_dodge(base: u32, p: u32, q: u32, a: u32, b: u32, k: u32, mode: u32) -> u8 {
+    let (n, d) = if mode == 11 {
+        if p == a {
+            (a, 1)
+        } else {
+            ((a * q).saturating_sub((a - p) * b), q.max(1))
+        }
+    } else if q == b {
+        (if p == 0 { 0 } else { a }, 1)
+    } else {
+        ((p * b).min(a * (b - q)), b - q)
+    };
+    // Even the rounded numerator fits in u32: at most
+    // 255 * 65025 * 255 + 65025 * 255 / 2.
+    ((base * d + n * b * k + 65025 * d / 2) / (65025 * d)) as u8
 }
 // Nonseparable modes use the chosen luminance plus a common scale
 // times three centred channels. Clip the common scale once so that
@@ -166,10 +182,8 @@ fn merge(dst: Pixel, mut src: Pixel, mode: u32, mut k: u32, software: bool) -> P
             17 => ((p * (65025 - b * k) + q * k * a + 32512) / 65025) as u8,
             5 if software => (p + q - 2 * round(p * q)) as u8,
             6 if software => (p + q - 2 * round((p * b).min(q * a))) as u8,
-            10..=12 => {
-                let part = nonlinear(p as f64, q as f64, a as f64, b as f64, mode);
-                ((f64::from(base) + part * f64::from(k)) / 65025. + 0.5) as u8
-            }
+            10 => soft_light(p, q, a, b, k),
+            11 | 12 => burn_dodge(base, p, q, a, b, k, mode),
             _ => ((base + colour(p, q, a, b, mode) * k + 32512) / 65025) as u8,
         }
         .min(out[3]);
@@ -287,6 +301,13 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn halfway_values_round_up_before_another_layer_uses_them() {
+        let d = [204, 35, 0, 255];
+        let s = [162, 153, 0, 207];
+        assert_eq!(merge(d, s, 11, 255, false)[0], 193);
+        assert_eq!(merge(d, s, 12, 255, false)[1], 116);
     }
     #[test]
     fn burn_and_dodge_do_not_erase_a_partial_backdrop() {

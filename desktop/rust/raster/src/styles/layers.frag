@@ -16,7 +16,7 @@ int ymin(ivec3 v){return min(v.r,min(v.g,v.b));}
 int ymax(ivec3 v){return max(v.r,max(v.g,v.b));}
 int lum(ivec3 v){return 30*v.r+59*v.g+11*v.b;}
 // Wide products are only needed at rounding thresholds. GLSL ES 3.00
-// has no 64-bit integers. The second operand fits in 23 bits.
+// has no 64-bit integers. Both operands fit in 31 bits.
 uvec2 product(uint a,uint b){
   uint low=(a&65535u)*(b&65535u);
   uint mid=(a>>16)*(b&65535u)+(a&65535u)*(b>>16)+(low>>16);
@@ -54,20 +54,42 @@ uvec3 coupled(uvec3 base,uvec4 dest,uvec4 fg,uint k){
   delta*=int(k);
   return uvec3(quantize(start.r,delta.r,m,n),quantize(start.g,delta.g,m,n),quantize(start.b,delta.b,m,n));
 }
-vec3 nonlinear(vec3 p,vec3 q,float a,float b){
-  if(mode==10u){
-    vec3 d=p/a;
-    vec3 low=d*(1.-d);
-    vec3 high=mix(sqrt(d)-d,((16.*d-12.)*d+3.)*d,lessThanEqual(d,vec3(.25)));
-    return p*b+(2.*q-b)*a*mix(high,low,lessThanEqual(2.*q,vec3(b)));
+// Match layers.rs, including values within one float ulp of a half
+// step. Soft light is the only one of these modes requiring a root.
+uint softLight(uint p,uint q,uint a,uint b,uint k){
+  uint center=p*65025u+q*k*(255u-a);
+  if(2u*q<=b){
+    uint n=center*a-(b-2u*q)*k*p*(a-p);
+    return (n+65025u*a/2u)/(65025u*a);
   }
+  uint t=(2u*q-b)*k;
+  if(4u*p<=a){
+    uint ramp=p*(16u*p*p+3u*a*(a-4u*p));
+    return quantize(int(100u*center),int(100u*t),int(ramp),int(a*a));
+  }
+  uint start=center-t*p;
+  float value=(float(start)+float(t)*sqrt(float(p*a)))/65025.;
+  float low=floor(value);
+  if(abs(value-low-.5)>.00025)return uint(floor(value+.5));
+  // Compare 2*t*sqrt(p*a) with the remaining distance to a
+  // half step by squaring both sides. Both operands fit in 25 bits.
+  uint halfStep=(uint(low)*2u+1u)*65025u;
+  if(2u*start>=halfStep)return uint(low)+1u;
+  uint remaining=halfStep-2u*start;
+  uvec2 x=product(2u*t*p,2u*t*a),y=product(remaining,remaining);
+  return uint(low)+(x.x>y.x||(x.x==y.x&&x.y>=y.y)?1u:0u);
+}
+uint burnDodge(uint base,uint p,uint q,uint a,uint b,uint k){
+  uint n,d;
   if(mode==11u){
-    vec3 loss=(a-p)*b/max(q,vec3(1.));
-    vec3 burn=mix(max(a-loss,vec3(0.)),vec3(0.),equal(q,vec3(0.)));
-    return b*mix(burn,vec3(a),equal(p,vec3(a)));
+    d=max(1u,q);
+    uint loss=(a-p)*b;
+    n=p==a?a*d:max(a*q,loss)-loss;
+  }else{
+    d=max(1u,b-q);
+    n=p==0u?0u:q==b?a:min(p*b,a*d);
   }
-  vec3 lifted=mix(min(vec3(a),p*b/max(b-q,vec3(1.))),vec3(a),equal(q,vec3(b)));
-  return b*mix(lifted,vec3(0.),equal(p,vec3(0.)));
+  return (base*d+n*b*k+65025u*d/2u)/(65025u*d);
 }
 uvec3 round255(uvec3 x){return (x+127u)/255u;}
 uvec3 blend(uvec3 p,uvec3 q,uint a,uint b){
@@ -111,9 +133,10 @@ uvec4 composite(uvec4 dest,uvec4 fg){
     rgb=p+q-2u*round255(mode==5u?p*q:min(p*b,q*a));
   }else if(mode>=13u){
     rgb=coupled(base,dest,fg,k);
-  }else if(mode>=10u){
-    vec3 ink=nonlinear(vec3(p),vec3(q),float(a),float(b));
-    rgb=uvec3(max(vec3(0.),floor((vec3(base)+ink*float(k))/65025.+.5)));
+  }else if(mode==10u){
+    rgb=uvec3(softLight(p.r,q.r,a,b,k),softLight(p.g,q.g,a,b,k),softLight(p.b,q.b,a,b,k));
+  }else if(mode==11u||mode==12u){
+    rgb=uvec3(burnDodge(base.r,p.r,q.r,a,b,k),burnDodge(base.g,p.g,q.g,a,b,k),burnDodge(base.b,p.b,q.b,a,b,k));
   }else rgb=(base+blend(p,q,a,b)*k+32512u)/65025u;
   return uvec4(min(rgb,uvec3(alpha)),alpha);
 }
