@@ -9,7 +9,9 @@ test("Desktop model workers and segmentation masks",async t=>{
   const read=name=>fs.readFileSync(path.resolve(__dirname,"../../../web/"+name+".js"),"utf8");
   const adapter=read("onnx-worker").split("self.initVision = ")[1];
   if(!adapter)throw Error("Missing Wasm adapter");
-  const fixture="self.initVision = "+adapter+"\nconst prediction="+make+";\n";
+  const measured=adapter.replace("if (!api.model_segment) return;",
+    "if (!api.model_segment) return; self.workingBytes=()=>api.memory.buffer.byteLength;");
+  const fixture="self.initVision = "+measured+"\nconst prediction="+make+";\n";
   const worker=read("textmask-worker").replace('importScripts("onnx-worker.js");',fixture);
   fs.writeFileSync(path.join(dir,"textmask-worker.js"),worker+"\nself.onmessage = "+(async({data})=>{
     try{
@@ -66,6 +68,36 @@ test("Desktop model workers and segmentation masks",async t=>{
           same("after transfer",native.rgb(rgba,hole).rgb,expected);
         }
         postMessage({n});return;
+      }
+      if(tag==="stream"){
+        const {tile,boxes,proto,threshold}=prediction(32,1,true);
+        const {width:w,height:h,inputW,inputH}=tile;
+        tile.y=2;
+        const dst=new Uint8Array(w*(h+4));
+        for(let i=0;i<dst.length;i+=7)dst[i]=23;
+        const expected=dst.slice();
+        same("no survivors",native.detect(dst,w,tile,boxes,proto,2,1,null),0);
+        same("unchanged",expected,dst);
+        const ref=blocksOf(boxes,proto,threshold,1,inputW,inputH);
+        const hits=paint(expected,w,tile,ref,null);
+        same("hits",native.detect(dst,w,tile,boxes,proto,threshold,1,null),hits);
+        same("full-width tile",expected,dst);
+        const scratch=self.workingBytes(),source=boxes.data.byteLength+proto.data.byteLength;
+        postMessage({scratch,source,hits});return;
+      }
+      if(tag==="crowded"){
+        // The two overlapping boxes exceed the working set for streamed
+        // projections. No pixel from that attempt may reach the caller.
+        const boxes={dims:[1,6,2],data:Float32Array.from([336,624,480,480,672,672,960,960,1,1,1,-1])};
+        const proto={dims:[1,1,1024,1024],data:new Float32Array(1024*1024)};
+        for(let i=0;i<proto.data.length;i++)proto.data[i]=(i%11)-5;
+        const tile={x:1,y:3,width:120,height:120,inputW:960,inputH:960,padX:0,padY:0,sx:8,sy:8};
+        const mask=new Uint8Array(127*124).fill(17),target=mask.slice();
+        const ref=blocksOf(boxes,proto,.3,1,960,960);
+        const hits=paint(target,127,tile,ref,null);
+        same("overlap count",native.detect(mask,127,tile,boxes,proto,.3,1,null),hits);
+        same("overlap mask",target,mask);
+        postMessage({hits});return;
       }
       if(tag==="screen"){
         const w=800,h=1392,rgba=new Uint8ClampedArray(w*h*4);
@@ -140,6 +172,15 @@ test("Desktop model workers and segmentation masks",async t=>{
     });
   });
   const run=args=>app.evaluate(q=>runTest(q),args);
+  await t.test("one prototype plane at a time, including a full-width mask with nonzero rows above and below",async()=>{
+    const {scratch,source,hits}=await run({tag:"stream"});
+    assert.ok(hits>0);
+    t.diagnostic(JSON.stringify({scratch,source,hits}));
+    assert.ok(scratch<source,"the worker must not retain an entire second prediction");
+  });
+  await t.test("fall back before overlapping prototypes exhaust the projection budget",async()=>{
+    assert.equal((await run({tag:"crowded"})).hits,2);
+  });
   await t.test("screened pages keep the contrast pass in a worker",async()=>{
     const {pages}=await run({tag:"screen"});
     assert.equal(pages.length,2);

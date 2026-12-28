@@ -75,6 +75,7 @@ struct Model {
     count: usize,
     tile: [f64; 8],
     frame: Frame,
+    projection: project::Projection,
     indices: Vec<u32>,
     meta: Vec<f64>,
 }
@@ -172,6 +173,35 @@ pub extern "C" fn model_restore(grey: u32) -> u32 {
 pub extern "C" fn model_tile() -> *mut f64 {
     with(|s| s.tile.as_mut_ptr())
 }
+#[unsafe(no_mangle)]
+pub extern "C" fn model_project(
+    n: usize,
+    classes: usize,
+    channels: usize,
+    pw: usize,
+    ph: usize,
+    threshold: f64,
+) -> i32 {
+    with(|s| {
+        s.projection
+            .begin(
+                &s.weights[..s.count],
+                [n, classes, channels, pw, ph],
+                threshold,
+                Tile::checked(s.tile),
+            )
+            .map_or(-1, |n| n as i32)
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn model_channel() -> bool {
+    with(|s| s.projection.apply(&s.weights[..s.count]).is_some())
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn model_finish() -> i32 {
+    with(|s| s.projection.finish(&mut s.frame).map_or(-1, |n| n as i32))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn model_segment(
     n: usize,

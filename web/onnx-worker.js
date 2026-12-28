@@ -229,25 +229,55 @@ self.initVision = (module) => {
       if (fields !== 4 + classes + channels || !(boxes.data instanceof Float32Array) || !(proto.data instanceof Float32Array) ||
           fields * n !== boxes.data.length || ph * pw * channels !== proto.data.length) return;
       const count = boxes.data.length + proto.data.length;
-      const start = api.model_values(count);
+      // Select the boxes first, then reuse the same storage for one
+      // coefficient row and its corresponding prototype plane. Leave
+      // enough score rows for either the one- or four-class model.
+      const inputs = (4 + classes) * n, area = pw * ph;
+      const stream = api.model_project && count >= 131072 && count <= 16 * 1024 * 1024;
+      const capacity = stream ? Math.max(inputs, n + area, Math.min(8 * n, count)) : count;
+      const start = api.model_values(capacity);
       if (!start) return;
       const { x, y, width: w, height: h } = tile;
       if (!blocks) {
         const at = api.model_bytes(w * h);
         if (!at) return;
         const dst = bytes(at, w * h);
-        for (let j = 0, i = y * stride + x; j < h; j++, i += stride) dst.set(mask.subarray(i, i + w), j * w);
+        if (w === stride && x === 0) dst.set(mask.subarray(y * stride, (y + h) * stride));
+        else for (let j = 0, i = y * stride + x; j < h; j++, i += stride) dst.set(mask.subarray(i, i + w), j * w);
       }
-      const values = floats(start, count);
-      values.set(boxes.data);
-      values.set(proto.data, boxes.data.length);
       tileIn(tile);
-      const found = api.model_segment(n, classes, channels, pw, ph, threshold);
+      let found = -1;
+      if (stream) {
+        floats(start, inputs).set(boxes.data.subarray(0, inputs));
+        found = api.model_project(n, classes, channels, pw, ph, threshold);
+        if (found === 0) return 0;
+        if (found > 0) {
+          const values = floats(start, capacity);
+          for (let i = 0; i < channels; i++) {
+            const offset = inputs + n * i;
+            values.set(boxes.data.subarray(offset, offset + n));
+            values.set(proto.data.subarray(area * i, area * (i + 1)), n);
+            if (!api.model_channel()) return;
+          }
+          found = api.model_finish();
+          if (found < 0) return;
+        }
+      }
+      if (found < 0) {
+        // Small tensors, older kernels and unusually large overlapping masks.
+        const addr = stream ? api.model_values(count) : start;
+        if (!addr) return;
+        const values = floats(addr, count);
+        values.set(boxes.data);
+        values.set(proto.data, boxes.data.length);
+        found = api.model_segment(n, classes, channels, pw, ph, threshold);
+      }
       if (found < 0) return;
       if (blocks) readBoxes(tile, blocks);
       else {
         const src = bytes(api.model_data(), w * h);
-        for (let j = 0; j < h; j++) mask.set(src.subarray(j * w, (j + 1) * w), (y + j) * stride + x);
+        if (w === stride && x === 0) mask.set(src, y * stride);
+        else for (let j = 0; j < h; j++) mask.set(src.subarray(j * w, (j + 1) * w), (y + j) * stride + x);
       }
       return found;
     },
