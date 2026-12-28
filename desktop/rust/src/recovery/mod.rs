@@ -78,6 +78,9 @@ fn load(path: &Path, limit: usize) -> Result<Vec<u8>> {
     );
     Ok(fs::read(path)?)
 }
+fn decode_block(path: &Path) -> Result<Vec<u8>> {
+    unpack(&load(path, CHUNK + 5)?, CHUNK)
+}
 fn wrap(head: &Head, bytes: &[u8]) -> Result<Vec<u8>> {
     let json = serde_json::to_vec(head)?;
     ensure!(json.len() <= EXTERNAL, "Too many references");
@@ -210,11 +213,9 @@ impl Store {
         let key = digest(bytes);
         let file = self.block(&key);
         let exists = file.try_exists()?;
-        // Never reuse a damaged block, even if its name is correct.
-        let hit = exists
-            && self
-                .read_block(&key)
-                .is_ok_and(|original| original == bytes);
+        // Compare every decoded byte against the data we just hashed.
+        // An ordinary read still verifies the digest independently.
+        let hit = exists && decode_block(&file).is_ok_and(|original| original == bytes);
         let encoded = (!hit).then(|| pack(bytes, rgba));
         let mut s = self.state.lock().unwrap();
         s.check(epoch)?;
@@ -228,7 +229,7 @@ impl Store {
     }
     fn read_block(&self, key: &str) -> Result<Vec<u8>> {
         ensure!(valid_hash(key), "Invalid recovery key");
-        let out = unpack(&load(&self.block(key), CHUNK + 5)?, CHUNK)?;
+        let out = decode_block(&self.block(key))?;
         ensure!(digest(&out) == key, "Damaged recovery data");
         Ok(out)
     }

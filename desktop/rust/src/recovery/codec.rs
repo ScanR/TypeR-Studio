@@ -14,17 +14,29 @@ const GREY: u8 = 1;
 const DEFLATE: u8 = 2;
 const HEADER: usize = 5;
 
+// Accumulate differences within each block so the compiler can check
+// multiple pixels at once. Stop on the first colored or translucent block.
+fn opaque_gray(src: &[u8]) -> bool {
+    let (bulk, tail) = src.as_chunks::<1024>();
+    let (rest, bytes) = tail.as_chunks::<4>();
+    bytes.is_empty()
+        && bulk.iter().all(|block| {
+            block
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .fold(0, |bad, &[r, g, b, a]| bad | (r ^ g) | (b ^ g) | !a)
+                == 0
+        })
+        && rest
+            .iter()
+            .all(|&[r, g, b, a]| a == 255 && r == g && g == b)
+}
+
 pub(super) fn pack(src: &[u8], rgba: bool) -> Vec<u8> {
     let mut gray = Vec::<u8>::new();
     let mut mode = 0;
-    let input = if rgba
-        && src.len().is_multiple_of(4)
-        && src
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|p| p[3] == 255 && p[0] == p[1] && p[1] == p[2])
-    {
+    let input = if rgba && opaque_gray(src) {
         mode = GREY;
         gray.extend(src.as_chunks::<4>().0.iter().map(|p| p[0]));
         &gray
@@ -71,9 +83,26 @@ pub(super) fn unpack(stored: &[u8], limit: usize) -> Result<Vec<u8>> {
         raw[..size].copy_from_slice(&stored[HEADER..]);
     }
     if gray {
-        for i in (0..size).rev() {
-            let v = raw[i];
-            raw[4 * i..][..4].copy_from_slice(&[v, v, v, 255]);
+        let mut end = size;
+        // Expand in place from the end. The last three quarters can be
+        // read and written in disjoint slices. Store a full RGBA word for
+        // each gray value, then repeat with the remaining prefix.
+        while end >= 32 {
+            let first = end.div_ceil(4);
+            let (src, dst) = raw.split_at_mut(4 * first);
+            for (p, &x) in dst[..4 * (end - first)]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(&src[first..end])
+            {
+                *p = (0xff00_0000 | (u32::from(x) * 0x0001_0101)).to_le_bytes();
+            }
+            end = first;
+        }
+        for i in (0..end).rev() {
+            let x = raw[i];
+            raw[4 * i..][..4].copy_from_slice(&[x, x, x, 255]);
         }
     }
     Ok(raw)
@@ -82,6 +111,30 @@ pub(super) fn unpack(stored: &[u8], limit: usize) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gray_runs_keep_every_channel_and_tail() {
+        let mut pixels = [91u8, 91, 91, 255].repeat(259);
+        assert!(opaque_gray(&pixels));
+        for i in 0..pixels.len() {
+            pixels[i] ^= 1 << (i % 8);
+            assert!(!opaque_gray(&pixels));
+            pixels[i] ^= 1 << (i % 8);
+        }
+        for n in 0u32..=1025 {
+            let original = (0..n)
+                .map(|i| (i.wrapping_mul(151) ^ (i >> 3)) as u8)
+                .collect::<Vec<_>>();
+            let mut stored = vec![GREY];
+            stored.extend_from_slice(&(n * 4).to_le_bytes());
+            stored.extend_from_slice(&original);
+            let restored = unpack(&stored, CHUNK).unwrap();
+            assert_eq!(restored.len(), n as usize * 4);
+            for (p, &x) in restored.as_chunks::<4>().0.iter().zip(&original) {
+                assert_eq!(*p, [x, x, x, 255]);
+            }
+        }
+    }
+
     #[test]
     fn exact_even_for_hidden_rgb_and_half_pixels() {
         for n in [0, 1, 7, 64, 1000, 65537, 1234567] {
