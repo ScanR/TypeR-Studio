@@ -14,7 +14,7 @@ module.exports=async function scale(){
     const doc=ops.addDoc({name:"resize.png",path:"new://resize-"+name,width:w,height:h,resolution:72,layers:[layer]});
     // The page was opened long before the command in a real session. Let
     // each graphics process finish storing it, as `transform` does too.
-    await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,150)));
+    await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,650)));
     try{
       const at=performance.now();
       ops.resizeImage(nw,nh,300);

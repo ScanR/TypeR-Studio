@@ -22,7 +22,7 @@ async function run(name,index){
       bytes+=fs.statSync(file).size;
     }
     await prepare(app,name,folder);
-    await wait(900);
+    await wait(2300);
     const before=app.memory();
     if(before.processes.some(p=>p.uncertain)||before.processes.length<4)throw Error("Process tree");
     stop=await monitor(before.processes.map(p=>p.pid));

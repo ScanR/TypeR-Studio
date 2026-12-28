@@ -66,11 +66,14 @@ const desktop = {
       send("ready");
       setTimeout(()=>desktop.rehearse?.().catch(console.warn));
     });
-    // The first command on a page should be as fast as the next ones.
+    // The first command on a page should be as fast as the next ones. Get
+    // ready once the editor has been quiet for a moment, never during the
+    // opening of a page.
+    let quiet;
     const stop=window.TypeRPhotoshop?.on?.(()=>{
       if(!window.TypeRPhotoshop.app.docs.length)return;
-      stop?.();
-      setTimeout(()=>desktop.preparePage?.(),50);
+      clearTimeout(quiet);
+      quiet=setTimeout(()=>{stop?.();desktop.preparePage?.();},400);
     });
   },
   setMenu:model=>send("menu",model),

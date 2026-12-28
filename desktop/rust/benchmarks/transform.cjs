@@ -19,7 +19,7 @@ module.exports=async function transform(drag=false){
     const layer={id:71234,kind:"raster",name:"base",visible:true,opacity:1,blend:"normal",isBackground:false,
       bitmap,dx:0,dy:0,left:0,top:0};
     const doc=ops.addDoc({name:"angle.png",path:"new://transform-"+name,width:w,height:h,resolution:72,layers:[layer]});
-    await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,150)));
+    await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,650)));
     try{
       const stats={};
       if(drag){

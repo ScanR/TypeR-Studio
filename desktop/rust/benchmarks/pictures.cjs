@@ -16,7 +16,7 @@ async function run(name,index,model){
     const build=name==="reference"?"rust":name;
     app=await start(build,work.profile);
     await prepare(app,build,dir);
-    await wait(850);
+    await wait(2300);
     const mem=app.memory();
     if(mem.processes.some(p=>p.uncertain)||mem.processes.length<4)throw Error("Invalid sample, check process ownership");
     stop=await monitor(mem.processes.map(p=>p.pid));

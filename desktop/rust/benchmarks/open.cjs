@@ -46,7 +46,7 @@ async function run(name,index,model){
     for(const format of names)fs.linkSync(path.join(model,filename(format)),path.join(folder,filename(format)));
     app=await start(name==="reference"?"rust":name,temp.profile);
     await prepare(app,name==="reference"?"rust":name,folder);
-    await wait(1000);
+    await wait(2300);
     const mem=app.memory();
     if(mem.processes.some(p=>p.uncertain)||mem.processes.length<4)throw Error("Invalid sample, check process ownership");
     stop=await monitor(mem.processes.map(p=>p.pid));

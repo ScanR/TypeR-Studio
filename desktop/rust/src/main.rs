@@ -146,15 +146,18 @@ fn deliver(studio: &Studio, view: &WebView, paths: &mut Vec<PathBuf>) {
     }
 }
 
-/// Two settings of the page's JavaScript engine, read once when its process
-/// starts. The first lets the editor share memory with its own threads.
-/// The second bounds the garbage kept between two collections, which the
-/// engine otherwise sizes on all the memory of the machine. An engine which
-/// ignores them only loses that: the kernels then stay on one thread.
+/// Settings of the page's JavaScript engine, read once when its process
+/// starts. The first lets the editor share memory with its own threads. The
+/// second bounds the garbage kept between two collections, which the engine
+/// otherwise sizes on all the memory of the machine. The last is the number
+/// of kernels whose bounds are checked by the processor: past it, four by
+/// default, the same code runs three times slower. An engine which ignores
+/// them only loses that, and the kernels then stay on one thread.
 #[cfg(not(windows))]
-const ENGINE: [(&str, &str); 2] = [
+const ENGINE: [(&str, &str); 3] = [
     ("JSC_useSharedArrayBuffer", "1"),
     ("JSC_forceRAMSize", "8589934592"),
+    ("JSC_maxNumWasmFastMemories", "32"),
 ];
 #[cfg(target_os = "linux")]
 fn tune_engine() {

@@ -34,6 +34,7 @@ function leaves(value,trail,type,visit){
 const STEPS=[
   [/^editor\/channels (rgb|gray)\.(prepare|worker)Ms$/,"$1.ms"],
   [/^editor\/contours (layout|paint|recolor)Ms$/,"ms"],
+  [/^editor\/columns (fonts|layout|render|update)Ms$/,"ms"],
   [/^editor\/packets (save|read)Ms$/,"ms"],
   [/^editor\/hyphen (load)?Ms$/i,"totalMs"],
   [/^editor\/(scale|transform|drag) (\w+)\.submitMs$/,"$2.ms"],

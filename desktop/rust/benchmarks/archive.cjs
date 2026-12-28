@@ -57,7 +57,7 @@ async function run(name,index){
     const {folder,target,bytes}=fixtures(tmp);
     app=await start(name,tmp.profile);
     await prepare(app,name,folder);
-    await wait(1000);
+    await wait(2300);
     const mem=app.memory();
     if(mem.processes.some(p=>p.uncertain)||mem.processes.length<4)throw Error("Invalid sample, check process ownership");
     stop=await monitor(mem.processes.map(p=>p.pid));
