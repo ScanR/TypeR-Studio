@@ -290,7 +290,9 @@ fn bilinear(above: &[u8], below: &[u8], x: &Weights, f: u32) -> u8 {
 // two reduced rows. Do the horizontal interpolation only once per row.
 fn expand(data: &[u8], w: usize, h: usize, dst: &mut [Pixel], nw: usize, nh: usize, ratio: f64) {
     let xx = axis(w, nw, ratio, 1);
-    let mut rows = [vec![0u32; nw], vec![0u32; nw]];
+    // Each horizontal value is in [0, 255 * 256]. Widen for the
+    // vertical interpolation only, after reading the two rows.
+    let mut rows = [vec![0u16; nw], vec![0u16; nw]];
     let mut current = [usize::MAX; 2];
     let stride = w + 2;
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -307,7 +309,8 @@ fn expand(data: &[u8], w: usize, h: usize, dst: &mut [Pixel], nw: usize, nh: usi
             #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
             let from = 0;
             for (value, x) in rows[slot].iter_mut().zip(&xx).skip(from) {
-                *value = u32::from(src[x.before]) * (256 - x.f) + u32::from(src[x.after]) * x.f;
+                *value =
+                    (u32::from(src[x.before]) * (256 - x.f) + u32::from(src[x.after]) * x.f) as u16;
             }
             current[slot] = k;
         }
@@ -318,7 +321,7 @@ fn expand(data: &[u8], w: usize, h: usize, dst: &mut [Pixel], nw: usize, nh: usi
         #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
         let processed = 0;
         for i in processed..nw {
-            let v = a[i] * (256 - y.f) + b[i] * y.f;
+            let v = u32::from(a[i]) * (256 - y.f) + u32::from(b[i]) * y.f;
             let fixed = (v + 2048) >> 12;
             out[i] = [0, 0, 0, ((fixed + 8 - u32::from(fixed > 2040)) >> 4) as u8];
         }

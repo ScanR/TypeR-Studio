@@ -223,32 +223,49 @@ impl Footprints {
         }
         blocks.len() * step
     }
-    pub(super) fn widen(blocks: &[Self], row: &[u8], dst: &mut [u32]) -> usize {
+    pub(super) fn widen(blocks: &[Self], row: &[u8], dst: &mut [u16]) -> usize {
         for (out, block) in dst.as_chunks_mut::<8>().0.iter_mut().zip(blocks) {
             let val = block.sample(row);
-            // The chunk holds exactly eight u32 values.
-            unsafe {
-                v128_store(out.as_mut_ptr().cast(), u32x4_extend_low_u16x8(val));
-                v128_store(out.as_mut_ptr().add(4).cast(), u32x4_extend_high_u16x8(val));
-            }
+            // The chunk holds exactly eight u16 values.
+            unsafe { v128_store(out.as_mut_ptr().cast(), val) }
         }
         blocks.len() * 8
     }
 }
-pub(super) fn combine(a: &[u32], b: &[u32], dst: &mut [super::Pixel], f: u32) -> usize {
-    let end = dst.len() / 4 * 4;
+pub(super) fn combine(a: &[u16], b: &[u16], dst: &mut [super::Pixel], f: u32) -> usize {
+    let end = dst.len() / 8 * 8;
     assert!(end <= a.len() && end <= b.len());
-    let weight = u32x4_splat(f);
-    let left = u32x4_splat(256 - f);
+    let weight = u16x8_splat(f as u16);
+    let left = u16x8_splat((256 - f) as u16);
+    let render = |mix| {
+        // Fold the rounding to 4 fractional bits and the final rounding
+        // into one addition. Above 2040 the final bias is 7 instead of 8.
+        const HALF: u32 = 1 << 11;
+        let high = u32x4_gt(mix, u32x4_splat((2041 << 12) - HALF - 1));
+        let bias = v128_bitselect(
+            u32x4_splat(HALF + (7 << 12)),
+            u32x4_splat(HALF + (8 << 12)),
+            high,
+        );
+        // Keep only bits 16..23, at the alpha position of each pixel.
+        v128_and(u32x4_shl(u32x4_add(mix, bias), 8), u32x4_splat(0xff000000))
+    };
+    // Two eight-sample rows and eight output pixels fit by construction.
     unsafe {
-        for i in (0..end).step_by(4) {
+        for i in (0..end).step_by(8) {
             let previous = v128_load(a.as_ptr().add(i).cast());
             let next = v128_load(b.as_ptr().add(i).cast());
-            let mix = u32x4_add(u32x4_mul(previous, left), u32x4_mul(next, weight));
-            let x = u32x4_shr(u32x4_add(mix, u32x4_splat(2048)), 12);
-            let bias = u32x4_add(u32x4_splat(8), u32x4_gt(x, u32x4_splat(2040)));
-            let alpha = u32x4_shl(u32x4_shr(u32x4_add(x, bias), 4), 24);
-            v128_store(dst.as_mut_ptr().add(i).cast(), alpha);
+            let lo = u32x4_add(
+                u32x4_extmul_low_u16x8(previous, left),
+                u32x4_extmul_low_u16x8(next, weight),
+            );
+            let hi = u32x4_add(
+                u32x4_extmul_high_u16x8(previous, left),
+                u32x4_extmul_high_u16x8(next, weight),
+            );
+
+            v128_store(dst.as_mut_ptr().add(i).cast(), render(lo));
+            v128_store(dst.as_mut_ptr().add(i + 4).cast(), render(hi));
         }
     }
     end
