@@ -132,6 +132,20 @@ struct Plane {
     len: usize,
 }
 impl Plane {
+    fn opaque(w: usize, h: usize, large: bool, planar: bool) -> Self {
+        let mut row = Vec::new();
+        pack::<1>(&vec![255; w], 0, &mut row, planar);
+        let width = if large { 4 } else { 2 };
+        let count = (row.len() as u32).to_be_bytes();
+        let data = Stripe {
+            counts: count[4 - width..].repeat(h),
+            runs: row.repeat(h),
+        };
+        Self {
+            stripes: vec![data],
+            len: (width + row.len()) * h,
+        }
+    }
     fn new<const STEP: usize>(
         raw: &[u8],
         w: usize,
@@ -149,9 +163,17 @@ impl Plane {
         let chunks = raw.chunks(band);
         let stripes = chunks
             .map(|pixels| {
+                // Reserve a literal run per 128 bytes on the native threads.
+                // Sparse planes touch just the pages they use. Wasm shares
+                // one growing heap with all the worker's other layers.
+                let room = if cfg!(feature = "parallel") {
+                    (w + w.div_ceil(128) + 1) * (pixels.len() / row)
+                } else {
+                    pixels.len() / (STEP * 3) + 32
+                };
                 let mut s = Stripe {
                     counts: Vec::with_capacity(width * pixels.len() / row),
-                    runs: Vec::with_capacity(pixels.len() / (STEP * 3) + 32),
+                    runs: Vec::with_capacity(room),
                 };
                 for line in pixels.chunks_exact(row) {
                     let before = s.runs.len();
@@ -279,7 +301,6 @@ pub fn bounds(rgba: &[u8], w: usize, h: usize) -> Option<[usize; 4]> {
 
 fn convert(slice: &mut [u8], options: Settings) -> (bool, bool) {
     let composite = options.target == Target::Composite;
-    let layer = options.target == Target::Layer;
     let pixels = slice.as_chunks_mut::<4>().0;
     // Most scans are opaque. Checking the channels first lets a complete
     // stripe skip the scalar matte and luminance conversions.
@@ -292,7 +313,6 @@ fn convert(slice: &mut [u8], options: Settings) -> (bool, bool) {
     }
     let gray = spread & 0xffff == 0;
     let transparent = opacity >> 24 != 255;
-    let alpha = layer || transparent;
     if (options.gray && !gray) || (composite && transparent) {
         for px in pixels {
             let [r, g, b, a] = *px;
@@ -315,12 +335,30 @@ fn convert(slice: &mut [u8], options: Settings) -> (bool, bool) {
             }
         }
     }
-    (gray, alpha)
+    (gray, transparent)
 }
 /// The 36-byte little-endian transfer header contains the channel
 /// count, four lengths and a cropped [left,top,width,height] rectangle.
 /// The PSD bytes that follow use big-endian PackBits row lengths.
 pub fn encode(w: usize, h: usize, raw: &mut [u8], options: Settings) -> Option<Vec<u8>> {
+    encode_buffer(w, h, raw, options, |_| Vec::new())
+}
+
+/// The native bridge owns the request. Once every row has been encoded
+/// the original RGBA bytes can hold the finished channel packet.
+#[cfg(feature = "parallel")]
+pub fn encode_owned(w: usize, h: usize, raw: Vec<u8>, options: Settings) -> Option<Vec<u8>> {
+    encode_buffer(w, h, raw, options, std::convert::identity)
+}
+
+fn encode_buffer<B: AsMut<[u8]>>(
+    w: usize,
+    h: usize,
+    mut input: B,
+    options: Settings,
+    take: fn(B) -> Vec<u8>,
+) -> Option<Vec<u8>> {
+    let raw = input.as_mut();
     if w == 0
         || h == 0
         || w > 300_000
@@ -343,7 +381,7 @@ pub fn encode(w: usize, h: usize, raw: &mut [u8], options: Settings) -> Option<V
         [0, 0, w, h]
     };
     if w == 0 || h == 0 {
-        return Some(container(&[], [left, top, w, h], false));
+        return Some(container(&[], [left, top, w, h], false, Vec::new()));
     }
     if left != 0 || top != 0 || w != stride {
         for y in 0..h {
@@ -354,7 +392,7 @@ pub fn encode(w: usize, h: usize, raw: &mut [u8], options: Settings) -> Option<V
     let raw = &mut raw[..w * h * 4];
     let composite = target == Target::Composite;
     let mask = target == Target::Mask;
-    let (gray, alpha) = if mask {
+    let (gray, transparent) = if mask {
         (true, false)
     } else {
         #[cfg(feature = "parallel")]
@@ -366,6 +404,7 @@ pub fn encode(w: usize, h: usize, raw: &mut [u8], options: Settings) -> Option<V
         let stats = convert(raw, options);
         stats
     };
+    let alpha = transparent || target == Target::Layer;
     let one_channel = mono || mask;
     #[cfg(feature = "parallel")]
     let channels = (0..4).into_par_iter();
@@ -375,6 +414,8 @@ pub fn encode(w: usize, h: usize, raw: &mut [u8], options: Settings) -> Option<V
         .map(|c| {
             if (c == 3 && !alpha) || ((one_channel || gray) && (c == 1 || c == 2)) {
                 Some(None)
+            } else if c == 3 && !transparent {
+                Some(Some(Plane::opaque(w, h, large, mono)))
             } else {
                 Plane::new::<4>(raw, w, h, c, large, mono && !mask).map(Some)
             }
@@ -392,11 +433,24 @@ pub fn encode(w: usize, h: usize, raw: &mut [u8], options: Settings) -> Option<V
         .iter()
         .map(|&i| planes[i].as_ref().or(planes[0].as_ref()).unwrap())
         .collect::<Vec<_>>();
-    Some(container(&ordered, [left, top, w, h], composite))
+    Some(container(
+        &ordered,
+        [left, top, w, h],
+        composite,
+        take(input),
+    ))
 }
 
-fn container(ordered: &[&Plane], bounds: [usize; 4], composite: bool) -> Vec<u8> {
-    let mut out = Vec::with_capacity(36 + ordered.iter().map(|p| p.len).sum::<usize>());
+fn container(ordered: &[&Plane], bounds: [usize; 4], composite: bool, mut out: Vec<u8>) -> Vec<u8> {
+    let size = 36 + ordered.iter().map(|p| p.len).sum::<usize>();
+    // A mostly transparent layer or a tiny crop must not pin the whole
+    // input page for the lifetime of a direct save.
+    if size > out.capacity() || size * 2 < out.capacity() {
+        drop(out);
+        out = Vec::with_capacity(size);
+    } else {
+        out.clear();
+    }
     out.extend_from_slice(&(ordered.len() as u32).to_le_bytes());
     for plane in ordered {
         out.extend_from_slice(&(plane.len as u32).to_le_bytes());
@@ -453,18 +507,7 @@ pub fn opaque_gray(
     let alpha = if target == Target::Layer {
         // A fully opaque layer outside the background still owns a
         // transparency channel. All its rows are identical.
-        let mut row = Vec::new();
-        pack::<1>(&vec![255; w], 0, &mut row, planar);
-        let width = if large { 4 } else { 2 };
-        let count = (row.len() as u32).to_be_bytes();
-        let data = Stripe {
-            counts: count[4 - width..].repeat(h),
-            runs: row.repeat(h),
-        };
-        Some(Plane {
-            stripes: vec![data],
-            len: (width + row.len()) * h,
-        })
+        Some(Plane::opaque(w, h, large, planar))
     } else {
         None
     };
@@ -473,7 +516,7 @@ pub fn opaque_gray(
         .iter()
         .chain(std::iter::repeat_n(&base, n))
         .collect::<Vec<_>>();
-    Some(container(&ordered, [0, 0, w, h], composite))
+    Some(container(&ordered, [0, 0, w, h], composite, Vec::new()))
 }
 
 #[cfg(test)]
@@ -570,6 +613,53 @@ mod tests {
                         let compact = opaque_gray(w, h, &source, settings, false).unwrap();
                         let expected = encode(w, h, raw.as_flattened_mut(), settings).unwrap();
                         assert!(compact == expected, "{w} {target:?} {large} {gray}");
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    #[cfg(feature = "parallel")]
+    fn owned_input_reuses_dense_pixels_without_pinning_an_entire_cropped_page() {
+        let w = 453;
+        let h = 377;
+        let mut seed = 0x422db46fu32;
+        let dense = (0..w * h)
+            .flat_map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let [r, g, b, _] = seed.to_le_bytes();
+                [r, g, b, 255]
+            })
+            .collect::<Vec<_>>();
+        for target in [
+            Target::Layer,
+            Target::Background,
+            Target::Composite,
+            Target::Mask,
+        ] {
+            for large in [false, true] {
+                for gray in [false, true] {
+                    let settings = Settings {
+                        target,
+                        large,
+                        gray,
+                        trim: true,
+                    };
+                    for crop in [false, true] {
+                        let mut pixels = dense.clone();
+                        if crop {
+                            pixels[4 * w..].fill(0);
+                        }
+                        let expected = encode(w, h, &mut pixels.clone(), settings).unwrap();
+                        let start = pixels.as_ptr();
+                        let out = encode_owned(w, h, pixels, settings).unwrap();
+                        assert_eq!(out, expected);
+                        if !crop && !gray && target != Target::Mask {
+                            assert_eq!(out.as_ptr(), start);
+                        }
+                        if crop && matches!(target, Target::Layer | Target::Background) {
+                            assert!(out.capacity() <= out.len() * 2);
+                        }
                     }
                 }
             }

@@ -42,6 +42,7 @@ test("Streaming host-compressed channels into the PSD worker",async t=>{
           const desktop={};
           Function("desktop","call","compactCanvas",code)(desktop,call,null);
           const codec=desktop.preparePsd(job.psd,job.options);
+          const inputs=[job.psd,job.psd.children[0]].map(node=>node.imageData.data.buffer);
           const scheduled=[await codec.add(job.psd,transfers,-1),await codec.add(job.psd.children[0],transfers,0)];
           if(!scheduled.every(Boolean))throw Error("image was not sent to host");
           if(mode==="none")await codec.finish();
@@ -63,6 +64,8 @@ test("Streaming host-compressed channels into the PSD worker",async t=>{
           await new Promise(resolve=>setTimeout(resolve,4));
           releases.get("composite")();
           const tested=await saving;
+          if(inputs.some((buffer,i)=>!!buffer.byteLength!==(mode==="none"||mode==="first"&&i===0)))
+            throw Error("snapshot lifetime "+mode);
           if((tested.overlapped||0)!==(stream?.count||0)||tested.packed!==14)throw Error("incomplete "+[mode,tested.packed,tested.overlapped]);
           const result=tested.result;
           if(result.length!==reference.length||!result.every((v,i)=>v===reference[i]))throw Error("channel difference "+JSON.stringify({spec,mode}));

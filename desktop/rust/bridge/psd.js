@@ -200,6 +200,12 @@
       tasks.delete(job);queued-=data.byteLength;
       if(job.deliver){
         job.deliver(packet?{typerChannels:packet}:{imageData:image},packet?.buffer||data.buffer);
+        // stream() hands the snapshot to the worker. On a retry it
+        // already travels through the port. On success only the packet
+        // travels, so release the uncompressed allocation here.
+        if(packet&&job.exclusive&&data.byteLength){
+          try{structuredClone(null,{transfer:[data.buffer]});}catch{ /* Collected normally. */ }
+        }
       }else if(packet){
         transfer.push(packet.buffer);
         delete node.imageData;
@@ -220,6 +226,9 @@
         let next=0,pending=count;
         for(const job of tasks){
           const id=next++;
+          const buffer=job.image.data.buffer;
+          job.exclusive=!transfer.includes(buffer)&&
+            !Array.from(tasks).some(other=>other!==job&&other.image.data.buffer===buffer);
           delete job.node.imageData;
           job.node.typerPending=id;
           job.deliver=(image,buffer)=>{

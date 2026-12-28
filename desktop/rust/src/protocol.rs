@@ -429,7 +429,7 @@ impl Studio {
                 );
             }
             "encode/psd" => {
-                use typer_engine::packbits::{Settings, Target, encode};
+                use typer_engine::packbits::{Settings, Target, encode_owned};
                 let target = match args["target"].as_str() {
                     Some("composite") => Target::Composite,
                     Some("layer") => Target::Layer,
@@ -456,8 +456,7 @@ impl Studio {
                         args["shared"] == true,
                     )
                 } else {
-                    let mut rgba = bytes;
-                    encode(w, h, &mut rgba, settings)
+                    encode_owned(w, h, bytes, settings)
                 };
                 let data = result.context("DataError")?;
                 let packet = if let Some(id) = args["writer"].as_str() {

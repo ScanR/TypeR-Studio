@@ -351,13 +351,15 @@ const diskPlan = (header, parts, merged, table, size) => {
   add(merged);
   return packet;
 };
-const packImages = (psd, options) => {
+const packImages = (psd, options, inputs) => {
   const colorMode = psd.colorMode ?? 3, gray = colorMode === 1;
   if (!lib.typerComposite || (!gray && colorMode !== 3) || (psd.bitsPerChannel ?? 8) !== 8) return;
   let packedLayers = 0;
   const large = !!options.psb;
   const flags = +large | (+gray << 1) | (+!!options.trimImageData << 2);
   const encode = (node, kind) => {
+    const buffer = node.typerChannels?.buffer || node.imageData?.data?.buffer;
+    if (buffer instanceof ArrayBuffer && buffer.byteLength >= 32768) inputs?.add(buffer);
     if (node.typerChannels) return node.typerChannels;
     const pic = node.imageData;
     if (!raster?.psd_channels || !pic || pic.data.BYTES_PER_ELEMENT !== 1) return;
@@ -557,13 +559,13 @@ const completeLayers = (psd, { count, port }) => new Promise((resolve, reject) =
     if (!waiting.size) { close(); resolve(); }
   };
 });
-const write = async ({ psd, options, thumbnail, remember, pending, direct }, stats) => {
+const write = async ({ psd, options, thumbnail, remember, pending, direct }, stats, inputs) => {
   restoreImages(psd);
-  stats.packed = packImages(psd, options);
+  stats.packed = packImages(psd, options, inputs);
   if (pending) {
     stats.overlapped = pending.count;
     await completeLayers(psd, pending);
-    stats.packed += packImages(psd, options);
+    stats.packed += packImages(psd, options, inputs);
   }
   if (thumbnail) {
     const { width, height, url } = thumbnail;
@@ -593,8 +595,16 @@ self.onmessage = async ({ data: { id, type, payload } }) => {
   let answer;
   try {
     const stats = {};
-    answer = prepare(type === "read" ? await read(payload, stats) : await write(payload, stats));
+    const inputs = type === "write" && lib.typerComposite ? new Set() : null;
+    answer = prepare(type === "read" ? await read(payload, stats) : await write(payload, stats, inputs));
     answer.stats = stats;
+    // The Rust writer can keep the worker alive for an entire chapter.
+    // Only retire private input buffers once assembly has succeeded and
+    // all output views, including remembered scans, have been collected.
+    if (inputs?.size) {
+      for (const buffer of answer.transfer) inputs.delete(buffer);
+      try { structuredClone(null, { transfer: [...inputs] }); } catch { /* Collected normally. */ }
+    }
   } catch (error) {
     self.postMessage({ id, error: String((error && error.message) || error) });
     return;
