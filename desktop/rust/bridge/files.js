@@ -234,6 +234,7 @@ desktop.chapterZip=async(file,handle,rar=false)=>{
   };
   return {
     entries,read,
+    readMetadata:(entry,typed)=>call("decode/psd-text",{...grant,member:entry.name,typed}),
     async readFile(entry,name,options,edit){
       if(edit&&entry.size>=1048576&&/\.ps[db]$/i.test(name)){
         const page=await desktop.archivePsd?.({...grant,member:entry.name},entry.size,name,options);

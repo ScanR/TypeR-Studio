@@ -95,3 +95,65 @@ test("Read fonts, TextShapeR and chapter metadata without page pixels",async t=>
     assert.deepEqual(failure,[true,true]);
   });
 });
+
+test("Archive scans use current PSD and PSB descriptors and preserve panel lettering",async t=>{
+  const {archive}=require("./zip-fixture.cjs"),{rar5}=require("./rar-fixture.cjs");
+  for(const kind of ["zip","rar"])await t.test(kind,async t=>{
+    const work=workspace(),app=await launch(work);
+    t.after(async()=>{try{await app.close();}finally{work.remove();}});
+    const {folder}=fixtures(work.profile,2,117,131);
+    await prepare(app,"rust",folder);
+    const names=["002.psd","003.psb"];
+    for(const name of names)await app.evaluate(makeSource,{name,w:1401,h:1801,n:6});
+    const pages=["000.png",...names].map(name=>({name,data:fs.readFileSync(path.join(folder,name)),store:true}));
+    const file="pages."+kind,location=path.join(folder,file);
+    fs.writeFileSync(location,kind==="zip"?archive(pages).bytes:rar5(pages));
+    await app.evaluate(async name=>{
+      const handle=await benchDirectory.getFileHandle(name);
+      await TypeRApp.openFiles([{handle,file:await TypeRDesktop.openSource(handle)}]);
+      if(!TypeRPhotoshop.app.doc?.handle?.archive)throw Error("No archive");
+      TypeRPhotoshop.ops.newText(57,60,"Proof");
+      if(!await TypeRApp.save(TypeRPhotoshop.app.doc))throw Error("Archive save");
+    },file);
+    for(const name of names){
+      const received=await app.evaluate(async name=>{
+        const path="web-file://"+name,page=TypeRApp.chapterPage(path);
+        const {ops,host,app}=TypeRPhotoshop;
+        const handle=page.handle,get=handle.getFile;
+        const full=await get();
+        const expected=await TypeRPSD.readText(await full.arrayBuffer(),full);
+        let fullReads=0;
+        handle.getFile=async()=>{fullReads++;return get();};
+        try{
+          const source=await TypeRDesktop.psdMetadata(handle);
+          const info=source&&await TypeRPSD.readText(await source.arrayBuffer(),source);
+          const fonts=JSON.parse(await host.scanPsdFonts(path));
+          const shape=JSON.parse(await host.scanTextShapeRTraining(path));
+          const opened=JSON.parse(await host.openFile(path,true));
+          const doc=app.doc;
+          const linked=opened.ok&&doc.handle.archive===handle.archive&&doc.name===name;
+          const widths=[doc.width,doc.height];
+          const layers=doc.state.layers.filter(l=>l.kind==="text").map(l=>l.name);
+          ops.closeDoc(doc);
+          return {matched:JSON.stringify(info)===JSON.stringify(expected),small:source?.size<full.size/3,
+            fullReads,linked,widths,layers,fonts:fonts.layers?.map(l=>l.layerName),
+            shape:shape.entries?.map(e=>[e.name,e.visible,e.text,e.error||null])};
+        }finally{handle.getFile=get;}
+      },name,30000);
+      assert.equal(received.fullReads,0);
+      assert.ok(received.matched&&received.small&&received.linked);
+      assert.deepEqual(received.widths,[1401,1801]);
+      assert.equal(received.layers.length,6);
+      assert.deepEqual(received.fonts,received.layers);
+      assert.equal(received.shape.length,6);
+      assert.equal(received.shape.filter(v=>!v[1]).length,1);
+      assert.ok(received.shape.every(v=>v[2].startsWith("Une page")&&!v[3]));
+    }
+    fs.appendFileSync(location,"external edit");
+    assert.equal(await app.evaluate(async()=>{
+      const page=TypeRApp.chapterPage("web-file://002.psd");
+      try{await TypeRDesktop.psdMetadata(page.handle,true);return false;}catch{return true;}
+    }),true);
+    assert.deepEqual(app.problems,[]);
+  });
+});

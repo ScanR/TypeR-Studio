@@ -55,7 +55,7 @@ window.TypeRStudioTools = function (host) {
     if (!item.page && (item.file || item.handle)) return ops.openBehind(await inputFile(item),item.name,item.handle);
     if (!item.page || !chapter()?.pages.includes(item.page)) throw new Error(fill(T("{name} can't be opened. Use a PSD, PNG, JPEG or WebP."),{name:item.name}));
     const found = app.docs.find((d) => d.path === pageKey(item.page));
-    item.doc = found || await ops.openBehind(await chapterFile(item.page), item.name, item.page.handle);
+    item.doc = found || await ops.openBehind(await chapterFile(item.page,true), item.name, item.page.handle);
     return item.doc;
   };
   const eachPage = async (items, visit) => {
@@ -113,7 +113,7 @@ window.TypeRStudioTools = function (host) {
         working(fill(T("Saving {name}…"),{name:item.name}));
         const shown = app.docs.includes(item.doc) ? item.doc : app.docs.find(d => item.page && d.path === pageKey(item.page));
         if (!shown && !item.page) continue;
-        const doc = shown || await ops.readDetached(await chapterFile(item.page),item.name);
+        const doc = shown || await ops.readDetached(await chapterFile(item.page,true),item.name);
         try {
           const change = changes(doc,item);
           if (!change) continue;

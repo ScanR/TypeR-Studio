@@ -656,7 +656,7 @@ window.TypeRLettering = function (host) {
             if (!item.page || !/\.ps[db]$/i.test(item.name)) {
               loading=false; noteAt(x,y); return;
             }
-            file = await host.chapterFile(item.page);
+            file = await host.chapterFile(item.page,true);
             doc = temp = await ops.readDetached(file,item.name);
           }
           if (!paper.isConnected) return;

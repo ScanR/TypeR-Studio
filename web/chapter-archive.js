@@ -252,6 +252,12 @@
       isSameEntry: async (other) => other?.archive === archive && other.path === entry.name,
       getFile: () => readPage(entry, name, false),
       ...(source.readFile ? { openSource: () => readPage(entry, name, true) } : {}),
+      // A save can replace the member or turn the archive into a download.
+      // Resolve both against the current source, just like readPage.
+      ...(source.readMetadata ? { psdMetadata: (typed) => {
+        const current = members.get(key(entry.name)) || entry;
+        if (!current.blob) return source.readMetadata?.(current, typed);
+      } } : {}),
     });
     const entries = pages.map((entry) => {
       const name = pathOf(entry).slice(prefix);

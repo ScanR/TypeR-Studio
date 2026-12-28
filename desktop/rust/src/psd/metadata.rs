@@ -229,6 +229,13 @@ fn collect(src: impl Read + Seek, len: u64, indexed: bool, verify: bool) -> Resu
     Ok((r.out, end))
 }
 pub fn read(files: &Files, args: &serde_json::Value) -> Result<Vec<u8>> {
+    if args.get("member").is_some() {
+        // Keep the entire decompressed member here. The archive reader
+        // validates the revision, limits and checksum before any scan.
+        ensure!(args["copy"] != true, "NotSupportedError");
+        let page = crate::archive::read(files, args)?;
+        return collect(std::io::Cursor::new(&page), page.len() as u64, false, false).map(|p| p.0);
+    }
     let key: Key = serde_json::from_value(args["key"].clone())?;
     let verify = args["copy"] == true;
     let stamp = if verify {

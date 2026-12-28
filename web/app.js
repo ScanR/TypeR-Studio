@@ -5605,7 +5605,7 @@
         return Boolean(found) && (entry.doc ? found.doc === entry.doc : Boolean(entry.page) && found.page === entry.page);
       },
       // A closed page of the chapter, opened in a tab behind the page in front
-      open: async (entry) => app.docs.find((one) => one.path === pageKey(entry.page)) || ops.openBehind(await chapterFile(entry.page), entry.page.file.name, entry.page.handle),
+      open: async (entry) => app.docs.find((one) => one.path === pageKey(entry.page)) || ops.openBehind(await chapterFile(entry.page, true), entry.page.file.name, entry.page.handle),
     });
     // A page saved takes along the page its text goes on to, when that one is a PSD with its
     // own file and changes to save: the two files then hold the same text. No further: the
@@ -18225,7 +18225,7 @@
       try {
         const open = documents.get(pageKey(page));
         if (open) switchDoc(open);
-        else await ops.openBlob(await chapterFile(page), page.file.name, pageKey(page), page.handle);
+        else await ops.openBlob(await chapterFile(page, true), page.file.name, pageKey(page), page.handle);
       } catch (error) {
         if (current()) toast(error.message, true);
       } finally {

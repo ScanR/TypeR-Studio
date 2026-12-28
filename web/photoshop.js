@@ -22549,7 +22549,7 @@
       const name = raw.split(/[\\/]/).pop();
       const file = app.files.get(raw);
       const fail = (error) => JSON.stringify({ ok: false, path: raw, error: String((error && error.message) || error) });
-      if (page?.handle) return window.TypeRApp.chapterFile(page).then((source) => ops.openBlob(source, name, raw, page.handle)).then(done, fail);
+      if (page?.handle) return window.TypeRApp.chapterFile(page, true).then((source) => ops.openBlob(source, name, raw, page.handle)).then(done, fail);
       if (file) return ops.openBlob(file, name, raw).then(done, fail);
       if (raw.indexOf("/typer/app/assets/") === 0) {
         return ops.loadImage((window.TypeRPhotoshop.panelBase || "panel/") + "assets/" + raw.split("/").pop(), name, raw).then(done, fail);
