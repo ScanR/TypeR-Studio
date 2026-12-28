@@ -213,3 +213,50 @@ test("The last page cannot close over a new edit while the flush is pending",asy
   assert.equal(await app.evaluate(()=>TypeRPhotoshop.app.doc.state.layers.at(-1).name),"Last");
   assert.deepEqual(app.problems,[]);
 });
+
+test("Recovery owns the bytes it restores and never detaches a live selection",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const store=TypeRDesktop.recoveryV1;
+    const uid="page-bytes",keep={uid},w=1417,h=1517;
+    const width=196609,large=8*1024*1024+57;
+    const single=Uint16Array.from({length:width},(_,i)=>i*331+9);
+    const copy=single.slice();
+    const parts=Uint8Array.from({length:large},(_,i)=>(i*31)^(i>>12));
+    const blob=new File([parts],"Folio.dat",{type:"application/octet-stream",lastModified:200});
+    const canvas=TypeRPhotoshop.newCanvas(w,h),ctx=canvas.getContext("2d",{willReadFrequently:true});
+    ctx.fillStyle="#4898d1";ctx.fillRect(0,0,w,h);
+    ctx.fillStyle="#118530";ctx.fillRect(0,h-2,w,2);
+    const record={uid,name:"Folio",at:0,single,copy,parts,blob};
+    record.link=record;
+    const used=new Map([[1,canvas],[2,new DataView(copy.buffer,6,copy.byteLength-10)]]);
+    if(!await store.save(record,used,null,keep,()=>true))throw Error("Save failed");
+    const refs={uid,rev:keep.revision};
+    const restore=async()=>{
+      const next={uid},doc=await store.load(refs,next,new Map());
+      const image=await store.loadPixels(next.pixels.get(1));
+      const data=await store.loadPixels(next.pixels.get(2));
+      const c=image.getContext("2d");
+      const top=c.getImageData(28,0,1,1).data;
+      const last=c.getImageData(w-1,h-1,1,1).data;
+      image.width=0;
+      const file=new Uint8Array(await doc.blob.arrayBuffer());
+      if(data.byteLength!==width*2-10||doc.single.length!==width||doc.parts.length!==large||
+         doc.link!==doc||doc.single.buffer===doc.copy.buffer||doc.blob.lastModified!==200||
+         data.getUint16(0,true)!==copy[3]||file.length!==large||
+         doc.single.some((x,i)=>x!==single[i]||x!==doc.copy[i])||doc.parts.some((x,i)=>x!==parts[i]||x!==file[i])||
+         top[0]!==72||top[1]!==152||top[2]!==209||top[3]!==255||
+         last[0]!==17||last[1]!==133||last[2]!==48||last[3]!==255)throw Error("Damaged recovered page");
+      data.setUint8(0,19);doc.single[0]++;doc.parts[large-1]^=32;
+      return [doc.single[0],doc.copy[0],data.byteLength,file.length];
+    };
+    const a=await restore(),b=await restore();
+    await store.forget(keep);
+    return {a,b,original:[single.byteLength,copy.byteLength,parts.byteLength,single[0],copy[0]]};
+  },null,60000);
+  assert.deepEqual(report.original,[393218,393218,8388665,9,9]);
+  assert.deepEqual(report.a,[10,9,393208,8388665]);
+  assert.deepEqual(report.b,report.a);
+  assert.deepEqual(app.problems,[]);
+});

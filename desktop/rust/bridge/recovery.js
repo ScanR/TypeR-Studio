@@ -5,10 +5,14 @@ desktop.recoveryV1=(()=>{
   const chunk=8*1024*1024,inline=65536;
   const encoder=new TextEncoder(),decoder=new TextDecoder("utf-8",{fatal:true});
   const opened=call("recovery/open").catch(error=>({error,records:[],lost:[]}));
-  const request=async(op,args,bytes)=>{
+  const request=async(op,args,bytes,scratch=false)=>{
     const {epoch,error}=await opened;
     if(error)throw error;
-    return call("recovery/"+op,{epoch,...args},bytes);
+    const reply=call("recovery/"+op,{epoch,...args},bytes);
+    // fetch has copied its body. Only release temporary canvas strips,
+    // file chunks or encoded records. A typed array may still be in use.
+    if(scratch)retirePixels(bytes);
+    return reply;
   };
   const requireValid=valid=>{
     if(!valid)throw new DOMException("Invalid document recovery data","NotReadableError");
@@ -16,7 +20,7 @@ desktop.recoveryV1=(()=>{
   const sumParts=parts=>parts.reduce((n,[,size])=>n+size,0);
   // Bound in-flight memory independently of page height. Strip writes
   // settle before the page can be committed.
-  async function blocks(size,get,step=chunk,rgba=false){
+  async function blocks(size,get,{step=chunk,rgba=false,scratch=false}={}){
     const refs=[];
     for(let i=0;i<size;){
       const promises=[];
@@ -25,7 +29,7 @@ desktop.recoveryV1=(()=>{
         const upload=async()=>{
           const bytes=await get(at,length);
           requireValid(bytes.byteLength===length);
-          return [await request("put",{rgba},bytes),length];
+          return [await request("put",{rgba},bytes,scratch),length];
         };
         promises.push(upload());
       }
@@ -45,7 +49,12 @@ desktop.recoveryV1=(()=>{
         requireValid(data.length===length);
         return data;
       }));
-      for(const data of parts){put(offset,data);offset+=data.length;}
+      for(const data of parts){
+        // The consumer may retire the transfer after copying its bytes.
+        const length=data.byteLength;
+        put(offset,data);
+        offset+=length;
+      }
     }
   }
   const bytesOf=value=>new Uint8Array(value.buffer,value.byteOffset,value.byteLength);
@@ -53,8 +62,15 @@ desktop.recoveryV1=(()=>{
   const readArray=async refs=>{
     const total=sumParts(refs);
     requireValid(Number.isSafeInteger(total)&&total>=0&&total<=0x7fffffff);
+    if(refs.length===1){
+      // A single reply already owns an independent allocation. It has no
+      // other readers, even if a different page references the same block.
+      const data=await request("read",{key:refs[0][0]});
+      requireValid(data.length===total);
+      return data.buffer.byteLength===total?data.buffer:data.slice().buffer;
+    }
     const dst=new Uint8Array(total);
-    await fetchBlocks(refs,(at,data)=>dst.set(data,at));
+    await fetchBlocks(refs,(at,data)=>{dst.set(data,at);retirePixels(data);});
     return dst.buffer;
   };
   function view(name,buffer,offset,length){
@@ -72,7 +88,8 @@ desktop.recoveryV1=(()=>{
     requireValid(row<=chunk);
     const ctx=source.getContext("2d",{willReadFrequently:true});
     const rows=Math.floor(chunk/row);
-    const refs=await blocks(h*row,(at,n)=>ctx.getImageData(0,at/row,w,n/row).data,rows*row,true);
+    const refs=await blocks(h*row,(at,n)=>ctx.getImageData(0,at/row,w,n/row).data,
+      {step:rows*row,rgba:true,scratch:true});
     // A CPU and a GPU surface can unpremultiply a semitransparent
     // pixel differently. Preserve the layer's original surface setting.
     return {w,h,refs,cpu:!!ctx.getContextAttributes?.().willReadFrequently,scan:cachedScans.has(source)};
@@ -91,6 +108,7 @@ desktop.recoveryV1=(()=>{
         requireValid(b.length%(w*4)===0);
         const data=new Uint8ClampedArray(b.buffer,b.byteOffset,b.byteLength);
         ctx.putImageData(new ImageData(data,w,b.length/(4*w)),0,at/(w*4));
+        retirePixels(b);
       });
     }
     return canvas;
@@ -149,14 +167,16 @@ desktop.recoveryV1=(()=>{
   }
   async function saveAsset(item){
     if(item instanceof ArrayBuffer)return {refs:await external(new Uint8Array(item))};
-    const refs=await blocks(item.size,async(i,n)=>new Uint8Array(await item.slice(i,i+n).arrayBuffer()));
+    const refs=await blocks(item.size,async(i,n)=>new Uint8Array(await item.slice(i,i+n).arrayBuffer()),{scratch:true});
     return {refs,mime:item.type,name:item.name,lastModified:item.lastModified};
   }
   async function loadAsset({refs,mime,name,lastModified}){
     if(mime===undefined)return readArray(refs);
     const parts=[];
     await fetchBlocks(refs,(_,p)=>parts.push(p));
-    return name===undefined?new Blob(parts,{type:mime}):new File(parts,name,{type:mime,lastModified});
+    const asset=name===undefined?new Blob(parts,{type:mime}):new File(parts,name,{type:mime,lastModified});
+    for(const part of parts)retirePixels(part);
+    return asset;
   }
   function unpack({root,table},tail,assets){
     const cache=new Map();
@@ -268,7 +288,7 @@ desktop.recoveryV1=(()=>{
     meta.setUint32(4+head.length,json.length,true);bytes.set(json,8+head.length);
     let offset=8+head.length+json.length;
     for(const tail of g.tail){bytes.set(tail,offset);offset+=tail.length;}
-    keep.revision=await request("commit",{uid,rev:keep.revision},bytes);
+    keep.revision=await request("commit",{uid,rev:keep.revision},bytes,true);
     keep.pixels=pix;
     keep.assets=externalAssets;
     trackPackage(keep,files,pkg);
