@@ -100,7 +100,7 @@ impl Studio {
         // Reject it before changing the temporary file or recovery store.
         if matches!(
             method,
-            "fs/write" | "zip/save" | "zip/append" | "recovery/put"
+            "fs/write" | "zip/save" | "zip/append" | "recovery/put" | "recovery/commit"
         ) {
             ensure!(
                 args["length"].as_u64() == Some(body.len() as u64),

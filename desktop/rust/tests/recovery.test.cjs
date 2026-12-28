@@ -314,3 +314,33 @@ test("Recovery waits for a failed group and keeps its last complete page",async 
   assert.deepEqual(report,{rejected:["Read interrupted",true,0,[0,1,2],1],peak:3,together:false,active:0});
   assert.deepEqual(app.problems,[]);
 });
+
+test("A truncated recovery record cannot supersede the last readable revision",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const store=TypeRDesktop.recoveryV1,uid="recovery-cut",keep={uid};
+    const save=version=>store.save({uid,name:"Proof",at:0,version},new Map(),null,keep,()=>true);
+    const read=()=>store.load({uid,rev:keep.revision},{uid},new Map());
+    const {epoch}=await store.opened;
+    await save(1);
+    // Keep a valid envelope and send an incomplete graph. A new checksum
+    // computed by the host would otherwise cover the truncated data.
+    const head=new TextEncoder().encode(JSON.stringify({uid,name:"Proof",at:1,blocks:[],rev:""}));
+    const page=new Uint8Array(4+head.length+7);
+    new DataView(page.buffer).setUint32(0,head.length,true);
+    page.set(head,4);
+    page.set([4,0,0,0,91,49,44],4+head.length);
+    const reason=await __typerTestCall("recovery/commit",{
+      epoch,uid,rev:keep.revision,length:page.length+1
+    },page).then(()=>"accepted",e=>e.name);
+    if(reason!=="DataError")return {reason};
+    const old=(await read()).version;
+    await save(2);
+    const current=(await read()).version;
+    await store.forget(keep);
+    return {reason,old,current};
+  });
+  assert.deepEqual(report,{reason:"DataError",old:1,current:2});
+  assert.deepEqual(app.problems,[]);
+});

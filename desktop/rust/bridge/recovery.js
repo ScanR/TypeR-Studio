@@ -309,7 +309,7 @@ desktop.recoveryV1=(()=>{
     meta.setUint32(4+head.length,json.length,true);bytes.set(json,8+head.length);
     let offset=8+head.length+json.length;
     for(const tail of g.tail){bytes.set(tail,offset);offset+=tail.length;}
-    keep.revision=await request("commit",{uid,rev:keep.revision},bytes,true);
+    keep.revision=await request("commit",{uid,rev:keep.revision,length:bytes.byteLength},bytes,true);
     keep.pixels=pix;
     keep.assets=externalAssets;
     trackPackage(keep,files,pkg);
