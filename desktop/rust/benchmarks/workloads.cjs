@@ -215,6 +215,7 @@ module.exports={
   range:"("+require("./range.cjs")+")("+require("../tests/range-fixture.cjs")+")",
   asian:"("+require("./asian.cjs")+")("+require("../tests/asian-fixture.cjs")+")",
   feather:"("+require("./feather.cjs")+")()",
+  denseFeather:"("+require("./feather.cjs")+")(true)",
   contrast:"("+require("../tests/contrast.cjs")+")({iterations:36,detail:256})",
   vectors:"("+require("../tests/vector-render.cjs")+")("+JSON.stringify({factory:String(require("../tests/vectors.cjs").vectors),stress:8,repeat:2})+")",
   upscaled:"("+require("./upscaled.cjs")+")()",

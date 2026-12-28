@@ -128,12 +128,23 @@ async function measure(name,task,index) {
     // tests/rim.test.cjs checks each pixel against the kernel.
     if(img.width!==ref.width||img.height!==ref.height||Math.abs(img.ink-ref.ink)>ref.ink*0.0001)throw Error("Resized picture changed for "+k);
   }
-  const feather=totals.filter(o=>o.task==="feather"&&o.result).map(o=>o.result);
-  for(const b of feather.slice(1)){
-    const a=feather[0];
-    if(a.length!==b.length||a.some((row,i)=>row.size!==b[i].size
-      ||Math.abs(row.sum-b[i].sum)>row.sum*.001||Math.abs(row.selected-b[i].selected)>row.selected*.003)){
-      throw Error("Feathered region changed");
+  for(const task of ["feather","denseFeather"]){
+    const cases=totals.filter(o=>o.task===task&&o.result);
+    const reference=cases[0]?.result;
+    const seen=new Map();
+    for(const {name,result}of cases){
+      if(reference.length!==result.length||reference.some((row,i)=>row.size!==result[i].size
+        ||Math.abs(row.sum-result[i].sum)>row.sum*.001||Math.abs(row.selected-result[i].selected)>row.selected*.003)){
+        throw Error("Feathered region changed in "+task);
+      }
+      if(task==="denseFeather"){
+        const hashes=result.map(row=>row.hash);
+        const previous=seen.get(name);
+        if(hashes.length!==10||hashes.some((hash,i)=>!hash||previous&&hash!==previous[i])){
+          throw Error("Unstable contour in "+name);
+        }
+        seen.set(name,hashes);
+      }
     }
   }
   const grouped=new Set(["smart","filters","grayFilters","inkFilters","composite","blur","paint","styles","range","clean"]);
