@@ -1,5 +1,5 @@
 "use strict";
-const {start,workspace,monitor,wait}=require("./common.cjs");
+const {start,workspace,monitor,wait,finish}=require("./common.cjs");
 const {prepare}=require("../tests/chapter.cjs");
 const {names,makePictures,openPictures}=require("../tests/pictures.cjs");
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
@@ -25,7 +25,7 @@ async function run(name,index,model){
     for(const key of names)assert.deepEqual(output[key].dimensions,[width,height]);
     return {name,index,output,baselineMiB:mem.physical/1048576,peakMiB:profile.peak/1048576,
       cpuMs:(final.cpu_ns-mem.cpu_ns)/1e6,errors:app.problems};
-  }finally{try{if(stop)await stop();if(app)await app.close();}finally{work.remove();}}
+  }finally{await finish(work,app,stop);}
 }
 (async()=>{
   const samples=[],source=workspace();

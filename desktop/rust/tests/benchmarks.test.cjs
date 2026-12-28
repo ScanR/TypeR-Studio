@@ -143,3 +143,16 @@ test("Mac memory reports reject lost processes instead of returning a zero peak"
     await assert.rejects(failed(),/Incomplete memory samples/);
     await assert.rejects(failed(),/Incomplete memory samples/);
   });
+
+test("A failed memory poll still closes the app and removes its private profile",async()=>{
+  const {finish}=require("../benchmarks/common.cjs");
+  const calls=[];
+  const profile={remove(){calls.push("remove");}};
+  const app={async close(){calls.push("close");}};
+  const stop=async()=>{calls.push("stop");throw Error("Lost process");};
+  await assert.rejects(finish(profile,app,stop),/Lost process/);
+  assert.deepEqual(calls,["stop","close","remove"]);
+  calls.length=0;
+  await assert.rejects(finish(profile,{async close(){throw Error("Close failed");}}),/Close failed/);
+  assert.deepEqual(calls,["remove"]);
+});

@@ -1,7 +1,7 @@
 "use strict";
 // Closed, unmodified chapter pages to their PSD subfolder. Include the
 // editor's validation, scheduling, reads, and writes. Verify all bytes.
-const {start,workspace,monitor,wait}=require("./common.cjs");
+const {start,workspace,monitor,wait,finish}=require("./common.cjs");
 const {prepare}=require("../tests/chapter.cjs");
 const {sample}=require("../tests/psd-fixture.cjs");
 const batch=require("../tests/batch-local.cjs");
@@ -34,7 +34,7 @@ async function run(name,index){
     assert.deepEqual(app.problems,[]);
     return {name,index,pages,ms,bytes,baselineMiB:before.physical/1048576,peakMiB:peak.peak/1048576,
       afterMiB:after.physical/1048576,cpuMs:(after.cpu_ns-before.cpu_ns)/1e6};
-  }finally{try{if(stop)await stop();if(app)await app.close();}finally{temp.remove();}}
+  }finally{await finish(temp,app,stop);}
 }
 (async()=>{
   const runs=Number(process.argv[2]||3),samples=[];

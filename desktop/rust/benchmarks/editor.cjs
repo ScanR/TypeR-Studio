@@ -1,7 +1,7 @@
 "use strict";
 const path=require("node:path");
 const fs=require("node:fs");
-const {start,workspace,wait,monitor}=require("./common.cjs");
+const {start,workspace,wait,monitor,finish}=require("./common.cjs");
 const workloads=require("./workloads.cjs");
 const runs=Number(process.argv[2]||3);
 const report=path.resolve(process.argv[3]||"reports/editor.json");
@@ -26,9 +26,7 @@ async function measure(name,task,index) {
       peakMiB:profile.peak/1048576,deltaMiB:(profile.peak-mem.physical)/1048576,samples:profile.count,parts:profile.parts?.map(n=>Math.round(n/1048576)),
       cpuMs:(final.cpu_ns-mem.cpu_ns)/1e6,helpers:mem.processes.map(p=>p.name),
       errors:app.problems};
-  }finally{
-    try{if(stop)await stop();if(app)await app.close();}finally{temp.remove();}
-  }
+  }finally{await finish(temp,app,stop);}
 }
 (async()=>{
   fs.mkdirSync(path.dirname(report),{recursive:true});

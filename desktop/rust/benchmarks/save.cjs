@@ -1,7 +1,7 @@
 "use strict";
 // Save an editable chapter page with 60 dialogues through its real file
 // handle. Measure the first write and two saves after changing text only.
-const {start,workspace,monitor,wait}=require("./common.cjs");
+const {start,workspace,monitor,wait,finish}=require("./common.cjs");
 const {prepare}=require("../tests/chapter.cjs");
 const assert=require("node:assert/strict");
 const fs=require("node:fs"),path=require("node:path");
@@ -83,7 +83,7 @@ async function run(name,index,type){
   }catch(error){
     if(app?.problems?.length)console.error("Page errors",app.problems.slice(-6));
     throw error;
-  }finally{try{if(stop)await stop();if(app)await app.close();}finally{temp.remove();}}
+  }finally{await finish(temp,app,stop);}
 }
 (async()=>{
   const runs=Number(process.argv[2]||3),samples=[];

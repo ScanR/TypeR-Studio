@@ -1,7 +1,7 @@
 "use strict";
 // Scan closed, layered pages through the actual Photoshop panel APIs. A
 // single warm, on-disk fixture keeps font, text and pixels exactly equal.
-const {workspace,start,wait,monitor}=require("./common.cjs");
+const {workspace,start,wait,monitor,finish}=require("./common.cjs");
 const {fixtures,prepare,openChapter}=require("../tests/chapter.cjs");
 const {makeSource}=require("../tests/scan.cjs");
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
@@ -48,7 +48,7 @@ async function run(name,index,model){
     assert.deepEqual(app.problems,[]);
     return {name,index,result,baselineMiB:mem.physical/1048576,peakMiB:sample.peak/1048576,
       cpuMs:(final.cpu_ns-mem.cpu_ns)/1e6,errors:app.problems};
-  }finally{try{if(stop)await stop();if(app)await app.close();}finally{temp.remove();}}
+  }finally{await finish(temp,app,stop);}
 }
 (async()=>{
   const samples=[],source=workspace();

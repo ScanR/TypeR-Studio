@@ -1,7 +1,7 @@
 "use strict";
 // Import an actual folder, display a closed PSD in Flow, read the whole
 // file, then write it under a new name. The picker is outside the clock.
-const {start,workspace,wait,monitor}=require("./common.cjs");
+const {start,workspace,wait,monitor,finish}=require("./common.cjs");
 const {openChapter,prepare,fixtures}=require("../tests/chapter.cjs");
 const assert=require("node:assert/strict");
 const fs=require("node:fs"),path=require("node:path");
@@ -72,7 +72,7 @@ async function run(name,index){
       readMs:result.readMs,writeMs:result.writeMs,baselineMiB:mem.physical/1048576,
       importPeakMiB:importMem.peak/1048576,ioPeakMiB:ioMem.peak/1048576,cpuOpenMs:(after.cpu_ns-mem.cpu_ns)/1e6,
       cpuIOMs:(final.cpu_ns-after.cpu_ns)/1e6,errors:app.problems};
-  }finally{try{if(stop)await stop();if(app)await app.close();}finally{temp.remove();}}
+  }finally{await finish(temp,app,stop);}
 }
 (async()=>{
   const samples=[];

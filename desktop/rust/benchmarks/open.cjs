@@ -1,7 +1,7 @@
 "use strict";
 // Include getFile, layered decoding, restoring canvases and activation of
 // the editable page. Use the same on-disk samples for both engines.
-const {start,workspace,monitor,wait}=require("./common.cjs");
+const {start,workspace,monitor,wait,finish}=require("./common.cjs");
 const {prepare}=require("../tests/chapter.cjs");
 const {layered}=require("../tests/psd-fixture.cjs");
 const tiff=require("../tests/tiff-fixture.cjs");
@@ -55,7 +55,7 @@ async function run(name,index,model){
     for(const key of names)assert.deepEqual(output[key].dimensions,[w,h]);
     return {name,index,output,baselineMiB:mem.physical/1048576,peakMiB:profile.peak/1048576,
       cpuMs:(final.cpu_ns-mem.cpu_ns)/1e6,errors:app.problems};
-  }finally{try{if(stop)await stop();if(app)await app.close();}finally{temp.remove();}}
+  }finally{await finish(temp,app,stop);}
 }
 (async()=>{
   const samples=[],source=workspace();

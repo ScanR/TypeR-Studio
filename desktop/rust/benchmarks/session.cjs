@@ -1,6 +1,6 @@
 "use strict";
 const path=require("node:path"),fs=require("node:fs"),assert=require("node:assert/strict");
-const {start,workspace,monitor,wait}=require("./common.cjs");
+const {start,workspace,monitor,wait,finish}=require("./common.cjs");
 const {createSession,flushSession,inspectSession}=require("../tests/session-fixture.cjs");
 const runs=Number(process.argv[2]||3);
 const report=path.resolve(process.argv[3]||"reports/session.json");
@@ -33,7 +33,7 @@ async function run(name,index){
     return {name,index,...saved,readyMs,cpuMs:(after.cpu_ns-before.cpu_ns)/1e6,
       startupCpuMs:loaded.cpu_ns/1e6,peakMiB:peak.peak/1048576,
       loadedMiB:loaded.physical/1048576,hashes:ref.hashes,mask:ref.mask,steps:ref.steps};
-  }finally{if(stop)await stop();if(app)await app.close();w.remove();}
+  }finally{await finish(w,app,stop);}
 }
 (async()=>{
   fs.mkdirSync(path.dirname(report),{recursive:true});

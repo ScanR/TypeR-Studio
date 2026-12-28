@@ -1,7 +1,7 @@
 "use strict";
 // Actual app and file handles. All pages are valid, independently readable
 // PSD and PNG files. The test archive lives only in the temporary profile.
-const {start,workspace,wait,monitor}=require("./common.cjs");
+const {start,workspace,wait,monitor,finish}=require("./common.cjs");
 const {prepare}=require("../tests/chapter.cjs");
 const {archive}=require("../tests/zip-fixture.cjs");
 const {sample}=require("../tests/psd-fixture.cjs");
@@ -107,7 +107,7 @@ async function run(name,index){
       importPeakMiB:open.peak/1048576,savePeakMiB:write.peak/1048576,
       nextMs,lastMs,pageHash,turnPeakMiB:turn.peak/1048576,cpuTurnMs:(end.cpu_ns-final.cpu_ns)/1e6,
       cpuOpenMs:(after.cpu_ns-mem.cpu_ns)/1e6,cpuSaveMs:(final.cpu_ns-after.cpu_ns)/1e6,errors:app.problems};
-  }finally{try{if(stop)await stop();if(app)await app.close();}finally{tmp.remove();}}
+  }finally{await finish(tmp,app,stop);}
 }
 (async()=>{
   const samples=[];

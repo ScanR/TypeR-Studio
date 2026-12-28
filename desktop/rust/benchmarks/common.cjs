@@ -61,7 +61,15 @@ async function monitor(pids) {
     return result;
   })();
 }
-module.exports={start,workspace,wait,monitor};
+// The last sample can fail precisely when a helper has died. Keep
+// closing the test instance and its private profile on that path too.
+async function finish(work,app,stop){
+  try{
+    try{if(stop)await stop();}
+    finally{if(app)await app.close();}
+  }finally{work.remove();}
+}
+module.exports={start,workspace,wait,monitor,finish};
 if(require.main===module) (async()=>{
   for(const name of ["electron","rust"]){
     const tmp=workspace();let app;
