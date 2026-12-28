@@ -5,6 +5,32 @@ const {launch,workspace}=require("./driver.cjs");
 const {createSession,flushSession,inspectSession}=require("./session-fixture.cjs");
 const entries=(root,extension)=>fs.readdirSync(root).filter(name=>name.endsWith(extension)).sort();
 const dataSize=(root,keys)=>keys.reduce((total,k)=>total+fs.statSync(path.join(root,k)).size,0);
+
+function verifyStore(root,keys){
+  // Read the on-disk format independently of the Rust implementation.
+  const hash=data=>require("node:crypto").createHash("sha256").update(data).digest("hex");
+  for(const name of entries(root,".page")){
+    const record=fs.readFileSync(path.join(root,name));
+    assert.equal(record.subarray(0,8).toString(),"TypeR.P1");
+    assert.equal(hash(record.subarray(0,-32)),record.subarray(-32).toString("hex"));
+  }
+  for(const key of keys){
+    const block=fs.readFileSync(path.join(root,key));
+    const mode=block[0],length=block.readUInt32LE(1);
+    assert.ok(mode<4&&length>0&&length<=8*1024*1024);
+    const stored=block.subarray(5);
+    let bytes=mode&2?require("node:zlib").inflateRawSync(stored,{maxOutputLength:length}):stored;
+    if(mode&1){
+      assert.equal(bytes.length*4,length);
+      const rgba=Buffer.alloc(length,255);
+      for(let i=0;i<bytes.length;i++)rgba[i*4]=rgba[i*4+1]=rgba[i*4+2]=bytes[i];
+      bytes=rgba;
+    }
+    assert.equal(bytes.length,length);
+    assert.equal(hash(bytes)+".bin",key);
+  }
+}
+
 const stop=async app=>{
   if(!app.child.kill("SIGKILL"))throw Error("Unable to simulate an interrupted application");
   await app.stopped;
@@ -21,6 +47,7 @@ test("Autosave preserves pixels, graph identity, external assets and undo steps"
   assert.equal(entries(root,".page").length,1);
   const keys=entries(root,".bin");
   assert.ok(keys.length>=5);
+  verifyStore(root,keys);
   assert.ok(dataSize(root,keys)<fixture.w*fixture.h*5);
   const firstTimes=keys.map(k=>fs.statSync(path.join(root,k),{bigint:true}).mtimeNs);
   await t.test("Layer edits only replace the page record",async()=>{
