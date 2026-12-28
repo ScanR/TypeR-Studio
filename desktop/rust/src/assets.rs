@@ -457,6 +457,52 @@ mod tests {
         );
     }
     #[test]
+    fn embedded_demos_answer_byte_ranges_from_the_original_file() {
+        let assets = Assets::embedded();
+        let startup = Startup::default();
+        startup.clear();
+        let mut count = 0;
+        for (name, meta) in &assets.info.files {
+            if !name.ends_with(".mp4") {
+                continue;
+            }
+            count += 1;
+            let file = assets.read(name).unwrap();
+            // The player seeks in short ranges. Avoid decoding the whole
+            // video again for every read.
+            assert!(matches!(file, Cow::Borrowed(_)), "{name}");
+            check_bytes(meta, &file).unwrap();
+            let size = file.len();
+            assert!(size > 64);
+            for (method, range, start, end) in [
+                ("GET", "bytes=0-1", 0, 2),
+                ("GET", "bytes=-43", size - 43, size),
+                ("HEAD", "bytes=11-53", 11, 54),
+            ] {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(format!("/{name}"))
+                    .header("Range", range)
+                    .body(Vec::new())
+                    .unwrap();
+                let reply = assets.serve(&request, &startup);
+                assert_eq!(reply.status(), 206);
+                assert_eq!(
+                    reply.headers()["Content-Range"],
+                    format!("bytes {start}-{}/{size}", end - 1)
+                );
+                assert_eq!(reply.headers()["Content-Length"], (end - start).to_string());
+                assert_eq!(reply.headers()["Content-Type"], "video/mp4");
+                if method == "HEAD" {
+                    assert!(reply.body().is_empty());
+                } else {
+                    assert_eq!(reply.body().as_ref(), &file[start..end]);
+                }
+            }
+        }
+        assert!(count > 0);
+    }
+    #[test]
     fn range_and_traversal() {
         let assets = Assets::embedded();
         let startup = Startup::default();

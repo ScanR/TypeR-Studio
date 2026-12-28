@@ -55,7 +55,11 @@ async function bundleAssets() {
     const bytes = fs.readFileSync(name);
     if (crypto.createHash("sha256").update(bytes).digest("hex") !== info.sha256)
       throw Error("Content changed during build " + file);
-    const compress = info.size >= 640 && /\.(js|mjs|css|html|json|svg|wasm|txt|properties)$/i.test(file);
+    // Trying a small PNG is worthwhile when it still has repeated
+    // chunks. Keep larger images and all range-requested videos directly
+    // readable. The 4% cutoff below leaves compact PNGs untouched.
+    const picture = info.size <= 256 * 1024 && /\.png$/i.test(file);
+    const compress = info.size >= 640 && (picture || /\.(js|mjs|css|html|json|svg|wasm|txt|properties)$/i.test(file));
     const initial=compress&&startup.has(file);
     const folder = initial?"startup":compress && file.match(/^web\/(?:strings\/(?:(?:guide|sfx)\/)?|panel\/locale\/)/)?.[0];
     let job = folder && groups.get(folder);
