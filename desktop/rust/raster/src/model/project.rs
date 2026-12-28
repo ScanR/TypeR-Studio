@@ -214,18 +214,42 @@ impl Frame {
         self.samples.clear();
         self.samples
             .extend((l..r).map(|u| Sample::at(u, tile.sx, tile.px, tile.iw, grid.x, grid.w)));
+        // Each low-resolution row contributes to several scanlines.
+        // Cache its horizontal interpolation in f64. The last mix still
+        // rounds in exactly the same order, even right on the zero contour.
+        let width = r - l;
+        let mut source = [usize::MAX; 2];
         for v in t..b {
             let y = Sample::at(v, tile.sy, tile.py, tile.ih, grid.y, grid.h);
-            let above = &cells[(y.lo * grid.w)..((y.lo + 1) * grid.w)];
-            let below = &cells[(y.hi * grid.w)..((y.hi + 1) * grid.w)];
+            // The neighbours are either equal or consecutive.
+            for j in [y.lo, y.hi] {
+                let key = j & 1;
+                if source[key] != j {
+                    let row = &cells[j * grid.w..(j + 1) * grid.w];
+                    let values = &mut self.rows[key];
+                    values.clear();
+                    values.extend(self.samples.iter().map(|s| s.value(row)));
+                    source[key] = j;
+                }
+            }
+            let above = &self.rows[y.lo & 1];
+            let below = &self.rows[y.hi & 1];
             let row = if self.separate {
-                start + (v - t) * (r - l)
+                start + (v - t) * width
             } else {
                 v * tile.w + l
             };
-            for (p, s) in self.bytes[row..row + (r - l)].iter_mut().zip(&self.samples) {
-                if s.value(above) * (1. - y.f) + s.value(below) * y.f > 0. {
-                    *p = 1;
+            let out = &mut self.bytes[row..row + width];
+            let (f, g) = (1. - y.f, y.f);
+            if self.separate {
+                for (p, (&a, &b)) in out.iter_mut().zip(above.iter().zip(below)) {
+                    *p = u8::from(a * f + b * g > 0.);
+                }
+            } else {
+                for (p, (&a, &b)) in out.iter_mut().zip(above.iter().zip(below)) {
+                    if a * f + b * g > 0. {
+                        *p = 1;
+                    }
                 }
             }
         }

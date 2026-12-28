@@ -4,8 +4,35 @@ pub(super) fn planar(rgba: &[[u8; 4]], mask: &[u8], out: &mut [f32]) -> bool {
     let (r, rest) = out.split_at_mut(n);
     let (g, rest) = rest.split_at_mut(n);
     let (b, holes) = rest.split_at_mut(n);
-    let mut grey = true;
-    for (i, p) in rgba.iter().enumerate() {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let (mut grey, start) = {
+        use std::arch::wasm32::*;
+        let max = f32x4_splat(255.);
+        let lo = u32x4_splat(0xff);
+        let mut rgb_diff = u32x4_splat(0);
+        let (body, _) = rgba.as_chunks::<4>();
+        for (i, pixels) in body.iter().enumerate() {
+            let [a, b0, c, d] = pixels.map(u32::from_le_bytes);
+            let px = u32x4(a, b0, c, d);
+            let v = v128_and(px, lo);
+            let w = v128_and(u32x4_shr(px, 8), lo);
+            let z = v128_and(u32x4_shr(px, 16), lo);
+            rgb_diff = v128_or(rgb_diff, v128_or(v128_xor(v, w), v128_xor(w, z)));
+            for (plane, c) in [(&mut *r, v), (&mut *g, w), (&mut *b, z)] {
+                let v = f32x4_div(f32x4_convert_i32x4(c), max);
+                plane[4 * i..4 * i + 4].copy_from_slice(&[
+                    f32x4_extract_lane::<0>(v),
+                    f32x4_extract_lane::<1>(v),
+                    f32x4_extract_lane::<2>(v),
+                    f32x4_extract_lane::<3>(v),
+                ]);
+            }
+        }
+        (!v128_any_true(rgb_diff), body.len() * 4)
+    };
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    let (mut grey, start) = (true, 0);
+    for (i, p) in rgba.iter().enumerate().skip(start) {
         grey &= p[0] == p[1] && p[1] == p[2];
         r[i] = f32::from(p[0]) / 255.;
         g[i] = f32::from(p[1]) / 255.;

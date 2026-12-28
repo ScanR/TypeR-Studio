@@ -62,12 +62,17 @@ struct Frame {
     separate: bool,
     bytes: Vec<u8>,
     samples: Vec<project::Sample>,
+    rows: [Vec<f64>; 2],
     regions: Vec<Region>,
 }
 #[derive(Default)]
 struct Model {
     pixels: Vec<[u8; 4]>,
+    // Alternate small input strips and full prediction tensors. All accesses
+    // use only the last requested length. Keep initialized storage to avoid
+    // clearing a large tensor just before the worker overwrites it.
     weights: Vec<f32>,
+    count: usize,
     tile: [f64; 8],
     frame: Frame,
     indices: Vec<u32>,
@@ -94,7 +99,21 @@ pub extern "C" fn model_values(n: usize) -> *mut f32 {
         return std::ptr::null_mut();
     }
     with(|s| {
-        s.weights.resize(n, 0.);
+        // A change of classifier adds just a few score rows. Avoid doubling
+        // a multi-megabyte allocation for them. A Wasm heap cannot shrink
+        // after moving the tensor to a larger allocation.
+        if n > s.weights.capacity() {
+            let room = (n / 16).min(256 * 1024);
+            let capacity = (n + room).min(16 * 1024 * 1024);
+            let extra = capacity - s.weights.len();
+            if s.weights.try_reserve_exact(extra).is_err() {
+                return std::ptr::null_mut();
+            }
+        }
+        if s.weights.len() < n {
+            s.weights.resize(n, 0.);
+        }
+        s.count = n;
         s.weights.as_mut_ptr()
     })
 }
@@ -122,21 +141,30 @@ pub extern "C" fn model_meta(n: usize) -> *mut f64 {
 pub extern "C" fn model_rgb(masked: u32) -> i32 {
     with(|s| {
         let n = s.pixels.len();
-        if s.weights.len() != n * (3 + usize::from(masked != 0))
+        if s.count != n * (3 + usize::from(masked != 0))
             || (masked != 0 && s.frame.bytes.len() != n)
         {
             return -1;
         }
-        i32::from(input::planar(&s.pixels, &s.frame.bytes, &mut s.weights))
+        i32::from(input::planar(
+            &s.pixels,
+            &s.frame.bytes,
+            &mut s.weights[..s.count],
+        ))
     })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn model_restore(grey: u32) -> u32 {
     with(|s| {
-        if s.weights.len() != s.pixels.len() * 3 || s.frame.bytes.len() != s.pixels.len() {
+        if s.count != s.pixels.len() * 3 || s.frame.bytes.len() != s.pixels.len() {
             return 0;
         }
-        input::restore(&mut s.pixels, &s.frame.bytes, &s.weights, grey != 0);
+        input::restore(
+            &mut s.pixels,
+            &s.frame.bytes,
+            &s.weights[..s.count],
+            grey != 0,
+        );
         1
     })
 }
@@ -157,7 +185,9 @@ pub extern "C" fn model_segment(
         let Some(tile) = Tile::checked(s.tile) else {
             return -1;
         };
-        let Some(head) = project::Detections::from(&s.weights, n, classes, channels, pw, ph) else {
+        let Some(head) =
+            project::Detections::from(&s.weights[..s.count], n, classes, channels, pw, ph)
+        else {
             return -1;
         };
         s.frame.regions.clear();
@@ -210,7 +240,7 @@ pub extern "C" fn model_online() -> i32 {
                 h: h as usize,
             };
             let end = at + grid.w * grid.h;
-            let Some(cells) = s.weights.get(at..end) else {
+            let Some(cells) = s.weights[..s.count].get(at..end) else {
                 return -1;
             };
             if s.frame.emit(hit, grid, tile, cells).is_none() {
@@ -218,7 +248,7 @@ pub extern "C" fn model_online() -> i32 {
             }
             at = end;
         }
-        if at != s.weights.len() {
+        if at != s.count {
             return -1;
         }
         rows.0.len() as i32
@@ -274,4 +304,24 @@ pub extern "C" fn model_contrast(w: usize, h: usize, pad: u32) -> u32 {
         screen::contrast(&mut s.pixels, w, h, pad as u8);
         1
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reused_prediction_buffer_exposes_only_the_requested_values() {
+        model_pixels(155);
+        model_bytes(155);
+        let large = model_values(155 * 4);
+        assert_eq!(model_rgb(1), 1);
+        assert_eq!(model_values(155 * 3), large);
+        assert_eq!(model_rgb(1), -1);
+        assert_eq!(model_rgb(0), 1);
+        assert_eq!(model_restore(0), 1);
+        model_values(155 * 3 - 1);
+        assert_eq!(model_rgb(0), -1);
+        assert_eq!(model_restore(0), 0);
+    }
 }

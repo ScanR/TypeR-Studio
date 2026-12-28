@@ -52,6 +52,19 @@ test("Desktop model workers and segmentation masks",async t=>{
         same("greyscale",grey,mono);same("rgb",rgb,expected);same("holes",channels,holes);
         same("tensor",native.rgb(rgba).rgb,expected);
         same("lama",native.restore(rgba,hole,predicted,mono),pixels);
+        // The inference backend may take ownership after another tensor
+        // has already been prepared or restored.
+        same("rgb after restore",rgb,expected);same("holes after restore",channels,holes);
+        structuredClone(null,{transfer:[rgb.buffer,channels.buffer]});
+        if(mono&&n===65537){
+          const color=rgba.length-2;
+          rgba[color]^=1;
+          same("last pixel",native.rgb(rgba).grey,false);
+          rgba[color]^=1;rgba[0]^=1;
+          same("first pixel",native.rgb(rgba).grey,false);
+          rgba[0]^=1;
+          same("after transfer",native.rgb(rgba,hole).rgb,expected);
+        }
         postMessage({n});return;
       }
       if(tag==="screen"){
@@ -139,7 +152,7 @@ test("Desktop model workers and segmentation masks",async t=>{
     const {kept}=await run({tag:"merge"});
     assert.ok(kept>1&&kept<800);
   });
-  for(const n of [1039,262144])for(const grey of [true,false]){
+  for(const n of [1039,32768,65537,262144])for(const grey of [true,false]){
     await t.test("LaMa and normalized RGB "+n+" grey="+grey,async()=>{
       assert.deepEqual(await run({tag:"tensor",n,grey}),{n});
     });

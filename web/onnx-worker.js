@@ -170,30 +170,48 @@ self.initVision = (module) => {
       target.push({ left, top, right, bottom, type: view[i + 4], score: view[i + 5], clipped: !!view[i + 6], tile, mask });
     }
   };
+  // A backend may transfer its input buffers. Keep those independent of
+  // Wasm memory and reuse a bounded scratch area for one strip at a time.
+  const strip = 32768;
   self.TypeRVision = {
     rgb(rgba, mask) {
       const n = rgba.length / 4;
-      if (!Number.isInteger(n) || (mask && mask.length !== n)) return;
-      const p = api.model_pixels(n), m = mask && api.model_bytes(n), q = api.model_values((mask ? 4 : 3) * n);
-      if (!p || !q || (mask && !m)) return;
-      bytes(p, rgba.length).set(rgba);
-      if (mask) bytes(m, n).set(mask);
-      const grey = api.model_rgb(mask ? 1 : 0);
-      if (grey < 0) return;
-      // The inference backend can transfer these buffers. Keep its ownership
-      // independent of the worker's reusable WebAssembly allocation.
-      return { rgb: floats(q, 3 * n).slice(), grey: !!grey, holes: mask && floats(q + 12 * n, n).slice() };
+      if (!Number.isInteger(n) || !n || n > 4 * 1024 * 1024 || (mask && mask.length !== n)) return;
+      const rgb = new Float32Array(3 * n);
+      const holes = mask && new Float32Array(n);
+      let grey = true;
+      for (let i = 0; i < n; i += strip) {
+        const size = Math.min(strip, n - i);
+        const p = api.model_pixels(size), m = mask && api.model_bytes(size), q = api.model_values((mask ? 4 : 3) * size);
+        if (!p || !q || (mask && !m)) return;
+        bytes(p, 4 * size).set(rgba.subarray(i * 4, (i + size) * 4));
+        if (mask) bytes(m, size).set(mask.subarray(i, i + size));
+        const mono = api.model_rgb(mask ? 1 : 0);
+        if (mono < 0) return;
+        if (!mono) grey = false;
+        for (let c = 0; c < 3; c++) rgb.set(floats(q + 4 * c * size, size), c * n + i);
+        if (mask) holes.set(floats(q + 12 * size, size), i);
+      }
+      return { rgb, grey, holes };
     },
     restore(rgba, mask, data, grey) {
       const n = mask.length;
-      if (rgba.length !== n * 4 || data.length !== n * 3 || !(data instanceof Float32Array)) return;
-      const p = api.model_pixels(n), m = api.model_bytes(n), q = api.model_values(data.length);
-      if (!p || !m || !q) return;
-      bytes(p, rgba.length).set(rgba);
-      bytes(m, n).set(mask);
-      floats(q, data.length).set(data);
-      if (!api.model_restore(+grey)) return;
-      return new Uint8ClampedArray(api.memory.buffer, p, rgba.length).slice();
+      if (!n || n > 4 * 1024 * 1024 || rgba.length !== n * 4 || data.length !== n * 3 || !(data instanceof Float32Array)) return;
+      const output = new Uint8ClampedArray(rgba.length);
+      for (let i = 0; i < n; i += strip) {
+        const size = Math.min(strip, n - i);
+        const p = api.model_pixels(size), m = api.model_bytes(size), q = api.model_values(size * 3);
+        if (!p || !m || !q) return;
+        bytes(p, 4 * size).set(rgba.subarray(i * 4, (i + size) * 4));
+        bytes(m, size).set(mask.subarray(i, i + size));
+        for (let c = 0; c < 3; c++) {
+          const start = c * n + i;
+          floats(q + c * size * 4, size).set(data.subarray(start, start + size));
+        }
+        if (!api.model_restore(+grey)) return;
+        output.set(bytes(p, 4 * size), i * 4);
+      }
+      return output;
     },
     contrast(ctx, w, h, background) {
       const at = api.model_pixels(w * h);
