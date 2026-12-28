@@ -1,7 +1,7 @@
 //! Composite four independent pixels. Keep the same 8-bit
 //! coverage as the portable compositor, including software rounding.
 use super::Pixel;
-use crate::styles::packed::{associated, bytes, packed, restore, unpack};
+use crate::styles::packed::{associated, packed, unpack};
 use core::arch::wasm32::{
     i32x4_add as add, i32x4_max as max, i32x4_min as min, i32x4_mul as mul, i32x4_splat as splat,
     i32x4_sub as sub, v128_bitselect as select, *,
@@ -71,7 +71,6 @@ pub(super) fn mix(dst: &mut [Pixel], src: &[Pixel], mode: u32, opacity: u32, sw:
 pub(super) fn row(dst: &mut [Pixel], src: &[Pixel], mode: u32, opacity: u32, sw: bool) {
     let main = dst.len().min(src.len()) / 4 * 4;
     let k = u32x4_splat(opacity);
-    let table = bytes();
     for (d, f) in dst
         .as_chunks_mut::<4>()
         .0
@@ -82,9 +81,13 @@ pub(super) fn row(dst: &mut [Pixel], src: &[Pixel], mode: u32, opacity: u32, sw:
         if !v128_any_true(u32x4_shr(image, 24)) {
             continue;
         }
-        let back = packed(d);
-        let opaque = i32x4_all_true(u32x4_ge(back, u32x4_splat(0xff000000)));
-        let back = if opaque { back } else { associated(back) };
+        let original = packed(d);
+        let opaque = i32x4_all_true(u32x4_ge(original, u32x4_splat(0xff000000)));
+        let back = if opaque {
+            original
+        } else {
+            associated(original)
+        };
         let a = u32x4_shr(back, 24);
         let front = associated(image);
         let b = u32x4_shr(front, 24);
@@ -111,29 +114,48 @@ pub(super) fn row(dst: &mut [Pixel], src: &[Pixel], mode: u32, opacity: u32, sw:
                 _ => pair.channel::<24>(k, mode, sw && !(10..=16).contains(&mode), full),
             }
         };
-        let [r, g, blue] = if mode >= 2 && !opaque {
-            channels.map(|x| u32x4_min(x, alpha))
-        } else {
+        let [r, g, blue] = if opaque {
             channels
+        } else {
+            let rgb = if mode >= 2 {
+                channels.map(|x| u32x4_min(x, alpha))
+            } else {
+                channels
+            };
+            unassociate(rgb, alpha)
         };
-        let pix = unpack(v128_or(
+        let pix = v128_or(
             v128_or(r, u32x4_shl(g, 8)),
             v128_or(u32x4_shl(blue, 16), u32x4_shl(alpha, 24)),
-        ));
-        if opaque {
-            *d = pix;
+        );
+        *d = unpack(if opaque {
+            pix
         } else {
-            for i in 0..4 {
-                if f[i][3] != 0 {
-                    d[i] = restore(pix[i], table);
-                }
-            }
-        }
+            select(original, pix, i32x4_eq(b, splat(0)))
+        });
     }
     super::scalar(&mut dst[main..], &src[main..], mode, opacity, sw);
 }
 
 type Rgb = [v128; 3];
+
+#[inline]
+fn unassociate(rgb: Rgb, alpha: v128) -> Rgb {
+    let fraction = |x| f32x4_div(f32x4_convert_i32x4(x), f32x4_splat(255.));
+    let inv = f32x4_div(f32x4_splat(1.), fraction(max(alpha, splat(1))));
+    rgb.map(|channel| {
+        let v = f32x4_mul(fraction(channel), inv);
+        // Match floor(255*v + 1/2) without rounding the product to f32.
+        // With m = nearest(256*v), this is m + floor((256*v - m + 1/2) - v).
+        // A nonzero byte gives 256*v >= 1, so that remainder is an
+        // exact multiple of 2^-23. It lies in [0,1] after adding 1/2.
+        // A comparison thus gives the entire correction, zero or -1.
+        let scaled = f32x4_mul(v, f32x4_splat(256.));
+        let m = f32x4_nearest(scaled);
+        let rest = f32x4_add(f32x4_sub(scaled, m), f32x4_splat(0.5));
+        add(i32x4_trunc_sat_f32x4(m), f32x4_lt(rest, v))
+    })
+}
 
 #[inline]
 fn rgb(p: v128) -> Rgb {
@@ -225,14 +247,19 @@ impl Pair {
 
 #[inline]
 fn fraction(n: v128, d: v128) -> v128 {
-    // The numerator for burn and dodge can exceed i32::MAX. Convert
-    // it unsigned. The denominator is at most 65025*255.
-    #[inline]
-    fn divide<const HIGH: bool>(n: v128, d: v128) -> v128 {
-        let n = f64x2_convert_low_u32x4(if HIGH { i64x2_shuffle::<1, 1>(n, n) } else { n });
-        i32x4_trunc_sat_f64x2_zero(f64x2_add(f64x2_splat(0.5), f64x2_div(n, half::<HIGH>(d))))
-    }
-    i64x2_shuffle::<0, 2>(divide::<false>(n, d), divide::<true>(n, d))
+    // Round half up in integer units. For burn and dodge the divisor is
+    // 65025..=255*65025 and n <= 255*d. Both the bias and the trial
+    // quotient times d fit in u32, even when it guesses 256.
+    let x = add(n, u32x4_shr(d, 1));
+    // d is exactly representable. Raising x by half of the largest f32
+    // spacing in u32 keeps the rounded numerator in [x, x+256]. Division
+    // can never round below the correct integer, or skip a whole step.
+    let trial = i32x4_trunc_sat_f32x4(f32x4_div(
+        f32x4_convert_u32x4(add(x, splat(128))),
+        f32x4_convert_i32x4(d),
+    ));
+    // A true lane is -1. Correct a trial that crossed the next boundary.
+    add(trial, u32x4_gt(mul(trial, d), x))
 }
 
 impl Pair {

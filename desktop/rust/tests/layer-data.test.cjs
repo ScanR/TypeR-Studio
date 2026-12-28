@@ -214,10 +214,30 @@ test("All 18 blend modes match the portable compositor on every alpha pair",asyn
       for(let i=0;i<n;i++)if(a[i]!==b[i])throw Error(["sparse",mode,i,a[i],b[i]].join("/"));
       checked+=n;
     }
+    // Every byte at every alpha on a transparent lower layer visits
+    // every associated colour 0..alpha, including exact half-tones.
+    for(let i=0;i<n;i++){
+      const v=i&255,a=(i>>>8)&255;
+      foreground[i]=(a<<24)|(v<<16)|((255-v)<<8)|v;
+      background[i]=0x00bda531;
+    }
+    const checkTies=(mode,k)=>{
+      const a=calculate(plain,mode,k,false),b=calculate(fast,mode,k,false);
+      for(let i=0;i<n;i++)if(a[i]!==b[i])throw Error(["round",mode,k,i,a[i],b[i]].join("/"));
+      checked+=n;
+    };
+    checkTies(0,255);
+    // Burn and dodge use all 255 possible divisors and the special
+    // solid-colour branch. Large products cross both 2^24 and 2^31.
+    for(let i=0;i<n;i++){
+      foreground[i]=0xff000000|(i&255)*65793;
+      background[i]=0xff000000|((i>>>8)&255)*65793;
+    }
+    for(const mode of [11,12])for(const k of [1,128,203,254,255])checkTies(mode,k);
     return checked;
   },null,60000);
   if(report===null){t.skip("WebAssembly SIMD unavailable");return;}
-  assert.equal(report,(65536+3)*18*17);
+  assert.equal(report,(65536+3)*(18*17+11));
   assert.deepEqual(app.problems,[]);
 });
 
