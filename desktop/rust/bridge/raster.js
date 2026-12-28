@@ -309,13 +309,21 @@ function graphicsRetry(){
       left=Math.min(left,dx);right=Math.max(right,dx+width);
       top=Math.min(top,dy);bottom=Math.max(bottom,dy+height);
     }
+    const ink=(right-left)*(bottom-top);
+    if(!count||ink>524288||count*3>area||ink*2>area)return false;
+    const cache=base&&first.static&&typeof WeakRef==="function"&&ink>=1024&&
+      passes.every(p=>Number.isSafeInteger(p.version));
+    // Include a narrow margin in the cached lower pixels. Otherwise
+    // each change clears the clip, draws the entire backdrop through
+    // that clip, then immediately covers it again with the patch.
+    const frame=(x1-x0)*(y1-y0);
+    if(cache&&rect&&frame<=524288&&frame<=ink*2&&frame*2<=area){
+      left=x0;right=x1;top=y0;bottom=y1;
+    }
     const width=right-left,height=bottom-top,n=width*height;
-    if(!count||n>524288||count*3>area||n*2>area)return false;
     const api=planes(n),dst=api.plane(1,n);
     if(!dst)return false;
     const last=passes.length-1;
-    const cache=base&&first.static&&typeof WeakRef==="function"&&n>=1024&&
-      passes.every(p=>Number.isSafeInteger(p.version));
     const reuse=cache&&sameProof(prior,base,passes,left,top,width,height);
     if(prior&&!reuse){retirePixels(prior.lower);retirePixels(prior.upper);}
     let proof=reuse?prior:null;

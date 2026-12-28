@@ -198,6 +198,58 @@ test("Opacity previews reuse only unchanged, versioned patches above an immutabl
   assert.deepEqual(app.problems,[]);
 });
 
+test("Small clipped previews include their margins without repainting the full backdrop",
+  {skip:process.platform==="win32"},async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const D=TypeRDesktop,PS=TypeRPhotoshop,w=389,h=271;
+    await D.rasterReady;
+    let seed=1058,components=0,calls=0;
+    for(const software of [false,true])for(const opaque of [false,true]){
+      const context=read=>PS.newCanvas(w,h).getContext("2d",{willReadFrequently:read});
+      const lower=context(software),upper=context(!software),full=context(!software),actual=context(!software);
+      const noise=(ctx,x,y,width,height,solid)=>{
+        const image=ctx.createImageData(width,height),pixels=new Uint32Array(image.data.buffer);
+        for(let i=0;i<pixels.length;i++){
+          seed=Math.imul(seed,1664525)+1013904223>>>0;
+          pixels[i]=solid?seed|0xff000000:seed;
+        }
+        ctx.putImageData(image,x,y);
+      };
+      noise(lower,0,0,w,h,opaque);
+      noise(upper,120,56,149,91,false);
+      const base={canvas:lower.canvas,x:0,y:0,alpha:1,blend:"source-over",static:false};
+      const paint={canvas:upper.canvas,x:0,y:0,alpha:.31,blend:"multiply",version:1,
+        patch:{left:120,top:56,right:269,bottom:147}};
+      // Both paths start with the same pixels, including outside the clip.
+      for(const ctx of [full,actual]){ctx.fillStyle="#7bc321";ctx.fillRect(0,0,w,h);}
+      const draw=actual.drawImage.bind(actual);
+      actual.drawImage=(...args)=>{calls++;return draw(...args);};
+      const rect={left:109,top:49,right:279,bottom:153};
+      const samples=[.1,.74,.5,1];
+      const render=(ctx,cache)=>{
+        base.static=cache;
+        return samples.map(alpha=>{
+          paint.alpha=alpha;
+          if(!D.paintPatches(ctx,[base,paint],false,rect))throw Error("Missing preview");
+          return ctx.getImageData(0,0,w,h).data;
+        });
+      };
+      const a=render(full,false),b=render(actual,true);
+      for(let i=0;i<a.length;i++){
+        const at=a[i].findIndex((v,k)=>v!==b[i][k]);
+        if(at!==-1)throw Error([software,opaque,i,at,a[i][at],b[i][at]]);
+        components+=a[i].length;
+      }
+    }
+    return {components,calls};
+  });
+  assert.equal(report.components,389*271*4*16);
+  assert.equal(report.calls,0);
+  assert.deepEqual(app.problems,[]);
+});
+
 test("Narrow patches match the portable compositor without touching adjacent rows",async t=>{
   const work=workspace(),app=await launch(work);
   t.after(async()=>{try{await app.close();}finally{work.remove();}});
