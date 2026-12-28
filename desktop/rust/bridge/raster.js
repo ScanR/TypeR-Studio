@@ -824,7 +824,7 @@
       const size=Math.min(block,count-i);
       pixels.set(data.subarray(i*4,(i+size)*4));
       channels=api.transfer_pack(size,channels);
-      if(!channels)return;
+      if(!channels){retirePixels(packed);return;}
       if(!packed)packed=new Uint8Array(count*channels);
       packed.set(bytes(api,dst,size*channels),i*channels);
     }

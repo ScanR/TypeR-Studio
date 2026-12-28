@@ -7,7 +7,9 @@ desktop.upscale={
   async encodeCanvas({width,height,pixels},signal){
     const png=await sendCanvas("encode/canvas",{width,height},pixels,signal);
     if(!png?.byteLength)throw new DOMException("Invalid PNG output","DataError");
-    return new Blob([png],{type:"image/png"});
+    const blob=new Blob([png],{type:"image/png"});
+    retirePixels(png);
+    return blob;
   },
   closeOutput:id=>send("close-output",id),
   status:()=>upscaleAction("status"),

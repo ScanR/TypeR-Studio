@@ -39,10 +39,20 @@ desktop.createFilterWorker=()=>{
   };
 };
 let compactCanvas,expandPicture,drawPicture,supportsCompactPicture;
+// Only scratch arrays that we allocated here. fetch snapshots its body
+// before returning and a Blob constructor has already copied its bytes.
+// UpscaleR and the model workers can still reuse their original pixels.
+function retirePixels(bytes){
+  if(bytes?.byteLength>=262144){
+    try{structuredClone(null,{transfer:[bytes.buffer]});}catch{ /* Collected normally. */ }
+  }
+}
 function sendCanvas(method,args,pixels,signal){
   const packed=args.jpeg?null:compactCanvas?.(pixels);
   if(packed)args.channels=packed.channels;
-  return call(method,args,packed?.data||pixels,signal);
+  const request=call(method,args,packed?.data||pixels,signal);
+  retirePixels(packed?.data);
+  return request;
 }
 desktop.encodeImage=async(canvas,type,quality)=>{
   const {width,height}=canvas;
@@ -50,8 +60,13 @@ desktop.encodeImage=async(canvas,type,quality)=>{
       height>60000 || width*height>32*1024*1024)return null;
   try{
     const {data}=canvas.getContext("2d").getImageData(0,0,width,height);
-    const bytes=await sendCanvas("encode/canvas",{width,height,quality,jpeg:type==="image/jpeg"},data);
-    return bytes&&new Blob([bytes],{type});
+    const request=sendCanvas("encode/canvas",{width,height,quality,jpeg:type==="image/jpeg"},data);
+    retirePixels(data);
+    const bytes=await request;
+    if(!bytes)return null;
+    const blob=new Blob([bytes],{type});
+    retirePixels(bytes);
+    return blob;
   }catch{return null;}
 };
 desktop.optimizePng=async(blob,signal)=>{

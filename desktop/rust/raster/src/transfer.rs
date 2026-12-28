@@ -43,17 +43,46 @@ fn store(dst: &mut [u8], v: core::arch::wasm32::v128) {
     dst[8..16].copy_from_slice(&u64x2_extract_lane::<1>(v).to_le_bytes());
 }
 
+// Once the first strip has chosen the output format, validate and pack
+// subsequent strips in one pass. A failure only invalidates the staging
+// buffer. The caller can still send the original RGBA image unchanged.
 #[inline]
-fn pack<const N: usize>(input: &[Pixel], out: &mut [u8]) {
+fn pack<const N: usize>(input: &[Pixel], out: &mut [u8]) -> bool {
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     let (input, out) = {
         use core::arch::wasm32::*;
         let (body, tail) = input.as_chunks::<16>();
+        let mut delta = i32x4_splat(0);
+        let white = i32x4_splat(-1);
+        let mut opaque = white;
         for (src, dst) in body.iter().zip(out.chunks_exact_mut(16 * N)) {
             let [a, b, c, d] = src.as_chunks::<4>().0 else {
                 unreachable!()
             };
             let [a, b, c, d] = [a, b, c, d].map(vector);
+            if N <= 2 {
+                // The replicated red channel and an opaque alpha must be
+                // identical to the whole pixel for a single-channel scan.
+                let colour = |v| {
+                    if N == 1 {
+                        v128_xor(
+                            v,
+                            i8x16_shuffle::<0, 0, 0, 16, 4, 4, 4, 16, 8, 8, 8, 16, 12, 12, 12, 16>(
+                                v, white,
+                            ),
+                        )
+                    } else {
+                        v128_xor(v, u32x4_shr(v, 8))
+                    }
+                };
+                delta = v128_or(
+                    delta,
+                    v128_or(v128_or(colour(a), colour(b)), v128_or(colour(c), colour(d))),
+                );
+            }
+            if N == 3 {
+                opaque = v128_and(opaque, v128_and(v128_and(a, b), v128_and(c, d)));
+            }
             if N == 1 {
                 let lo =
                     i8x16_shuffle::<0, 4, 8, 12, 16, 20, 24, 28, 0, 4, 8, 12, 16, 20, 24, 28>(a, b);
@@ -92,9 +121,18 @@ fn pack<const N: usize>(input: &[Pixel], out: &mut [u8]) {
                 );
             }
         }
+        if (N == 1 && v128_any_true(delta))
+            || (N == 2 && v128_any_true(v128_and(delta, u32x4_splat(0xffff))))
+            || (N == 3 && !i32x4_all_true(i32x4_eq(u32x4_shr(opaque, 24), i32x4_splat(255))))
+        {
+            return false;
+        }
         (tail, &mut out[body.len() * 16 * N..])
     };
     for (p, dst) in input.iter().zip(out.as_chunks_mut::<N>().0) {
+        if (N <= 2 && (p[0] != p[1] || p[1] != p[2])) || (N != 2 && p[3] != 255) {
+            return false;
+        }
         if N == 2 {
             dst[0] = p[0];
             dst[1] = p[3];
@@ -102,24 +140,23 @@ fn pack<const N: usize>(input: &[Pixel], out: &mut [u8]) {
             dst.copy_from_slice(&p[..N]);
         }
     }
+    true
 }
 fn encode(input: &[Pixel], out: &mut [u8], requested: usize) -> usize {
-    let actual = channel_count(input);
-    let channels = if requested == 0 { actual } else { requested };
-    if channels > 3
-        || channels == 0
-        || out.len() / channels < input.len()
-        || (actual > 2 && channels < 3)
-        || (actual.is_multiple_of(2) && !channels.is_multiple_of(2))
-    {
+    let channels = if requested == 0 {
+        channel_count(input)
+    } else {
+        requested
+    };
+    if channels == 0 || channels > 3 || out.len() / channels < input.len() {
         return 0;
     }
-    match channels {
+    let valid = match channels {
         1 => pack::<1>(input, out),
         2 => pack::<2>(input, out),
         _ => pack::<3>(input, out),
-    }
-    channels
+    };
+    if valid { channels } else { 0 }
 }
 // A document can stay in Grayscale when the visible colour spread is
 // smaller than the editor's tolerance. A transparent coloured pixel is
@@ -284,6 +321,31 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn later_strips_accept_fewer_channels_and_reject_late_colour_or_alpha() {
+        let gray = [62, 62, 62, 255];
+        let mut strip = vec![gray; 65_536];
+        let mut out = vec![0; strip.len() * 3];
+        assert_eq!(encode(&strip, &mut out, 2), 2);
+        assert!(
+            out[..2 * strip.len()]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|p| *p == [62, 255])
+        );
+        assert_eq!(encode(&strip, &mut out, 3), 3);
+        assert!(out.as_chunks::<3>().0.iter().all(|p| *p == [62, 62, 62]));
+        let p = strip.len() - 1;
+        for c in 0..4 {
+            strip[p][c] ^= 1;
+            assert_eq!(encode(&strip, &mut out, 1), 0);
+            assert_eq!(encode(&strip, &mut out, 2), if c == 3 { 2 } else { 0 });
+            assert_eq!(encode(&strip, &mut out, 3), if c == 3 { 0 } else { 3 });
+            strip[p] = gray;
+        }
+    }
+
     #[test]
     fn channels_are_valid_for_every_pixel_in_a_block() {
         let mut pixels = vec![[157, 157, 157, 255]; 129];

@@ -54,6 +54,32 @@ test("UpscaleR writes identical colour and alpha samples to a granted folder and
       assert.deepEqual([image.width,image.height],[w,h]);
     });
   }
+  await t.test("Late transparency or colour falls back without consuming UpscaleR's pixels",async()=>{
+    const report=await app.evaluate(async()=>{
+      await TypeRDesktop.rasterReady;
+      const width=701,height=577,offset=16,size=width*height*4;
+      const buf=new Uint8Array(size+2*offset).fill(33);
+      const pixels=new Uint8ClampedArray(buf.buffer,offset,size);
+      const api=TypeRDesktop.upscale;
+      const outputs=[];
+      for(const [channels,pick] of [[1,0],[1,1],[1,2],[1,3],[2,2],[3,3],[2,null],[3,null],[4,null]]){
+        for(let i=0;i<size;i+=4){
+          pixels[i]=pixels[i+1]=61;
+          pixels[i+2]=channels>2?158:61;
+          pixels[i+3]=channels%2?255:154;
+        }
+        if(pick!=null)pixels[size-4+pick]^=1;
+        const copy=buf.slice();
+        const png=await api.encodeCanvas({width,height,pixels});
+        if(buf.length!==copy.length||buf.some((v,i)=>copy[i]!==v))throw Error("Source changed");
+        const {image}=await TypeRDesktop.readPicture(new File([png],"page.png"));
+        if(image.width!==width||image.height!==height)throw Error("Dimensions changed");
+        outputs.push(image.data.findIndex((v,i)=>v!==pixels[i]));
+      }
+      return outputs;
+    },null,60000);
+    assert.deepEqual(report,Array(9).fill(-1));
+  });
   assert.equal(fs.readdirSync(out).length,samples.length);
   assert.deepEqual(app.problems,[]);
 });

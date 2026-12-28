@@ -309,6 +309,7 @@ desktop.readPicture=async(file,{layer=false}={})=>{
       }};
     }
     const pixels=channels===4?new Uint8ClampedArray(data.buffer,data.byteOffset,data.length):expandPicture?.(data,count);
+    if(channels!==4)retirePixels(bytes);
     if(!pixels)return;
     return {image:new ImageData(pixels,width,height),width,height,resolution};
   }catch{return;}
