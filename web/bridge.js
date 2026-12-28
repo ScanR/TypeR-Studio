@@ -58,6 +58,8 @@
       try {
         const stored = JSON.parse(files[path]);
         delete stored.language;
+        // Photoshop's warning about TextShapeR's speed has no place here: held as already shown
+        stored.textShapeRPerformanceTipShown = true;
         if (guide || params.get("tour")) stored.notFirstTime = !params.get("tour");
         files[path] = JSON.stringify(stored);
       } catch (error) {

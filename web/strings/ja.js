@@ -60,7 +60,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Find and Replace…": "検索と置換…",
     "Match Case": "大文字と小文字を区別",
     "Whole Words": "単語単位",
-    "Text overflow": "テキストのはみ出し",
+    "Preflight…": "書き出し前の確認…",
+    "Text cut off: enlarge its box": "テキストが途中で切れています。ボックスを大きくしてください",
     "Save Selection…": "選択範囲を保存…",
     "Save Path…": "パスを保存…",
     "Select and Mask…": "選択とマスク…",
@@ -2256,5 +2257,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Modified": "変更あり",
     "Saved": "保存済み",
     "Focus mode": "集中モード",
+    "Automatic saving (minutes)": "自動保存（分）",
+    "0: off. New documents need a first Save.": "0：オフ。新規ドキュメントは最初に一度保存が必要です。",
+    "{name} couldn't be saved automatically: save it yourself once.": "{name} を自動保存できませんでした。一度手動で保存してください。",
   },
 });

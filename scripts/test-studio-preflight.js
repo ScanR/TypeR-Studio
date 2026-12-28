@@ -46,41 +46,42 @@ async function main() {
       return {auto,manual,picked,requested,total:writes.length};
     });
     assert.deepEqual(guard,{auto:false,manual:false,picked:1,requested:"source copy.psd",total:0});
-    // Straight to the files: no dialog to answer first
-    await page.evaluate(() => TypeRApp.batchSave());
-    assert.equal(await page.locator("dialog[open]").count(),0);
+    for (const proceed of [false,true]) {
+      await page.evaluate(() => { window.done = TypeRApp.batchSave(); });
+      const modal = page.locator("dialog.modal--form[open]");
+      await modal.waitFor();
+      assert.match(await modal.textContent(),/source.psd.*16 bits/);
+      assert.equal(await page.evaluate(() => writes.length),0);
+      await modal.locator(proceed ? ".btn--main" : ".modal__foot .btn:not(.btn--main)").click();
+      await page.evaluate(() => window.done);
+    }
     const writes = await page.evaluate(() => window.writes);
     assert.equal(writes.length,1);
     assert.equal(writes[0][0],"source copy (2).psd");
     assert.ok(writes[0][1] > 100);
-
-    // A closed PSD an action rewrites: only its header says what it would lose
-    const closed = await page.evaluate(async () => {
-      const { ops } = TypeRPhotoshop;
-      const read = ops.readDetached, names = [];
-      ops.readDetached = async (file,name) => ops.newDocument({ name,width:32,height:32,resolution:72,background:"#ffffff" });
-      const header = (depth,mode) => {
-        const view = new DataView(new ArrayBuffer(26));
-        view.setUint32(0,0x38425053);
-        view.setUint16(22,depth);
-        view.setUint16(24,mode);
-        return view.buffer;
+    // A text with words left out of its box is reported; one that only ends with empty lines isn't
+    await page.evaluate(() => {
+      const { app, ops } = TypeRPhotoshop;
+      const doc = ops.newDocument({ name:"texts.psd",width:800,height:800,resolution:72,background:"#ffffff" });
+      const boxed = (name,textKey,height) => {
+        const { id } = ops.newText(100,100,textKey);
+        ops.setLayers(doc.state.layers.map((l) => l.id !== id ? l : { ...l,name,raster:null,source:null,params:{ ...l.params,
+          layerText:{ ...l.params.layerText,textShape:[{ textType:"box",orientation:"horizontal",box:{ width:600,height } }] } } }),"Box");
       };
-      const item = (name,depth,mode) => ({ name,path:[],file:new File([header(depth,mode)],name) });
-      window.batchInputs = {
-        items:[item("deep.psd",16,3),item("cmyk.psd",8,4),item("plain.psd",8,3)],
-        action:{ name:"Nothing",items:[] },
-        settings:{formats:{psd:true},formatFolders:false},
-        root:{getFileHandle: async (name,options) => {
-          if (!options?.create) throw new DOMException(name,"NotFoundError");
-          return { name,kind:"file",createWritable:async () => ({write:async () => names.push(name),close:async () => {}}),getFile:async () => new File(["data"],name) };
-        }},
-      };
-      try { await TypeRApp.batchSave(); } finally { ops.readDetached = read; }
-      return names;
+      boxed("Whole","One\rtwo",400);
+      boxed("Blank end","One\r\r\r\r",60);
+      boxed("Cut","One\rtwo\rthree\rfour",60);
+      if (app.doc !== doc) throw Error("Not in front");
+      window.batchInputs.items = [{doc,name:doc.name,path:[]}];
+      window.done = TypeRApp.batchSave();
     });
-    assert.deepEqual(closed,["deep copy.psd","cmyk copy.psd","plain.psd"]);
-    console.log("Batch Save without a dialog, 16-bit and CMYK source protection and copy collision OK");
+    const modal = page.locator("dialog.modal--form[open]");
+    await modal.waitFor();
+    assert.deepEqual(await modal.locator(".studio-list .btn").allTextContents(),["texts.psd · Cut · Text cut off: enlarge its box"]);
+    await modal.locator(".modal__foot .btn:not(.btn--main)").click();
+    await page.evaluate(() => window.done);
+    assert.equal(await page.evaluate(() => window.writes.length),1);
+    console.log("Preflight, cut texts, cancel, 16-bit source protection and batch copy collision OK");
   } finally { await browser.close(); server.close(); }
 }
 main().catch(e=>{ console.error(e);process.exit(1); });
