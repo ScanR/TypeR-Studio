@@ -1599,6 +1599,18 @@
   };
 
   desktop.sfx={
+    // A native word receives its own path coordinates, even if the
+    // hand-drawn guide is edited while the effect is being placed.
+    guide(points){
+      if(!Array.isArray(points)||!points.length||points.length>262144||points.toJSON)return;
+      const copy=new Array(points.length);
+      for(let i=0;i<points.length;i++){
+        const p=points[i];
+        if(!Array.isArray(p)||p.length!==2||!Number.isFinite(p[0])||!Number.isFinite(p[1])||p.toJSON)return;
+        copy[i]=[p[0]||0,p[1]||0];
+      }
+      return copy;
+    },
     relink(old,chars){
       if(old.length>60||chars.length>60||!chars.length)return;
       const buf=sfxBuffer(old.length+chars.length);
@@ -1655,11 +1667,18 @@
         curveKind,curve.amount,curve.peak,j.size,j.stretch,j.rotate,j.shift,j.skew,Number(j.warp)||0,
         +!!source,source?.at?.[0]??0,source?.at?.[1]??0,source?.amount??0,source?.radial??0]);
       let i=36;
-      for(const {letter,m,spaceAfter,joinsNext} of shown){
-        const {lock,o,key}=letter;
-        v.set([key>>>0,m.w,m.h,+!!joinsNext,spaceAfter||0,o?.dx||0,o?.dy||0,o?.rot||0,o?.scale||1,o?.sx||1,
-          +!!lock,lock?.x,lock?.y,lock?.rot,lock?.skew,lock?.size,lock?.sx,lock?.sy],i);
-        i+=18;
+      for(let k=0;k<n;k++,i+=18){
+        const {letter,m,spaceAfter,joinsNext}=shown[k];
+        const {o,lock}=letter;
+        v[i]=letter.key>>>0; v[i+1]=m.w; v[i+2]=m.h;
+        v[i+3]=+!!joinsNext; v[i+4]=spaceAfter||0;
+        v[i+5]=o?.dx||0; v[i+6]=o?.dy||0; v[i+7]=o?.rot||0;
+        v[i+8]=o?.scale||1; v[i+9]=o?.sx||1;
+        v[i+10]=+!!lock;
+        if(lock){
+          v[i+11]=lock.x; v[i+12]=lock.y; v[i+13]=lock.rot; v[i+14]=lock.skew;
+          v[i+15]=lock.size; v[i+16]=lock.sx; v[i+17]=lock.sy;
+        }
       }
       for(const pt of points){v[i++]=pt[0];v[i++]=pt[1];}
       if(!buf.api.sfx_place(n,points.length))return;

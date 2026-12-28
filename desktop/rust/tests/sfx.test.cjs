@@ -93,6 +93,22 @@ test("Reflow and placement of SFX letters",async t=>{
   for(const path of ["line","arc","wave","free","circle","vertical","stairs"]){
     for(let i=0;i<words.length;i++)await check("layout",[path,words[i],i],path+" case "+i);
   }
+  await t.test("Hand-drawn paths remain private and match imported recipe normalization",async()=>{
+    assert.deepEqual(await app.evaluate(()=>{
+      const S=TypeRSFX,engine=TypeRDesktop.sfx;
+      const r=window.sfxRecipe(S,"free","A\u0651بب A\u200dA",2);
+      const first=JSON.stringify(S.layoutOf(r)),tip=r.path.points[0][0];
+      const next=S.normal(r);
+      next.path.points[0][0]+=470;
+      if(r.path.points[0][0]!==tip||first!==JSON.stringify(S.layoutOf(r)))throw Error("Path changed outside the editor");
+      if(first===JSON.stringify(S.layoutOf(next)))throw Error("Stale path");
+      const samples=[[[0,-0],[.5,2.7]],[[NaN,Infinity]],[[1,2,3]],[[null,1]],[,[0,1]],[[1,"2"]]];
+      const rs=samples.map(points=>S.normal({path:{kind:"free",points}}).path.points);
+      if(Object.is(rs[0][0][1],-0))throw Error("Unnormalized -0");
+      return rs;
+    }),[[[0,0],[.5,2.7]],[[null,null]],[[1,2,3]],[[null,1]],[null,[0,1]],[[1,"2"]]]);
+  });
+  await check("layout",["wave","A\u0651بب A\u200dA لا!!!",2],"Joined and separate letters in one word");
   for(const edit of [
     ["BOM","BOOM","BAAM","BAM","BOOM","VOOM","VROOM"],
     ["NO","ON","NO","O","NNNN","NN"],

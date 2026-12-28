@@ -85,7 +85,8 @@
     const out = {};
     Object.keys(base).forEach((key) => {
       const own = value ? value[key] : undefined;
-      if (isObject(base[key]) && isObject(own)) out[key] = merged(base[key], own);
+      if (base === BASE.path && key === "points" && Array.isArray(own)) out[key] = window.TypeRDesktop?.sfx?.guide?.(own) || clone(own);
+      else if (isObject(base[key]) && isObject(own)) out[key] = merged(base[key], own);
       else if (own !== undefined && (typeof own === typeof base[key] || base[key] === null || own === null || Array.isArray(base[key]))) out[key] = clone(own);
       else out[key] = clone(base[key]);
     });
@@ -512,8 +513,17 @@
     // Arabic and Hebrew go from the right: the first letter at the path's end
     const rtl = !vertical && fromRight(shown.map((item) => item.letter.ch).join(""));
     // What each letter's layer says: the letter, joined to the ones next to it in the word
+    const engine = window.TypeRDesktop?.sfx;
+    // In the native layout pass only joined letters need neighbouring
+    // graphemes. Check the word once before splitting each letter twice.
+    const separate = engine && !shown.some(({ letter }) => /[\u0600-\u07ff]/.test(letter.ch));
     shown.forEach((item, i) => {
       const ch = item.letter.ch;
+      if (separate) {
+        item.joinsNext = false;
+        item.glyph = ch;
+        return;
+      }
       const prev = shown[i - 1];
       const next = shown[i + 1];
       const before = prev && prev.index === item.index - 1 && joinsAfter(prev.letter.ch) && joinsBefore(ch);
@@ -521,9 +531,12 @@
       item.joinsNext = Boolean(after);
       item.glyph = (before ? ZWJ : "") + ch + (after ? ZWJ + RLM : "");
     });
-    const engine = window.TypeRDesktop?.sfx;
     if (engine) {
-      for (const item of shown) item.m = measure(doc, r.font, item.glyph);
+      let last;
+      for (const item of shown) {
+        item.m = last?.glyph === item.glyph ? last.m : measure(doc, r.font, item.glyph);
+        last = item;
+      }
       const placed = engine.layout(r, doc.resolution, shown, rtl, PATHS.indexOf(r.path.kind), CURVES.indexOf(r.curve.kind));
       if (placed) {
         const letters = placed.items.map(({ local, center, rot, size, mesh }, k) => {
