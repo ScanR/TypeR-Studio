@@ -105,3 +105,60 @@ test("Round brush coverage in previews, history and replayed paint",async t=>{
   }
   assert.deepEqual(app.problems,[]);
 });
+
+test("A long preview over blank undo tiles does not read them and still restores painted ones",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const PS=TypeRPhotoshop,{ops}=PS,w=1093,h=773;
+    if(!TypeRDesktop.pixelUndo)return null;
+    await TypeRDesktop.rasterReady;
+    const doc=ops.newDocument({name:"Blank",width:w,height:h,resolution:72});
+    const layer=PS.newRaster("Ink"),id=layer.id;
+    PS.commitEdit(doc,"Layer",{layers:doc.state.layers.concat(layer),activeIds:[id]});
+    const active=()=>doc.state.layers.at(-1);
+    const shot=async target=>{
+      const v=PS.visualOf(target,doc),img=v.canvas.getContext("2d").getImageData(-v.x,-v.y,w,h);
+      return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",img.data)));
+    };
+    const stroke=(startX,size,hardness,color)=>{
+      if(!ops.beginStroke(id,{color,size,opacity:.59,hardness})||!doc.liveStroke.round)throw Error("No brush");
+      let reads=0,tracked;
+      const orig=CanvasRenderingContext2D.prototype.getImageData;
+      try{
+        CanvasRenderingContext2D.prototype.getImageData=function(...args){
+          if(this===tracked)reads++;
+          return orig.apply(this,args);
+        };
+        for(let i=0;i<240;i++){
+          ops.extendStroke(startX+153*Math.sin(.125*i),256+144*Math.sin(.107*i),{time:i*2});
+          if(i%3===0){
+            const ctx=PS.visualOf(active(),doc).canvas.getContext("2d");
+            if(!ctx.getContextAttributes?.().willReadFrequently)throw Error("Not a software surface");
+            tracked=ctx;
+          }
+        }
+        ops.endStroke();
+      }finally{CanvasRenderingContext2D.prototype.getImageData=orig;}
+      return reads;
+    };
+    try{
+      const blank=stroke(300,41,59,{red:17,green:184,blue:200});
+      const before=await shot(active());
+      const painted=stroke(520,67,100,{red:150,green:38,blue:70});
+      const after=await shot(active());
+      const replay=await shot(PS.newRaster("Replay",{...active(),id:PS.newId()}));
+      ops.undo();const undo=await shot(active());
+      ops.redo();const redo=await shot(active());
+      return {blank,painted,before,after,undo,redo,replay};
+    }finally{ops.closeDoc(doc);}
+  });
+  if(!report)return t.skip("No direct pixel restore");
+  assert.deepEqual(report.undo,report.before);
+  assert.deepEqual(report.redo,report.after);
+  assert.deepEqual(report.replay,report.after);
+  assert.notDeepEqual(report.after,report.before);
+  assert.equal(report.blank,0);
+  assert.ok(report.painted>0);
+  assert.deepEqual(app.problems,[]);
+});

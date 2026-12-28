@@ -540,7 +540,18 @@
   // For a live preview, restore only tiles already exposed in an earlier
   // frame. The first update borrows the same snapshots as Undo. If the
   // stroke exhausted the undo budget the preview keeps its own copy.
-  function inkRestore(ctx,live,left,top,right,bottom,done,canvasLike){
+  // Unpainted tiles need no readback. A direct patch replaces every
+  // pixel in its rectangle, including transparent pixels at the edges.
+  const blankPaper={canvas:null,before:null};
+  function onBlank(live,left,top,right,bottom){
+    const tiles=live?.savedTiles;
+    if(!tiles?.size||tiles.has(-1))return false;
+    for(let ty=top>>8;ty*256<bottom;ty++)for(let tx=left>>8;tx*256<right;tx++){
+      if(tiles.get(ty*65536+tx)?.canvas!==null)return false;
+    }
+    return true;
+  }
+  function inkRestore(ctx,live,left,top,right,bottom,done,canvasLike,empty){
     if(done&&!live.fade)return;
     const {tiles}=live.fade||={tiles:new Map()};
     ctx.globalCompositeOperation="source-over";ctx.globalAlpha=1;
@@ -549,6 +560,7 @@
       const x=tx*256,y=ty*256;
       const tile=tiles.get(key);
       if(tile){
+        if(empty)continue;
         const l=Math.max(x,left),t=Math.max(y,top);
         const w=Math.min(x+256,right)-l,h=Math.min(y+256,bottom)-t;
         ctx.clearRect(l,t,w,h);
@@ -702,7 +714,8 @@
       if(save)ctx.save();
       try{
         if(save)ctx.setTransform(1,0,0,1,0,0);
-        if(live&&save)inkRestore(ctx,live,left,top,right,bottom,done,canvasLike);
+        const empty=direct&&onBlank(live,left,top,right,bottom);
+        if(live&&save)inkRestore(ctx,live,left,top,right,bottom,done,canvasLike,empty);
         const mode=mask||op.erase?"destination-out":op.atop?"source-atop":"source-over";
         const copy=(i,count)=>{
           const ptr=api.round_points(count);
@@ -735,7 +748,7 @@
             if(!base){
               const cache=live?.savedTiles?.get(-1);
               base=cache&&x>=cache.x&&y>=cache.y&&x+w<=cache.x+cache.w&&y+h<=cache.y+cache.h?
-                paperRead(api,ctx,cache.x,cache.y,cache.w,cache.h,cache):paperRead(api,ctx,x,y,w,h);
+                paperRead(api,ctx,cache.x,cache.y,cache.w,cache.h,cache):paperRead(api,ctx,x,y,w,h,empty?blankPaper:null);
             }
             if(!api.round_apply(base.w,x-base.x,y-base.y,w,h,op.opacity??1,op.erase?2:op.atop?1:0))
               throw Error("Inconsistent ink rectangle");
