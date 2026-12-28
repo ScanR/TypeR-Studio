@@ -110,8 +110,12 @@
     function upload(row,fresh){
       const {canvas}=row,{width,height}=canvas;
       const data=row.static&&uploads.get(canvas)?.deref();
-      desktop.uploadPixels(gl,data?.byteLength===width*height*4?{data,width,height}:
-        canvas.getContext("2d").getImageData(0,0,width,height),fresh);
+      if(data?.byteLength===width*height*4)return desktop.uploadPixels(gl,{data,width,height},fresh);
+      const frame=canvas.getContext("2d").getImageData(0,0,width,height);
+      desktop.uploadPixels(gl,frame,fresh);
+      // texSubImage2D copies its argument before returning. Release this
+      // private readback now, without detaching an imported PSD's bytes.
+      try{structuredClone(null,{transfer:[frame.data.buffer]});}catch{ /* Collected normally. */ }
     }
     function bind(row){
       const {canvas}=row;
