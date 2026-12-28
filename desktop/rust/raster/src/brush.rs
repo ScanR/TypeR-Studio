@@ -342,6 +342,54 @@ impl Brush {
         result
     }
 
+    // A flat ink stroke has only a coverage plane. Read its sparse rows
+    // directly over the undo pixels instead of allocating a temporary
+    // RGBA f32 surface. Keep both roundings performed by read() and apply().
+    pub fn solid_over(&self, area: Box2, ink: [f64; 3], opacity: f64, out: &mut [[u8; 4]]) {
+        let color = ink.map(|v| f64::from(v as f32));
+        let opaque = color.map(|v| v.round_ties_even() as u8);
+        area.tiles(|key, rect| {
+            let Some(tile) = self.tiles.get(&key) else {
+                return;
+            };
+            let n = rect.width();
+            for y in rect.y..rect.bottom {
+                let i = index(rect.x, y);
+                let pos = area.at(rect.x, y);
+                let row = &tile.alpha[i..i + n];
+                for (dest, &coverage) in out[pos..pos + n].iter_mut().zip(row) {
+                    if coverage <= 0. {
+                        continue;
+                    }
+                    let alpha = if self.hard {
+                        f64::from(coverage >= 0.5)
+                    } else {
+                        f64::from(coverage)
+                    };
+                    let a = f64::from((alpha * opacity) as f32);
+                    if a <= 0. {
+                        continue;
+                    }
+                    if a == 1. || dest[3] == 0 {
+                        *dest = [
+                            opaque[0],
+                            opaque[1],
+                            opaque[2],
+                            (a * 255.).round_ties_even() as u8,
+                        ];
+                        continue;
+                    }
+                    let keep = f64::from(dest[3]) / 255. * (1. - a);
+                    let total = a + keep;
+                    for j in 0..3 {
+                        dest[j] = ((color[j] * a + f64::from(dest[j]) * keep) / total)
+                            .round_ties_even() as u8;
+                    }
+                    dest[3] = (total * 255.).round_ties_even() as u8;
+                }
+            }
+        });
+    }
     pub fn read(
         &self,
         area: Box2,
@@ -417,6 +465,66 @@ impl Brush {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_ink_pass_matches_rgba_over_transparent_and_colored_pixels() {
+        let mut brush = Brush::default();
+        let area = Box2 {
+            x: -77,
+            y: -89,
+            right: 132,
+            bottom: 113,
+        };
+        for (x, y, k) in [(0., 0., 1.0), (21., 43.5, 0.5), (-34., 6., 0.723)] {
+            brush.dab(None, area, x, y, 68., 50., 0.6, 0.8, k, 0, 1., None);
+        }
+        let n = area.width() * area.height();
+        let mut paint = vec![[0.; 4]; n];
+        let original: Vec<[u8; 4]> = (0..n)
+            .map(|i| {
+                [
+                    i as u8,
+                    (i * 15) as u8,
+                    (i * 17) as u8,
+                    match i % 5 {
+                        0 => 0,
+                        1 => 255,
+                        _ => ((i * 3) >> 1) as u8,
+                    },
+                ]
+            })
+            .collect();
+        for hard in [true, false] {
+            brush.hard = hard;
+            for ink in [
+                [0., 0., 0.],
+                [255., 255., 255.],
+                [123.5, 54.49, 233.99],
+                [98., 237., 9.],
+            ] {
+                for opacity in [0., f64::from(f32::MIN_POSITIVE), 0.099, 0.5, 0.802, 1.] {
+                    let mut reference = crate::blend::Surface {
+                        under: original.clone(),
+                        ..Default::default()
+                    };
+                    paint.fill([0.; 4]);
+                    brush.read(area, ink, [0.; 3], opacity, 0, 0., 0., &mut paint, None);
+                    reference.apply(&paint, 0, false, false, 0., opacity, false, None);
+                    let mut actual = original.clone();
+                    brush.solid_over(area, ink, opacity, &mut actual);
+                    if let Some(i) = actual
+                        .iter()
+                        .zip(&reference.under)
+                        .position(|(a, b)| a != b)
+                    {
+                        panic!(
+                            "hard={hard} opacity={opacity} ink={ink:?} pixel={i} {:?} expected {:?}",
+                            actual[i], reference.under[i]
+                        );
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn large_dab_keeps_only_covered_tiles() {
         let mut brush = Brush::default();

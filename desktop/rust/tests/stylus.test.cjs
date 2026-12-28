@@ -32,6 +32,47 @@ test("Ink placement, pressure curves and tapered replay in Rust",async t=>{
       assert.deepEqual(diff,null);
     });
   }
+  await t.test("solid ink over partial tiles matches the full compositing path",async()=>{
+    const result=await app.evaluate(()=>{
+      const Engine=TypeRBrushEngine,original=Engine.beginNative;
+      let solid=0,large=0,components=0;
+      Engine.beginNative=(mod,params)=>{
+        const api=new WebAssembly.Instance(mod,{math:Math}).exports;
+        return original(mod,params,{...api,
+          brush_solid(...args){const p=api.brush_solid(...args);if(p)solid++;return p;},
+          brush_paint(...args){large++;return api.brush_paint(...args);}
+        });
+      };
+      try{
+        const size=128,stride=65536,W=295,H=199,tiles=new Map();
+        for(let top=0;top<H;top+=size)for(let left=0;left<W;left+=size){
+          const width=Math.min(size,W-left),height=Math.min(size,H-top);
+          const data=Uint8ClampedArray.from({length:width*height*4},(_,i)=>
+            i%4===3&&(i&8)?0:(i*17+left*5+top*3+71)&255);
+          tiles.set(top/size*stride+left/size,{data,width});
+        }
+        const sel={left:0,top:0,right:W,bottom:H};
+        for(const antialias of [0,1])for(const opacity of [0,.5,.75,1]){
+          const settings={size:83,hardness:.65,opacity,flow:.86,thickness:1,gap:.1,angle:0,angleBy:{},antialias};
+          const s=Engine.begin({settings},{size:83,color:[47.5,65,194],seed:8126});
+          const pt={tiles,blend:"normal",opacity};
+          for(let i=0;i<18;i++)s.add(61+i*14,71+i*7,.86,200+i*5,.1);
+          s.end();
+          for(const [x,y,w,h] of [[0,0,W,H],[116,72,178,127],[255,109,3,43],[270,167,25,32]]){
+            const a=s.composite(pt,x,y,new ImageData(w,h),size,stride);
+            const b=s.composite({...pt,sel},x,y,new ImageData(w,h),size,stride);
+            const i=a.data.findIndex((v,i)=>b.data[i]!==v);
+            if(i!==-1)throw Error(JSON.stringify({antialias,opacity,x,y,i,a:a.data[i],b:b.data[i]}));
+            components+=a.data.length;
+          }
+        }
+        return {solid,large,components};
+      }finally{Engine.beginNative=original;}
+    });
+    assert.equal(result.solid,32);
+    assert.equal(result.large,32);
+    assert.ok(result.components>2600000);
+  });
   await t.test("only released buffers are reused",async()=>{
     const result=await app.evaluate(()=>{
       const begin=code=>{

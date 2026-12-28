@@ -1066,21 +1066,23 @@
     };
     function composite(pt,left,top,image,size,stride){
       const {width:w,height:h}=image,{sel}=pt;
-      paint(left,top,w,h,pt.blend==="replace");
       const under=api.brush_tile(w,h);
       const mask=sel?api.brush_mask(w,h):0;
       const data=new Uint8Array(api.memory.buffer,under,w*h*4);
       // Original pixels are kept in the editor's undo tiles. Copy the
       // intersection of each row only, including partial tiles on the edges.
-      for(let y=0;y<h;y++){
-        const py=top+y,ty=Math.floor(py/size);
-        for(let x=0;x<w;){
-          const px=left+x,tx=Math.floor(px/size);
+      for(let ty=Math.floor(top/size); ty*size<top+h; ty++){
+        const y0=Math.max(0,ty*size-top),y1=Math.min(h,(ty+1)*size-top);
+        for(let tx=Math.floor(left/size); tx*size<left+w; tx++){
           const tile=pt.tiles.get(ty*stride+tx);
-          const count=Math.min(w-x,(tx+1)*size-px);
-          const start=((py-ty*size)*tile.width+px-tx*size)*4;
-          data.set(tile.data.subarray(start,start+4*count),(y*w+x)*4);
-          x+=count;
+          const x=Math.max(0,tx*size-left),bytes=(Math.min(w,(tx+1)*size-left)-x)*4;
+          let src=((top+y0-ty*size)*tile.width+left+x-tx*size)*4;
+          let dst=(y0*w+x)*4;
+          for(let y=y0; y<y1; y++){
+            data.set(tile.data.subarray(src,src+bytes),dst);
+            src+=tile.width*4;
+            dst+=w*4;
+          }
         }
       }
       if(sel){
@@ -1098,7 +1100,12 @@
           }else if(py+.5>sel.top&&py+.5<sel.bottom)coverage.fill(1,out,out+hi-lo);
         }
       }
-      const result=api.brush_blend(Math.max(0,modes.indexOf(pt.blend)),+!!pt.lock,+!!pt.masked,pt.gray||0,pt.opacity,+!!sel);
+      const flat = !channels && !t && !rim && !brush.tone && !sel && !pt.lock && !pt.masked && pt.blend === "normal";
+      let result = flat && api.brush_solid?.(left,top,w,h,ink[0],ink[1],ink[2],opacity);
+      if (!result) {
+        paint(left,top,w,h,pt.blend==="replace");
+        result=api.brush_blend(Math.max(0,modes.indexOf(pt.blend)),+!!pt.lock,+!!pt.masked,pt.gray||0,pt.opacity,+!!sel);
+      }
       if(!result)throw Error("Brush tile mismatch");
       image.data.set(new Uint8Array(api.memory.buffer,result,w*h*4));
       return image;

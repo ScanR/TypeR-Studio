@@ -188,6 +188,43 @@ pub extern "C" fn brush_tile(w: usize, h: usize) -> *mut u8 {
     })
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn brush_solid(
+    x: i32,
+    y: i32,
+    w: usize,
+    h: usize,
+    r: f64,
+    g: f64,
+    b: f64,
+    opacity: f64,
+) -> *const u8 {
+    with(|s| {
+        if area(w, h) != Some(s.surface.under.len())
+            || s.brush.channels != 0
+            || s.brush.tone.is_some()
+            || s.paper.is_some()
+            || !opacity.is_finite()
+        {
+            return std::ptr::null();
+        }
+        let (Some(right), Some(bottom)) = (x.checked_add(w as i32), y.checked_add(h as i32)) else {
+            return std::ptr::null();
+        };
+        s.brush.solid_over(
+            Box2 {
+                x,
+                y,
+                right,
+                bottom,
+            },
+            [r, g, b],
+            opacity,
+            &mut s.surface.under,
+        );
+        s.surface.under.as_ptr().cast()
+    })
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn brush_mask(w: usize, h: usize) -> *mut u8 {
     with(|s| {
         let Some(n) = area(w, h) else {
