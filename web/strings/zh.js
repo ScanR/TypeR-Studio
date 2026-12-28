@@ -976,8 +976,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Stroke": "描边",
     "Stroke colour": "描边颜色",
     "Add a stroke around the stroke": "在描边外再加描边",
-    "Around": "外圈",
-    "Colour of the stroke around the stroke": "外圈描边颜色",
     "Remove the stroke around the stroke": "移除外圈描边",
     "Strong": "浑厚",
     "Subtract from selection": "从选区减去",

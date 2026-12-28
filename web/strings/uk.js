@@ -976,8 +976,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Stroke": "Обводка",
     "Stroke colour": "Колір обводки",
     "Add a stroke around the stroke": "Додати обводку навколо обводки",
-    "Around": "Ззовні",
-    "Colour of the stroke around the stroke": "Колір зовнішньої обводки",
     "Remove the stroke around the stroke": "Прибрати зовнішню обводку",
     "Strong": "Насичене",
     "Subtract from selection": "Відняти від виділення",

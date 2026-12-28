@@ -976,8 +976,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Stroke": "획",
     "Stroke colour": "획 색상",
     "Add a stroke around the stroke": "획 바깥에 획 추가",
-    "Around": "바깥",
-    "Colour of the stroke around the stroke": "바깥 획 색상",
     "Remove the stroke around the stroke": "바깥 획 제거",
     "Strong": "강하게",
     "Subtract from selection": "선택 영역에서 빼기",

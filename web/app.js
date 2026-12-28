@@ -15904,46 +15904,43 @@
       // A colour picked here makes a gradient stroke (Layer Style) one colour again
       color.addEventListener("input", () => colourStrokes("strokeTint", fromHex(color.value), (own) => Object.assign({}, own, { color: fromHex(color.value), fill: undefined })));
       strokeRow.appendChild(color);
-      // A stroke around the stroke, black around a light one, white around a dark one
-      if (!stroke.outer) {
-        const light = stroke.color.r * 0.299 + stroke.color.g * 0.587 + stroke.color.b * 0.114 > 127;
-        const add = iconButton("plus", T("Add a stroke around the stroke"), false, () => {
-          changeStrokes((own) => (own.outer ? own : Object.assign({}, own, { outer: { size: 3, color: light ? { r: 0, g: 0, b: 0 } : { r: 255, g: 255, b: 255 } } })));
-        });
-        add.classList.add("character__end");
-        strokeRow.appendChild(add);
-      }
+      // One more around it, as many as wanted: the button stays in place to be clicked again
+      const add = iconButton("plus", T("Add a stroke around the stroke"), false, () => changeStrokes(PS.addAround));
+      add.classList.add("character__end");
+      strokeRow.appendChild(add);
     }
     host.appendChild(strokeRow);
-    if (stroke && stroke.outer) {
-      const outer = stroke.outer;
-      const outerRow = document.createElement("div");
-      outerRow.className = "character__row wide character__sub";
+    // The strokes around it, from the letters outwards
+    if (stroke) PS.aroundOf(stroke).forEach((ring, at) => {
+      const name = `${T("Stroke")} ${at + 2}`;
+      const row = document.createElement("div");
+      row.className = "character__row wide character__sub";
       const label = document.createElement("span");
-      label.textContent = T("Around");
+      label.textContent = name;
       label.className = "character__label";
-      outerRow.appendChild(label);
-      const outerSize = numberInput(outer.size, 1, 100, (value) => changeStrokes((own) => Object.assign({}, own, { outer: Object.assign({}, own.outer || outer, { size: value }) }), "stroke"));
-      wheelChanges(outerSize, outerSize);
-      scrubs(label, outerSize, { click: () => outerSize.select() });
-      outerRow.appendChild(outerSize);
-      const outerColor = document.createElement("input");
-      outerColor.type = "color";
-      outerColor.value = toHex(style.outerTint || outer.color);
-      outerColor.setAttribute("aria-label", T("Colour of the stroke around the stroke"));
-      outerColor.addEventListener("input", () => colourStrokes("outerTint", fromHex(outerColor.value), (own) => Object.assign({}, own, { outer: Object.assign({}, own.outer || outer, { color: fromHex(outerColor.value) }) })));
-      outerRow.appendChild(outerColor);
-      const remove = iconButton("trash", T("Remove the stroke around the stroke"), false, () => {
-        changeStrokes((own) => {
-          const next = Object.assign({}, own);
-          delete next.outer;
-          return next;
-        });
+      row.appendChild(label);
+      const change = (patch) => (own) => PS.changeAround(own, at, patch, stroke);
+      const size = numberInput(ring.size, 1, 100, (value) => changeStrokes(change({ size: value }), "stroke"));
+      size.setAttribute("aria-label", `${name}: ${T("Size")}`);
+      wheelChanges(size, size);
+      scrubs(label, size, { click: () => size.select() });
+      row.appendChild(size);
+      const color = document.createElement("input");
+      color.type = "color";
+      // Letters can have a colour of their own for the first one only
+      color.value = toHex((at === 0 && style.outerTint) || ring.color);
+      color.setAttribute("aria-label", `${name}: ${T("Colour")}`);
+      color.addEventListener("input", () => {
+        const c = fromHex(color.value);
+        if (at === 0) colourStrokes("outerTint", c, change({ color: c }));
+        else changeStrokes(change({ color: c }), "stroke");
       });
+      row.appendChild(color);
+      const remove = iconButton("trash", T("Remove the stroke around the stroke"), false, () => changeStrokes(change(null)));
       remove.classList.add("character__end");
-      outerRow.appendChild(remove);
-      host.appendChild(outerRow);
-    }
+      row.appendChild(remove);
+      host.appendChild(row);
+    });
     // The language its words are cut and checked by, its ligatures and how its edges are drawn
     const language = document.createElement("select");
     PS.TEXT_LANGUAGES.forEach(([value, , name]) => {
@@ -24022,44 +24019,37 @@
           const g = stroke.gradient || freshStrokeGradient();
           gradientRows(g, (patch) => setFx("stroke", (own) => ({ fill: "gradient", gradient: Object.assign({}, own.gradient || g, patch) })), T("Stroke"));
         } else colourRow(fields, T("Colour"), stroke.color, T("Stroke colour"), (c) => setFx("stroke", { color: c }));
-        // A stroke around the stroke, black around a light one, white around a dark one
-        const around = make("div", "fxdlg__sub", fields);
-        make("span", "fxdlg__subname", around, T("Around the stroke"));
-        if (stroke.outer) {
-          const remove = iconButton("trash", T("Remove the stroke around the stroke"), false, () => {
-            setFx("stroke", { outer: undefined, third: undefined });
-            buildPane();
-          });
-          around.appendChild(remove);
-          const outerOf = (own, change) => ({ outer: Object.assign({}, own.outer || stroke.outer, change) });
-          slider(fields, T("Size"), stroke.outer.size, [1, 100, 30, "px"], (v) => setFx("stroke", (own) => outerOf(own, { size: v })));
-          colourRow(fields, T("Colour"), stroke.outer.color, T("Colour of the stroke around the stroke"), (c) => setFx("stroke", (own) => outerOf(own, { color: c })));
-          const third = make("div", "fxdlg__sub", fields);
-          make("span", "fxdlg__subname", third, T("Stroke")+" 3");
-          third.appendChild(iconButton(stroke.third ? "trash" : "plus", T(stroke.third ? "Delete" : "Add"), false, () => {
-            setFx("stroke", (own) => ({ third: stroke.third ? undefined : { size:PS.secondReach(own)+3, color:own.color, opacity:100 } }));
+        // The strokes around it, from the letters outwards, as many as wanted
+        const setAround = (change) => setFx("stroke", (own) => {
+          const { outer, more } = change(own);
+          return { outer, more, third: undefined };
+        });
+        PS.aroundOf(stroke).forEach((ring, at) => {
+          const label = `${T("Stroke")} ${at + 2}`;
+          const change = (patch) => setAround((own) => PS.changeAround(own, at, patch, stroke));
+          const head = make("div", "fxdlg__sub", fields);
+          make("span", "fxdlg__subname", head, label);
+          head.appendChild(iconButton("trash", T("Remove the stroke around the stroke"), false, () => {
+            change(null);
             buildPane();
           }));
-          if (stroke.third) {
-            const update = (patch) => setFx("stroke", (own) => ({third:{ ...(own.third || stroke.third),...patch }}));
-            slider(fields, T("Size"), stroke.third.size, [1,250,50,"px"], (size) => update({size}));
-            colourRow(fields, T("Colour"), stroke.third.color, T("Stroke")+" 3", (color) => update({color}));
-            slider(more, T("Opacity")+" 3", stroke.third.opacity, [0,100,100,"%"], (opacity) => update({opacity}));
-          }
-        } else {
-          const add = make("button", "fxdlg__add", around);
-          add.type = "button";
-          add.innerHTML = ICON.plus;
-          make("span", "", add, T("Add"));
-          add.title = T("Add a stroke around the stroke");
-          add.addEventListener("click", () => {
-            const own = shownOf("stroke");
-            const c = own.fill === "gradient" && own.gradient ? own.gradient.stops[0] : own.color;
-            const light = c.r * 0.299 + c.g * 0.587 + c.b * 0.114 > 127;
-            setFx("stroke", (mine) => (mine.outer ? {} : { outer: { size: 3, color: light ? { r: 0, g: 0, b: 0 } : { r: 255, g: 255, b: 255 } } }));
-            buildPane();
-          });
-        }
+          slider(fields, T("Size"), ring.size, [1, 100, 30, "px"], (size) => change({ size }));
+          colourRow(fields, T("Colour"), ring.color, `${label}: ${T("Colour")}`, (color) => change({ color }));
+          slider(more, `${T("Opacity")} ${at + 2}`, ring.opacity === undefined ? 100 : ring.opacity, [0, 100, 100, "%"], (opacity) => change({ opacity }));
+        });
+        const around = make("div", "fxdlg__sub", fields);
+        make("span", "fxdlg__subname", around, T("Around the stroke"));
+        const add = make("button", "fxdlg__add", around);
+        add.type = "button";
+        add.innerHTML = ICON.plus;
+        make("span", "", add, T("Add"));
+        add.title = T("Add a stroke around the stroke");
+        add.addEventListener("click", () => {
+          setAround(PS.addAround);
+          buildPane();
+          // Still in view, to add another
+          fields.querySelector(".fxdlg__add").scrollIntoView({ block: "nearest" });
+        });
       } else if (name === "patternOverlay") {
         patternRows(shownOf(name));
       } else if (name === "gradientOverlay") {

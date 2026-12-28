@@ -2378,10 +2378,53 @@
   // A stroke's Position, as Photoshop's: outside the letters (TypeR's and Photoshop's default),
   // inside them, or centred on their edge. How much of it lies outside them:
   const strokeOutside = (stroke) => (!stroke ? 0 : stroke.position === "inner" ? 0 : stroke.position === "center" ? stroke.size / 2 : stroke.size);
-  // How far a stroke reaches past the letters: its part outside them, plus the stroke around it
-  // if any, which goes around its outer edge
-  const secondReach = (stroke) => (stroke ? strokeOutside(stroke) + (stroke.outer && stroke.outer.size > 0 ? stroke.outer.size : 0) : 0);
-  const strokeReach = (stroke) => Math.max(secondReach(stroke), stroke?.third?.size || 0);
+  // The strokes around a stroke, from the letters outwards, as many as wanted: `stroke.outer`,
+  // then those of `stroke.more`. Each { size, color, opacity } goes around the edge of the one
+  // before, as wide as its size. (There used to be only one more, `third`, whose size was how
+  // far it reached from the letters: still in the documents and styles kept then.)
+  const aroundOf = (stroke) => {
+    if (!stroke) return [];
+    const list = [stroke.outer].concat(Array.isArray(stroke.more) ? stroke.more : []).filter((ring) => ring && ring.size > 0);
+    if (stroke.third && !stroke.more) {
+      const size = stroke.third.size - list.reduce((sum, ring) => sum + ring.size, strokeOutside(stroke));
+      if (size > 0) list.push(Object.assign({}, stroke.third, { size }));
+    }
+    return list;
+  };
+  const withAround = (stroke, list) => {
+    const next = Object.assign({}, stroke, { outer: list[0], more: list.length > 1 ? list.slice(1) : undefined });
+    delete next.third;
+    ["outer", "more"].forEach((key) => { if (!next[key]) delete next[key]; });
+    return next;
+  };
+  // The stroke with the one at `at` around it changed, or taken off (`change` null): those past
+  // it close in. A stroke with fewer around it takes the missing ones from `shown`.
+  const changeAround = (stroke, at, change, shown = stroke) => {
+    const list = aroundOf(stroke);
+    if (!change) return at < list.length ? withAround(stroke, list.filter((ring, i) => i !== at)) : stroke;
+    list.push(...aroundOf(shown).slice(list.length, at + 1));
+    return withAround(stroke, list.map((ring, i) => (i === at ? Object.assign({}, ring, change) : ring)));
+  };
+  // One more around them all: black around a light one, white around a dark one
+  const addAround = (stroke) => {
+    const list = aroundOf(stroke);
+    const last = list.length ? list[list.length - 1].color : strokeIsGradient(stroke) ? stroke.gradient.stops[0] : stroke.color;
+    const light = last.r * 0.299 + last.g * 0.587 + last.b * 0.114 > 127;
+    return withAround(stroke, list.concat({ size: 3, color: light ? { r: 0, g: 0, b: 0 } : { r: 255, g: 255, b: 255 } }));
+  };
+  // The same, as they are drawn: `reach`, how far each goes past the letters. `tint`: where a
+  // letter's style says its own colour for it (see tintsIn), which only the first can have.
+  const ringsAround = (stroke) => {
+    let reach = strokeOutside(stroke);
+    return aroundOf(stroke).map((ring) => ({ color: ring.color, alpha: strokeAlpha(ring), reach: (reach += ring.size), tint: ring === stroke.outer ? "outerTint" : "" }));
+  };
+  // How far a stroke reaches past the letters: its part outside them, plus those around it
+  const strokeReach = (stroke) => aroundOf(stroke).reduce((sum, ring) => sum + ring.size, strokeOutside(stroke));
+  // The stroke and those around it, each `k` times as wide
+  const scaledStroke = (stroke, k) => {
+    const scaled = (size) => Math.round(size * k * 100) / 100;
+    return withAround(Object.assign({}, stroke, { size: scaled(stroke.size) }), aroundOf(stroke).map((ring) => Object.assign({}, ring, { size: scaled(ring.size) })));
+  };
   // A stroke's Opacity, the stroke's or the stroke around it's (`stroke.outer`), 0 to 1. As in
   // Photoshop, each is laid as one shape at that much: where letters overlap, it isn't darker.
   // The stroke's part inside the letters alone, or all but it: an overlay goes between the two
@@ -2413,7 +2456,7 @@
     return Object.assign({}, layer, { params, raster: null });
   };
   const strokeAlpha = (stroke) => (!stroke || stroke.opacity === undefined ? 1 : Math.max(0, Math.min(1, stroke.opacity / 100)));
-  const strokeFaded = (stroke) => Boolean(stroke) && (strokeAlpha(stroke) < 1 || Boolean(stroke.outer && stroke.outer.size > 0 && strokeAlpha(stroke.outer) < 1) || Boolean(stroke.third && strokeAlpha(stroke.third) < 1));
+  const strokeFaded = (stroke) => Boolean(stroke) && (strokeAlpha(stroke) < 1 || aroundOf(stroke).some((ring) => strokeAlpha(ring) < 1));
 
   const drawLines = (ctx, lines, stroke, layer) => {
     const antiAlias = layer.params.layerText.antiAlias || "antiAliasSmooth";
@@ -2565,9 +2608,8 @@
     const inside = stroke && stroke.part !== "outside" ? stroke.size - outside : 0;
     const under = !stroke || stroke.part !== "inside";
     const tint = stroke && stroke.tint !== undefined ? stroke.tint : "strokeTint";
-    // The stroke around the stroke first, as wide as both, then the stroke over it
-    if (under && stroke && stroke.third && stroke.third.size > 0) ringAt(stroke.third.color, stroke.third.size, strokeAlpha(stroke.third));
-    if (under && stroke && stroke.outer && stroke.outer.size > 0) ringAt(stroke.outer.color, secondReach(stroke), strokeAlpha(stroke.outer), "outerTint");
+    // The strokes around the stroke first, the widest under the others, then the stroke over them
+    if (under) ringsAround(stroke).reverse().forEach((ring) => ringAt(ring.color, ring.reach, ring.alpha, ring.tint));
     if (under && outside > 0) ringAt(strokePaint(stroke), outside, strokeAlpha(stroke), tint);
     // Photoshop's Fill: the letters at that much, their stroke whole. At 0% (a hollow text)
     // the letters let the page through the stroke.
@@ -5363,7 +5405,7 @@
   const drawText = (canvas, ctx, transform, k, lines, stroke, layer, antiAlias, opacity, bands, skipFinish) => {
     const [a, b, c, d, e, f] = transform;
     const straight = a === 1 && b === 0 && c === 0 && d === 1 && !verticalOf(layer.params.layerText);
-    const gradientStroke = Boolean(stroke && (strokeIsGradient(stroke) || (stroke.outer && stroke.outer.color && stroke.outer.color.gradient)));
+    const gradientStroke = Boolean(stroke && (strokeIsGradient(stroke) || aroundOf(stroke).some((ring) => ring.color && ring.color.gradient)));
     let lineBounds = null;
     if (straight && !gradientStroke && lines.length > 4) {
       let largest = 0;
@@ -5392,7 +5434,7 @@
     if (skipFinish) return;
     // One colour of letters on one stroke: two strokes, or letters of several colours, can't be
     // told apart from their pixels
-    const letters = antiAlias !== "antiAliasNone" && strokeUnder(layer, stroke) && !(stroke.outer && stroke.outer.size > 0) ? oneColourOf(layer) : null;
+    const letters = antiAlias !== "antiAliasNone" && strokeUnder(layer, stroke) && !aroundOf(stroke).length ? oneColourOf(layer) : null;
     (bands || [undefined]).forEach((band) => {
       applyAntiAlias(canvas, ctx, antiAlias, blendedEdges(layer, stroke, opacity), band);
       if (letters) blendOnStroke(canvas, ctx, letters, stroke.color, band);
@@ -5604,7 +5646,7 @@
     // quick, and whose edges a band would cut otherwise; a gradient, which spans all the
     // letters; and a stroke inside the letters or below 100%, drawn apart on canvases that
     // don't give the same pixels twice
-    const apart = stroke && (strokeIsGradient(stroke) || Boolean(stroke.outer && stroke.outer.color && stroke.outer.color.gradient) || strokeOutside(stroke) < stroke.size || strokeAlpha(stroke) < 1 || Boolean(stroke.outer && strokeAlpha(stroke.outer) < 1));
+    const apart = stroke && (strokeIsGradient(stroke) || aroundOf(stroke).some((ring) => ring.color && ring.color.gradient) || strokeOutside(stroke) < stroke.size || strokeFaded(stroke));
     // A bubble's text is a tile or two: drawing a band of it is drawing it all
     const tiles = tileSize(canvas, k);
     const across = k === 1 ? 1 : Math.ceil(canvas.width / tiles[0]);
@@ -5829,7 +5871,7 @@
   };
 
   // A letter's stroke around what shows of it (`letters`, at left, top), as drawLines draws it:
-  // the stroke around the stroke, the stroke's part outside, the letters at their Fill, the
+  // the strokes around the stroke, the stroke's part outside, the letters at their Fill, the
   // stroke's part inside over them. `only(key, tint)`: the letters whose style has this colour
   // for their stroke (see tintsIn), drawn as `letters` are.
   const strokedLetters = (letters, left, top, layer, stroke, only) => {
@@ -5846,8 +5888,7 @@
       else tints.forEach((tint) => draw(only(key, tint), tint));
     };
     const tint = stroke && stroke.tint !== undefined ? stroke.tint : "strokeTint";
-    if (under && stroke && stroke.third && stroke.third.size > 0) ringOf(letters, 0, stroke.third.size + bolder, stroke.third.color, canvas, strokeAlpha(stroke.third));
-    if (under && stroke && stroke.outer && stroke.outer.size > 0) tinted("outerTint", (shape, own) => ringOf(shape, 0, secondReach(stroke) + bolder, own || stroke.outer.color, canvas, strokeAlpha(stroke.outer)));
+    if (under) ringsAround(stroke).reverse().forEach((ring) => tinted(ring.tint, (shape, own) => ringOf(shape, 0, ring.reach + bolder, own || ring.color, canvas, ring.alpha)));
     const outside = strokeOutside(stroke);
     if (under && outside > 0) tinted(tint, (shape, own) => ringOf(shape, 0, outside + bolder, own || strokePaint(stroke), canvas, strokeAlpha(stroke)));
     if (under && fill < 1 && stroke) {
@@ -6141,9 +6182,8 @@
       const parts = [];
       const under = faded.part !== "inside";
       if (under && amount > 0) parts.push({ visual: whole(null), alpha: 1 });
-      if (under && faded.third) parts.push({ visual: whole({ enabled: true, size: faded.third.size, position: "outer", color: faded.third.color, tint: "" }), alpha: strokeAlpha(faded.third) });
-      if (under && faded.outer && faded.outer.size > 0) parts.push({ visual: whole({ enabled: true, size: secondReach(faded), position: "outer", color: faded.outer.color, tint: "outerTint" }), alpha: strokeAlpha(faded.outer) });
-      parts.push({ visual: whole(Object.assign({}, faded, { opacity: 100, outer: undefined, third: undefined })), alpha: strokeAlpha(faded) });
+      if (under) ringsAround(faded).reverse().forEach((ring) => parts.push({ visual: whole({ enabled: true, size: ring.reach, position: "outer", color: ring.color, tint: ring.tint }), alpha: ring.alpha }));
+      parts.push({ visual: whole(Object.assign(withAround(faded, []), { opacity: 100 })), alpha: strokeAlpha(faded) });
       const own = parts[parts.length - 1].visual;
       const kept = fadedTexts.get(own.canvas);
       if (kept && kept.parts.length === parts.length && kept.parts.every((part, i) => part.canvas === parts[i].visual.canvas && part.x === parts[i].visual.x && part.y === parts[i].visual.y && part.alpha === parts[i].alpha)) return { canvas: kept.canvas, x: kept.x, y: kept.y };
@@ -6995,8 +7035,7 @@
   const drawStroked = (bitmap, pad, stroke, fill, canvas, inside, part) => {
     const ctx = canvas.getContext("2d");
     const outside = strokeOutside(stroke);
-    if (stroke.third && stroke.third.size > 0) ringOf(bitmap, pad, stroke.third.size, stroke.third.color, canvas, strokeAlpha(stroke.third));
-    if (stroke.outer && stroke.outer.size > 0) ringOf(bitmap, pad, secondReach(stroke), stroke.outer.color, canvas, strokeAlpha(stroke.outer));
+    ringsAround(stroke).reverse().forEach((ring) => ringOf(bitmap, pad, ring.reach, ring.color, canvas, ring.alpha));
     if (outside > 0) ringOf(bitmap, pad, outside, strokePaint(stroke), canvas, strokeAlpha(stroke));
     if (fill < 1) {
       ctx.globalCompositeOperation = "destination-out";
@@ -8667,8 +8706,7 @@
       out = newCanvas(fill.width, fill.height);
       const o = out.getContext("2d");
       if (stroke) {
-        if (stroke.third && stroke.third.size > 0) ringOf(shape || fill, 0, stroke.third.size, stroke.third.color, out, strokeAlpha(stroke.third));
-        if (stroke.outer && stroke.outer.size > 0) ringOf(shape || fill, 0, secondReach(stroke), stroke.outer.color, out, strokeAlpha(stroke.outer));
+        ringsAround(stroke).reverse().forEach((ring) => ringOf(shape || fill, 0, ring.reach, ring.color, out, ring.alpha));
         if (strokeOutside(stroke) > 0) ringOf(shape || fill, 0, strokeOutside(stroke), strokePaint(stroke), out, strokeAlpha(stroke));
         // Only outside all of it: what passes over the page doesn't cover the inside
         if (shape) {
@@ -12963,11 +13001,7 @@
       shape.box.width = Math.max(1, shape.box.width * sx);
       shape.box.height = Math.max(1, shape.box.height * sy);
     }
-    if (layer.stroke) {
-      next.stroke = Object.assign({}, layer.stroke, { size: Math.round(layer.stroke.size * sy * 100) / 100 });
-      if (layer.stroke.third) next.stroke.third = { ...layer.stroke.third, size: layer.stroke.third.size * sy };
-      if (layer.stroke.outer) next.stroke.outer = Object.assign({}, layer.stroke.outer, { size: Math.round(layer.stroke.outer.size * sy * 100) / 100 });
-    }
+    if (layer.stroke) next.stroke = scaledStroke(layer.stroke, sy);
     // Its effects' sizes and distances, as the stroke's
     if (layer.effects) {
       next.effects = {};
@@ -22003,7 +22037,11 @@
     // A stroke's colour or, with Fill Type Gradient, its gradient: for ringOf and innerRingOf
     strokePaint,
     strokeReach,
-    secondReach,
+    aroundOf,
+    withAround,
+    changeAround,
+    addAround,
+    ringsAround,
     strokeAlpha,
     ringOf,
     innerRingOf,

@@ -372,7 +372,8 @@
   // (asl.js and psd.js): one place knows how Photoshop's effects map onto TypeR's
   const lefxOf = (layer) => {
     const ASL = window.TypeRASL;
-    return get(ASL.toStyle({ effects: layer.effects, stroke: layer.stroke }), "Lefx");
+    const PS = window.TypeRPhotoshop;
+    return get(ASL.toStyle({ effects: layer.effects, stroke: layer.stroke && PS.withAround(layer.stroke, PS.aroundOf(layer.stroke)) }), "Lefx");
   };
   // { effects, stroke, leftOut }: leftOut, what TypeR doesn't draw of it ({ label: count })
   const effectsOfLefx = (lefx) => {

@@ -976,8 +976,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Stroke": "Stroke",
     "Stroke colour": "Warna stroke",
     "Add a stroke around the stroke": "Tambah stroke di sekeliling stroke",
-    "Around": "Luar",
-    "Colour of the stroke around the stroke": "Warna stroke luar",
     "Remove the stroke around the stroke": "Hapus stroke luar",
     "Strong": "Strong",
     "Subtract from selection": "Kurangi dari seleksi",

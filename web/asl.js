@@ -385,7 +385,7 @@
           list.forEach((fx) => { if (shows(fx)) note(label); });
           return;
         }
-        const keep = single === "FrFX" ? 3 : multi ? 10 : 1;
+        const keep = single === "FrFX" ? Infinity : multi ? 10 : 1;
         list.slice(keep).forEach((fx) => { if (shows(fx)) note("More than one effect of a kind"); });
         const kept = list.slice(0, keep);
         if (single === "ebbl") {
@@ -566,12 +566,11 @@
         ["Ofst", ATN.obj("Pnt ", [["Hrzn", ATN.pct(0)], ["Vrtc", ATN.pct(0)]])],
       ] : [], [["overprint", ATN.bool(false)]]));
       const main = one(stroke.size, stroke.color, stroke.position, stroke.opacity, stroke.enabled !== false, stroke.fill === "gradient" && stroke.gradient ? stroke.gradient : null);
-      if (stroke.outer && stroke.outer.size > 0) {
-        // The stroke around the stroke: wider, outside, under it (Photoshop draws the first on top)
-        const edge = stroke.position === "inner" ? 0 : stroke.position === "center" ? stroke.size / 2 : stroke.size;
-        const outlines = [main, one(edge + stroke.outer.size, stroke.outer.color, "outer", stroke.outer.opacity, stroke.enabled !== false)];
-        if (stroke.third?.size > 0) outlines.push(one(stroke.third.size, stroke.third.color, "outer", stroke.third.opacity, stroke.enabled !== false));
-        entries.push(["frameFXMulti", ATN.list(outlines)]);
+      const around = [stroke.outer].concat(stroke.more || []).filter((ring) => ring && ring.size > 0);
+      if (around.length) {
+        // The strokes around the stroke: wider and wider, outside, under it (Photoshop draws the first on top)
+        let reach = stroke.position === "inner" ? 0 : stroke.position === "center" ? stroke.size / 2 : stroke.size;
+        entries.push(["frameFXMulti", ATN.list([main].concat(around.map((ring) => one(reach += ring.size, ring.color, "outer", ring.opacity, stroke.enabled !== false))))]);
       } else entries.push(["FrFX", main]);
     }
     const items = [["documentMode", ATN.obj("documentMode", [])], ["Lefx", ATN.obj("Lefx", entries)]];

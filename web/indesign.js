@@ -1267,7 +1267,7 @@
     const stroke = layer.stroke;
     if (!stroke || stroke.enabled === false || !(stroke.size > 0)) return "";
     const color = swatchFor(model, { red: stroke.color.r, green: stroke.color.g, blue: stroke.color.b }, dirty);
-    const size = (stroke.size + (stroke.outer && stroke.outer.size > 0 ? stroke.outer.size : 0)) / k;
+    const size = PS().aroundOf(stroke).reduce((sum, ring) => sum + ring.size, stroke.size) / k;
     return `<ContentTransparencySetting><OuterGlowSetting Applied="true" BlendMode="Normal" Opacity="${num(stroke.opacity === undefined ? 100 : stroke.opacity)}" Noise="0" EffectColor="${esc(color)}" Technique="Precise" Spread="100" Size="${num(Math.min(1000, size))}"/></ContentTransparencySetting>`;
   };
 

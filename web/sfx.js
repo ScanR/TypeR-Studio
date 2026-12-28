@@ -58,7 +58,7 @@
     seed: 1,
     stack: "left",
     mode: "cut",
-    stroke: { enabled: true, size: 4, color: WHITE, outer: { size: 0, color: BLACK } },
+    stroke: { enabled: true, size: 4, color: WHITE, outer: { size: 0, color: BLACK }, more: [] },
     hollow: false,
     relief: { enabled: false, dx: 5, dy: 5, color: BLACK },
     echo: { enabled: false, count: 2, scale: 125, opacity: 35 },
@@ -610,7 +610,13 @@
 
   /* ------------------------------ letters as layers ------------------------------ */
 
-  const strokeFor = (stroke) => (stroke && stroke.enabled && stroke.size > 0 ? { enabled: true, size: stroke.size, opacity: 100, position: "outer", color: Object.assign({}, stroke.color), outer: stroke.outer && stroke.outer.size > 0 ? { size: stroke.outer.size, color: Object.assign({}, stroke.outer.color) } : undefined } : null);
+  const ringsOf = (stroke) => PS.aroundOf(stroke).map((ring) => ({ size: ring.size, color: Object.assign({}, ring.color) }));
+  const strokeFor = (stroke) => (stroke && stroke.enabled && stroke.size > 0 ? PS.withAround({ enabled: true, size: stroke.size, opacity: 100, position: "outer", color: Object.assign({}, stroke.color) }, ringsOf(stroke)) : null);
+  // A layer's stroke as a recipe says it
+  const strokeFrom = (stroke) => {
+    const [outer = { size: 0, color: BLACK }, ...more] = ringsOf(stroke);
+    return { enabled: true, size: stroke.size, color: Object.assign({}, stroke.color), outer, more };
+  };
   const spinOf = (rot, skew) => {
     const c = Math.cos(rad(rot));
     const s = Math.sin(rad(rot));
@@ -805,7 +811,7 @@
       letter.shape = null;
     });
     if (recipe.mode === "fusion" && group.stroke && group.stroke.enabled) {
-      recipe.stroke = { enabled: true, size: group.stroke.size, color: Object.assign({}, group.stroke.color), outer: group.stroke.outer ? { size: group.stroke.outer.size, color: Object.assign({}, group.stroke.outer.color) } : { size: 0, color: BLACK } };
+      recipe.stroke = strokeFrom(group.stroke);
     }
     const expected = layoutOf(recipe, doc).letters;
     const pairs = expected.map((e) => ({ e, layer: byKey.get(e.key) })).filter((pair) => pair.layer);
@@ -1185,7 +1191,7 @@
     });
     recipe.text = recipe.letters.map((letter) => letter.ch).join("");
     const strokes = texts.map((layer) => layer.stroke).filter((stroke) => stroke && stroke.enabled);
-    recipe.stroke = strokes.length ? { enabled: true, size: strokes[0].size, color: Object.assign({}, strokes[0].color), outer: strokes[0].outer ? { size: strokes[0].outer.size, color: Object.assign({}, strokes[0].outer.color) } : { size: 0, color: BLACK } } : Object.assign({}, recipe.stroke, { enabled: false });
+    recipe.stroke = strokes.length ? strokeFrom(strokes[0]) : Object.assign({}, recipe.stroke, { enabled: false });
     recipe.mode = "cut";
     return recipe;
   };
@@ -1219,7 +1225,7 @@
       recipe.scale = 1;
       recipe.path = Object.assign({}, recipe.path, { kind: recipe.path.kind === "free" ? "line" : recipe.path.kind, length: 0, points: null });
       recipe.source = null;
-      if (layer.stroke && layer.stroke.enabled) recipe.stroke = { enabled: true, size: layer.stroke.size, color: Object.assign({}, layer.stroke.color), outer: layer.stroke.outer ? { size: layer.stroke.outer.size, color: Object.assign({}, layer.stroke.outer.color) } : { size: 0, color: BLACK } };
+      if (layer.stroke && layer.stroke.enabled) recipe.stroke = strokeFrom(layer.stroke);
       recipe.seed = 1 + Math.floor(Math.random() * 100000);
     }
     await ensureFont(recipe);
@@ -1462,7 +1468,7 @@
     recipe.letters.forEach((letter) => { if (letter.lock && typeof letter.lock.size === "number") letter.lock = Object.assign({}, letter.lock, { size: letter.lock.size / k }); });
     recipe.scale *= k;
     recipe.stroke.size *= k;
-    if (recipe.stroke.outer) recipe.stroke.outer.size *= k;
+    [recipe.stroke.outer].concat(recipe.stroke.more).forEach((ring) => { if (ring) ring.size *= k; });
     return recipe;
   };
 
@@ -3339,7 +3345,7 @@
     const f = clamp(80 / Math.max(1, (r.size * r.scale * doc.resolution) / 72), 0.2, 8);
     r.scale *= f;
     r.stroke.size *= f;
-    r.stroke.outer.size *= f;
+    [r.stroke.outer].concat(r.stroke.more).forEach((ring) => { ring.size *= f; });
     r.relief.dx *= f;
     r.relief.dy *= f;
     if (r.path.points) r.path.points = r.path.points.map(([x, y]) => [x * f, y * f]);
@@ -3394,7 +3400,7 @@
     if (!(right > left && bottom > top)) return null;
     const folder = layers.find((layer) => layer.id === group.id);
     const stroke = folder && folder.stroke && folder.stroke.enabled ? folder.stroke : null;
-    const reach = Math.ceil(stroke ? stroke.size + ((stroke.outer && stroke.outer.size) || 0) + 2 : 2);
+    const reach = Math.ceil(stroke ? PS.strokeReach(stroke) + 2 : 2);
     left = Math.floor(left - reach);
     top = Math.floor(top - reach);
     const art = PS.newCanvas(Math.ceil(right + reach - left), Math.ceil(bottom + reach - top));
@@ -3669,6 +3675,14 @@
       el("span", "sfx__name", outerRow, T("Outer stroke"));
       colour(outerRow, recipe.stroke.outer.color, (c, coalesce) => edit((r) => { r.stroke.outer.color = c; }, coalesce, "SFX"), T("Outer stroke colour"));
       slider(outer, T("Outer width"), recipe.stroke.outer.size, 0, 40, 0.5, (value, coalesce) => edit((r) => { r.stroke.outer.size = value; }, coalesce, "SFX"), "px");
+      // As many more as wanted, each around the one before
+      recipe.stroke.more.forEach((ring, at) => {
+        const label = `${T("Stroke")} ${at + 3}`;
+        const box = effect(outer, label, () => edit((r) => { r.stroke.more.splice(at, 1); }, null, "SFX"), T("Remove the stroke around the stroke"));
+        colour(el("div", "sfx__row", box), ring.color, (c, coalesce) => edit((r) => { r.stroke.more[at].color = c; }, coalesce, "SFX"), `${label}: ${T("Colour")}`);
+        slider(box, T("Width"), ring.size, 1, 40, 0.5, (value, coalesce) => edit((r) => { r.stroke.more[at].size = value; }, coalesce, "SFX"), "px");
+      });
+      button(outer, "+ " + T("Add"), () => edit((r) => { r.stroke = strokeFrom(PS.addAround(r.stroke)); }, null, "SFX")).title = T("Add a stroke around the stroke");
     }
     if (recipe.hollow) effect(look, T("Hollow"), () => edit((r) => { r.hollow = false; }, null, "SFX"), null, T("Hollow: the drawing shows inside the letters"));
     if (recipe.relief.enabled) {

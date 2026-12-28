@@ -976,8 +976,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Stroke": "Traçado",
     "Stroke colour": "Cor do traçado",
     "Add a stroke around the stroke": "Adicionar um traçado em volta do traçado",
-    "Around": "Em volta",
-    "Colour of the stroke around the stroke": "Cor do traçado externo",
     "Remove the stroke around the stroke": "Remover o traçado externo",
     "Strong": "Intenso",
     "Subtract from selection": "Subtrair da seleção",

@@ -976,8 +976,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Stroke": "Kontur",
     "Stroke colour": "Kontur rengi",
     "Add a stroke around the stroke": "Konturun çevresine kontur ekle",
-    "Around": "Çevre",
-    "Colour of the stroke around the stroke": "Dış kontur rengi",
     "Remove the stroke around the stroke": "Dış konturu kaldır",
     "Strong": "Güçlü",
     "Subtract from selection": "Seçimden çıkar",

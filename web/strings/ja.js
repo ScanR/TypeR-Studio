@@ -976,8 +976,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Stroke": "境界線",
     "Stroke colour": "境界線の色",
     "Add a stroke around the stroke": "境界線の外側に境界線を追加",
-    "Around": "外側",
-    "Colour of the stroke around the stroke": "外側の境界線の色",
     "Remove the stroke around the stroke": "外側の境界線を削除",
     "Strong": "強く",
     "Subtract from selection": "選択範囲から一部削除",
