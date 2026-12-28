@@ -130,7 +130,7 @@ async function main() {
         effects[name] = ps.fxDefault(name);
         if (!["bevel","satin"].includes(name)) effects[name].additional = [{...ps.fxDefault(name),opacity:33}];
       }
-      const stroke = {...layer.stroke,outer:{size:2,color:{r:255,g:0,b:0}},third:{size:6,color:{r:0,g:0,b:200},opacity:90}};
+      const stroke = {...layer.stroke,outer:{size:2,color:{r:255,g:0,b:0}},more:[{size:1,color:{r:0,g:0,b:200},opacity:90},{size:4,color:{r:0,g:200,b:0}}]};
       ps.ops.setLayers(doc.state.layers.map(l => l === layer ? {...layer,stroke,effects} : l),"Style");
       const nested = {id:"test",name:"Nested",stroke,effects,blending:{blend:"linear burn",opacity:90,fill:80}};
       TypeRStyles.styles.push(nested);
@@ -138,25 +138,25 @@ async function main() {
       TypeRStyles.styles.pop();
       const imported = TypeRStyles.fromAsl(asl);
       const style = imported.styles[0];
-      if (style?.stroke?.third?.size !== 6 || style.effects.dropShadow.additional[0].opacity !== 33 ||
+      if (style?.stroke?.more?.[1]?.size !== 4 || style.effects.dropShadow.additional[0].opacity !== 33 ||
           style.effects.bevel.size !== 5 || style.effects.satin.angle !== 19 || style.blending.blend !== "linear burn" ||
           Object.keys(imported.leftOut).length) throw Error(JSON.stringify(imported));
       await runItem("New Layer Comp…",["styled"]);
       await runItem("Edit Shape…",["#22cccc",0]);
       await runItem("Layer Comps…",["1",false,true,true,true]);
-      if (doc.state.layers.at(-1).stroke?.third?.size !== 6) throw Error("Layer appearance not restored");
+      if (doc.state.layers.at(-1).stroke?.more?.[1]?.size !== 4) throw Error("Layer appearance not restored");
       await runItem("Guides and Grid…",["30","22",5,8]);
       const buf = await TypeRPSD.write(doc);
       const read = await TypeRPSD.read(buf,"shapes.psd");
       const restored = read.layers.at(-1);
-      return [restored.raw.vectorFill.type,restored.vectorMask.paths[0].knots.length,restored.stroke.third.size,
+      return [restored.raw.vectorFill.type,restored.vectorMask.paths[0].knots.length,restored.stroke.more[1].size,
         restored.effects.dropShadow.additional[0].opacity,restored.effects.satin.angle,restored.effects.bevel.size,
         read.psd.source.imageResources.gridAndGuidesInformation.guides.length,
         read.psd.source.imageResources.gridAndGuidesInformation.step,restored.vectorMask.paths[0].knots.at(-1).points[3],
-        read.resources.find(e => e.name === "styled").data.at(-1).appearance.stroke.third.size];
+        read.resources.find(e => e.name === "styled").data.at(-1).appearance.stroke.more[1].size];
     });
-    assert.deepEqual(layout,["color",6,6,33,19,5,6,8,61,6]);
-    console.log("Bubble, additional effects, three strokes and guides OK");
+    assert.deepEqual(layout,["color",6,4,33,19,5,6,8,61,4]);
+    console.log("Bubble, additional effects, four strokes and guides OK");
     const crop = await page.evaluate(async () => {
       const {ops,app} = TypeRPhotoshop, doc = app.doc;
       await runItem("Load Selection");

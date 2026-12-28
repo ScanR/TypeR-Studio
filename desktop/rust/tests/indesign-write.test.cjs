@@ -32,7 +32,7 @@ async function emit({count,n,art}){
           autoLeading:false,leading:21.75,ligature:!!(j%4),autoKern:j%2?"manual":"metrics",baseline:j%2?"subScript":"superScript"},
           {alignment:["left","center","right"][j%3],autoLeadingPercentage:1.425,hangingRoman:!!(j%2)});
         if(j%2&&text.length>=4)ops.setTextStyle([id],{baselineDirection:j%3===1?"rotated":"cross",color:{red:35,green:30,blue:15}},null,false,[0,2]);
-        if(j%3===2)ops.setTextStroke([id],()=>({enabled:true,size:3.4,opacity:57,outer:{size:2},color:{r:177,g:22,b:48},position:"outer"}));
+        if(j%3===2)ops.setTextStroke([id],()=>({enabled:true,size:3.4,opacity:57,outer:{size:2},...[{},{more:[{size:1.5},{size:2.25}]},{third:{size:9}}][i%3],color:{r:177,g:22,b:48},position:"outer"}));
         if(j%4===1)ops.turnText(doc.state.layers.find(t=>t.id===id),.31,[133,85]);
       }
     }

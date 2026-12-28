@@ -1016,8 +1016,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Stroke": "Contour",
     "Stroke colour": "Couleur du contour",
     "Add a stroke around the stroke": "Ajouter un contour autour du contour",
-    "Around": "Autour",
-    "Colour of the stroke around the stroke": "Couleur du contour autour du contour",
     "Remove the stroke around the stroke": "Retirer le contour autour du contour",
     "Strong": "Forte",
     "Subtract from selection": "Soustraire de la sélection",

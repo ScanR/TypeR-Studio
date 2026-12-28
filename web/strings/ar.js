@@ -976,8 +976,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Stroke": "حد خارجي",
     "Stroke colour": "لون الحد الخارجي",
     "Add a stroke around the stroke": "إضافة حد حول الحد",
-    "Around": "حوله",
-    "Colour of the stroke around the stroke": "لون الحد الخارجي الثاني",
     "Remove the stroke around the stroke": "إزالة الحد حول الحد",
     "Strong": "قوي",
     "Subtract from selection": "طرح من التحديد",

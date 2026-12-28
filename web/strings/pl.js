@@ -976,8 +976,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Stroke": "Obrys",
     "Stroke colour": "Kolor obrysu",
     "Add a stroke around the stroke": "Dodaj obrys wokół obrysu",
-    "Around": "Wokół",
-    "Colour of the stroke around the stroke": "Kolor obrysu wokół obrysu",
     "Remove the stroke around the stroke": "Usuń obrys wokół obrysu",
     "Strong": "Mocne",
     "Subtract from selection": "Odejmij od zaznaczenia",

@@ -557,11 +557,11 @@
   const POSITION_IN = { outside: "outer", inside: "inner", center: "center" };
   const POSITION_OUT = { outer: "outside", inner: "inside", center: "center" };
 
-  // A layer style's stroke, drawn around Photoshop's pixels. Two strokes, as TypeR saves a
-  // stroke around the stroke: the stroke itself, and a wider one outside, around it
+  // A layer style's stroke, drawn around Photoshop's pixels. Several strokes, as TypeR saves
+  // those around the stroke: the stroke itself, and wider and wider ones outside, around it
   // Keep unsupported and hidden strokes in their original records.
   // A stroke with Fill Type Gradient is taken in (a noise gradient drawn black to white, as
-  // Gradient Overlay's); the stroke around it is always one colour.
+  // Gradient Overlay's); the strokes around it are always one colour.
   const strokeFillable = (stroke) => !stroke.fillType || stroke.fillType === "color" || (stroke.fillType === "gradient" && Boolean(stroke.gradient));
   const strokesTakenIn = (effects) => {
     const usable = ((effects && effects.stroke) || []).slice(0, 2)
@@ -570,16 +570,22 @@
     // Both outside: the narrower one is the stroke. Otherwise, the one inside or centred.
     const [stroke, around] = usable.length < 2 ? usable : usable.slice().sort((a, b) => (strokePositionOf(a) === "outer") - (strokePositionOf(b) === "outer") || a.size.value - b.size.value);
     const edge = PS().strokeOutside({ size: stroke.size.value, position: strokePositionOf(stroke) });
-    const outer = around && around.fillType !== "gradient" && strokePositionOf(around) === "outer" && around.size.value > edge ? around : null;
-    const third = effects.stroke[2];
-    return { stroke, around:outer, edge, third: outer && third && third.enabled !== false && (!third.fillType || third.fillType === "color") && strokePositionOf(third) === "outer" && third.size?.value > outer.size.value ? third : null };
+    // Those after them, as long as each goes past the one before
+    const rings = [];
+    let reach = edge;
+    for (const ring of [around].concat(effects.stroke.slice(2))) {
+      if (!ring || ring.enabled === false || (ring.fillType && ring.fillType !== "color") || strokePositionOf(ring) !== "outer" || !(ring.size?.value > reach)) break;
+      rings.push(ring);
+      reach = ring.size.value;
+    }
+    return { stroke, rings, edge };
   };
   const strokePositionOf = (stroke) => POSITION_IN[stroke.position] || "outer";
   const percentOf = (opacity) => (opacity === undefined ? 100 : round(opacity * 100, 2));
   const strokeFromEffects = (effects) => {
     const taken = strokesTakenIn(effects);
     if (!taken) return null;
-    const { stroke, around, edge, third } = taken;
+    const { stroke, rings, edge } = taken;
     const rgb = rgbFromPsd;
     const out = { enabled: true, size: stroke.size.value, opacity: percentOf(stroke.opacity), position: strokePositionOf(stroke), color: rgb(stroke.color) };
     // Fill Type Gradient: its gradient, as Gradient Overlay's (the colour stays for Color)
@@ -590,13 +596,12 @@
       out.fill = "gradient";
       out.gradient = { stops, style: g.style || "linear", angle: round(typeof g.angle === "number" ? g.angle : 90, 2), scale: percentOf(g.scale), reverse: Boolean(g.reverse) };
     }
-    if (third) out.third = { size:third.size.value, color:rgb(third.color), opacity:percentOf(third.opacity) };
-    if (around) {
-      out.outer = { size: around.size.value - edge, color: rgb(around.color) };
+    return PS().withAround(out, rings.map((ring, i) => {
+      const one = { size: ring.size.value - (i ? rings[i - 1].size.value : edge), color: rgb(ring.color) };
       // Its own Opacity, kept only when it isn't 100%
-      if (percentOf(around.opacity) < 100) out.outer.opacity = percentOf(around.opacity);
-    }
-    return out;
+      if (percentOf(ring.opacity) < 100) one.opacity = percentOf(ring.opacity);
+      return one;
+    }));
   };
 
   // Photoshop's letters with their stroke around them, at the layer's Fill: the part outside
@@ -609,8 +614,7 @@
     const canvas = engine.newCanvas(bitmap.width + pad * 2, bitmap.height + pad * 2);
     const ctx = canvas.getContext("2d");
     // Each at its Opacity, laid whole
-    if (stroke.third) engine.ringOf(bitmap, pad, stroke.third.size, stroke.third.color, canvas, engine.strokeAlpha(stroke.third));
-    if (stroke.outer && stroke.outer.size > 0) engine.ringOf(bitmap, pad, engine.secondReach(stroke), stroke.outer.color, canvas, engine.strokeAlpha(stroke.outer));
+    engine.ringsAround(stroke).reverse().forEach((ring) => engine.ringOf(bitmap, pad, ring.reach, ring.color, canvas, ring.alpha));
     if (outside > 0) engine.ringOf(bitmap, pad, outside, engine.strokePaint(stroke), canvas, engine.strokeAlpha(stroke));
     if (amount < 1) {
       ctx.globalCompositeOperation = "destination-out";
@@ -635,7 +639,7 @@
     if (!bitmap || !bitmap.width || !bitmap.height) return false;
     const near = (a, b) => Math.abs(a.r - b.r) + Math.abs(a.g - b.g) + Math.abs(a.b - b.b) < 90;
     const letters = params.layerText.textStyleRange.map(({ textStyle }) => (textStyle.color ? { r: textStyle.color.red, g: textStyle.color.green, b: textStyle.color.blue } : { r: 0, g: 0, b: 0 }));
-    const rings = [stroke.color].concat(stroke.outer ? [stroke.outer.color] : []).filter((color) => !letters.some((letter) => near(letter, color)));
+    const rings = [stroke.color].concat(PS().aroundOf(stroke).map((ring) => ring.color)).filter((color) => !letters.some((letter) => near(letter, color)));
     if (!rings.length) return false;
     let data;
     try {
@@ -2075,18 +2079,16 @@
     return out;
   };
 
-  // Photoshop draws the first stroke of a list on top: the stroke around the stroke is a
-  // wider one under it, at its own Opacity. `taken`: the file's entries they came from.
+  // Photoshop draws the first stroke of a list on top: the strokes around the stroke are wider
+  // and wider ones under it, at their own Opacity. `taken`: the file's entries they came from.
   const strokesToPsd = (stroke, taken) => {
     const list = [strokeToPsd(stroke, stroke.size, stroke.color, undefined, stroke.opacity, taken && taken.stroke, stroke.fill === "gradient" && stroke.gradient ? stroke.gradient : null)];
-    if (stroke.outer && stroke.outer.size > 0) list.push(strokeToPsd(stroke, PS().secondReach(stroke), stroke.outer.color, "outside", stroke.outer.opacity === undefined ? 100 : stroke.outer.opacity, taken && taken.around));
-    if (stroke.third) list.push(strokeToPsd(stroke, stroke.third.size, stroke.third.color, "outside", stroke.third.opacity, taken?.third));
-    return list;
+    return list.concat(PS().ringsAround(stroke).map((ring, i) => strokeToPsd(stroke, round(ring.reach, 2), ring.color, "outside", ring.alpha * 100, taken && taken.rings[i])));
   };
 
   // A text's or a folder's stroke into its node. While TypeR's still says what it took in, the
   // file's strokes stay exactly as they were. Else TypeR's go where those it took in were, and
-  // the file's others (a third, a hidden one, a gradient's) stay with them: only a stroke
+  // the file's others (a hidden one, a gradient's) stay with them: only a stroke
   // taken off in TypeR leaves the file.
   const strokesOut = (node, layer) => {
     const effects = layer.raw && layer.raw.effects;
@@ -2094,7 +2096,7 @@
     if (sameValue(strokeFromEffects(effects), now)) return;
     const list = (effects && effects.stroke) || [];
     const taken = strokesTakenIn(effects);
-    const mine = taken ? [taken.stroke, taken.around, taken.third].filter(Boolean) : [];
+    const mine = taken ? [taken.stroke, ...taken.rings] : [];
     const others = list.filter((entry) => !mine.includes(entry));
     const at = mine.length ? Math.min(...mine.map((entry) => list.indexOf(entry))) : 0;
     const strokes = others.slice(0, at).concat(now ? strokesToPsd(now, taken) : [], others.slice(at));

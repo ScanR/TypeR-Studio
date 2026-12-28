@@ -256,7 +256,6 @@ fn strokes(mut data: Bytes<'_>) -> Result<Option<Value>> {
             .as_array()
             .context("Unknown stroke group")?
             .iter()
-            .take(3)
             .map(stroke)
             .collect::<Result<Vec<_>>>()?
     } else if let Some(one) = lookup(&effects, "FrFX") {

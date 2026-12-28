@@ -86,13 +86,30 @@ impl BoxSpec {
         Ok(())
     }
 }
+/// The width of all the strokes around the stroke, as `aroundOf` in photoshop.js
+fn around(stroke: &Value, size: f64) -> f64 {
+    let outer = entry(&stroke["outer"], "size").max(0.);
+    if let Some(more) = stroke["more"].as_array() {
+        return outer
+            + more
+                .iter()
+                .map(|ring| entry(ring, "size").max(0.))
+                .sum::<f64>();
+    }
+    // An older document's third stroke says how far it reaches from the letters
+    let edge = match stroke["position"].as_str() {
+        Some("inner") => 0.,
+        Some("center") => size / 2.,
+        _ => size,
+    };
+    outer + (entry(&stroke["third"], "size") - edge - outer).max(0.)
+}
 fn glow(assets: &mut Resources, stroke: &Value, out: &mut String, k: f64) -> Result<()> {
     let inner = entry(stroke, "size");
     if inner <= 0. || stroke["enabled"] == false {
         return Ok(());
     }
-    let outer = entry(&stroke["outer"], "size").max(0.);
-    let size = num(((inner + outer) / k).min(1000.));
+    let size = num(((inner + around(stroke, inner)) / k).min(1000.));
     let opacity = num(stroke
         .get("opacity")
         .and_then(Value::as_f64)
