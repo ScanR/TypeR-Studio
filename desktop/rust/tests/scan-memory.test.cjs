@@ -182,6 +182,6 @@ test("Large scan bands reproduce the full decoded PNG without an RGBA staging co
     return {cases,mac:D.platform==="mac"};
   },null,90000);
   const single=[false,true,1],bands=report.mac?[true,false,3]:single;
-  assert.deepEqual(report.cases,[bands,bands,bands,single]);
+  assert.deepEqual(report.cases,[bands,bands,bands,bands]);
   assert.deepEqual(app.problems,[]);
 });

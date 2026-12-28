@@ -1199,6 +1199,7 @@
       return true;
     }
     function release(){
+      clearTimeout(timer);
       if(texture)gl.deleteTexture(texture);
       texture=null;held="";
       sheet.width=sheet.height=1;
@@ -1297,14 +1298,10 @@
   // The first drawing with a program costs the graphics process several
   // frames. Pay for it once the editor is idle, on a tiny picture.
   const idle=(ms=0)=>new Promise(resolve=>setTimeout(resolve,ms));
-  let rehearsed=false;
+  // The memory of a new context is temporary, like that of the whole
+  // start: both are returned together, two seconds later.
   desktop.rehearse=async()=>{
-    if(!raster||rehearsed)return;
-    rehearsed=true;
-    crew.warm();
-    if(platform!=="mac")return;
-    try{reduces ??= checkReduction();}catch{reduces=false;}
-    await idle();
+    if(platform!=="mac"||!raster)return;
     desktop.prepareTransform();
     for(let i=0;i<40&&transformer&&!unavailable;i++){
       try{
@@ -1314,6 +1311,8 @@
           const params=new Float32Array(api.memory.buffer,ptr,20).slice(),fail=()=>{unavailable=true;};
           transformer.draw(a.canvas,b.canvas,params,fail);
           transformer.frame(a.canvas,b.canvas,params,[0,0,64,64],[.9,.2,-.2,.9,3,3],undefined,fail);
+          // Not on a timer: any later call would wake the graphics driver.
+          transformer.release();
           break;
         }
       }catch{unavailable=true;transformer=null;}
@@ -1321,6 +1320,12 @@
     }
     await idle();
     await desktop.rehearseStack?.(gpuCanvas,idle);
+  };
+  // Threads and their compiled kernels wait for a page.
+  desktop.preparePage=()=>{
+    if(!raster)return;
+    crew.present();
+    try{reduces ??= checkReduction();}catch{reduces=false;}
   };
 
   // Geometry is in page coordinates. Retain the pixels just outside

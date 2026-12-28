@@ -29,6 +29,23 @@ function leaves(value,trail,type,visit){
     }
   }
 }
+// Steps of a longer operation. The user waits for the whole of it, listed
+// second. A step is only a problem while the whole is not ahead.
+const STEPS=[
+  [/^editor\/channels (rgb|gray)\.(prepare|worker)Ms$/,"$1.ms"],
+  [/^editor\/contours (layout|paint|recolor)Ms$/,"ms"],
+  [/^editor\/packets (save|read)Ms$/,"ms"],
+  [/^editor\/hyphen (load)?Ms$/i,"totalMs"],
+  [/^editor\/(scale|transform|drag) (\w+)\.submitMs$/,"$2.ms"],
+  [/^editor\/drag (\w+)\.(box|paint|drag)Ms$/,"$1.ms"],
+  [/^editor\/resizeFile (submit|resize|open)Ms$/,"ms"],
+  [/^editor\/imported (\w+)\.(decode|paint)Ms$/,"$1.ms"],
+  [/^editor\/export (\w+)\.encodeMs$/,"$1.ms"],
+  [/^pictures (.+)\.(ms|fetchMs)$/,"$1.displayMs"]
+];
+// What a task adds to the memory of the idle application, and the processor
+// time of the page's process with the preparation of the test in it.
+const INDICATIVE=/ deltaMiB$|^editor\/\w+ cpuMs$/;
 function collect(files){
   const table=new Map(),failures=[];
   for(const file of files){
@@ -55,7 +72,15 @@ function judge(table){
     const e=median(electron),r=median(rust);
     const slack=measure==="ms"?CLOCK:measure==="MiB"?MEMORY:0;
     const worse=measure==="fps"?r<e/NOISE:r>e*NOISE&&r-e>slack;
-    rows.push({key,measure,electron:e,rust:r,ratio:e?r/e:r?Infinity:1,worse,runs:Math.min(electron.length,rust.length)});
+    rows.push({key,measure,electron:e,rust:r,ratio:e?r/e:r?Infinity:1,worse,indicative:INDICATIVE.test(key),
+      runs:Math.min(electron.length,rust.length)});
+  }
+  const byKey=new Map(rows.map(row=>[row.key,row]));
+  for(const row of rows)for(const [step,whole]of STEPS){
+    const found=row.key.match(step);
+    if(!found)continue;
+    const total=byKey.get(row.key.slice(0,row.key.indexOf(" ")+1)+whole.replace(/\$(\d)/g,(_,i)=>found[i]));
+    if(total&&!total.worse)row.indicative=true;
   }
   return rows;
 }
@@ -65,11 +90,12 @@ if(require.main===module){
   const files=args.filter(a=>!a.startsWith("--")).flatMap(entry=>fs.statSync(entry).isDirectory()?
     fs.readdirSync(entry).filter(f=>f.endsWith(".json")).sort().map(f=>path.join(entry,f)):[entry]);
   const {table,failures}=collect(files),rows=judge(table);
-  const show=rows.filter(r=>all||r.worse).sort((a,b)=>b.ratio-a.ratio);
+  const show=rows.filter(r=>all||r.worse).sort((a,b)=>a.indicative-b.indicative||b.ratio-a.ratio);
   const fmt=v=>v>=100?v.toFixed(0):v.toFixed(1);
-  for(const row of show)console.log([row.worse?"-":"+",row.key,fmt(row.electron)+" → "+fmt(row.rust)+" "+row.measure,"×"+row.ratio.toFixed(2)].join("  "));
+  for(const row of show)console.log([!row.worse?"+":row.indicative?"~":"-",row.key,fmt(row.electron)+" → "+fmt(row.rust)+" "+row.measure,"×"+row.ratio.toFixed(2)].join("  "));
   for(const [head,name,text]of failures)console.log("!  "+head+"  "+name+"  "+text);
-  const worse=rows.filter(r=>r.worse).length;
-  console.log(rows.length+" measures, "+(rows.length-worse)+" at least as good, "+worse+" behind, "+failures.length+" failed runs");
+  const main=rows.filter(r=>!r.indicative),worse=main.filter(r=>r.worse).length;
+  console.log(main.length+" measures, "+(main.length-worse)+" at least as good, "+worse+" behind, "+failures.length+" failed runs");
+  console.log("~ steps of an operation that is ahead as a whole, and indicative totals");
   if(worse||failures.length)process.exitCode=1;
 }

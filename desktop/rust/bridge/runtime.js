@@ -24,7 +24,11 @@ const call = async (method,args={},binary,signal) => {
     const {name,message} = await result.json().catch(()=>({name:"UnknownError",message:method}));
     throw new DOMException(message,name);
   }
-  if (result.headers.get("content-type")==="application/octet-stream") return new Uint8Array(await result.arrayBuffer());
+  if (result.headers.get("content-type")==="application/octet-stream") {
+    const about = result.headers.get("x-typer-about");
+    const bytes = new Uint8Array(await result.arrayBuffer());
+    return about ? {about:JSON.parse(decodeURIComponent(about)),bytes} : bytes;
+  }
   return result.json();
 };
 // On macOS reading a large accelerated surface can cost more than the
@@ -58,11 +62,15 @@ const desktop = {
       document.getElementById("stage")?.focus({preventScroll:true});
     // Opening a document can trigger a preset, preflight or a detection
     // request as soon as the host sees ready. Include Wasm compilation.
-    Promise.all([desktop.rasterReady,desktop.layoutReady]).then(()=>send("ready"));
+    Promise.all([desktop.rasterReady,desktop.layoutReady]).then(()=>{
+      send("ready");
+      setTimeout(()=>desktop.rehearse?.().catch(console.warn));
+    });
     // The first command on a page should be as fast as the next ones.
     const stop=window.TypeRPhotoshop?.on?.(()=>{
       if(!window.TypeRPhotoshop.app.docs.length)return;
-      setTimeout(()=>{stop?.();desktop.rehearse?.().catch(console.warn);},50);
+      stop?.();
+      setTimeout(()=>desktop.preparePage?.(),50);
     });
   },
   setMenu:model=>send("menu",model),

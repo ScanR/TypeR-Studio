@@ -404,6 +404,24 @@ impl Files {
         Ok(bytes)
     }
 
+    /// What a file is and, unless the page still has this version of it,
+    /// its content in the same answer. A larger one is read in blocks.
+    pub fn open(&self, key: &Key, known: Option<&str>) -> Result<(Value, Vec<u8>)> {
+        let path = self.path(key, false, false)?;
+        let mut file = File::open(&path)?;
+        let meta = file.metadata()?;
+        ensure!(meta.is_file(), "TypeMismatchError");
+        let info = file_info(&path, &meta);
+        let version = stamp(&meta);
+        if known == Some(&version) || meta.len() > 64 * 1024 * 1024 {
+            return Ok((info, Vec::new()));
+        }
+        let mut bytes = vec![0; meta.len() as usize];
+        file.read_exact(&mut bytes)?;
+        ensure!(stamp(&file.metadata()?) == version, "NotReadableError");
+        Ok((info, bytes))
+    }
+
     pub fn list(&self, key: &Key) -> Result<Value> {
         let root = self.path(key, false, false)?;
         let mut entries = Vec::new();

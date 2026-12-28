@@ -239,7 +239,7 @@
         if(gpu.ready()){
           const row=(mode,base)=>({canvas:make(64,64).canvas,mode,opacity:128,software:false,x:0,y:0,static:false,base});
           make(64,64).drawImage(gpu.render(64,64,[row(0,true),row(1),row(11)]),0,0);
-          expire();
+          gpu.drop();
           return;
         }
       }catch{disabled=true;gpu.drop();}

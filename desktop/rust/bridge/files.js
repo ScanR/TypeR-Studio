@@ -393,16 +393,13 @@ function snapshot(handle, parts, meta) {
 class FileSystemFileHandle extends FileSystemHandle {
   async getFile() {
     const key = this.key;
-    const meta = await call("fs/stat", {key});
-    const old = snapshots.get(this);
-    if (old && old.stamp === meta.stamp) {
-      const file = old.file.deref();
-      if (file) return file;
-    }
+    const old = snapshots.get(this), file = old?.file.deref();
+    const {about:meta,bytes} = await call("fs/open", {key,known:file?old.stamp:undefined});
+    if (file && old.stamp === meta.stamp) return file;
+    if (bytes.byteLength === meta.size) return snapshot(this, meta.size ? [bytes] : [], meta);
     const parts = [];
-    const step = meta.size <= 64 * 1024 * 1024 ? meta.size : CHUNK;
-    for (let offset=0; offset<meta.size; offset+=step) {
-      const length = Math.min(step, meta.size-offset);
+    for (let offset=0; offset<meta.size; offset+=CHUNK) {
+      const length = Math.min(CHUNK, meta.size-offset);
       const bytes = await call("fs/read", {key, stamp:meta.stamp,offset,length});
       if (bytes.byteLength !== length) throw new DOMException(this.name, "NotReadableError");
       parts.push(bytes);

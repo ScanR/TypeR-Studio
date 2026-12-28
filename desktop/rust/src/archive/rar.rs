@@ -4,7 +4,7 @@ mod wire;
 use super::{Files, MAX_BOOK, MAX_COUNT, MAX_PAGE, Page, edit_name, grant, safe_name};
 use anyhow::{Context, Result, ensure};
 use libdeflater::{Crc, crc32};
-use rar_reader::{Archive, Limits, NameEncoding};
+use rar_reader::{Archive, Checksum, Limits, NameEncoding};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
@@ -88,14 +88,30 @@ pub(super) fn read(files: &Files, args: &Value) -> Result<Vec<u8>> {
     let (key, stamp) = grant(args)?;
     let name = args["member"].as_str().context("DataError")?;
     files.inspect(&key, Some(stamp), |input, len| {
-        let (mut archive, _) = open(input, len)?;
+        let (mut archive, blocks) = open(input, len)?;
         let idx = archive
             .entries()
             .iter()
             .position(|e| e.name == name)
             .context("NotFoundError")?;
-        if archive.entries()[idx].is_dir() {
+        let entry = &archive.entries()[idx];
+        if entry.is_dir() {
             return Ok(Vec::new());
+        }
+        // A page stored as it is ends its own block. Read it at once.
+        if matches!(entry.method, rar_reader::Method::Store)
+            && entry.packed_size == entry.size
+            && let Some(Checksum::Crc32(expected)) = entry.checksum
+        {
+            let end = blocks.entries[idx].end;
+            let start = end.checked_sub(entry.size).context("DataError")?;
+            ensure!(start >= blocks.entries[idx].start, "DataError");
+            let mut bytes = vec![0; entry.size as usize];
+            let mut file = input;
+            file.seek(SeekFrom::Start(start))?;
+            file.read_exact(&mut bytes)?;
+            ensure!(crc32(&bytes) == expected, "DataError");
+            return Ok(bytes);
         }
         let mut bytes = Vec::with_capacity(archive.entries()[idx].size as usize);
         archive

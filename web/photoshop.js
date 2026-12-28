@@ -4282,7 +4282,11 @@
     }
     const canvas = newCanvas(right - left, bottom - top);
     const readHere = readOften.has(entry.canvas) || (forFile && canvas.width * canvas.height < 512 * 1024);
-    canvas.getContext("2d", readHere ? { willReadFrequently: true } : undefined).drawImage(entry.canvas, left, top, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+    const ctx = canvas.getContext("2d", readHere ? { willReadFrequently: true } : undefined);
+    // Drawn from a picture the processor holds, WebKit first copies all of it, and a frame
+    // is missed every so many strokes. Its pixels alone are ten times faster to take.
+    if (readHere && window.TypeRDesktop?.pixelUndo) ctx.putImageData(entry.ctx.getImageData(left, top, canvas.width, canvas.height), 0, 0);
+    else ctx.drawImage(entry.canvas, left, top, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
     return { canvas, left, top };
   };
   const markRaster = (entry, ops) => {

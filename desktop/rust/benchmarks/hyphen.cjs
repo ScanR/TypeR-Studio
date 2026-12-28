@@ -15,6 +15,6 @@ async function hyphen(lists){
   }
   const ms=performance.now()-at;
   const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(rows)))),x=>x.toString(16).padStart(2,"0")).join("");
-  return {checked,loadMs,ms,hash};
+  return {checked,loadMs,ms,totalMs:loadMs+ms,hash};
 }
 module.exports="("+hyphen+")("+JSON.stringify(codes.map(language=>[language,words(language,true).slice(0,1200)]))+")";

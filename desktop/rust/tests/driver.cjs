@@ -26,7 +26,7 @@ async function launch({profile,env={},options={},args=[],until="ready",exe=binar
   const extra={...process.env,...env,TYPER_NO_UPDATE:"1",TYPER_USER_DATA:profile,TYPER_RUST_AUTOMATION:JSON.stringify({skip:true,...options})};
   delete extra.ELECTRON_RUN_AS_NODE;
   // Launch Services sets this from Info.plist for an application bundle.
-  if(process.platform==="darwin"&&exe.includes(".app/")&&!extra.TYPER_ONE_THREAD)extra.__XPC_JSC_useSharedArrayBuffer="1";
+  if(process.platform==="darwin"&&exe.endsWith("/typer-studio")&&!extra.TYPER_ONE_THREAD)Object.assign(extra,require("../scripts/engine.cjs"));
   const inbox=new EventEmitter(), pending=new Map(), events=[], problems=[];
   let seq=0,terminal=false;
   const start=performance.now();

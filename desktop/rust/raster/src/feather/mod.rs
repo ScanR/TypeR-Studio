@@ -100,6 +100,13 @@ fn scale(data: &[u8], w: usize, h: usize, nw: usize, nh: usize, ratio: f64, pad:
     let mut out = vec![0; nw * nh];
     let xx = axis(w, nw, ratio, pad);
     let stride = w + pad * 2;
+    // The longest run of consecutive pairs, without the first and last.
+    let inner = 1..nw.saturating_sub(1);
+    let half = (inner.len() > 16
+        && xx[inner.clone()].iter().enumerate().all(|(i, x)| {
+            x.f == 128 && x.before == xx[1].before + 2 * i && x.after == x.before + 1
+        }))
+    .then_some(inner);
     let mut above = vec![0; stride + 1];
     let mut below = vec![0; stride + 1];
     for (row, y) in out.chunks_exact_mut(nw).zip(axis(h, nh, ratio, pad)) {
@@ -112,16 +119,41 @@ fn scale(data: &[u8], w: usize, h: usize, nw: usize, nh: usize, ratio: f64, pad:
         };
         copy(&mut above, y.before);
         copy(&mut below, y.after);
-        for (p, x) in row.iter_mut().zip(&xx) {
-            let h = |v: &[u8]| u32::from(v[x.before]) * (256 - x.f) + u32::from(v[x.after]) * x.f;
-            let v = h(&above) * (256 - y.f) + h(&below) * y.f;
-            // Keep the four fractional interpolation bits through the
-            // last operation, as for the layer resampler.
-            let fixed = (v + 2048) >> 12;
-            *p = ((fixed + 8 - u32::from(fixed > 2040)) >> 4) as u8;
+        let mut from = 0;
+        if y.f == 128
+            && let Some(run) = &half
+        {
+            // Every sample of an exact half is the mean of four pixels.
+            let taps = xx[run.start].before..xx[run.start].before + 2 * run.len();
+            let (a, b) = (&above[taps.clone()], &below[taps]);
+            for ((p, a), b) in row[run.clone()]
+                .iter_mut()
+                .zip(a.as_chunks::<2>().0)
+                .zip(b.as_chunks::<2>().0)
+            {
+                let sum = u16::from(a[0]) + u16::from(a[1]) + u16::from(b[0]) + u16::from(b[1]);
+                *p = ((4 * sum + 8 - u16::from(sum > 510)) >> 4) as u8;
+            }
+            // Only the two ends can reach outside of the picture.
+            for i in (0..run.start).chain(run.end..nw) {
+                row[i] = bilinear(&above, &below, &xx[i], y.f);
+            }
+            from = nw;
+        }
+        for (p, x) in row.iter_mut().zip(&xx).skip(from) {
+            *p = bilinear(&above, &below, x, y.f);
         }
     }
     out
+}
+#[inline]
+fn bilinear(above: &[u8], below: &[u8], x: &Weights, f: u32) -> u8 {
+    let h = |v: &[u8]| u32::from(v[x.before]) * (256 - x.f) + u32::from(v[x.after]) * x.f;
+    let v = h(above) * (256 - f) + h(below) * f;
+    // Keep the four fractional interpolation bits through the last
+    // operation, as for the layer resampler.
+    let fixed = (v + 2048) >> 12;
+    ((fixed + 8 - u32::from(fixed > 2040)) >> 4) as u8
 }
 
 // On enlargement many adjacent display rows depend on the very same
@@ -227,6 +259,36 @@ pub extern "C" fn feather_alpha(w: usize, h: usize, sigma: f64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_halves_match_the_general_sampler() {
+        let mut seed = 71u32;
+        for (w, h) in [(64usize, 40usize), (65, 41), (127, 9), (258, 131)] {
+            let data: Vec<u8> = (0..w * h)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (seed >> 24) as u8
+                })
+                .collect();
+            for extra in [0, 1, 2, 4] {
+                let (nw, nh) = (w.div_ceil(2) + extra, h.div_ceil(2) + extra);
+                let out = scale(&data, w, h, nw, nh, 0.5, 0);
+                let (xx, yy) = (axis(w, nw, 0.5, 0), axis(h, nh, 0.5, 0));
+                let row = |i: usize| {
+                    let mut line = vec![0; w + 1];
+                    if i < h {
+                        line[..w].copy_from_slice(&data[i * w..(i + 1) * w]);
+                    }
+                    line
+                };
+                for (y, line) in yy.iter().zip(out.chunks_exact(nw)) {
+                    let (above, below) = (row(y.before), row(y.after));
+                    for (x, &value) in xx.iter().zip(line) {
+                        assert_eq!(value, bilinear(&above, &below, x, y.f));
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn tiny_blur_and_outside_alpha() {
         let mut black = vec![[0, 0, 0, 255]; 961];

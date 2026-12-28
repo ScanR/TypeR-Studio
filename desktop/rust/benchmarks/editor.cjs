@@ -23,7 +23,7 @@ async function measure(name,task,index) {
     const profile=await stop();stop=null;
     const final=app.memory();
     return {name,task,index,result,baselineMiB:mem.physical/1048576,
-      peakMiB:profile.peak/1048576,deltaMiB:(profile.peak-mem.physical)/1048576,samples:profile.count,
+      peakMiB:profile.peak/1048576,deltaMiB:(profile.peak-mem.physical)/1048576,samples:profile.count,parts:profile.parts?.map(n=>Math.round(n/1048576)),
       cpuMs:(final.cpu_ns-mem.cpu_ns)/1e6,helpers:mem.processes.map(p=>p.name),
       errors:app.problems};
   }finally{

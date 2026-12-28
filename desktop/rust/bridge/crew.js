@@ -130,7 +130,7 @@ const crew=(()=>{
     module=compiled;
     names=WebAssembly.Module.exports(module).filter(e=>e.kind==="function").map(e=>e.name);
     codes=new Map(names.map((name,i)=>[name,i]));
-    // An empty window needs no threads. See also rehearse() in raster.js.
+    // An empty window needs no threads. See also preparePage in raster.js.
     const wake=()=>{if(window.TypeRPhotoshop?.app.docs.length)warm();};
     for(const event of ["pointerdown","keydown","wheel","pointermove"])
       addEventListener(event,wake,{capture:true,passive:true});

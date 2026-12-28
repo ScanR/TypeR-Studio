@@ -146,25 +146,38 @@ fn deliver(studio: &Studio, view: &WebView, paths: &mut Vec<PathBuf>) {
     }
 }
 
-/// Lets the editor share memory with its own threads. WebKit reads this once,
-/// when it starts the page's process. Without it the kernels stay on one
-/// thread and nothing else changes.
+/// Two settings of the page's JavaScript engine, read once when its process
+/// starts. The first lets the editor share memory with its own threads.
+/// The second bounds the garbage kept between two collections, which the
+/// engine otherwise sizes on all the memory of the machine. An engine which
+/// ignores them only loses that: the kernels then stay on one thread.
+#[cfg(not(windows))]
+const ENGINE: [(&str, &str); 2] = [
+    ("JSC_useSharedArrayBuffer", "1"),
+    ("JSC_forceRAMSize", "8589934592"),
+];
 #[cfg(target_os = "linux")]
-fn share_memory() {
-    const NAME: &str = "JSC_useSharedArrayBuffer";
-    if std::env::var_os("TYPER_ONE_THREAD").is_none() && std::env::var_os(NAME).is_none() {
-        // SAFETY: called first in the process, before any thread exists.
-        unsafe { std::env::set_var(NAME, "1") };
+fn tune_engine() {
+    if std::env::var_os("TYPER_ONE_THREAD").is_some() {
+        return;
+    }
+    for (name, value) in ENGINE {
+        if std::env::var_os(name).is_none() {
+            // SAFETY: called first in the process, before any thread exists.
+            unsafe { std::env::set_var(name, value) };
+        }
     }
 }
 /// macOS copies the environment of its helper processes before `main`.
-/// Finder and `open` take the name from Info.plist. Only a direct start of
-/// the executable needs this one replacement of the process image.
+/// Finder and `open` take these names from Info.plist. Only a direct start
+/// of the executable needs this one replacement of the process image.
 #[cfg(target_os = "macos")]
-fn share_memory() {
+fn tune_engine() {
     use std::os::unix::process::CommandExt;
-    const NAME: &str = "__XPC_JSC_useSharedArrayBuffer";
-    if std::env::var_os("TYPER_ONE_THREAD").is_some() || std::env::var_os(NAME).is_some() {
+    let name = |name: &str| format!("__XPC_{name}");
+    if std::env::var_os("TYPER_ONE_THREAD").is_some()
+        || std::env::var_os(name(ENGINE[0].0)).is_some()
+    {
         return;
     }
     if let Ok(exe) = std::env::current_exe() {
@@ -173,14 +186,17 @@ fn share_memory() {
         if let Some(name) = args.next() {
             next.arg0(name);
         }
-        let error = next.args(args).env(NAME, "1").exec();
-        eprintln!("TypeR Studio threads: {error}");
+        let error = next
+            .args(args)
+            .envs(ENGINE.map(|(key, value)| (name(key), value)))
+            .exec();
+        eprintln!("TypeR Studio settings: {error}");
     }
 }
 
 fn run() -> Result<()> {
     #[cfg(not(windows))]
-    share_memory();
+    tune_engine();
     let testing =
         cfg!(feature = "automation") && std::env::var_os("TYPER_RUST_AUTOMATION").is_some();
     if testing {

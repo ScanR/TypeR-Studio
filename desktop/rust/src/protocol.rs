@@ -190,6 +190,11 @@ impl Studio {
                 self.psd_sources.release(args);
                 Value::Null
             }
+            "fs/open" => {
+                let key = serde_json::from_value(args["key"].clone())?;
+                let (info, bytes) = self.files.open(&key, args["known"].as_str())?;
+                return Ok(Output::Described(info, bytes));
+            }
             "fs/read" => {
                 let key = serde_json::from_value(args["key"].clone())?;
                 return Ok(Output::Bytes(self.files.read(
@@ -544,8 +549,13 @@ impl Studio {
             .header("Cache-Control", "no-store")
             .header("X-Content-Type-Options", "nosniff");
         let method = method.to_owned();
+        let mut about = None;
         let (status, mime, body) = match self.call(&method, &args, request.into_body()) {
             Ok(Output::Bytes(bytes)) => (200, "application/octet-stream", bytes),
+            Ok(Output::Described(value, bytes)) => {
+                about = Some(value.to_string());
+                (200, "application/octet-stream", bytes)
+            }
             Ok(Output::Json(value)) => {
                 (200, "application/json", serde_json::to_vec(&value).unwrap())
             }
@@ -574,6 +584,15 @@ impl Studio {
                         .into_bytes(),
                 )
             }
+        };
+        // Any name of a file fits in ASCII once escaped.
+        let response = match &about {
+            Some(value) => response.header(
+                "X-TypeR-About",
+                percent_encoding::utf8_percent_encode(value, percent_encoding::NON_ALPHANUMERIC)
+                    .to_string(),
+            ),
+            None => response,
         };
         response
             .status(status)
@@ -741,6 +760,8 @@ impl Studio {
 pub enum Output {
     Json(Value),
     Bytes(Vec<u8>),
+    /// Bytes with their description, in a header.
+    Described(Value, Vec<u8>),
 }
 fn raster(scalar: bool) -> Result<Vec<u8>> {
     use std::io::Read;
