@@ -8,7 +8,7 @@ pub mod write;
 use crate::files::{Files, Key};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use std::io::{Read, Seek, SeekFrom};
+use snapshot::View;
 use typer_engine::psd::{Channel, Image};
 
 #[derive(Deserialize)]
@@ -38,7 +38,7 @@ pub fn decode(
         matches!(req.depth, 8 | 16 | 32) && (1..=3).contains(&req.regions.len()),
         "DataError"
     );
-    let read = |mut file: &std::fs::File, len: u64| {
+    let read = |file: View, len: u64| {
         let mut size = 0;
         let mut total = 0;
         let mut regions = Vec::new();
@@ -75,10 +75,7 @@ pub fn decode(
         for (shape, count, parts) in regions {
             let mut buffers = Vec::new();
             for &(_, _, from, to) in parts {
-                let mut data = vec![0; (to - from) as usize];
-                file.seek(SeekFrom::Start(from))?;
-                file.read_exact(&mut data)?;
-                buffers.push(data);
+                buffers.push(file.data(from, to)?);
             }
             let channels: Vec<_> = parts
                 .iter()
@@ -102,7 +99,7 @@ pub fn decode(
         files.inspect(
             req.key.as_ref().context("NotAllowedError")?,
             Some(req.stamp.as_deref().context("NotReadableError")?),
-            read,
+            |f, n| read(View::File(f), n),
         )
     }
 }

@@ -182,6 +182,16 @@ impl Studio {
                 Value::from(self.files.assemble_psd(id, bytes)?)
             }
             "decode/psd-merged" => return Ok(Output::Bytes(self.psd_sources.merged(args)?)),
+            "decode/psd-member" => {
+                // Check the archive stamp, limits and member CRC before
+                // granting access to the snapshot. Never pin the archive.
+                let mut page = crate::archive::read(&self.files, args)?;
+                let size = page.len();
+                return Ok(match self.psd_sources.member(&mut page) {
+                    Ok(bytes) => Output::Described(json!({"indexed":true,"size":size}), bytes),
+                    Err(_) => Output::Bytes(page),
+                });
+            }
             "decode/psd-index" => {
                 return Ok(Output::Bytes(self.psd_sources.begin(&self.files, args)?));
             }

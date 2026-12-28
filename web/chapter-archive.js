@@ -240,16 +240,18 @@
         return saved;
       },
     };
+    const readPage = async (entry, name, edit) => {
+      const current = source.rewrite ? members.get(key(entry.name)) || entry : entry;
+      const options = { type: mime(name), lastModified: current.time ? current.time * 1000 : file.lastModified };
+      if (!current.blob && source.readFile) return source.readFile(current, name, options, edit);
+      const body = current.blob || await source.read(current);
+      return new File([body], name, options);
+    };
     const pageHandle = (entry, name) => ({
       kind: "archive", name, path: entry.name, archive,
       isSameEntry: async (other) => other?.archive === archive && other.path === entry.name,
-      async getFile() {
-        const current = source.rewrite ? members.get(key(entry.name)) || entry : entry;
-        const options = { type: mime(name), lastModified: current.time ? current.time * 1000 : file.lastModified };
-        if (!current.blob && source.readFile) return source.readFile(current, name, options);
-        const body = current.blob || await source.read(current);
-        return new File([body], name, options);
-      },
+      getFile: () => readPage(entry, name, false),
+      ...(source.readFile ? { openSource: () => readPage(entry, name, true) } : {}),
     });
     const entries = pages.map((entry) => {
       const name = pathOf(entry).slice(prefix);

@@ -151,7 +151,50 @@
     };
     return writer;
   };
+  // A chapter page gets the same indexed decoder as a standalone PSD.
+  // Keep the member separate from fileKeys. Reading or copying this page
+  // must never use the grant for the entire ZIP or RAR.
+  desktop.archivePsd=async(grant,size,name,options)=>{
+    if(!originals||!window.TypeRPSD?.readIndexed)return;
+    const packet=await call("decode/psd-member",grant);
+    if(packet instanceof Uint8Array){
+      if(packet.byteLength!==size)throw new DOMException(name,"NotReadableError");
+      return byteFile([packet],name,options);
+    }
+    const {about,bytes}=packet;
+    const at=bytes.length-32;
+    if(!about.indexed||about.size!==size||at<26)throw new DOMException(name,"NotReadableError");
+    const original=pinnedOriginal(new TextDecoder().decode(bytes.subarray(at)));
+    const buffer=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+at);
+    // openBlob checks the 26-byte header before creating any canvas.
+    // Other consumers, including the JS fallback, can read arbitrary ranges.
+    const read=async(start,end)=>{
+      if(end<=start)return new ArrayBuffer(0);
+      if(end<=26)return buffer.slice(start,end);
+      if(end-start<=CHUNK)return original.slice(start,end).arrayBuffer();
+      const data=new Uint8Array(end-start);
+      for(let pos=start;pos<end;pos+=CHUNK){
+        const part=await original.slice(pos,Math.min(end,pos+CHUNK)).arrayBuffer();
+        data.set(new Uint8Array(part),pos-start);
+      }
+      return data.buffer;
+    };
+    const clamp=n=>n<0?Math.max(size+n,0):Math.min(size,n);
+    const file={metadataOnly:true,name,size,...options};
+    Object.defineProperties(file,{
+      arrayBuffer:{value:()=>read(0,size)},
+      slice:{value:(start=0,end=size)=>({arrayBuffer:()=>read(clamp(start),clamp(end))})}
+    });
+    memberIndexes.set(file,{original,buffer});
+    return file;
+  };
   desktop.psdIndex=async file=>{
+    const member=memberIndexes.get(file);
+    if(member){
+      // A retry can still need original channels. Their finalizer owns
+      // the snapshot until both the page and its edited layers are gone.
+      return {original:member.original,buffer:member.buffer.slice(0),abort(){}};
+    }
     const ref=fileKeys.get(file);
     if(!originals||!file.metadataOnly||!ref?.stamp)return;
     const bytes=await call("decode/psd-index",ref);

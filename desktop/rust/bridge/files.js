@@ -3,6 +3,7 @@
 const CHUNK = 16 * 1024 * 1024;
 const snapshots = new WeakMap();
 const fileKeys = new WeakMap();
+const memberIndexes = new WeakMap();
 const listedInfo = new WeakMap();
 // Sorting a chapter, restoring tabs and checking for external changes need
 // names and stamps, not a copy of every Photoshop document. Only trust a
@@ -20,6 +21,7 @@ desktop.fileInfo = (handle, listed) => {
 // of MiB. Keep a strong disk stamp, and materialise the full File only for
 // non-page archives, an explicit download, or the compatibility reader.
 desktop.openSource=async handle=>{
+  if(handle?.kind==="archive"&&handle.openSource)return handle.openSource();
   if(handle?.typerRustHandle!==1||!/\.(?:zip|rar|tiff?|ps[db]|png|jpe?g|webp|atn|asl|aco|ase|idml|docx|7z)$/i.test(handle.name))return handle.getFile();
   const meta=await call("fs/stat",{key:handle.key});
   const result={metadataOnly:true,name:meta.name,lastModified:meta.modified,size:meta.size,type:meta.type};
@@ -169,7 +171,11 @@ desktop.chapterZip=async(file,handle,rar=false)=>{
   };
   return {
     entries,read,
-    async readFile(entry,name,options){
+    async readFile(entry,name,options,edit){
+      if(edit&&entry.size>=1048576&&/\.ps[db]$/i.test(name)){
+        const page=await desktop.archivePsd?.({...grant,member:entry.name},entry.size,name,options);
+        if(page)return page;
+      }
       return byteFile([await read(entry)],name,options);
     },
     async snapshot(){
@@ -213,6 +219,7 @@ desktop.chapterZip=async(file,handle,rar=false)=>{
 };
 
 desktop.sourceBlob=async file=>{
+  if(memberIndexes.has(file))return new File([await file.arrayBuffer()],file.name,file);
   const grant=fileKeys.get(file);
   if(!file?.metadataOnly||!grant?.stamp)return file;
   const handle=new FileSystemFileHandle({key:grant.key,kind:"file",name:file.name});
