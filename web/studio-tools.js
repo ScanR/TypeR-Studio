@@ -648,11 +648,99 @@ window.TypeRStudioTools = function (host) {
 
   // Page guides are in document coordinates, independent of the screen and zoom.
   const layout = (doc) => doc.state.guides || doc.psd?.source?.imageResources?.gridAndGuidesInformation || {};
+  const RULERS = "typer.web.rulers", RULER_LEFT = 22, RULER_TOP = 18;
   let rulers = false;
+  try { rulers = localStorage.getItem(RULERS) === "1"; } catch {}
+  const toggleRulers = () => {
+    rulers = !rulers;
+    try { localStorage.setItem(RULERS,rulers ? "1" : "0"); } catch {}
+    host.redraw();
+  };
+  const rulerStep = (zoom) => Math.max(1,2**Math.ceil(Math.log2(60/zoom)));
+
+  // A guide is pulled out of a ruler, and moved with the Move tool. Back on its ruler or off
+  // the page, it goes. `held`: the one under the pointer, `from` the guide it was, if any.
+  let held = null;
+  const stagePoint = (event) => {
+    const rect = host.stage.getBoundingClientRect();
+    return [event.clientX-rect.left,event.clientY-rect.top];
+  };
+  const onRuler = ([x,y]) => !rulers ? null : x >= 0 && x < RULER_LEFT ? "vertical" : y >= 0 && y < RULER_TOP ? "horizontal" : null;
+  function guideAt(event) {
+    // Not over what floats on the page: a bar, a scroll bar, the text being typed
+    if (!app.doc || event.target !== host.stage && event.target.id !== "canvas" || !host.guidePress(event)) return null;
+    const p = stagePoint(event), direction = onRuler(p);
+    if (direction) return {direction,from:null};
+    const {guides = [],hidden} = layout(app.doc);
+    if (hidden || !guides.length || !host.movesGuides(event)) return null;
+    const {x,y,zoom} = host.view(), reach = event.pointerType === "touch" ? 10 : 4;
+    const near = (g) => Math.abs(g.direction === "vertical" ? p[0]-x-g.location*zoom : p[1]-y-g.location*zoom);
+    const from = guides.reduce((best,g) => near(g) <= reach && (!best || near(g) < near(best)) ? g : best,null);
+    return from && {direction:from.direction,from};
+  }
+  function moveGuide(event) {
+    const doc = held.doc, vertical = held.direction === "vertical", p = stagePoint(event);
+    const {zoom} = host.view();
+    // Shift: on the ruler's marks, as in Photoshop
+    const unit = event.shiftKey ? Math.max(1,rulerStep(zoom)/4) : 1;
+    held.location = Math.round(host.toDoc(event)[vertical ? 0 : 1]/unit)*unit;
+    held.out = rulers && (vertical ? p[0] < RULER_LEFT : p[1] < RULER_TOP) || held.location < 0 || held.location > (vertical ? doc.width : doc.height);
+    host.hud(held.out ? "" : (vertical ? "X: " : "Y: ")+held.location+" px",event);
+    host.redraw();
+  }
+  function dropGuide(keep) {
+    const {doc,direction,from,location,out,moved,state,id} = held;
+    held = null;
+    host.hud("");
+    host.stage.removeAttribute("data-guide");
+    if (host.stage.hasPointerCapture(id)) host.stage.releasePointerCapture(id);
+    host.redraw();
+    if (!keep || !moved || doc !== app.doc || doc.state !== state || (out ? !from : from?.location === location)) return;
+    const old = layout(doc);
+    const guides = (old.guides || []).filter((g) => g !== from && (out || g.direction !== direction || g.location !== location));
+    if (!out) guides.push({...from,direction,location});
+    PS.commitEdit(doc,named("Guides and Grid…"),{guides:{...old,guides,hidden:out ? old.hidden : false}});
+  }
+  const taken = (event) => { event.preventDefault(); event.stopImmediatePropagation(); };
+  host.stage.addEventListener("pointerdown",(event) => {
+    if (held) return taken(event);
+    const found = guideAt(event);
+    if (!found) return;
+    taken(event);
+    host.stage.focus({preventScroll:true});
+    held = {...found,doc:app.doc,state:app.doc.state,id:event.pointerId,start:[event.clientX,event.clientY],moved:false,location:found.from?.location,out:!found.from};
+    host.stage.dataset.guide = held.direction;
+    host.stage.setPointerCapture(event.pointerId);
+  },true);
+  host.stage.addEventListener("pointermove",(event) => {
+    if (!held) {
+      const over = event.buttons ? null : guideAt({target:event.target,clientX:event.clientX,clientY:event.clientY,pointerType:event.pointerType,metaKey:event.metaKey,ctrlKey:event.ctrlKey,button:0});
+      if (over) host.stage.dataset.guide = over.direction;
+      else host.stage.removeAttribute("data-guide");
+      return;
+    }
+    taken(event);
+    if (event.pointerId !== held.id) return;
+    held.moved ||= Math.hypot(event.clientX-held.start[0],event.clientY-held.start[1]) >= 3;
+    if (held.moved) moveGuide(event);
+  },true);
+  for (const type of ["pointerup","pointercancel","lostpointercapture"]) host.stage.addEventListener(type,(event) => {
+    if (!held || event.pointerId !== held.id) return;
+    taken(event);
+    dropGuide(type === "pointerup");
+  },true);
+  // Escape leaves the guides as they were; no other key acts on the page meanwhile
+  window.addEventListener("keydown",(event) => {
+    if (!held) return;
+    if (event.key !== "Shift") taken(event);
+    if (event.key === "Escape") dropGuide(false);
+  },true);
+
   function drawGuides(doc,root,view,svg) {
     if (!doc) return;
     const {guides = [],step = 0,hidden} = layout(doc);
-    if ((!guides.length && !step && !rulers) || hidden && !rulers) return;
+    const moving = held?.doc === doc && held.moved ? held : null;
+    if (!moving && ((!guides.length && !step && !rulers) || hidden && !rulers)) return;
     const {x,y,zoom} = view;
     const w = doc.width*zoom, h = doc.height*zoom;
     const group = svg("g",{"pointer-events":"none"},root);
@@ -667,18 +755,23 @@ window.TypeRStudioTools = function (host) {
         for (let i=Math.max(1,Math.ceil(-y/d));i*d<h && y+i*d<innerHeight;i++) path+="M"+x+" "+(y+i*d)+"h"+w;
         svg("path",{d:path,stroke:"#8888","stroke-width":0.6},group);
       }
-      for (const {direction,location} of guides) {
-        const vertical = direction === "vertical";
-        line(vertical,(vertical ? x : y)+location*zoom,"#00ceef");
+      for (const guide of guides) {
+        if (guide === moving?.from) continue;
+        const vertical = guide.direction === "vertical";
+        line(vertical,(vertical ? x : y)+guide.location*zoom,"#00ceef");
       }
     }
+    if (moving && !moving.out) {
+      const vertical = moving.direction === "vertical";
+      line(vertical,(vertical ? x : y)+moving.location*zoom,"#00ceef");
+    }
     if (!rulers) return;
-    const interval = Math.max(1,2**Math.ceil(Math.log2(60/zoom)));
+    const interval = rulerStep(zoom);
     for (const down of [false,true]) {
       const length = down ? h : w, offset = down ? y : x;
       const limit = down ? innerHeight : innerWidth;
       const gap = interval*zoom/4;
-      svg("rect",{x:down?0:offset,y:down?offset:0,width:down?22:length,height:down?length:18,fill:"#282a2edf"},group);
+      svg("rect",{x:0,y:0,width:down?RULER_LEFT:"100%",height:down?"100%":RULER_TOP,fill:"#282a2edf"},group);
       for (let i=Math.max(0,Math.ceil(-offset/gap));i*gap<length && offset+i*gap<limit;i++) {
         const pos = offset+i*gap;
         const major = i%4 === 0;
@@ -1242,7 +1335,7 @@ window.TypeRStudioTools = function (host) {
     isContents: (doc) => contents.has(doc),
     detachContents: (doc) => contents.delete(doc),
     smart: () => !host.maskPainting() && activeLayers().length === 1 && PS.isSmart(activeLayer()),
-    view:[command("Guides and Grid…",guides),{...command("Rulers",() => { rulers = !rulers; host.redraw(); },hasDoc,"Cmd+R"),check:() => rulers}],
+    view:[command("Guides and Grid…",guides),{...command("Rulers",toggleRulers,hasDoc,"Cmd+R"),check:() => rulers}],
     file:[lettering.review],
     edit:[command("Find and Replace…",replace,hasDoc,"Shift+Cmd+H"),
       {...command("Perspective",() => deform(false),canFilter),id:"perspectivePixels"},command("Warp…",() => deform(false,true),canFilter)],
