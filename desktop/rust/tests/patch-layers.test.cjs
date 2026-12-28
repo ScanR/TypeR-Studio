@@ -132,3 +132,117 @@ test("Clipped patch stacks", {skip:process.platform==="win32"},async t=>{
   assert.ok(tally.written<=tally.hits*540*610/4);
   assert.deepEqual(app.problems,[]);
 });
+
+test("Opacity previews reuse only unchanged, versioned patches above an immutable page",
+  {skip:process.platform==="win32"},async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const PS=TypeRPhotoshop,D=TypeRDesktop,w=497,h=417;
+    await D.rasterReady;
+    const picture=(colour,x=0,y=0,width=w,height=h)=>{
+      const ctx=PS.newCanvas(w,h).getContext("2d",{willReadFrequently:true});
+      ctx.fillStyle=colour;ctx.fillRect(x,y,width,height);
+      return ctx;
+    };
+    const lower=picture("#8e3959"),mid=picture("#ffd43887",32,30,138,112);
+    const top=picture("#17cd447d",75,52,119,124);
+    const rows=[{canvas:lower.canvas,x:0,y:0,alpha:1,blend:"source-over",static:true},
+      {canvas:mid.canvas,x:0,y:0,alpha:.4,blend:"multiply",patch:{left:32,top:30,right:170,bottom:142},version:4},
+      {canvas:top.canvas,x:0,y:0,alpha:.8,blend:"saturation",patch:{left:75,top:52,right:194,bottom:176},version:7}];
+    const expected=picture("#111113"),actual=picture("#111113");
+    let checks=0,components=0,reads=0;
+    function compare(warm=false,keep=false,rect=null){
+      const clip=rect||{left:0,top:0,right:w,bottom:h};
+      const {left,top,right,bottom}=clip;
+      if(!keep)expected.clearRect(left,top,right-left,bottom-top);
+      for(const row of rows)if(!D.composeLayer(expected,row.canvas,row.x,row.y,row.blend,row.alpha,clip))throw Error("Reference");
+      const proto=CanvasRenderingContext2D.prototype,read=proto.getImageData;
+      let calls=0;
+      proto.getImageData=function(...args){calls++;return read.apply(this,args);};
+      let done;
+      try{done=D.paintPatches(actual,rows,keep,rect);}finally{proto.getImageData=read;}
+      if(!done||warm!==!calls)throw Error(["unexpected read",checks,calls,warm,done]);
+      const a=actual.getImageData(0,0,w,h).data,b=expected.getImageData(0,0,w,h).data;
+      const at=a.findIndex((v,i)=>v!==b[i]);
+      if(at!==-1)throw Error(["changed",checks,at,a[at],b[at]]);
+      checks++;components+=a.length;reads+=calls;
+    }
+    compare();
+    for(const alpha of [.17,.63,1,.1]){rows[2].alpha=alpha;compare(true);}
+    rows[1].alpha=.21;compare();
+    rows[2].alpha=.49;compare(true);
+    mid.fillStyle="#c80916";mid.fillRect(59,76,45,46);rows[1].version++;
+    compare();
+    top.fillStyle="#048ad1";top.fillRect(78,100,54,51);rows[2].version++;
+    compare();
+    rows[2].blend="color-burn";compare();
+    rows[2].x+=8;rows[2].patch.left+=8;rows[2].patch.right+=8;compare();
+    const clip={left:35,top:47,right:187,bottom:149};
+    compare(false,false,clip);compare(true,false,clip);
+    compare(false,true,clip);
+    compare();
+    delete rows[1].version;compare();
+    mid.fillStyle="#9f0245";mid.fillRect(78,87,42,37);
+    compare();
+    rows[1].version=6;compare();
+    rows[0].static=false;lower.fillStyle="#4a8f4b";lower.fillRect(60,40,89,99);
+    compare();
+    rows[0].static=true;compare();
+    const alias=D.paintPatches(lower,rows,false);
+    return {checks,components,reads,alias};
+  });
+  t.diagnostic(JSON.stringify(report));
+  assert.equal(report.alias,false);
+  assert.equal(report.checks,20);
+  assert.deepEqual(app.problems,[]);
+});
+
+test("Narrow patches match the portable compositor without touching adjacent rows",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const kernel=async scalar=>new WebAssembly.Instance(await WebAssembly.compile(
+      await __typerTestCall("raster",{scalar})),{math:Math}).exports;
+    const portable=await kernel(true);
+    let fast;
+    try{fast=await kernel(false);}catch(error){
+      if(error instanceof WebAssembly.CompileError)return null;
+      throw error;
+    }
+    let seed=873409,checked=0;
+    const random=()=>seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    for(const width of [3,4,5,15,16,17,21,30,31,43,86,127,253,512,1023,1024,1025]){
+      const height=7;
+      for(const pad of [0,5]){
+        const stride=width+pad,start=stride+(pad>>1),length=stride*(height+2);
+        const src=Uint32Array.from({length:width*height},random);
+        const dst=Uint32Array.from({length},random);
+        for(let i=0;i<length;i++)if(i%7===0)dst[i]&=0xffffff;
+        const apply=(api,mode,opacity,sw)=>{
+          const from=api.plane(0,src.length),to=api.plane(1,dst.length);
+          new Uint32Array(api.memory.buffer,from,src.length).set(src);
+          new Uint32Array(api.memory.buffer,to,length).set(dst);
+          if(!api.composite_patch(stride,start,width,mode,opacity,sw))throw Error("Patch rejected");
+          return new Uint32Array(api.memory.buffer,to,length);
+        };
+        for(const sparse of [false,true]){
+          if(sparse)for(let i=0;i<src.length;i++)if(i%4!==1)src[i]&=0xffffff;
+          for(let mode=0;mode<18;mode++)for(const sw of [0,1])for(const opacity of [0,1,127,128,245,255]){
+            const a=apply(portable,mode,opacity,sw),b=apply(fast,mode,opacity,sw);
+            for(let i=0;i<length;i++){
+              if(a[i]!==b[i])throw Error(["mismatch",i,width,pad,mode,opacity,sw,sparse,a[i],b[i]]);
+              if((i<start||i>=start+height*stride||(i-start)%stride>=width)&&b[i]!==dst[i])
+                throw Error(["outside patch",i,width,pad]);
+            }
+            checked+=length;
+          }
+        }
+      }
+    }
+    return checked;
+  },null,60000);
+  if(report===null){t.skip("WebAssembly SIMD unavailable");return;}
+  assert.ok(report>30_000_000);
+  assert.deepEqual(app.problems,[]);
+});

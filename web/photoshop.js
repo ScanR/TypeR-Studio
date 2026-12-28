@@ -9494,7 +9494,10 @@
           }
           const patch = !layer.bitmap && !doc.liveStroke && layer.paint?.length
             ? window.TypeRDesktop?.paintBounds?.(layer.paint, x - visual.x + (layer.dx || 0), y - visual.y + (layer.dy || 0)) : undefined;
-          planes.push({ canvas, x, y, alpha, blend, patch, static: layer === original && layer !== doc.extra?.layer && canvas === layer.bitmap && !visual.version });
+          // A live edit never gets a reusable patch. The revision changes
+          // when the same raster canvas is repainted (including undo).
+          const version = patch && layer === original && layer !== doc.extra?.layer ? visual.version : undefined;
+          planes.push({ canvas, x, y, alpha, blend, patch, version, static: layer === original && layer !== doc.extra?.layer && canvas === layer.bitmap && !visual.version });
         }
         if (planes.length && stack(ctx, planes, options.keep, rect)) first = j;
       }

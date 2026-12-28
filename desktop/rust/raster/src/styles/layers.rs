@@ -190,12 +190,16 @@ fn merge(dst: Pixel, mut src: Pixel, mode: u32, mut k: u32, software: bool) -> P
     }
     out
 }
+// Four vectors are enough to amortize dispatch on short painted rows.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+const MIN_VECTOR_WIDTH: usize = 16;
+
 pub(super) fn mix(dst: &mut [Pixel], src: &[Pixel], mode: u32, opacity: u32, sw: bool) {
     if mode > 17 || opacity == 0 || opacity > 255 {
         return;
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    if dst.len().min(src.len()) >= 1024 {
+    if dst.len().min(src.len()) >= MIN_VECTOR_WIDTH {
         return lanes::mix(dst, src, mode, opacity, sw);
     }
     scalar(dst, src, mode, opacity, sw);
@@ -239,8 +243,25 @@ pub extern "C" fn composite_patch(
         if dst.len() < width || height - 1 > (dst.len() - width) / stride {
             return false;
         }
+        // A contiguous rectangle needs only one tail and one sparsity
+        // check. For a clipped rectangle inspect the whole source once,
+        // never the padding or the start of every individual row.
+        if stride == width {
+            mix(&mut dst[..p.src.len()], &p.src, mode, opacity, sw != 0);
+            return true;
+        }
+        if opacity == 0 {
+            return true;
+        }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if width >= MIN_VECTOR_WIDTH && !lanes::isolated(&p.src, mode) {
+            for (row, top) in dst.chunks_mut(stride).zip(p.src.chunks_exact(width)) {
+                lanes::row(&mut row[..width], top, mode, opacity, sw != 0);
+            }
+            return true;
+        }
         for (row, top) in dst.chunks_mut(stride).zip(p.src.chunks_exact(width)) {
-            mix(&mut row[..width], top, mode, opacity, sw != 0);
+            scalar(&mut row[..width], top, mode, opacity, sw != 0);
         }
         true
     })

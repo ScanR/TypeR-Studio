@@ -253,9 +253,34 @@ function graphicsRetry(){
     if(![left,top,right,bottom,x,y].every(Number.isSafeInteger))return;
     return {left:left+x,top:top+y,right:right+x,bottom:bottom+y};
   };
-  // Avoid uploading a whole page for every small opaque or masked patch.
+  // A local edit can cover a tiny fraction of the canvas. Keep only the
+  // flattened lower region and the top patch while the user changes its
+  // opacity. Each is at most 524288 pixels. Never keep a page canvas alive.
+  let patchProof,proofTimer,proofUsed;
+  function releaseProof(){
+    const wait=proofUsed+1800-performance.now();
+    if(patchProof&&wait>0){proofTimer=setTimeout(releaseProof,wait);return;}
+    if(patchProof){retirePixels(patchProof.lower);retirePixels(patchProof.upper);}
+    patchProof=proofTimer=null;
+  }
+  function sameProof(previous,base,passes,left,top,width,height){
+    if(previous?.base.deref()!==base.canvas||previous.passes.length!==passes.length||
+       previous.left!==left||previous.top!==top||previous.width!==width||previous.height!==height||
+       previous.w!==base.canvas.width||previous.h!==base.canvas.height)return false;
+    return previous.passes.every((old,i)=>{
+      const p=passes[i];
+      return old.src.deref()===p.src.canvas&&old.w===p.src.canvas.width&&old.h===p.src.canvas.height&&
+        old.version===p.version&&old.x===p.x&&old.y===p.y&&old.dx===p.dx&&old.dy===p.dy&&
+        old.width===p.width&&old.height===p.height&&old.mode===p.mode&&old.cpu===p.cpu&&
+        (i===passes.length-1||old.alpha===p.alpha);
+    });
+  }
   // Read the affected region once and commit it after every pass succeeds.
   desktop.paintPatches=(ctx,rows,keep,rect)=>{
+    // A live edit or a fallback between two calls must stop reuse even
+    // if a layer later presents the same canvas as an immutable version.
+    const prior=patchProof;
+    patchProof=null;
     if(platform==="windows"||!raster||!rows.length)return false;
     const {width:w,height:h}=ctx.canvas;
     const x0=Math.max(0,rect?.left??0),x1=Math.min(w,rect?.right??w);
@@ -264,6 +289,7 @@ function graphicsRetry(){
     const first=rows[0];
     const base=!keep&&first.blend==="source-over"&&first.x===0&&first.y===0&&first.alpha===1&&
       first.canvas.width===w&&first.canvas.height===h&&first.canvas.getContext?.("2d");
+    if(base===ctx)return false;
     const sw=softwareBlend(ctx);
     const passes=[];
     let left=x1,right=x0,top=y1,bottom=y0,count=0,area=0;
@@ -279,36 +305,58 @@ function graphicsRetry(){
       if(count>1048576||passes.length>=128)return false;
       const mode=layerBlends.indexOf(blend),src=canvas.getContext?.("2d");
       if(mode<0||!src||src===ctx)return false;
-      passes.push({x,y,dx,dy,width,height,src,mode,alpha});
+      passes.push({x,y,dx,dy,width,height,src,mode,alpha,cpu:sw&&softwareBlend(src),version:patch&&rows[i].version});
       left=Math.min(left,dx);right=Math.max(right,dx+width);
       top=Math.min(top,dy);bottom=Math.max(bottom,dy+height);
     }
     const width=right-left,height=bottom-top,n=width*height;
     if(!count||n>524288||count*3>area||n*2>area)return false;
-    const api=planes(n);
-    const dst=api.plane(1,n);
-    const image=base||keep?(base||ctx).getImageData(left,top,width,height):ctx.createImageData(width,height);
-    bytes(api,dst,n*4).set(image.data);
-    for(const p of passes){
-      const size=p.width*p.height;
-      const part=p.src.getImageData(p.dx-p.x,p.dy-p.y,p.width,p.height);
-      const from=api.plane(0,size);
-      bytes(api,from,size*4).set(part.data);
-      const offset=(p.dy-top)*width+(p.dx-left);
-      const cpu=sw&&softwareBlend(p.src);
-      if(!api.composite_patch(width,offset,p.width,p.mode,Math.round(p.alpha*255),!!cpu))return false;
-    }
-    image.data.set(bytes(api,dst,n*4));
-    if(!keep){
-      ctx.save();
-      ctx.clearRect(x0,y0,x1-x0,y1-y0);
-      if(base){
-        ctx.globalCompositeOperation="source-over";ctx.globalAlpha=1;
-        ctx.drawImage(first.canvas,x0,y0,x1-x0,y1-y0,x0,y0,x1-x0,y1-y0);
+    const api=planes(n),dst=api.plane(1,n);
+    if(!dst)return false;
+    const last=passes.length-1;
+    const cache=base&&first.static&&typeof WeakRef==="function"&&n>=1024&&
+      passes.every(p=>Number.isSafeInteger(p.version));
+    const reuse=cache&&sameProof(prior,base,passes,left,top,width,height);
+    if(prior&&!reuse){retirePixels(prior.lower);retirePixels(prior.upper);}
+    let proof=reuse?prior:null;
+    if(reuse)bytes(api,dst,n*4).set(proof.lower);
+    else if(base||keep){
+      const part=(base||ctx).getImageData(left,top,width,height);
+      bytes(api,dst,n*4).set(part.data);
+      retirePixels(part.data);
+    }else bytes(api,dst,n*4).fill(0);
+    for(let i=reuse?last:0;i<=last;i++){
+      const p=passes[i],size=p.width*p.height;
+      const data=reuse?proof.upper:p.src.getImageData(p.dx-p.x,p.dy-p.y,p.width,p.height).data;
+      if(cache&&!reuse&&i===last){
+        const layers=passes.map(({src,...rest})=>({...rest,src:new WeakRef(src.canvas),w:src.canvas.width,h:src.canvas.height}));
+        proof={base:new WeakRef(base.canvas),w,h,passes:layers,left,top,width,height,
+          lower:bytes(api,dst,n*4).slice(),upper:data};
       }
-      ctx.restore();
+      const from=api.plane(0,size);
+      if(!from)return false;
+      bytes(api,from,size*4).set(data);
+      if(!cache||i!==last)retirePixels(data);
+      const offset=(p.dy-top)*width+(p.dx-left);
+      if(!api.composite_patch(width,offset,p.width,p.mode,Math.round(p.alpha*255),!!p.cpu))return false;
+    }
+    const image=new ImageData(new Uint8ClampedArray(api.memory.buffer,dst,n*4),width,height);
+    if(!keep&&(left!==x0||top!==y0||right!==x1||bottom!==y1)){
+      ctx.save();
+      try{
+        ctx.clearRect(x0,y0,x1-x0,y1-y0);
+        if(base){
+          ctx.globalCompositeOperation="source-over";ctx.globalAlpha=1;
+          ctx.drawImage(first.canvas,x0,y0,x1-x0,y1-y0,x0,y0,x1-x0,y1-y0);
+        }
+      }finally{ctx.restore();}
     }
     ctx.putImageData(image,left,top);
+    if(proof){
+      patchProof=proof;
+      proofUsed=performance.now();
+      proofTimer ||= setTimeout(releaseProof,1800);
+    }
     return true;
   };
   // Composite in page coordinates, restricted to the editor's known

@@ -65,6 +65,10 @@ pub(super) fn mix(dst: &mut [Pixel], src: &[Pixel], mode: u32, opacity: u32, sw:
     if (10..=16).contains(&mode) && isolated(src, mode) {
         return super::scalar(dst, src, mode, opacity, sw);
     }
+    row(dst, src, mode, opacity, sw);
+}
+
+pub(super) fn row(dst: &mut [Pixel], src: &[Pixel], mode: u32, opacity: u32, sw: bool) {
     let main = dst.len().min(src.len()) / 4 * 4;
     let k = u32x4_splat(opacity);
     let table = bytes();
@@ -394,7 +398,7 @@ fn biased(v: v128) -> v128 {
 // Dense colour transforms have a fixed cost per four pixels. If a
 // foreground consists of isolated dots, skip transparent pixels in the
 // scalar loop instead. The probe only selects between exact kernels.
-fn isolated(top: &[Pixel], mode: u32) -> bool {
+pub(super) fn isolated(top: &[Pixel], mode: u32) -> bool {
     let groups = top.as_chunks::<4>().0;
     let limit = if matches!(mode, 11 | 12) { 2 } else { 1 };
     let mut sparse = 0;
