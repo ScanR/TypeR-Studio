@@ -16488,9 +16488,13 @@
     // A CPU layer can double as the size check before its first pixels.
     refuseIfTooLarge(width, height, readOften.has(bitmap) ? bitmap : null);
     if (draw) {
-      if (!await draw(bitmap, preview ? window.TypeRApp?.thumbPixels?.() : 0)) {
-        bitmap.width = 0;
-        return;
+      try {
+        if (!await draw(bitmap, preview ? window.TypeRApp?.thumbPixels?.() : 0)) {
+          bitmap.width = 0;
+          return;
+        }
+      } finally {
+        decoded.release?.();
       }
     } else bitmap.getContext("2d").putImageData(image, 0, 0);
     const layer = newRaster(app.names?.background || "Background", { bitmap, isBackground: true });

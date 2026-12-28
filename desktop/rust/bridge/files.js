@@ -282,7 +282,9 @@ async function pageBands(file,grant){
         for(let i=0;i<parts;i++){
           const band=await bands[i];
           bands[i]=null;
-          if(!add(band.subarray(4),band[0]))return false;
+          const painted=add(band.subarray(4),band[0]);
+          retirePixels(band);
+          if(!painted)return false;
         }
         return true;
       }catch{return false;}
@@ -301,12 +303,19 @@ desktop.readPicture=async(file,{layer=false}={})=>{
     const view=new DataView(bytes.buffer,bytes.byteOffset,16);
     const width=view.getUint32(0,true),height=view.getUint32(4,true),count=width*height;
     if(!width||!height||count>32*1024*1024)return;
-    const resolution=view.getFloat64(8,true)||null,data=bytes.subarray(16),channels=data.length/count;
+    const resolution=view.getFloat64(8,true)||null,channels=(bytes.length-16)/count;
+    let data=bytes.subarray(16);
     if(layer&&drawPicture&&platform==="mac"&&count>=1024*1024){
-      return {width,height,resolution,draw:(canvas,side)=>{
-        try{return !!drawPicture(canvas,side)?.(data,channels);}
-        catch{return false;}
-      }};
+      return {width,height,resolution,
+        // A caller can draw more than once. Only the owner of the last
+        // draw may release the private decoder packet, never the File.
+        release(){retirePixels(data);data=null;},
+        draw(canvas,side){
+          if(!data||canvas.width!==width||canvas.height!==height)return false;
+          try{return !!drawPicture(canvas,side)?.(data,channels);}
+          catch{return false;}
+        }
+      };
     }
     const pixels=channels===4?new Uint8ClampedArray(data.buffer,data.byteOffset,data.length):expandPicture?.(data,count);
     if(channels!==4)retirePixels(bytes);

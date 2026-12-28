@@ -149,7 +149,13 @@ test("Large scan bands reproduce the full decoded PNG without an RGBA staging co
       const put=ctx.putImageData.bind(ctx);
       ctx.putImageData=(p,x,y)=>{writes.push([x,y,p.width,p.height]);put(p,x,y);};
       if(decoded.draw){
-        if(!decoded.draw(canvas,28))throw Error("Direct copy failed");
+        const copy=PS.pixelCanvas(width,height);
+        if(!decoded.draw(copy,28)||!decoded.draw(canvas,28))throw Error("Direct copy failed");
+        copy.width=0;
+        decoded.release();
+        decoded.release();
+        if(decoded.draw(canvas,28))throw Error("Released packet reused");
+        if(!(await file.arrayBuffer()).byteLength)throw Error("Input detached");
       }else ctx.putImageData(decoded.image,0,0);
       if(n!==4&&D.platform==="mac"){
         const long=Math.max(width,height),side=28;
