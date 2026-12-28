@@ -2,22 +2,27 @@
 //! A worker never gets a filesystem path. Each id grants read-only access
 //! to a single file, and is invalid outside this process.
 use super::{Files, Key, metadata};
-use crate::{
-    files::{pinned_copy, stamp},
-    util::token,
-};
+use crate::{files::pinned_copy, util::token};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{
     borrow::Cow,
     collections::HashMap,
-    fs::File,
+    fs::{File, Metadata},
     io::{BufReader, Cursor, Read, Seek, SeekFrom, Write},
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
+// The open descriptor already fixes the identity. Replacing the path
+// can change the old inode's link count and ctime without changing its
+// data. A pinned channel must remain readable after an atomic save.
+fn stamp(meta: &Metadata) -> (u64, Option<SystemTime>) {
+    (meta.len(), meta.modified().ok())
+}
+
 enum Contents {
-    File(Mutex<File>, String),
+    File(Mutex<File>, (u64, Option<SystemTime>)),
     Page(Vec<u8>),
 }
 #[derive(Clone, Copy)]

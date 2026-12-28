@@ -91,11 +91,19 @@
 
   // Only for plain granted disk handles. Archives, custom writable streams
   // and export/download all retain their existing byte-oriented contracts.
-  desktop.psdWriter=handle=>{
+  desktop.psdRevision=async(handle,file,expected)=>{
+    if(!expected||!nativePsdTarget(handle))return;
+    // Modification dates exposed on File have millisecond precision. Keep
+    // using that check for restored documents with no native snapshot.
+    const {size,modified,stamp}=await call("fs/stat",{key:handle.key});
+    const original=fileKeys.get(file)?.stamp;
+    return {stamp,changed:expected!==size+":"+modified||!!original&&original!==stamp};
+  };
+  desktop.psdWriter=(handle,revision)=>{
     if(!originals||!nativePsdTarget(handle))return;
     const key=handle.key;
     // Capture the destination stamp before the first asynchronous readback.
-    const reservation=call("fs/begin",{key,exclusive:true}).then(
+    const reservation=call("fs/begin",{key,exclusive:true,revision}).then(
       result=>({id:result.id}),error=>({error})
     );
     let closed=false;

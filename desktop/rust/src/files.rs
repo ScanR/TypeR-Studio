@@ -114,21 +114,34 @@ fn info(key: &Key, path: &Path, folder: bool) -> Value {
     json!({"key":key, "name":name(path),"kind":if folder{"directory"}else{"file"}})
 }
 
-pub(crate) fn stamp(meta: &Metadata) -> String {
+fn stamp(meta: &Metadata) -> String {
     let ticks = meta
         .modified()
         .ok()
         .and_then(|v| v.duration_since(UNIX_EPOCH).ok())
         .unwrap_or_default()
         .as_nanos();
+    let len = meta.len();
     #[cfg(unix)]
-    let identity = {
+    {
         use std::os::unix::fs::MetadataExt;
-        meta.ino()
-    };
-    #[cfg(not(unix))]
-    let identity = 0;
-    format!("{identity}:{}:{ticks}", meta.len())
+        // A writer may preserve both the file size and modification time,
+        // even while overwriting the same inode.
+        format!(
+            "{}:{}:{len}:{ticks}:{}:{}",
+            meta.dev(),
+            meta.ino(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        )
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        format!("{}:{len}:{ticks}", meta.creation_time())
+    }
+    #[cfg(not(any(unix, windows)))]
+    format!("{len}:{ticks}")
 }
 
 fn file_info(path: &Path, meta: &Metadata) -> Value {
@@ -520,7 +533,7 @@ impl Files {
         expected: &str,
         write: impl FnOnce(&File, u64, &mut File, bool) -> Result<()>,
     ) -> Result<Value> {
-        let (id, _) = self.start_write(key, true, false)?;
+        let (id, _) = self.start_write(key, true, false, None)?;
         let run = || {
             let lease = self
                 .active
@@ -563,7 +576,7 @@ impl Files {
             matches!(kind.as_str(), "psd" | "psb") && ext(&self.path(dest, true, true)?) == kind,
             "TypeMismatchError"
         );
-        let (id, _) = self.start_write(dest, true, false)?;
+        let (id, _) = self.start_write(dest, true, false, None)?;
         let result = self.inspect(source, Some(expected), |mut input, size| {
             let lease = self.photoshop_lease(&id)?;
             let mut state = lease.lock().unwrap();
@@ -608,10 +621,16 @@ impl Files {
     }
     #[cfg(test)]
     fn begin(&self, key: &Key, exclusive: bool) -> Result<String> {
-        Ok(self.start_write(key, exclusive, false)?.0)
+        Ok(self.start_write(key, exclusive, false, None)?.0)
     }
 
-    fn start_write(&self, key: &Key, exclusive: bool, keep: bool) -> Result<(String, u64)> {
+    fn start_write(
+        &self,
+        key: &Key,
+        exclusive: bool,
+        keep: bool,
+        revision: Option<&str>,
+    ) -> Result<(String, u64)> {
         let transition = self.transitions.lock().unwrap();
         let path = self.path(key, true, true)?;
         ensure!(
@@ -629,6 +648,15 @@ impl Files {
             Err(err) if err.kind() == io::ErrorKind::NotFound => None,
             Err(err) => return Err(err.into()),
         };
+        // A small PSD may be encoded before the stream is opened. Do not
+        // accept a different file as the original during that interval.
+        let original = meta.as_ref().map(stamp);
+        if let Some(expected) = revision {
+            ensure!(
+                original.as_deref() == Some(expected),
+                "InvalidModificationError"
+            );
+        }
         let mut active = self.active.lock().unwrap();
         active
             .writes
@@ -644,7 +672,6 @@ impl Files {
         let mut temporary = tempfile::Builder::new()
             .prefix(".typer-")
             .tempfile_in(path.parent().context("NotAllowedError")?)?;
-        let original = meta.as_ref().map(stamp);
         let id = token();
         let mut size = 0;
         if keep && let Some(expected) = &original {
@@ -802,7 +829,12 @@ impl Files {
             }
             "where" => json!(self.remember_for_photoshop(&key()?)?),
             "begin" => {
-                let (id, size) = self.start_write(&key()?, flag("exclusive"), flag("keep"))?;
+                let (id, size) = self.start_write(
+                    &key()?,
+                    flag("exclusive"),
+                    flag("keep"),
+                    args["revision"].as_str(),
+                )?;
                 json!({"id":id,"size":size})
             }
             "write" | "truncate" => {
@@ -918,6 +950,39 @@ mod tests {
         assert!(files.commit(&next, 0).is_err());
         assert_eq!(fs::read(&target)?, b"Photoshop");
         assert_eq!(fs::read_dir(home.path())?.count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn begin_checks_the_revision_before_creating_a_write_lease() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let files = Files::new(&home.path().join("settings"));
+        let target = home.path().join("test.psd");
+        fs::write(&target, b"first")?;
+        let page = key(&files.grant(std::slice::from_ref(&target), true, false)?[0]);
+        let request =
+            json!({"key": page, "revision": files.stat(&page)?["stamp"], "exclusive": true});
+        let id = files.request("begin", &request, &[])?["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        files.abort(&id);
+        fs::write(&target, b"new contents")?;
+        let conflict = || {
+            assert_eq!(
+                files
+                    .request("begin", &request, &[])
+                    .unwrap_err()
+                    .to_string(),
+                "InvalidModificationError"
+            );
+            assert!(files.active.lock().unwrap().writes.is_empty());
+        };
+        conflict();
+        assert_eq!(fs::read(&target)?, b"new contents");
+        fs::remove_file(&target)?;
+        conflict();
+        assert!(!target.exists());
         Ok(())
     }
 

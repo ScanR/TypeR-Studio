@@ -434,9 +434,9 @@ class FileSystemFileHandle extends FileSystemHandle {
     }
     return snapshot(this, parts, meta);
   }
-  async createWritable({mode,keepExistingData}={}) {
+  async createWritable({mode,keepExistingData,typerRevision}={}) {
     const handle = this;
-    const {id,size:original}=await call("fs/begin",{key:this.key,exclusive:mode==="exclusive",keep:Boolean(keepExistingData)});
+    const {id,size:original}=await call("fs/begin",{key:this.key,exclusive:mode==="exclusive",keep:Boolean(keepExistingData),revision:typerRevision});
     let size=original,position=0;
     let pending=null,buffered=0,source=null;
     const valid=at=>{

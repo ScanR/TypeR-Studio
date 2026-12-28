@@ -9817,9 +9817,11 @@
       const ask = Boolean(asked) && !asked.has(place);
       if (ask) asked.add(place);
       if (!(await writable(place, ask))) return false;
+      let revision;
       if (target.handle) {
         // Changed on disk meanwhile (Photoshop): not replaced
-        if (await changedOnDisk(doc)) return false;
+        revision = await window.TypeRDesktop?.psdRevision?.(target.handle, app.files.get(doc.path), doc.stamp);
+        if (revision?.changed ?? await changedOnDisk(doc)) return false;
         handle = target.handle;
       } else {
         let folder = target.folder;
@@ -9829,7 +9831,7 @@
         if (await folder.getFileHandle(name).catch((error) => { if (error.name !== "NotFoundError") throw error; return null; })) return false;
         handle = await folder.getFileHandle(name, { create: true });
       }
-      built = await writePsdTo(doc, handle);
+      built = await writePsdTo(doc, handle, handle.name, revision?.stamp);
       return true;
     })();
     savingDocs.set(doc, going);
@@ -18995,9 +18997,9 @@
   const photoshopExtension = (doc) => (/\.psb$/i.test(doc.name) || doc.width > 30000 || doc.height > 30000 ? ".psb" : ".psd");
   const psdName = (doc) => doc.name.replace(/\.[^.]+$/, "") + photoshopExtension(doc);
 
-  const writeTo = async (handle, blob) => {
+  const writeTo = async (handle, blob, revision) => {
     if (/\.tiff?$/i.test(handle.name)) throw new DOMException("TIFF", "AbortError");
-    const writable = await handle.createWritable();
+    const writable = revision ? await handle.createWritable({ typerRevision: revision }) : await handle.createWritable();
     await writable.write(blob);
     await writable.close();
   };
@@ -19011,15 +19013,15 @@
     if (sink?.storeBytes) return { file: await sink.storeBytes(bytes), savedId };
     return { blob: new Blob([bytes], { type: "image/vnd.adobe.photoshop" }), savedId };
   };
-  const writePsdTo = async (doc, handle, target = handle.name) => {
-    const sink = doc.width * doc.height >= 262144 && window.TypeRDesktop?.psdWriter?.(handle);
+  const writePsdTo = async (doc, handle, target = handle.name, revision) => {
+    const sink = doc.width * doc.height >= 262144 && window.TypeRDesktop?.psdWriter?.(handle, revision);
     let built;
     try {
       built = await buildPsd(doc, target, sink);
     } finally {
       if (sink) await sink.abort();
     }
-    if (!built.file) await writeTo(handle, built.blob);
+    if (!built.file) await writeTo(handle, built.blob, revision);
     return built;
   };
   // While a PSD is made and written: a note that stops nothing, or the screen that waits when
@@ -19283,9 +19285,11 @@
     if (doc.handle && /\.ps[db]$/i.test(doc.name)) {
       try {
         // An automatic save asks nothing: what needs an answer waits for Save
-        if (automatic && (!(await writable(doc.handle, false)) || (await changedOnDisk(doc)))) return false;
-        if (doc.handle.requestPermission && (await doc.handle.requestPermission({ mode: "readwrite" })) !== "granted") return saveAsNow(doc, { block });
-        if (await changedOnDisk(doc)) {
+        if (automatic && !(await writable(doc.handle, false))) return false;
+        if (!automatic && doc.handle.requestPermission && (await doc.handle.requestPermission({ mode: "readwrite" })) !== "granted") return saveAsNow(doc, { block });
+        const revision = await window.TypeRDesktop?.psdRevision?.(doc.handle, app.files.get(doc.path), doc.stamp);
+        if (revision?.changed ?? await changedOnDisk(doc)) {
+          if (automatic) return false;
           const answer = await dialog({ title: doc.name, body: T("This file changed on disk after it was opened or saved here. Replace it with your version?"), ok: T("Replace"), also: T("Save As…") });
           if (!answer) return false;
           if (answer.also) return saveAsNow(doc, { block });
@@ -19294,7 +19298,7 @@
         const note = savingNote(doc, block);
         let built;
         try {
-          built = await writePsdTo(doc, handle, doc.name);
+          built = await writePsdTo(doc, handle, doc.name, revision?.stamp);
         } finally {
           note.done();
         }
@@ -19303,7 +19307,7 @@
         if (!quiet) toast(fill(T("Saved {name}."), { name: doc.name }));
         return true;
       } catch (error) {
-        if (automatic && error.name === "SecurityError") return false;
+        if (automatic && ["SecurityError", "InvalidModificationError", "NotFoundError", "NotAllowedError"].includes(error.name)) return false;
         // A place the system protects, opened by a double-click: it can be read, not written
         if (error.name === "SecurityError") return saveAsNow(doc, { block });
         console.error(error);
