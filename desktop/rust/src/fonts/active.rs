@@ -22,6 +22,25 @@ pub(super) struct Active {
     display: String,
     serif: bool,
 }
+fn identity(d: &CTFontDescriptor) -> Option<(String, PathBuf)> {
+    // Check the attribute types before using either Core Foundation value.
+    unsafe {
+        let path = d
+            .attribute(kCTFontURLAttribute)?
+            .downcast::<CFURL>()
+            .ok()?
+            .to_file_path()?;
+        if !matches!(ext(&path).as_str(), "ttf" | "otf" | "ttc" | "otc") {
+            return None;
+        }
+        let name = d
+            .attribute(kCTFontNameAttribute)?
+            .downcast::<CFString>()
+            .ok()?
+            .to_string();
+        Some((name, path))
+    }
+}
 impl Active {
     fn read(d: &CTFontDescriptor) -> Option<Self> {
         // All attributes have documented Core Foundation types. Downcast
@@ -33,15 +52,7 @@ impl Active {
                     .ok()
                     .map(|s| s.to_string())
             };
-            let path = d
-                .attribute(kCTFontURLAttribute)?
-                .downcast::<CFURL>()
-                .ok()?
-                .to_file_path()?;
-            if !matches!(ext(&path).as_str(), "ttf" | "otf" | "ttc" | "otc") {
-                return None;
-            }
-            let name = value(kCTFontNameAttribute)?;
+            let (name, path) = identity(d)?;
             let family = value(kCTFontFamilyNameAttribute)?;
             let style = value(kCTFontStyleNameAttribute).unwrap_or_else(|| "Regular".into());
             let display = d
@@ -123,18 +134,85 @@ pub(super) fn fallback(name: &str) -> Option<PathBuf> {
     (path.starts_with("/System/Library/Fonts") || path.starts_with("/System/Library/AssetsV2"))
         .then_some(path)
 }
-pub(super) fn available(files: &mut Inventory) -> Vec<Active> {
-    // The collection returns an immutable array of CTFontDescriptor.
-    let items: CFRetained<CFArray<CTFontDescriptor>> = unsafe {
+fn descriptors(unique: bool) -> Option<CFRetained<CFArray<CTFontDescriptor>>> {
+    // Core Text returns immutable arrays of CTFontDescriptor, with an
+    // optional dictionary of string keys and boolean values.
+    unsafe {
         let options = CFDictionary::from_slices(
             &[kCTFontCollectionRemoveDuplicatesOption],
             &[CFBoolean::new(true)],
         );
-        let fonts = CTFontCollection::from_available_fonts(Some((*options).as_ref()));
-        let Some(items) = fonts.matching_font_descriptors() else {
-            return Vec::new();
+        let fonts = CTFontCollection::from_available_fonts(unique.then_some((*options).as_ref()));
+        Some(CFRetained::cast_unchecked(
+            fonts.matching_font_descriptors()?,
+        ))
+    }
+}
+// A focus change asks for new files even when Font Book has sent no
+// notification. Check the names and backing files before asking Core
+// Text to localize and deduplicate every face again. A real notification
+// always goes through available(), even when the file dates are unchanged.
+pub(super) fn unchanged(
+    scanned: &Inventory,
+    entries: &BTreeMap<String, Entry>,
+    active: &[Face],
+) -> bool {
+    if active.is_empty() || scanned.len() > entries.len() {
+        return false;
+    }
+    let Some(items) = descriptors(false) else {
+        return false;
+    };
+    if items.len() > 40000 || items.len() < active.len() {
+        return false;
+    }
+    let mut files = scanned.clone();
+    let mut names = HashMap::with_capacity(active.len());
+    for d in items.iter() {
+        let Some((name, mut path)) = identity(&d) else {
+            return false;
         };
-        CFRetained::cast_unchecked(items)
+        if !files.contains_key(&path) {
+            let Ok(key) = path.canonicalize() else {
+                return false;
+            };
+            let Some(rev) = key.metadata().ok().and_then(|m| revision(&m)) else {
+                return false;
+            };
+            files.insert(key.clone(), rev);
+            path = key;
+        }
+        if names.contains_key(&name) {
+            let Some(chosen) = preferred(&name) else {
+                return false;
+            };
+            path = chosen;
+        }
+        names.insert(name, path);
+    }
+    same_sources(&files, entries, active, &names)
+}
+fn same_sources(
+    files: &Inventory,
+    entries: &BTreeMap<String, Entry>,
+    active: &[Face],
+    names: &HashMap<String, PathBuf>,
+) -> bool {
+    names.len() == active.len()
+        && files.len() == entries.len()
+        && entries
+            .values()
+            .all(|e| files.get(&e.path) == Some(&e.revision))
+        && active.iter().all(|face| {
+            entries
+                .get(&face.id)
+                .is_some_and(|e| names.get(&face.postscript_name) == Some(&e.path))
+        })
+}
+
+pub(super) fn available(files: &mut Inventory) -> Vec<Active> {
+    let Some(items) = descriptors(true) else {
+        return Vec::new();
     };
     let mut choices = BTreeMap::new();
     for d in items.iter().take(40000) {
@@ -325,6 +403,49 @@ pub(super) fn column_axes(out: &mut Vec<u8>) {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn new_files_and_changed_registrations_need_fresh_descriptions() {
+        use super::{Entry, Face, same_sources};
+        let path = std::path::PathBuf::from("first.ttc");
+        let revision = "one".to_owned();
+        let entry = Entry {
+            path: path.clone(),
+            revision: revision.clone(),
+            faces: vec![],
+        };
+        let entries = [("previous".to_owned(), entry)].into();
+        let active = [Face {
+            postscript_name: "Face-One".into(),
+            full_name: "Face One".into(),
+            family: "Face".into(),
+            style: "One".into(),
+            id: "previous".into(),
+            revision: revision.clone(),
+            index: 0,
+            map_by_name: false,
+            serif: false,
+        }];
+        let files = [(path.clone(), revision)].into();
+        let names = [("Face-One".to_owned(), path.clone())].into();
+        let current = |files: &_, names: &_| same_sources(files, &entries, &active, names);
+        assert!(current(&files, &names));
+        let mut changed = files.clone();
+        changed.insert(path.clone(), "new".into());
+        assert!(!current(&changed, &names));
+        let mut added = files.clone();
+        added.insert("extra.otf".into(), "new".into());
+        assert!(!current(&added, &names));
+        assert!(!current(&Default::default(), &names));
+        let mut replaced = names.clone();
+        replaced.insert("Face-One".into(), "other.ttc".into());
+        assert!(!current(&files, &replaced));
+        let renamed = [("Different".to_owned(), path.clone())].into();
+        assert!(!current(&files, &renamed));
+        let mut registered = names.clone();
+        registered.insert("Face-Two".into(), path);
+        assert!(!current(&files, &registered));
+    }
+
     #[test]
     fn local_registration_coalesces() {
         use objc2_core_foundation::CFNotificationCenter;

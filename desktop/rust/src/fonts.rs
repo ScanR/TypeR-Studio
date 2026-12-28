@@ -294,6 +294,11 @@ struct Index {
     #[cfg(target_os = "macos")]
     active: Vec<Face>,
 }
+enum Refresh {
+    Initial,
+    NewFiles,
+    All,
+}
 pub struct Fonts {
     dirs: Vec<PathBuf>,
     index: Mutex<Index>,
@@ -362,11 +367,11 @@ impl Fonts {
             for dir in fonts.extra() {
                 let _ = watcher.watch(dir, RecursiveMode::NonRecursive);
             }
-            drained(|| fonts.refresh(false));
+            drained(|| fonts.refresh(Refresh::Initial));
             settle();
             while recv.recv().is_ok() {
                 while recv.recv_timeout(Duration::from_millis(450)).is_ok() {}
-                drained(|| fonts.refresh(true));
+                drained(|| fonts.refresh(Refresh::All));
                 settle();
                 if proxy
                     .send_event(Message::Emit("fonts-changed", Value::Null))
@@ -377,20 +382,25 @@ impl Fonts {
             }
         });
     }
-    fn refresh(&self, force: bool) {
+    fn refresh(&self, kind: Refresh) {
         let mut index = self.index.lock().unwrap();
-        if index.listed && !force {
+        if index.listed && matches!(kind, Refresh::Initial) {
             return;
         }
         let files = scan(&self.dirs, self.extra());
         #[cfg(windows)]
         let files = {
             let mut files = files;
-            directwrite::available(&mut files, force);
+            directwrite::available(&mut files, !matches!(kind, Refresh::Initial));
             files
         };
         #[cfg(target_os = "macos")]
         let (files, activated) = {
+            if matches!(kind, Refresh::NewFiles)
+                && active::unchanged(&files, &index.entries, &index.active)
+            {
+                return;
+            }
             let mut files = files;
             let activated = active::available(&mut files);
             (files, activated)
@@ -442,7 +452,11 @@ impl Fonts {
         }
         // A manual refresh can precede the directory notification or
         // the font cache service, notably right after installation.
-        self.refresh(matches!(mode, "recent" | "windows"));
+        self.refresh(match mode {
+            "recent" => Refresh::NewFiles,
+            "windows" => Refresh::All,
+            _ => Refresh::Initial,
+        });
         let index = self.index.lock().unwrap();
         match mode {
             "windows" => Value::Array(
@@ -573,7 +587,7 @@ impl Fonts {
                 let ps = labels(table, "", "", 0)
                     .context("Missing name")?
                     .postscript_name;
-                self.refresh(true);
+                self.refresh(Refresh::All);
                 let mut candidates = self
                     .index
                     .lock()
@@ -640,7 +654,7 @@ impl Fonts {
                 .arg(folder)
                 .status();
         }
-        self.refresh(true);
+        self.refresh(Refresh::All);
         Ok(count)
     }
 }
