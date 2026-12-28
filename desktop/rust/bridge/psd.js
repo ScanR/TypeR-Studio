@@ -175,6 +175,7 @@
   // must never use the grant for the entire ZIP or RAR.
   desktop.archivePsd=async(grant,size,name,options)=>{
     if(!originals||!window.TypeRPSD?.readIndexed)return;
+    window.TypeRPSD?.prepareReader?.();
     const packet=await call("decode/psd-member",grant);
     if(packet instanceof Uint8Array){
       if(packet.byteLength!==size)throw new DOMException(name,"NotReadableError");
@@ -225,8 +226,17 @@
     const ref=fileKeys.get(file);
     if(!ref)return null;
     const {port1,port2}=new MessageChannel();
-    port1.onmessage=async({data:{depth,large,regions,merged,alpha}})=>{
+    port1.onmessage=async({data:{depth,large,regions,merged,alpha,packed}})=>{
       try{
+        if(packed){
+          if(!ref.snapshot)throw Error("No PSD snapshot");
+          const {from,to}=packed;
+          if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<0||
+             to<=from||to-from>8*1024*1024)throw Error("Invalid channel span");
+          const buffer=await file.slice(from,to).arrayBuffer();
+          port1.postMessage({buffer},[buffer]);
+          return;
+        }
         const bytes=merged?await call("decode/psd-merged",{...ref,alpha}):await call("decode/psd",{...ref,depth,large,regions});
         port1.postMessage({buffer:bytes.buffer},[bytes.buffer]);
       }catch{port1.postMessage({});}

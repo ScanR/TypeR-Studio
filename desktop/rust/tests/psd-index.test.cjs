@@ -328,3 +328,65 @@ test("The original PSD can supply a range larger than one native response",
     size:end-start,invalid:["DataError","DataError","DataError"]});
   assert.deepEqual(app.problems,[]);
 });
+
+test("The PSD worker can expand a packed snapshot without losing the last colour or alpha",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const dir=path.join(work.dir,"packed");fs.mkdirSync(dir);
+  await prepare(app,"rust",dir);
+  for(const name of ["gray.psd","tail.psd","tail.psb","alpha.psb","retry.psd","short.psb"]){
+    await t.test(name,async()=>{
+      const result=await app.evaluate(async name=>{
+        const D=TypeRDesktop,lib=await TypeRPSD.library();
+        await D.rasterReady;
+        const w=1601,h=1235,psb=name.endsWith(".psb"),imageData=new ImageData(w,h);
+        const pixels=new Uint32Array(imageData.data.buffer);
+        for(let i=0;i<pixels.length;i++){
+          const x=i%w,y=i/w|0,c=((x>>3)*137+(y>>2)*173)&255;
+          pixels[i]=(name.startsWith("alpha")&&y%11>=6?0x82000000:0xff000000)|c*0x010101;
+        }
+        // The blue plane has the same encoded length as the first two
+        // and differs only in the final literal, after every whole word.
+        const tail=name.startsWith("tail");
+        if(tail)pixels[pixels.length-1]^=0x10000;
+        const bytes=lib.writePsd({width:w,height:h,children:[{name,imageData}]},{psb,generateThumbnail:false});
+        const handle=await benchDirectory.getFileHandle(name,{create:true});
+        const out=await handle.createWritable();await out.write(bytes);await out.close();
+        const file=await D.openSource(handle),source=await D.psdIndex(file);
+        if(!source)throw Error("Expected an indexed source");
+        const {buffer,original}=source,slice=original.slice;
+        const spans=[];
+        original.slice=function(from,to){
+          spans.push([from,to]);
+          if(name.startsWith("retry"))throw Error("Interrupted range");
+          if(name.startsWith("short"))return slice.call(this,from,to-1);
+          return slice.call(this,from,to);
+        };
+        const reader=D.psdReader(original),worker=D.createPsdWorker();
+        try{
+          const answer=await new Promise((resolve,reject)=>{
+            worker.onmessage=({data})=>{
+              if(data.ready)worker.postMessage({id:1,type:"read",payload:{buffer,indexed:true,decoder:reader.port}},[buffer,reader.port]);
+              if(data.id===1)data.error?reject(Error(data.error)):resolve(data);
+            };
+            worker.onerror=e=>reject(Error(e.message));
+          });
+          const layer=answer.result.children[0],channels=layer.typerSlices.channels;
+          const sample=layer.imageData.data;
+          const bad=sample.findIndex((value,k)=>value!==imageData.data[k]);
+          const rgb=[0,1,2].map(id=>channels.find(c=>c.id===id)).map(c=>new Uint8Array(bytes,c.start,c.end-c.start));
+          const different=rgb[0].findIndex((value,i)=>value!==rgb[2][i]);
+          return {bad,count:sample.length,packed:answer.packedLayers||0,spans,
+            equalLength:rgb.every(c=>c.length===rgb[0].length),last:different===rgb[0].length-1};
+        }finally{reader.close();worker.terminate();source.abort();}
+      },name,30000);
+      assert.equal(result.count,1601*1235*4);
+      assert.equal(result.bad,-1);
+      assert.ok(result.equalLength);
+      assert.equal(result.last,name.startsWith("tail"));
+      assert.equal(result.spans.length,1);
+      assert.equal(result.packed,/^(?:short|retry)/.test(name)?0:1);
+    });
+  }
+  assert.deepEqual(app.problems,[]);
+});

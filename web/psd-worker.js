@@ -68,13 +68,28 @@ const channelSlices = (raw, bytes) => {
 // Decode and interleave a stripe in the worker that already owns the
 // file. A local file with large compressed ranges uses the host instead.
 let raster;
+// Manga scans are often stored as RGB even when all three encoded
+// planes are identical. Keep every original slice for the next save.
+const sameChannel = (left, right) => {
+  const a = left.data, b = right.data;
+  if (a.length !== b.length || left.runs !== right.runs) return false;
+  const x = new DataView(a.buffer, a.byteOffset, a.length);
+  const y = new DataView(b.buffer, b.byteOffset, b.length);
+  const end = a.length - a.length % 4;
+  for (let i = 0; i < end; i += 4) {
+    if (x.getUint32(i, true) !== y.getUint32(i, true)) return false;
+  }
+  for (let i = end; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+};
 const readRaw = (node, allowRuns, stats) => {
   if (!raster || node.mask || node.realMask) return false;
   const { bitsPerChannel, colorMode, channels, large } = node.rawData;
   const width = node.right - node.left, height = node.bottom - node.top, n = width * height;
   if (bitsPerChannel !== 8 || ![1, 3].includes(colorMode) || !(width > 0 && height > 0) ||
       !(n >= 32768 && n <= 32 * 1024 * 1024)) return false;
-  const gray = colorMode === 1, step = large ? 4 : 2;
+  let gray = colorMode === 1;
+  const step = large ? 4 : 2;
   const planes = [];
   let packed = false;
   for (const { id, data, compression } of channels) {
@@ -89,11 +104,15 @@ const readRaw = (node, allowRuns, stats) => {
     } else return false;
   }
   if (!planes[0] || (!gray && !(planes[1] && planes[2]))) return false;
+  if (!gray && sameChannel(planes[0], planes[1]) && sameChannel(planes[0], planes[2])) {
+    gray = true;
+    planes[1] = planes[2] = null;
+  }
   const tile = 65536, block = raster.psd_block(), tmp = block + 4 * tile;
   const rows = Math.min(tile / 2, Math.floor(tile / width));
   if (!rows) return false;
   const scratch = new Uint8Array(raster.memory.buffer);
-  const image = new ImageData(width, height);
+  const image = new ImageData(width, height), output = new Uint8Array(image.data.buffer);
   for (let y = 0; y < height; y += rows) {
     const count = Math.min(rows, height - y), pixels = count * width;
     for (let c = 0; c < planes.length; ++c) {
@@ -113,7 +132,7 @@ const readRaw = (node, allowRuns, stats) => {
       }
     }
     const p = raster.psd_rgba(pixels, +gray, +!!planes[3]);
-    image.data.set(scratch.subarray(p, p + 4 * pixels), 4 * width * y);
+    output.set(scratch.subarray(p, p + 4 * pixels), 4 * width * y);
   }
   if (planes.some(p => p && p.offset !== p.data.length)) return false;
   if (packed) stats.packedLayers = (stats.packedLayers || 0) + 1;
@@ -188,6 +207,35 @@ const readRegions = async (port, node, slices, indexed = false) => {
   delete node.rawData;
   return true;
 };
+// Well-compressed 8-bit layers take less work to expand on this side
+// of the port. The snapshot still owns the original channels for saving.
+const readPacked = async (port, node, slices, stats) => {
+  if (!raster?.psd_runs || node.mask || node.realMask || slices.bitsPerChannel !== 8) return false;
+  const n = (node.right-node.left) * (node.bottom-node.top);
+  if (!(n >= 262144 && n <= 32 * 1024 * 1024)) return false;
+  const { channels } = slices;
+  const from = channels[0]?.start;
+  if (from == null) return false;
+  let to = from - 2;
+  for (const { start, end, compression } of channels) {
+    // Each PSD or PSB channel is preceded by its two-byte mode.
+    if (compression !== 1 || start !== to + 2 || end <= start) return false;
+    to = end;
+  }
+  if (to <= from || to - from > Math.min(n, 8 * 1024 * 1024)) return false;
+  const bytes = await new Promise(resolve => {
+    port.onmessage = ({ data }) => resolve(data.buffer);
+    port.onmessageerror = () => resolve(null);
+    port.postMessage({ packed: { from, to } });
+  });
+  if (bytes?.byteLength !== to - from) return false;
+  const { rawData } = node;
+  for (let i = 0; i < channels.length; i++) {
+    const { start, end } = channels[i];
+    rawData.channels[i].data = new Uint8Array(bytes, start - from, end - start);
+  }
+  return readRaw(node, true, stats);
+};
 const decodeLayers = async (nodes, file, port, indexed, stats) => {
   for (const node of nodes || []) {
     if (node.children) await decodeLayers(node.children, file, port, indexed, stats);
@@ -196,7 +244,9 @@ const decodeLayers = async (nodes, file, port, indexed, stats) => {
     const mapped = indexed && indexedSlices(raw);
     const slices = indexed ? mapped.slices : channelSlices(raw, file);
     if (mapped && !mapped.inline) {
-      if (!port || !await readRegions(port, node, slices, true)) throw Error("Unsupported indexed layer");
+      if (!port) throw Error("No indexed reader");
+      const packed = await readPacked(port, node, slices, stats).catch(() => false);
+      if (!packed && !await readRegions(port, node, slices, true)) throw Error("Unsupported indexed layer");
       node.typerSlices = slices;
       continue;
     }

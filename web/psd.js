@@ -2941,5 +2941,6 @@
     }
   };
 
-  window.TypeRPSD = { readingOfXmp, read, readIndexed, readText, write, library, sfxOfXmp, xmpWithSfx, effectsFromPsd, strokeFromEffects };
+  window.TypeRPSD = { readingOfXmp, read, readIndexed, readText, write, library, sfxOfXmp, xmpWithSfx, effectsFromPsd, strokeFromEffects,
+    prepareReader() { startWorker(); } };
 })();
