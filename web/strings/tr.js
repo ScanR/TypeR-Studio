@@ -2256,5 +2256,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Modified": "Değiştirildi",
     "Saved": "Kaydedildi",
     "Focus mode": "Odak modu",
+    "Automatic saving (minutes)": "Otomatik kaydetme (dakika)",
+    "0: off. New documents need a first Save.": "0: kapalı. Yeni belgelerin önce bir kez kaydedilmesi gerekir.",
+    "{name} couldn't be saved automatically: save it yourself once.": "{name} otomatik kaydedilemedi: bir kez kendiniz kaydedin.",
   },
 });

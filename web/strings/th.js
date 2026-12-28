@@ -2256,5 +2256,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Modified": "แก้ไขแล้ว",
     "Saved": "บันทึกแล้ว",
     "Focus mode": "โหมดโฟกัส",
+    "Automatic saving (minutes)": "บันทึกอัตโนมัติ (นาที)",
+    "0: off. New documents need a first Save.": "0: ปิด เอกสารใหม่ต้องบันทึกครั้งแรกก่อน",
+    "{name} couldn't be saved automatically: save it yourself once.": "บันทึก {name} อัตโนมัติไม่ได้: โปรดบันทึกเองหนึ่งครั้ง",
   },
 });

@@ -2256,5 +2256,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Modified": "Изменено",
     "Saved": "Сохранено",
     "Focus mode": "Режим фокусировки",
+    "Automatic saving (minutes)": "Автосохранение (минуты)",
+    "0: off. New documents need a first Save.": "0: выключено. Новый документ нужно сначала сохранить вручную.",
+    "{name} couldn't be saved automatically: save it yourself once.": "Не удалось автоматически сохранить {name}: сохраните файл один раз вручную.",
   },
 });

@@ -2256,5 +2256,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Modified": "変更あり",
     "Saved": "保存済み",
     "Focus mode": "集中モード",
+    "Automatic saving (minutes)": "自動保存（分）",
+    "0: off. New documents need a first Save.": "0：オフ。新規ドキュメントは最初に一度保存が必要です。",
+    "{name} couldn't be saved automatically: save it yourself once.": "{name} を自動保存できませんでした。一度手動で保存してください。",
   },
 });

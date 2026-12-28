@@ -2256,5 +2256,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Modified": "已修改",
     "Saved": "已保存",
     "Focus mode": "专注模式",
+    "Automatic saving (minutes)": "自动保存（分钟）",
+    "0: off. New documents need a first Save.": "0：关闭。新文档需要先保存一次。",
+    "{name} couldn't be saved automatically: save it yourself once.": "无法自动保存 {name}：请先手动保存一次。",
   },
 });

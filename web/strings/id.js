@@ -2256,5 +2256,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Modified": "Diubah",
     "Saved": "Tersimpan",
     "Focus mode": "Mode fokus",
+    "Automatic saving (minutes)": "Simpan otomatis (menit)",
+    "0: off. New documents need a first Save.": "0: nonaktif. Dokumen baru perlu disimpan sekali terlebih dahulu.",
+    "{name} couldn't be saved automatically: save it yourself once.": "{name} tidak dapat disimpan otomatis: simpan sekali secara manual.",
   },
 });

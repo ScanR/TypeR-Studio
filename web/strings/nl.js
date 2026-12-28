@@ -2256,5 +2256,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Modified": "Gewijzigd",
     "Saved": "Opgeslagen",
     "Focus mode": "Focusmodus",
+    "Automatic saving (minutes)": "Automatisch opslaan (minuten)",
+    "0: off. New documents need a first Save.": "0: uit. Nieuwe documenten moet je eerst één keer opslaan.",
+    "{name} couldn't be saved automatically: save it yourself once.": "{name} kon niet automatisch worden opgeslagen: sla het één keer zelf op.",
   },
 });

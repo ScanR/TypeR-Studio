@@ -2256,5 +2256,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Modified": "Modificado",
     "Saved": "Guardado",
     "Focus mode": "Modo de concentración",
+    "Automatic saving (minutes)": "Guardado automático (minutos)",
+    "0: off. New documents need a first Save.": "0: desactivado. Los documentos nuevos deben guardarse antes una vez.",
+    "{name} couldn't be saved automatically: save it yourself once.": "No se pudo guardar {name} automáticamente: guárdalo una vez manualmente.",
   },
 });

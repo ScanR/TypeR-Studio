@@ -2256,5 +2256,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Modified": "Đã sửa",
     "Saved": "Đã lưu",
     "Focus mode": "Chế độ tập trung",
+    "Automatic saving (minutes)": "Tự động lưu (phút)",
+    "0: off. New documents need a first Save.": "0: tắt. Tài liệu mới cần được lưu lần đầu trước.",
+    "{name} couldn't be saved automatically: save it yourself once.": "Không thể tự động lưu {name}: hãy tự lưu một lần.",
   },
 });
