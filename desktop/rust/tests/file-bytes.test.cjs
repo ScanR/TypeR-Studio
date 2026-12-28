@@ -52,3 +52,48 @@ test("Page buffers belong to the first reader, even when the file is in a chapte
   }
   assert.deepEqual(app.problems,[]);
 });
+
+test("Large reads give each consumer an immutable snapshot across block boundaries",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const file=path.join(work.dir,"large.psd");
+  const block=4*1024*1024;
+  for(const size of [block,block+1,2*block,3*block+777,8*block+7,16*block+113]){
+    if(size>=8*block&&!process.env.TYPER_LARGE_TESTS)continue;
+    await t.test(String(size),async()=>{
+      const bytes=Buffer.alloc(size);
+      for(let i=0;i<bytes.length;i+=65536){
+        const len=Math.min(65536,bytes.length-i);
+        bytes.fill((11+i/65536)%253,i,i+len);
+        bytes[i]=133;bytes[i+len-1]=188;
+      }
+      fs.writeFileSync(file,bytes);
+      await app.pick(file);
+      const old=digest(bytes);
+      const value=await app.evaluate(async linux=>{
+        const [handle]=await showOpenFilePicker();
+        window.largeFile=handle;
+        if(linux){
+          const {about,bytes}=await __typerTestCall("fs/open",{key:handle.key});
+          const block=4*1024*1024;
+          if(bytes.byteLength!==(about.size<=block?about.size:0))throw Error("Oversized inline response");
+        }
+        const f=await handle.getFile(),again=await handle.getFile();
+        window.immutable=f;
+        const hex=async b=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",b))].map(x=>x.toString(16).padStart(2,"0")).join("");
+        const a=await f.arrayBuffer(),moved=structuredClone(a,{transfer:[a]});
+        const read=await hex(moved);
+        new Uint8Array(moved).fill(0);
+        const copy=await hex(await structuredClone(again).arrayBuffer());
+        return [read,copy,a.byteLength,again.size,f===again,Object.hasOwn(f,"arrayBuffer")];
+      },process.platform==="linux",60000);
+      assert.deepEqual(value,[old,old,0,size,true,size<=64*1024*1024]);
+      fs.writeFileSync(file,"changed");
+      assert.deepEqual(await app.evaluate(async()=>{
+        const f=await largeFile.getFile();
+        return [await f.text(),immutable.size,...new Uint8Array(await immutable.slice(-2).arrayBuffer())];
+      }),["changed",size,bytes[size-2],188]);
+    });
+  }
+  assert.deepEqual(app.problems,[]);
+});

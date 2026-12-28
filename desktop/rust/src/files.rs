@@ -425,7 +425,10 @@ impl Files {
         ensure!(meta.is_file(), "TypeMismatchError");
         let info = file_info(&path, &meta);
         let version = stamp(&meta);
-        if known == Some(&version) || meta.len() > 64 * 1024 * 1024 {
+        // WebKitGTK assembles large responses much more slowly than a
+        // bounded pair of smaller reads. Each range checks this stamp.
+        let inline = if cfg!(target_os = "linux") { 4 } else { 64 };
+        if known == Some(&version) || meta.len() > inline * 1024 * 1024 {
             return Ok((info, Vec::new()));
         }
         let bytes = read_bytes(&file, meta.len() as usize)?;

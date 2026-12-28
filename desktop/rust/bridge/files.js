@@ -453,14 +453,36 @@ class FileSystemFileHandle extends FileSystemHandle {
     const {about:meta,bytes} = await call("fs/open", {key,known:file?old.stamp:undefined});
     if (file && old.stamp === meta.stamp) return file;
     if (bytes.byteLength === meta.size) return snapshot(this, meta.size ? [bytes] : [], meta);
-    const parts = [];
-    for (let offset=0; offset<meta.size; offset+=CHUNK) {
-      const length = Math.min(CHUNK, meta.size-offset);
-      const bytes = await call("fs/read", {key, stamp:meta.stamp,offset,length});
-      if (bytes.byteLength !== length) throw new DOMException(this.name, "NotReadableError");
-      parts.push(bytes);
+    if(bytes.byteLength)throw new DOMException(this.name,"NotReadableError");
+    // Large responses are expensive to assemble in WebKitGTK. Keep
+    // two 4 MiB blocks in flight and use one transferable first read
+    // up to the same limit as the other platforms.
+    const stream=platform==="linux";
+    const step=stream?4*1024*1024:CHUNK;
+    const out=stream&&meta.size<=64*1024*1024?new Uint8Array(meta.size):null;
+    const parts=[];
+    const read=async offset=>{
+      const length=Math.min(step,meta.size-offset);
+      const data=await call("fs/read",{key,stamp:meta.stamp,offset,length});
+      if(data.byteLength!==length)throw new DOMException(this.name,"NotReadableError");
+      if(out){
+        out.set(data,offset);
+        retirePixels(data);
+      }else parts[offset/step]=data;
+    };
+    for(let offset=0;offset<meta.size;){
+      const first=read(offset);
+      offset+=step;
+      if(stream&&offset<meta.size){
+        const pair=await Promise.allSettled([first,read(offset)]);
+        for(const row of pair)if(row.status==="rejected")throw row.reason;
+        offset+=step;
+      }else await first;
     }
-    return snapshot(this, parts, meta);
+    const result=snapshot(this,out?[out]:parts,meta);
+    // Only the single-buffer path keeps the transferred bytes for reuse.
+    if(parts.length>1)for(const part of parts)retirePixels(part);
+    return result;
   }
   async createWritable({mode,keepExistingData,typerRevision}={}) {
     const handle = this;
