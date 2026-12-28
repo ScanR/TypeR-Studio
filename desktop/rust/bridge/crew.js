@@ -44,21 +44,15 @@ const crew=(()=>{
         view[i]=(colour?v&0xffffff:(v&255)*0x10101)|(alpha?i<<24:0xff000000);
       }
     };
-    const turn=[.8,.21,-.21,.8,20,0,0],zoom=[1.4,.2,-.2,1.4,20,0,0];
-    const programs=[];
+    // Only the enlargement always comes here. WebKit's own filter or the
+    // GPU usually take the rest, and other tools need the compiler too.
     for(const [alpha,colour]of [[0,0],[0,1],[1,1]]){
-      programs.push([alpha,colour,"scale_strip",[w,h,w/2,h/2,0,0,w/2,h/2,0,h/2],size/4]);
-      programs.push([alpha,colour,"scale_strip",[w,h,200,75,0,0,200,75,0,75],15000]);
-      programs.push([alpha,colour,"scale_strip",[w,h,384,144,0,0,384,144,0,144],384*144]);
-      for(const m of [turn,zoom])programs.push([alpha,colour,"transform_strip",[w,h,320,120,0,0,w,h,...m,0,120],38400]);
-    }
-    for(const [alpha,colour,name,args,out]of programs){
       const end=performance.now()+3;
       let rounds=0;
       do{
         paint(size,alpha,colour);
-        api.plane(1,out);
-        api[name](...args);
+        api.plane(1,384*144);
+        api.scale_strip(w,h,384,144,0,0,384,144,0,144);
       }while(++rounds<4||performance.now()<end&&rounds<24);
     }
   }
