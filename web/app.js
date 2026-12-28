@@ -23030,8 +23030,26 @@
       ops.invertMask(null, "quick");
       return;
     }
-    const layer = maskedTarget();
-    if (layer) ops.invertMask(layer.id);
+    const masked = maskedTarget();
+    if (masked) {
+      ops.invertMask(masked.id);
+      return;
+    }
+    if (pixelsOnly()) return;
+    settleForResize();
+    // A placed picture keeps its own pixels: an Invert clipped to it does it, and undoes it
+    const layer = activeLayer();
+    if (layer && layer.embedded && !layer.locked && !layer.clipping) {
+      studio.invertAbove(layer);
+      return;
+    }
+    const begun = ops.levelsBegin({ histogram: false });
+    if (begun.error) {
+      toast(levelsWhy(begun.error));
+      return;
+    }
+    const table = Uint8Array.from({ length: 256 }, (_, v) => 255 - v);
+    ops.levelsEnd([table, table, table], "Invert");
   };
   // \: the targeted mask in red over the page; Alt + click on its thumbnail: alone, in grey
   const toggleMaskView = (mode) => {
@@ -24810,8 +24828,8 @@
       // Photoshop has no key for it
       { label: "Brightness/Contrast…", enabled: hasDoc, action: showBrightnessContrast },
       { label: "Levels…", keys: "Cmd+L", enabled: hasDoc, action: showLevels },
-      // On a mask or the Quick Mask: black and white change places
-      { label: "Invert", keys: "Cmd+I", enabled: () => Boolean(maskedTarget() || (app.doc && app.doc.state.quickMask)), action: invertTarget },
+      // On the active layer, a mask or the Quick Mask
+      { label: "Invert", keys: "Cmd+I", enabled: hasDoc, action: invertTarget },
       { label: "Mode", submenu: [
         { label: "Grayscale", enabled: hasDoc, check: () => hasDoc() && PS.colorModeOf(app.doc) === PS.GRAYSCALE, action: () => ops.convertColorMode(PS.GRAYSCALE) },
         { label: "RGB Color", enabled: hasDoc, check: () => hasDoc() && PS.colorModeOf(app.doc) === PS.RGB, action: () => ops.convertColorMode(PS.RGB) },

@@ -172,6 +172,19 @@ window.TypeRStudioTools = function (host) {
     return { layers, activeIds: [layer.id], ...(selection ? { selection: null } : {}) };
   }
 
+  // Image > Invert on a placed picture: an Invert clipped to it, taken away the next time. The
+  // picture stays the active layer.
+  function invertAbove(layer) {
+    const doc = app.doc, layers = doc.state.layers, above = layers[layers.indexOf(layer)+1];
+    if (above?.clipping && above.raw?.adjustment?.type === "invert" && !above.mask && !doc.state.selection) {
+      return PS.commitEdit(doc,named("Invert"),{layers:layers.filter((l) => l !== above)});
+    }
+    const change = adjustmentLayer(doc,"invert",{type:"invert"},null,true);
+    const id = change.activeIds[0];
+    PS.commitEdit(doc,named("Invert"),{...change,activeIds:[layer.id],
+      layers:change.layers.map((l) => l.id === id ? {...l,clipping:true} : l)});
+  }
+
   // Draw, drag or remove a point. The same interpolation is used on the page.
   function curveEditor(points, changed) {
     const canvas = newCanvas(256, 256);
@@ -1331,7 +1344,7 @@ window.TypeRStudioTools = function (host) {
   const lettering = window.TypeRLettering({ ...host, command, ask, check, number, choice, text, element, named, texts,
     eachPage, pagesFor, pick, editPages, replaced, textOf, open, chapterPages, scopeFields });
   return {
-    lettering, runFilter:filter, adjustment, drawGuides, layout, smartBlur, editContents, updateContents,
+    lettering, runFilter:filter, adjustment, invertAbove, drawGuides, layout, smartBlur, editContents, updateContents,
     isContents: (doc) => contents.has(doc),
     detachContents: (doc) => contents.delete(doc),
     smart: () => !host.maskPainting() && activeLayers().length === 1 && PS.isSmart(activeLayer()),
