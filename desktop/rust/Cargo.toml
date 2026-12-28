@@ -107,7 +107,9 @@ lto = "fat"
 # installer and variable font instancing. With fat LTO, applying "s" to
 # the executable itself also slows down alignment and PNG processing.
 [profile.production.package]
-typer-studio = { opt-level = 2 }
+# The per-package profile resets Cargo's strip setting. Repeat it here so
+# the executable omits local symbol tables on MinGW and ELF targets too.
+typer-studio = { opt-level = 2, strip = "symbols" }
 crossbeam-channel = { opt-level = "s" }
 http = { opt-level = "s" }
 lzma-rust2 = { opt-level = "s" }
