@@ -39,7 +39,7 @@ function icon(){
   run("iconutil",["-c","icns",folder,"-o",path.join(resources,"icon.icns")]);
 }
 try{
-  run("cargo",["build","--locked","--bin","typer-studio","--profile",profile,...extension,...(bench?["--features","automation"]:[])]);
+  require("./distribution.cjs").compile(profile,extension,bench?["--features","automation"]:[]);
   fs.mkdirSync(mac,{recursive:true});
   fs.mkdirSync(resources);
   const executable=path.join(mac,"typer-studio");

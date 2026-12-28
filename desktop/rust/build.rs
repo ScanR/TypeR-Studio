@@ -115,6 +115,18 @@ fn main() {
         } else {
             stack.to_owned()
         };
+        // Share source path remapping with the packed renderer modules.
+        // Never send the native codegen or linker flags to wasm.
+        let native = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
+        let flags = flags
+            .split_ascii_whitespace()
+            .chain(
+                native
+                    .split('\x1f')
+                    .filter(|arg| arg.starts_with("--remap-path-prefix=")),
+            )
+            .collect::<Vec<_>>()
+            .join("\x1f");
         let result = cargo
             .args([
                 "--profile",
@@ -124,10 +136,10 @@ fn main() {
                 "--target-dir",
             ])
             .arg(&target)
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env("CARGO_ENCODED_RUSTFLAGS", flags)
             .env_remove("RUSTC_WORKSPACE_WRAPPER")
             .env_remove("CARGO_BUILD_BUILD_DIR")
-            .env("RUSTFLAGS", flags)
+            .env_remove("RUSTFLAGS")
             .status()
             .expect("Compiling the synchronous raster engine");
         assert!(
