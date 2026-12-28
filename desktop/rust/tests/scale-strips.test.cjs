@@ -133,3 +133,49 @@ test("The renderer streams a 60 MP page without a full-frame scratch buffer",asy
   t.diagnostic(JSON.stringify(report));
   assert.deepEqual(app.problems,[]);
 });
+
+test("Halving a scan reads each pair of rows once and preserves every visible component",
+  {skip:process.platform!=="darwin"},async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const D=TypeRDesktop,PS=TypeRPhotoshop;
+    await D.rasterReady;
+    let reads=0,peak=0,compared=0;
+    for(const cpu of [true,false]){
+      const w=1454,h=2166;
+      const source=cpu?PS.pixelCanvas(w,h):PS.newCanvas(w,h);
+      const target=PS.newCanvas(w/2,h/2);
+      const ctx=source.getContext("2d"),raw=ctx.createImageData(w,h);
+      const samples=new Uint32Array(raw.data.buffer);
+      for(let i=0;i<samples.length;i++){
+        const colour=(Math.imul(i,94617913)^(i<<9))>>>0;
+        samples[i]=i%w<w/3?colour|0xff000000:colour;
+      }
+      ctx.putImageData(raw,0,0);
+      const original=ctx.getImageData,visible=(data,i)=>i%4===3?data[i]:Math.round(data[i]*data[(i&~3)+3]/255);
+      const src=original.call(ctx,0,0,w,h).data;
+      let next=0;
+      ctx.getImageData=function(x,y,width,height){
+        if(x!==0||y!==next||width!==w||!height||height%2||height+y>h)throw Error("Read outside a band");
+        reads++;peak=Math.max(peak,width*height);next+=height;
+        return original.call(ctx,x,y,width,height);
+      };
+      if(!D.scalePicture(source,target,0,0,w/2,h/2)||next!==h)throw Error("Missed scan rows "+next);
+      const result=target.getContext("2d").getImageData(0,0,w/2,h/2).data;
+      for(let y=0,d=0;y<h;y+=2)for(let x=0;x<w;x+=2)for(let c=0;c<4;c++,d++){
+        const p=(y*w+x)*4+c;
+        const sum=visible(src,p)+visible(src,p+4)+visible(src,p+4*w)+visible(src,p+4*w+4);
+        const expected=(sum+(sum<511?2:1))>>2;
+        if(visible(result,d)!==expected)throw Error("Wrong half sample "+[cpu,x,y,c,sum,expected,visible(result,d)]);
+      }
+      compared+=result.length;
+      source.width=target.width=0;
+    }
+    return {reads,peak,compared};
+  },null,30000);
+  assert.equal(report.compared,1454*2166*2);
+  assert.ok(report.peak<=1024*1024,"Too many pixels in one read: "+report.peak);
+  t.diagnostic(JSON.stringify(report));
+  assert.deepEqual(app.problems,[]);
+});

@@ -1081,7 +1081,9 @@ const firstThumbs=new WeakMap();
     if(!half&&crewStrips(api,source,ctx,w,h,(y,end)=>api.scale_source(sw,sh,w,h,dx,dy,dw,dh,y,end),
       (job,y,end)=>job.call("scale_strip",sw,sh,w,h,dx,dy,dw,dh,y,end)))return true;
     const sourceCtx=source.getContext("2d");
-    const chunk=Math.max(1,Math.floor(half?2097152/(2*sw):1048576/(w+sw*sh/h)));
+    // For a half-size page keep each pair of rows in the same read.
+    // Share the ordinary 4 MiB read budget and retain no full-page copy.
+    const chunk=Math.max(1,Math.floor(1048576/(half?2*sw:w+sw*sh/h)));
     const full=half||sw*sh>16*1024*1024||sourceCtx.getContextAttributes?.().willReadFrequently?null:
       sourceCtx.getImageData(0,0,sw,sh).data;
     let painted=0;
