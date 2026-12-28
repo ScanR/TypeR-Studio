@@ -16855,7 +16855,9 @@
       }
       if (quiet !== true) working(fill(T("Opening {name}…"), { name: file.name }));
       try {
-        await nextPaint();
+        // The native PSD reader already yields to the UI for its index
+        // and worker. Waiting for a frame here delays the same work twice.
+        if (!(file.metadataOnly && /\.ps[db]$/i.test(file.name) && window.TypeRDesktop?.psdIndex)) await nextPaint();
         const tab = InDesign.isInDesignName(file.name) ? null : await tabOfFile(handle);
         if (tab) {
           const doc = await reopenInTab(tab, file, handle);

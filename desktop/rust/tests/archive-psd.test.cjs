@@ -162,3 +162,34 @@ for(const kind of ["zip","rar"])test("A large layered member keeps its original 
   assert.deepEqual(saved,[[true,["Recorded"],first.before],[true,["Next"],first.other]]);
   assert.deepEqual(app.problems,[]);
 });
+
+test("An indexed page starts reading immediately and keeps the opening notice through a slow read",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const pathName=path.join(work.dir,"Encrage.psd");
+  sample(pathName,{w:1024,h:768});
+  await app.pick(pathName);
+  const state=await app.evaluate(async()=>{
+    const [handle]=await showOpenFilePicker();
+    const host=TypeRDesktop,file=await host.openSource(handle),read=host.psdIndex;
+    if(!file.metadataOnly)throw Error("Expected an indexed source");
+    const busy=document.getElementById("busy"),frame=window.requestAnimationFrame;
+    let frames=0,noticed=false,opening;
+    host.psdIndex=async source=>{
+      await new Promise(resolve=>frame.call(window,resolve));
+      noticed=!busy.hidden&&busy.textContent.includes(file.name);
+      return read(source);
+    };
+    try{
+      // An indexed file already waits for the asynchronous reader. Any
+      // request made before the first await would add a frame of delay.
+      window.requestAnimationFrame=callback=>{frames++;return frame.call(window,callback);};
+      try{opening=TypeRApp.openFiles([{file,handle}]);}
+      finally{window.requestAnimationFrame=frame;}
+      await opening;
+      return {frames,noticed,hidden:busy.hidden,name:TypeRPhotoshop.app.doc?.name};
+    }finally{host.psdIndex=read;}
+  });
+  assert.deepEqual(state,{frames:0,noticed:true,hidden:true,name:"Encrage.psd"});
+  assert.deepEqual(app.problems,[]);
+});
