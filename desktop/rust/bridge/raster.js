@@ -276,7 +276,7 @@ function graphicsRetry(){
     });
   }
   // Read the affected region once and commit it after every pass succeeds.
-  desktop.paintPatches=(ctx,rows,keep,rect)=>{
+  const renderPatches=(ctx,rows,keep,rect)=>{
     // A live edit or a fallback between two calls must stop reuse even
     // if a layer later presents the same canvas as an immutable version.
     const prior=patchProof;
@@ -321,7 +321,7 @@ function graphicsRetry(){
       left=x0;right=x1;top=y0;bottom=y1;
     }
     const width=right-left,height=bottom-top,n=width*height;
-    const api=planes(n),dst=api.plane(1,n);
+    const api=planes(n),dst=api?.plane(1,n);
     if(!dst)return false;
     const last=passes.length-1;
     const reuse=cache&&sameProof(prior,base,passes,left,top,width,height);
@@ -349,7 +349,8 @@ function graphicsRetry(){
       if(!api.composite_patch(width,offset,p.width,p.mode,Math.round(p.alpha*255),!!p.cpu))return false;
     }
     const image=new ImageData(new Uint8ClampedArray(api.memory.buffer,dst,n*4),width,height);
-    if(!keep&&(left!==x0||top!==y0||right!==x1||bottom!==y1)){
+    const margins=!keep&&(left!==x0||top!==y0||right!==x1||bottom!==y1);
+    if(margins){
       ctx.save();
       try{
         ctx.clearRect(x0,y0,x1-x0,y1-y0);
@@ -359,13 +360,29 @@ function graphicsRetry(){
         }
       }finally{ctx.restore();}
     }
-    ctx.putImageData(image,left,top);
+    try{
+      ctx.putImageData(image,left,top);
+    }catch{
+      // The editor clears a replacement region before calling us. A
+      // second pass must not draw a translucent backdrop over itself.
+      if(margins&&base)ctx.clearRect(x0,y0,x1-x0,y1-y0);
+      return false;
+    }
     if(proof){
       patchProof=proof;
       proofUsed=performance.now();
       proofTimer ||= setTimeout(releaseProof,1800);
     }
     return true;
+  };
+  desktop.paintPatches=(ctx,rows,keep,rect)=>{
+    try{return renderPatches(ctx,rows,keep,rect);}
+    catch{
+      // A refused read or allocation can still use the ordinary painter.
+      // No previous proof may survive an unsuccessful edit.
+      patchProof=null;
+      return false;
+    }
   };
   // Write one band at a time. Effects can have a non-rectangular clip,
   // so only their final transfer needs a canvas with the clip in force.

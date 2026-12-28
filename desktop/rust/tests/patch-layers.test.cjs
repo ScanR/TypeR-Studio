@@ -298,3 +298,52 @@ test("Narrow patches match the portable compositor without touching adjacent row
   assert.ok(report>30_000_000);
   assert.deepEqual(app.problems,[]);
 });
+
+test("An interrupted patch leaves the backdrop ready for ordinary layer painting",
+  {skip:process.platform==="win32"},async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const D=TypeRDesktop,PS=TypeRPhotoshop,w=317,h=245;
+    await D.rasterReady;
+    const context=()=>PS.newCanvas(w,h).getContext("2d",{willReadFrequently:true});
+    const area={left:35,top:25,right:280,bottom:209};
+    const patch={left:74,top:61,right:145,bottom:120};
+    const failures=[];
+    let checked=0;
+    for(const keep of [false,true])for(const partial of [false,true]){
+      for(const fault of ["read","write",...(keep?[]:["transfer"])]){
+        const source=context(),base=context(),target=context();
+        source.fillStyle="rgba(251,27,42,.57)";source.fillRect(74,61,71,59);
+        base.fillStyle="rgba(31,173,212,.61)";base.fillRect(0,0,w,h);
+        target.fillStyle="rgba(232,27,190,.48)";target.fillRect(0,0,w,h);
+        const first={canvas:base.canvas,blend:"source-over",alpha:1,static:true,x:0,y:0};
+        const ink={canvas:source.canvas,blend:"multiply",alpha:.66,patch,version:2,x:0,y:0};
+        const rect=partial?area:null;
+        if(!keep){
+          if(partial)target.clearRect(35,25,245,184);
+          else target.clearRect(0,0,w,h);
+        }
+        target.globalAlpha=.37;target.globalCompositeOperation="xor";
+        const before=target.getImageData(0,0,w,h).data;
+        const fail=()=>{throw Error("Unavailable "+fault);};
+        if(fault==="read")source.getImageData=fail;
+        if(fault==="write")target.putImageData=fail;
+        if(fault==="transfer")target.drawImage=fail;
+        const id=[keep,partial,fault];
+        try{
+          if(D.paintStack(target,keep?[ink]:[first,ink],keep,rect))failures.push([...id,"accepted"]);
+        }catch(e){failures.push([...id,e.message]);}
+        if(target.globalAlpha!==.37||target.globalCompositeOperation!=="xor")failures.push([...id,"state"]);
+        const after=target.getImageData(0,0,w,h).data;
+        const diff=after.findIndex((v,i)=>v!==before[i]);
+        if(diff!==-1)failures.push([...id,"changed",diff]);
+        checked+=after.length;
+      }
+    }
+    return {checked,failures};
+  });
+  assert.equal(report.checked,317*245*4*10);
+  assert.deepEqual(report.failures,[]);
+  assert.deepEqual(app.problems,[]);
+});
