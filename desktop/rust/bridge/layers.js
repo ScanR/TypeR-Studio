@@ -218,9 +218,10 @@
     // prepared. Do not warm a texture which cannot stay in this cache.
     function stage(width,height,canvas){
       const size=canvas.width*canvas.height;
-      if(canvas.width>width||canvas.height>height||size<65536||size>budget-4*width*height)return;
+      if(canvas.width>width||canvas.height>height||size<65536||size>budget-4*width*height)return false;
       resize(width,height);
       bind({canvas,static:true});
+      return true;
     }
     return {render,drop,invalidate,cached,retainedFrame,stage,ready,used:()=>w>0};
   }
@@ -271,9 +272,10 @@
       const {data,width,height}=node.imageData;
       if(!(data instanceof Uint8ClampedArray)||node.canvas?.width!==width||node.canvas.height!==height)return;
       uploads.set(node.canvas,new WeakRef(data));
-      if(width*height>remaining)return;
+      // A deferred upload still needs its unassociated RGBA bytes.
+      if(width*height>remaining)return true;
       remaining-=width*height;
-      try{gpu.stage(w,h,node.canvas);}
+      try{return !gpu.stage(w,h,node.canvas);}
       catch{disabled=true;gpu.drop();}
     };
   };

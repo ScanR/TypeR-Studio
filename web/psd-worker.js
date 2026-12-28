@@ -13,6 +13,9 @@ lib.initializeCanvas((width, height) => new OffscreenCanvas(width, height), (wid
 // An image leaves as its pixels and its size (`typerImage`), which psd.js makes an image of
 // again: sent as an image, its pixels are copied into the message and copied out of it, a
 // page's worth each time, whatever is handed over beside it.
+// Only images created from a fresh native read can be retired as a
+// group once the layer and its masks have been copied to their canvases.
+const decodedPixels = new WeakSet();
 const prepare = (root) => {
   const transfer = new Set();
   const seen = new Set();
@@ -24,6 +27,7 @@ const prepare = (root) => {
       let image = images.get(value);
       if (!image) {
         image = { typerImage: true, width: value.width, height: value.height, data: value.data };
+        if (decodedPixels.has(value)) image.typerDecoded = true;
         images.set(value, image);
         transfer.add(value.data.buffer);
       }
@@ -113,6 +117,7 @@ const readRaw = (node, allowRuns, stats) => {
   }
   if (planes.some(p => p && p.offset !== p.data.length)) return false;
   if (packed) stats.packedLayers = (stats.packedLayers || 0) + 1;
+  decodedPixels.add(image);
   node.imageData = image;
   delete node.rawData;
   return true;
@@ -176,7 +181,10 @@ const readRegions = async (port, node, slices, indexed = false) => {
     offset += data.byteLength;
     return depth === 8 ? new ImageData(data, width, height) : { width, height, data };
   });
-  targets.forEach((target, i) => { target.imageData = images[i]; });
+  targets.forEach((target, i) => {
+    target.imageData = images[i];
+    if (depth === 8) decodedPixels.add(images[i]);
+  });
   delete node.rawData;
   return true;
 };
@@ -252,6 +260,7 @@ const read = async ({ buffer, textOnly, decoder, indexed }, stats) => {
     if (buffer?.byteLength !== width * height * 4 * (depth / 8)) throw Error("Unsupported composite");
     const data = depth === 16 ? new Uint16Array(buffer) : depth === 32 ? new Float32Array(buffer) : new Uint8ClampedArray(buffer);
     psd.imageData = depth === 8 ? new ImageData(data, width, height) : { width, height, data };
+    if (depth === 8) decodedPixels.add(psd.imageData);
     delete psd.rawCompositeData;
     delete psd.rawCompositeDataInfo;
   } else psd = lib.readPsd(bytes, { useImageData: true, skipThumbnail: true, logMissingFeatures: false });
@@ -611,6 +620,11 @@ self.onmessage = async ({ data: { id, type, payload } }) => {
   }
   try {
     self.postMessage({ id, result: answer.result, ...answer.stats }, answer.transfer);
+    // The caller can keep its original. No slice of the worker's copy
+    // remains live after the reply and the transfer of all output views.
+    if (type === "read" && lib.typerComposite && payload.buffer instanceof ArrayBuffer && payload.buffer.byteLength >= 32768) {
+      try { structuredClone(null, { transfer: [payload.buffer] }); } catch { /* Collected normally. */ }
+    }
   } catch (error) {
     self.postMessage({ id, error: String(error), unsent: true });
   }

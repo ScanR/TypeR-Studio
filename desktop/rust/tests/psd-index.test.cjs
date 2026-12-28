@@ -14,6 +14,45 @@ function makeGlobal(source,big,tag){
   if(big)outer.writeBigUInt64BE(BigInt(body.length));else outer.writeUInt32BE(body.length);
   return Buffer.concat([source.subarray(0,34),outer,body,Buffer.alloc(2)]);
 }
+test("A PSD in memory stays readable when a worker takes the pixels",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const D=TypeRDesktop,lib=await TypeRPSD.library(),w=593,h=611;
+    await D.rasterReady;
+    const pixels=new ImageData(w,h);
+    let s=1114;
+    for(let i=0;i<pixels.data.length;i+=4){
+      s=(Math.imul(s,1664525)+1013904223)>>>0;
+      pixels.data[i]=s&255;pixels.data[i+1]=s>>>8&255;pixels.data[i+2]=s>>>16&255;
+      pixels.data[i+3]=255;
+    }
+    const source=lib.writePsd({width:w,height:h,children:[{name:"Page",imageData:pixels}]},{generateThumbnail:false});
+    const digest=async data=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data))).join();
+    const original=await digest(source),expected=await digest(pixels.data);
+    const send=Worker.prototype.postMessage;
+    const transfers=[];
+    try{
+      Worker.prototype.postMessage=function(message,ports){
+        const buffer=message?.type==="read"&&message.payload?.buffer;
+        const tracked=buffer&&buffer.byteLength===source.byteLength;
+        const result=send.apply(this,arguments);
+        if(tracked)transfers.push({private:source!==buffer,detached:buffer.byteLength===0});
+        return result;
+      };
+      for(let i=0;i<2;i++){
+        const doc=await TypeRPSD.read(source,"page.psd");
+        if(original!==await digest(source))throw Error("Modified original");
+        const bitmap=doc.layers[0].bitmap||doc.layers[0].raw?.canvas;
+        const data=bitmap.getContext("2d").getImageData(0,0,w,h).data;
+        if(expected!==await digest(data))throw Error("Modified image");
+      }
+      return transfers;
+    }finally{Worker.prototype.postMessage=send;}
+  });
+  assert.deepEqual(report,[{private:true,detached:true},{private:true,detached:true}]);
+  assert.deepEqual(app.problems,[]);
+});
 test("Indexed editing of PSDs and PSBs",async t=>{
   const work=workspace(),app=await launch(work);
   t.after(async()=>{try{await app.close();}finally{work.remove();}});

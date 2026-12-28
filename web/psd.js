@@ -127,12 +127,19 @@
     return canvas;
   };
   const withCanvases = (node, file, stage = window.TypeRDesktop?.layerUploads?.(node) || null) => {
+    let decoded, pending = false;
     [node, node.mask, node.realMask].forEach((holder) => {
       if (!holder || !holder.imageData) return;
       holder.canvas = canvasOfPixels(holder.imageData, holder === node && Boolean(node.text));
-      stage?.(holder);
+      if (stage?.(holder)) pending = true;
+      if (holder.imageData.typerDecoded) decoded = holder.imageData.data.buffer;
       delete holder.imageData;
     });
+    // The Rust decoder may share one allocation across this layer and
+    // both masks. Wait for all three and any pending texture upload.
+    if (!pending && decoded && decoded.byteLength >= 32768) {
+      try { structuredClone(null, { transfer: [decoded] }); } catch { /* Collected normally. */ }
+    }
     if (node.typerSlices) {
       if (file) rawParts.set(node, channelParts(node.typerSlices, file, true));
       delete node.typerSlices;
@@ -146,9 +153,14 @@
       try {
         const reader = workerFeatures.layerDecoder && file ? window.TypeRDesktop?.psdReader?.(file) : null;
         try {
+          // File-backed reads already own their bytes. For a PSD also
+          // held by its caller, WebKit can transfer a private copy without
+          // serialising the entire buffer back and forth through the IPC.
+          const handOff = !file && workerFeatures.layerDecoder && buffer instanceof ArrayBuffer && buffer.byteLength >= 262144;
+          const input = handOff ? buffer.slice(0) : buffer;
           const psd = reader
             ? await askWorker("read", { buffer, decoder: reader.port }, [buffer, reader.port])
-            : await askWorker("read", { buffer }, file ? [buffer] : []);
+            : await askWorker("read", { buffer: input }, file || handOff ? [input] : []);
           withCanvases(psd, file);
           return psd;
         } finally {
