@@ -488,10 +488,13 @@
     if(!(Math.abs(ax)<1e8&&Math.abs(ay)<1e8&&Math.abs(bx)<1e8&&Math.abs(by)<1e8))return false;
     const m=ctx.getTransform();
     if(m.a!==1||m.b||m.c||m.d!==1||!Number.isInteger(m.e)||!Number.isInteger(m.f))return false;
-    const left=Math.max(-m.e,Math.floor(Math.min(ax,bx)-r));
-    const top=Math.max(-m.f,Math.floor(Math.min(ay,by)-r));
-    const right=Math.min(ctx.canvas.width-m.e,Math.ceil(Math.max(ax,bx)+r));
-    const bottom=Math.min(ctx.canvas.height-m.f,Math.ceil(Math.max(ay,by)+r));
+    // A diagonal hard cap can cover the first pixel just beyond the
+    // geometric radius. Use the same bounds as the tiled Rust renderer.
+    const reach=Math.sqrt(r*r+.25);
+    const left=Math.max(-m.e,Math.floor(Math.min(ax,bx)-reach));
+    const top=Math.max(-m.f,Math.floor(Math.min(ay,by)-reach));
+    const right=Math.min(ctx.canvas.width-m.e,Math.ceil(Math.max(ax,bx)+reach));
+    const bottom=Math.min(ctx.canvas.height-m.f,Math.ceil(Math.max(ay,by)+reach));
     if(left>=right||top>=bottom)return true;
     const style=ctx.strokeStyle;
     if(lastInk!==style){
@@ -679,7 +682,7 @@
     const channel=v=>Math.max(0,Math.min(255,Math.round(v||0)));
     const rgb=color?(channel(color.red??color.r)<<16)|(channel(color.green??color.g)<<8)|channel(color.blue??color.b):0;
     const radius=op.size*.5;
-    const reach=soft?radius+1:radius;
+    const reach=soft?radius+1:Math.sqrt(radius*radius+.25);
     let trail;
     let sent=0;
     return (live,done=true,paper=null)=>{

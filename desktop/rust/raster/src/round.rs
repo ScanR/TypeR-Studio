@@ -13,8 +13,7 @@ struct Segment {
     ay: f64,
     bx: f64,
     by: f64,
-    dx: f64,
-    dy: f64,
+    y_scale: f64,
     length: f64,
     nx: f64,
     ny: f64,
@@ -33,75 +32,113 @@ impl Segment {
             ay,
             bx,
             by,
-            dx,
-            dy,
+            y_scale: if dy > 0. { length / dy } else { 0. },
             length,
             nx: dx * scale,
             ny: dy * scale,
         }
     }
     fn span(&self, y: f64, r: f64, w: usize) -> (usize, usize) {
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
-        for (x0, y0) in [(self.ax, self.ay), (self.bx, self.by)] {
-            let d = y - y0;
-            if d.abs() <= r {
-                let u = (r * r - d * d).sqrt();
-                lo = lo.min(x0 - u);
-                hi = hi.max(x0 + u);
-            }
+        let start = y - self.ay;
+        let end = y - self.by;
+        if start < -r || end > r {
+            return (0, 0);
         }
-        // The hull is the union of the end discs and their common
-        // tangents. For horizontal segments both extremes lie on discs.
-        if self.dy > 0. {
-            for side in [-r, r] {
-                let at = y - self.ay + side * self.nx;
-                if at >= 0. && at <= self.dy {
-                    let x = self.ax + side * self.ny + at / self.dy * self.dx;
-                    lo = lo.min(x);
-                    hi = hi.max(x);
-                }
-            }
-        }
+        // Each end of a horizontal span lies on exactly one of
+        // the two caps or on their common tangent. The signed normal
+        // determines both junctions without a search along the row.
+        let split = r * self.nx;
+        let chord = |v: f64| ((r - v) * (r + v)).sqrt();
+        let lo = if start <= split {
+            self.ax - chord(start)
+        } else if end >= split {
+            self.bx - chord(end)
+        } else {
+            self.ax + (start * self.nx - r) * self.y_scale
+        };
+        let hi = if start <= -split {
+            self.ax + chord(start)
+        } else if end >= -split {
+            self.bx + chord(end)
+        } else {
+            self.ax + (start * self.nx + r) * self.y_scale
+        };
         (
             ((lo - 0.5).ceil() as usize).min(w),
             ((hi + 0.5).floor() as usize).min(w),
         )
     }
+    // In the frame of the stroke, the two axis tangents and the
+    // diagonal tangent bound one quadrant of a round cap. Outside that
+    // octagon measure the outset along the face normal first. The two
+    // normals interpolate linearly over the small wedge at a vertex.
+    #[inline]
+    fn cap(long: f64, short: f64, r: f64) -> f64 {
+        use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
+        const K: f64 = SQRT_2 - 1.;
+        let (a, b) = if long > short {
+            (long, short)
+        } else {
+            (short, long)
+        };
+        let face = a - r;
+        let corner = b - K * r;
+        let (tangent, outset) = if face > 0. && face >= corner {
+            if corner > 0. {
+                (K * r, face + K * corner)
+            } else {
+                (b, face)
+            }
+        } else if face + corner > 0. {
+            ((a - b) * FRAC_1_SQRT_2, (a + b) * FRAC_1_SQRT_2 - r)
+        } else {
+            // The circle's implicit equation divided by its gradient
+            // length, clipped against the nearer straight edge.
+            let d2 = a * a + b * b;
+            return if a == 0. {
+                0.5 + r
+            } else {
+                0.5 + (r - a).min((r * r - d2) / (2. * d2.sqrt()))
+            };
+        };
+        let q = tangent * tangent;
+        0.5 - outset - q / (2. * (r * r + q).sqrt())
+    }
+
     fn alpha(&self, x: f64, y: f64, r: f64) -> u8 {
         let (u, v) = (x - self.ax, y - self.ay);
         let project = u * self.nx + v * self.ny;
+        let transverse = (u * self.ny - v * self.nx).abs();
         let coverage = if project > 0. && project < self.length {
-            0.5 + r - (u * self.ny - v * self.nx).abs()
-        } else {
-            let (qx, qy) = if project <= 0. {
-                (u, v)
-            } else {
-                (x - self.bx, y - self.by)
-            };
-            let d = (qx * qx + qy * qy).sqrt();
-            let gap = r - d;
-            // Inside a circular cap, the first-order distance at the
-            // pixel centre underestimates coverage by a second-order term.
-            0.5 + gap
-                + if gap > 0. && d > 0. && r >= 1. {
-                    gap * gap / (2. * d)
+            0.5 + r - transverse
+        } else if self.length > 0. {
+            Self::cap(
+                if project <= 0. {
+                    -project
                 } else {
-                    0.
-                }
+                    project - self.length
+                },
+                transverse,
+                r,
+            )
+        } else {
+            Self::cap(u.abs(), v.abs(), r)
         };
         (coverage * 255. + 0.5) as u8
     }
     fn paint(&self, out: &mut [Pixel], w: usize, r: f64, rgb: Pixel) {
-        let first = ((self.ay - r).floor() as usize).min(out.len() / w);
-        let last = ((self.by + r).ceil() as usize).min(out.len() / w);
+        // For zero coverage the implicit circle reaches d²-d=r².
+        // Leave the same half-pixel halo on both axes at every tile.
+        let reach = (r * r + 0.25).sqrt();
+        let first = ((self.ay - reach).floor() as usize).min(out.len() / w);
+        let last = ((self.by + reach).ceil() as usize).min(out.len() / w);
         if first >= last {
             return;
         }
         for (y, line) in out[first * w..last * w].chunks_exact_mut(w).enumerate() {
             let y = first + y;
             let y = y as f64 + 0.5;
-            let (l, h) = self.span(y, r + 0.5, w);
+            let (l, h) = self.span(y, reach + 0.5, w);
             if l >= h {
                 continue;
             }
@@ -274,7 +311,8 @@ pub extern "C" fn round_layer(
         if first {
             out.fill([0; 4]);
         }
-        let mut surface = Surface::new(w, radius, out, &mut p.src, clipped.then_some(&p.mask));
+        let reach = (radius * radius + 0.25).sqrt();
+        let mut surface = Surface::new(w, reach, out, &mut p.src, clipped.then_some(&p.mask));
         let color = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255];
         let start = p.grid[0];
         let mut a = (start[0] - left, start[1] - top);
@@ -283,13 +321,13 @@ pub extern "C" fn round_layer(
             Segment::new(a, b).paint(surface.ink(), w, radius, color);
             surface.clip(a, b);
         }
-        let max_x = w as f64 + radius;
-        let max_y = h as f64 + radius;
+        let max_x = w as f64 + reach;
+        let max_y = h as f64 + reach;
         for &[x, y] in p.grid.iter().skip(1) {
             let b = (x - left, y - top);
-            if !(a.0.max(b.0) < -radius
+            if !(a.0.max(b.0) < -reach
                 || a.0.min(b.0) > max_x
-                || a.1.max(b.1) < -radius
+                || a.1.max(b.1) < -reach
                 || a.1.min(b.1) > max_y)
             {
                 Segment::new(a, b).paint(surface.ink(), w, radius, color);
@@ -305,10 +343,86 @@ pub extern "C" fn round_layer(
 mod tests {
     use super::*;
     #[test]
+    fn round_caps_match_the_editor_across_diameters_and_orientations() {
+        // Alpha at edge samples rendered on a clean transparent layer.
+        for (start, end, r, at, expected) in [
+            (
+                (2.4360675, 2.3604472),
+                (126.2276595, 70.6110776),
+                0.5,
+                (126.5, 70.5),
+                197,
+            ),
+            (
+                (211.3442434, 2.0618081),
+                (2.713467, 44.1693827),
+                0.75,
+                (2.5, 44.5),
+                247,
+            ),
+            (
+                (4.0472501, 2.4960506),
+                (2.4870987, 13.8873061),
+                1.,
+                (2.5, 14.5),
+                228,
+            ),
+            (
+                (2.1314218, 2.6970947),
+                (170.0257666, 70.3846615),
+                1.05,
+                (1.5, 2.5),
+                227,
+            ),
+            (
+                (3.0937075, 12.6769922),
+                (38.2257734, 2.6975253),
+                1.25,
+                (38.5, 3.5),
+                230,
+            ),
+            (
+                (4.2181749, 3.778167),
+                (89.1994216, 94.7388103),
+                2.25,
+                (5.5, 2.5),
+                240,
+            ),
+            (
+                (4.319814, 4.1735522),
+                (12.304917, 65.958827),
+                3.,
+                (12.5, 68.5),
+                243,
+            ),
+            (
+                (11.4817862, 25.4539212),
+                (80.8816348, 11.2296718),
+                9.5,
+                (86.5, 19.5),
+                4,
+            ),
+        ] {
+            for line in [Segment::new(start, end), Segment::new(end, start)] {
+                let mut out = [[0; 4]; 256 * 128];
+                line.paint(&mut out, 256, r, [2, 23, 89, 255]);
+                let alpha = out[(at.1 as usize) * 256 + at.0 as usize][3];
+                assert!(
+                    alpha.abs_diff(expected) <= 1,
+                    "{start:?}->{end:?} at {at:?} r={r} alpha={alpha}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn interior_spans_and_endpoints_match_independent_distance() {
         for (a, b) in [
             ((15., 11.), (15., 11.)),
             ((1., 1.), (1., 17.)),
+            ((11., 1.), (52., 1.)),
+            ((52., 1.), (11., 1.)),
+            ((13., 5.), (2., 4.99999999999997)),
             ((-63., 5.), (50., 5.)),
             ((0.05, 0.55), (0., 17.)),
             ((33., 12.), (-51., -0.93)),
@@ -331,8 +445,34 @@ mod tests {
                     };
                     let d = (x - a.0 - t * dx).hypot(y - a.1 - t * dy);
                     let mut expected = 0.5 + r - d;
-                    if (t == 0. || t == 1.) && d < r && r >= 1. && d > 0. {
-                        expected += (r - d).powi(2) / (2. * d);
+                    if (t == 0. || t == 1.) && d > 0. {
+                        // Project the cap onto the first octant. Evaluate the
+                        // result independently of the scan-line traversal.
+                        let (ox, oy) = (x - a.0 - t * dx, y - a.1 - t * dy);
+                        let (u, v) = if a == b {
+                            (ox.abs(), oy.abs())
+                        } else {
+                            let len = dx.hypot(dy);
+                            (
+                                (ox * dx + oy * dy).abs() / len,
+                                (oy * dx - ox * dy).abs() / len,
+                            )
+                        };
+                        let (far, near) = (u.max(v), u.min(v));
+                        let k = 2_f64.sqrt() - 1.;
+                        let ex = (far - r).max(0.);
+                        let ey = (near - k * r).max(0.);
+                        let diagonal = ((far + near - 2_f64.sqrt() * r) / 2.).max(0.);
+                        let tx = far - ex.max(diagonal);
+                        let ty = near - ey.min(diagonal);
+                        let from_center = tx.hypot(ty);
+                        let along = if ex > ey {
+                            ex + k * ey
+                        } else {
+                            2_f64.sqrt() * diagonal
+                        };
+                        let gap = r - from_center;
+                        expected = 0.5 + (r - tx).min(gap + gap * gap / (2. * from_center)) - along;
                     }
                     assert!(
                         p[3].abs_diff((expected * 255.).round() as u8) <= 1,

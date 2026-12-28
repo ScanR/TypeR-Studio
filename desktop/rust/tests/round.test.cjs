@@ -162,3 +162,33 @@ test("A long preview over blank undo tiles does not read them and still restores
   assert.ok(report.painted>0);
   assert.deepEqual(app.problems,[]);
 });
+
+test("A rotated hard tip keeps its faint outer edge across a preview and replay",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const samples=await app.evaluate(async()=>{
+    await TypeRDesktop.rasterReady;
+    const PS=TypeRPhotoshop,{ops}=PS,w=920,h=831;
+    const doc=ops.newDocument({name:"Cap",width:w,height:h,resolution:72});
+    try{
+      const layer=PS.newRaster("Ink"),id=layer.id;
+      PS.commitEdit(doc,"Layer",{layers:doc.state.layers.concat(layer),activeIds:[id]});
+      const read=l=>{
+        const v=PS.visualOf(l,doc),x=255-v.x,y=105-v.y;
+        return v.canvas.getContext("2d").getImageData(x,y,1,1).data[3];
+      };
+      const op={color:{red:0,green:0,blue:0},size:16,opacity:1,hardness:100};
+      if(!ops.beginStroke(id,op)||!doc.liveStroke.round)throw Error("No round brush");
+      ops.extendStroke(264.002,105.5,{time:1});
+      ops.extendStroke(785,321.5,{time:2});
+      const preview=read(doc.state.layers.at(-1));
+      ops.endStroke();
+      const last=doc.state.layers.at(-1),after=read(last);
+      const replay=read(PS.newRaster("Replay",{...last,id:PS.newId()}));
+      ops.undo();ops.redo();
+      return [preview,after,replay,read(doc.state.layers.at(-1))];
+    }finally{ops.closeDoc(doc);}
+  });
+  assert.ok(samples[0]>=2&&samples[0]<=4,JSON.stringify(samples));
+  assert.deepEqual(samples,Array(4).fill(samples[0]));
+});
