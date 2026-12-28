@@ -1010,6 +1010,7 @@
         const dest=api.plane(0,amount);
         const block=source.getImageData(x,y+j,sw,n);
         bytes(api,dest,4*amount).set(block.data);
+        retirePixels(block.data);
         if(!api.thumb_rows())return false;
       }
       const result=api.thumb_pixels();

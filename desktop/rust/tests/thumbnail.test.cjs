@@ -12,7 +12,7 @@ test("The same layer thumbnail after a full or incremental render",async t=>{
     const save=D.pixelUndo;
     try{
       D.pixelUndo=true;
-      let changes=0,comparisons=0,peak=0,calls=0;
+      let changes=0,comparisons=0,peak=0,calls=0,bands=0;
       const cases=[[18,23,20,-7,4],[33,27,84,11,-9],[231,227,44,0,0],[271,937,132,71,81],[663,1311,20,-15,2],[1340,1781,28,5,11]];
       if(large)cases.push([2400,3500,56,-121,-30],[3,16380,20,0,-1]);
       let seed=33917;
@@ -29,11 +29,19 @@ test("The same layer thumbnail after a full or incremental render",async t=>{
         const make=()=>PS.newCanvas(Math.round(pix*w/long),Math.round(pix*h/long));
         const first=make(),current=make(),check=make();
         const original=ctx.getImageData.bind(ctx);
+        let previous;
         ctx.getImageData=function(...args){
           calls++;peak=Math.max(peak,args[2]*args[3]);
-          return original(...args);
+          if(previous?.byteLength)throw Error("Thumbnail held the previous band");
+          const block=original(...args);
+          if(block.data.byteLength>=262144){
+            bands++;
+            previous=block.data;
+          }
+          return block;
         };
         if(!D.layerThumb(current,source,x,y,long,pix))return {unsupported:[w,h,x,y]};
+        if(previous?.byteLength||data.data.byteLength!==4*w*h)throw Error("Unexpected buffer lifetime");
         if(D.layerThumb(first,source,x+.1,y,long,pix))throw Error("Nonintegral origin not guarded");
         for(let k=0;k<8;k++){
           const left=rand(w),top=rand(h),right=Math.min(w,left+1+rand(173)),bottom=Math.min(h,top+1+rand(151));
@@ -52,13 +60,14 @@ test("The same layer thumbnail after a full or incremental render",async t=>{
           comparisons+=a.length;
         }
       }
-      return {changes,comparisons,calls,peak};
+      return {changes,comparisons,calls,peak,bands};
     }finally{D.pixelUndo=save;}
   },!!process.env.TYPER_LARGE_TESTS,90000);
   t.diagnostic(JSON.stringify(report));
   assert.equal(report.diff,undefined);
   assert.equal(report.unsupported,undefined);
   assert.ok(report.calls>60);
+  assert.ok(report.bands>4);
   assert.ok(report.peak<=524288);
   assert.ok(report.changes>24);
   assert.deepEqual(app.problems,[]);
