@@ -976,8 +976,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Stroke": "Viền",
     "Stroke colour": "Màu viền",
     "Add a stroke around the stroke": "Thêm viền quanh viền",
-    "Around": "Ngoài",
-    "Colour of the stroke around the stroke": "Màu viền ngoài",
     "Remove the stroke around the stroke": "Bỏ viền ngoài",
     "Strong": "Strong",
     "Subtract from selection": "Trừ khỏi vùng chọn",

@@ -976,8 +976,6 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Stroke": "Lijn",
     "Stroke colour": "Lijnkleur",
     "Add a stroke around the stroke": "Lijn rond de lijn toevoegen",
-    "Around": "Rondom",
-    "Colour of the stroke around the stroke": "Kleur van de lijn rond de lijn",
     "Remove the stroke around the stroke": "Lijn rond de lijn verwijderen",
     "Strong": "Sterk",
     "Subtract from selection": "Van selectie aftrekken",

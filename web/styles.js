@@ -116,12 +116,11 @@
       color: colorOf(given.color, { r: 0, g: 0, b: 0 }),
     };
     if (given.fill === "gradient" && given.gradient && typeof given.gradient === "object") Object.assign(out, { fill: "gradient", gradient: cleanGradient(given.gradient) });
-    if (given.outer && typeof given.outer === "object" && finite(given.outer.size, 0, 5000, 0) > 0) {
-      if (finite(given.third?.size,0,5000,0) > 0) out.third = { size:finite(given.third.size,0,5000,1), opacity:finite(given.third.opacity,0,100,100), color:colorOf(given.third.color,out.color) };
-      out.outer = { size: finite(given.outer.size, 0, 5000, 0), color: colorOf(given.outer.color, { r: 0, g: 0, b: 0 }) };
-      if (finite(given.outer.opacity, 0, 100, 100) < 100) out.outer.opacity = finite(given.outer.opacity, 0, 100, 100);
-    }
-    return out;
+    return PS.withAround(out, PS.aroundOf(Object.assign({}, given, { size: out.size, position: out.position })).map((ring) => {
+      const one = { size: finite(ring.size, 0, 5000, 0), color: colorOf(ring.color, { r: 0, g: 0, b: 0 }) };
+      if (finite(ring.opacity, 0, 100, 100) < 100) one.opacity = finite(ring.opacity, 0, 100, 100);
+      return one;
+    }).filter((ring) => ring.size > 0));
   };
   const cleanStyle = (given) => {
     if (!given || typeof given !== "object") return null;
@@ -378,8 +377,7 @@
     });
     if (out.stroke) {
       out.stroke.size *= k;
-      if (out.stroke.outer) out.stroke.outer.size *= k;
-      if (out.stroke.third) out.stroke.third.size *= k;
+      [out.stroke.outer].concat(out.stroke.more || []).forEach((ring) => { if (ring) ring.size *= k; });
     }
     return out;
   };
@@ -488,7 +486,7 @@
       const stroke = PSD.strokeFromEffects(effects);
       // Report strokes that could not be nested around the first.
       const shownStrokes = (effects.stroke || []).filter((s) => s.enabled !== false && s.fillType !== "pattern" && s.size.value > 0).length;
-      if (shownStrokes > (stroke ? (stroke.third ? 3 : stroke.outer ? 2 : 1) : 0)) leftOut["More than one effect of a kind"] = (leftOut["More than one effect of a kind"] || 0) + 1;
+      if (shownStrokes > (stroke ? 1 + PS.aroundOf(stroke).length : 0)) leftOut["More than one effect of a kind"] = (leftOut["More than one effect of a kind"] || 0) + 1;
       const style = cleanStyle({ name: one.name || fill(T("Style {n}"), { n: at + 1 }), effects: typerEffects, stroke, blending, group: groupAt.get(at) });
       // Photoshop's "Default Style (None)" and the styles TypeR draws nothing of are left out
       const plain = !style.blending || (style.blending.blend === "normal" && style.blending.opacity === 100 && style.blending.fill === 100);
