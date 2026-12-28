@@ -60,7 +60,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Find and Replace…": "Bul ve değiştir…",
     "Match Case": "Büyük/küçük harfe duyarlı",
     "Whole Words": "Tam sözcükler",
-    "Text overflow": "Metin taşması",
+    "Preflight…": "Dışa aktarma öncesi denetim…",
+    "Text cut off: enlarge its box": "Metin kesilmiş: kutuyu büyütün",
     "Save Selection…": "Seçimi kaydet…",
     "Save Path…": "Yolu kaydet…",
     "Select and Mask…": "Seç ve maskele…",
@@ -2256,5 +2257,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Modified": "Değiştirildi",
     "Saved": "Kaydedildi",
     "Focus mode": "Odak modu",
+    "Automatic saving (minutes)": "Otomatik kaydetme (dakika)",
+    "0: off. New documents need a first Save.": "0: kapalı. Yeni belgelerin önce bir kez kaydedilmesi gerekir.",
+    "{name} couldn't be saved automatically: save it yourself once.": "{name} otomatik kaydedilemedi: bir kez kendiniz kaydedin.",
   },
 });

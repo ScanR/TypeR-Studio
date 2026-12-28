@@ -5397,7 +5397,9 @@
   // How far a notch of a mouse's wheel scrolls or zooms, against the usual: some mice turn in
   // many small notches, and the page then runs away
   const WHEEL_SPEEDS = { verySlow: 0.25, slow: 0.5, normal: 1, fast: 2 };
-  const settings = { wheel: "pan", zoomSpeed: "normal", wheelSpeed: "normal", smartGuides: true, snapText: false, selectClean: false, openingZoom: 0, syncZoom: false, transformControls: true, bubbleRoom: true, spellcheck: true, taskBar: true, taskBarPlace: null, hiddenChars: false, discord: "page", sizeStep: 2, workspace: "solo", flowDirection: "rtl", flowGap: 80, flowGapDown: 0, flowPerRow: 0, flowPairs: false, flowPairsShift: 0, harmonizeRoom: 0, newTextStyle: "layer", placeAt: "page" };
+  const settings = { wheel: "pan", zoomSpeed: "normal", wheelSpeed: "normal", smartGuides: true, snapText: false, selectClean: false, openingZoom: 0, syncZoom: false, transformControls: true, bubbleRoom: true, spellcheck: true, taskBar: true, taskBarPlace: null, hiddenChars: false, discord: "page", sizeStep: 2, workspace: "solo", flowDirection: "rtl", flowGap: 80, flowGapDown: 0, flowPerRow: 0, flowPairs: false, flowPairsShift: 0, harmonizeRoom: 0, newTextStyle: "layer", placeAt: "page", autoSave: 0 };
+  // The minutes between two automatic saves (see autoSave), 0 for none
+  const AUTO_SAVE_MAX = 120;
   // What a text made with the Type tool looks like (see newTextLook): the selected text's style,
   // the style selected in TypeR, or the Type tool's own settings
   const NEW_TEXT_STYLES = ["layer", "typer", "tool"];
@@ -5458,6 +5460,7 @@
     if ([-2, -1, 1, 2].includes(saved.harmonizeRoom)) settings.harmonizeRoom = saved.harmonizeRoom;
     if (NEW_TEXT_STYLES.includes(saved.newTextStyle)) settings.newTextStyle = saved.newTextStyle;
     if (saved.placeAt === "view") settings.placeAt = "view";
+    if (number(saved.autoSave) && saved.autoSave > 0 && saved.autoSave <= AUTO_SAVE_MAX) settings.autoSave = saved.autoSave;
   } catch (error) {
     console.warn("TypeR web: could not read the settings", error);
   }
@@ -5465,7 +5468,7 @@
     const d = app.textDefaults;
     try {
       // A language nobody chose keeps following the interface
-      window.localStorage.setItem(STORE_SETTINGS, JSON.stringify({ spellcheck: settings.spellcheck ? undefined : false, wheel: settings.wheel, zoomSpeed: settings.zoomSpeed === "normal" ? undefined : settings.zoomSpeed, wheelSpeed: settings.wheelSpeed === "normal" ? undefined : settings.wheelSpeed, smartGuides: settings.smartGuides, snapText: settings.snapText || undefined, selectClean: settings.selectClean, openingZoom: settings.openingZoom, syncZoom: settings.syncZoom, transformControls: settings.transformControls ? undefined : false, bubbleRoom: settings.bubbleRoom ? undefined : false, taskBar: settings.taskBar ? undefined : false, taskBarPlace: settings.taskBarPlace || undefined, hiddenChars: settings.hiddenChars || undefined, discord: settings.discord === "page" ? undefined : settings.discord, sizeStep: settings.sizeStep === 2 ? undefined : settings.sizeStep, workspace: settings.workspace === "flow" ? "flow" : undefined, flowDirection: settings.flowDirection === "rtl" ? undefined : settings.flowDirection, flowGap: settings.flowGap === 80 ? undefined : settings.flowGap, flowGapDown: settings.flowGapDown || undefined, flowPerRow: settings.flowPerRow || undefined, flowPairs: settings.flowPairs || undefined, flowPairsShift: settings.flowPairsShift || undefined, harmonizeRoom: settings.harmonizeRoom || undefined, newTextStyle: settings.newTextStyle === "layer" ? undefined : settings.newTextStyle, placeAt: settings.placeAt === "view" ? "view" : undefined, ligature: d.ligature, hyphenate: d.hyphenate || undefined, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : undefined, textOnTop: d.textOnTop || undefined, boxFollowsSize: d.boxFollowsSize || undefined, leadingFollowsSize: d.leadingFollowsSize || undefined, typeUnit: d.typeUnit === "pixels" ? "pixels" : undefined, language: d.language === PS.DEFAULT_TEXT_LANGUAGE ? undefined : d.language }));
+      window.localStorage.setItem(STORE_SETTINGS, JSON.stringify({ spellcheck: settings.spellcheck ? undefined : false, wheel: settings.wheel, zoomSpeed: settings.zoomSpeed === "normal" ? undefined : settings.zoomSpeed, wheelSpeed: settings.wheelSpeed === "normal" ? undefined : settings.wheelSpeed, smartGuides: settings.smartGuides, snapText: settings.snapText || undefined, selectClean: settings.selectClean, openingZoom: settings.openingZoom, syncZoom: settings.syncZoom, transformControls: settings.transformControls ? undefined : false, bubbleRoom: settings.bubbleRoom ? undefined : false, taskBar: settings.taskBar ? undefined : false, taskBarPlace: settings.taskBarPlace || undefined, hiddenChars: settings.hiddenChars || undefined, discord: settings.discord === "page" ? undefined : settings.discord, sizeStep: settings.sizeStep === 2 ? undefined : settings.sizeStep, workspace: settings.workspace === "flow" ? "flow" : undefined, flowDirection: settings.flowDirection === "rtl" ? undefined : settings.flowDirection, flowGap: settings.flowGap === 80 ? undefined : settings.flowGap, flowGapDown: settings.flowGapDown || undefined, flowPerRow: settings.flowPerRow || undefined, flowPairs: settings.flowPairs || undefined, flowPairsShift: settings.flowPairsShift || undefined, harmonizeRoom: settings.harmonizeRoom || undefined, newTextStyle: settings.newTextStyle === "layer" ? undefined : settings.newTextStyle, placeAt: settings.placeAt === "view" ? "view" : undefined, autoSave: settings.autoSave || undefined, ligature: d.ligature, hyphenate: d.hyphenate || undefined, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : undefined, textOnTop: d.textOnTop || undefined, boxFollowsSize: d.boxFollowsSize || undefined, leadingFollowsSize: d.leadingFollowsSize || undefined, typeUnit: d.typeUnit === "pixels" ? "pixels" : undefined, language: d.language === PS.DEFAULT_TEXT_LANGUAGE ? undefined : d.language }));
     } catch (error) {
       console.warn("TypeR web: could not keep the settings", error);
     }
@@ -5818,6 +5821,7 @@
       ...(discord ? [{ id: "discord", label: "Discord activity", value: settings.discord, options: [["page", T("With the page's name")], ["app", T("Without the page's name")], ["off", T("Off")]], hint: () => T("Requires Discord running on this computer.") }] : []),
       { id: "newTextStyle", label: "Style of new text", value: settings.newTextStyle, options: [["layer", T("The selected text's")], ["typer", T("The style selected in TypeR")], ["tool", T("The Type tool's settings")]], hint: (value) => fill(T(NEW_TEXT_STYLE_HINTS[value] || NEW_TEXT_STYLE_HINTS.layer), { key: SWAP_LOOK_KEY }) },
       { id: "placeAt", label: "Place Embedded", value: settings.placeAt, options: [["page", T("In the middle of the page")], ["view", T("In the middle of the view")]], hint: () => T("Or centred in the active selection.") },
+      ...(canAutoSave ? [{ id: "autoSave", label: "Automatic saving (minutes)", value: settings.autoSave, type: "number", min: 0, max: AUTO_SAVE_MAX, step: "any", hint: () => T("0: off. New documents need a first Save.") }] : []),
       { id: "language", label: "Language of new text", value: d.language, options: PS.TEXT_LANGUAGES.map(([name, , own]) => [name, own]) },
       { id: "ligature", label: "Standard ligatures in new text", type: "checkbox", checked: d.ligature },
       { id: "hyphenate", label: "Hyphenate new paragraph text", type: "checkbox", checked: Boolean(d.hyphenate) },
@@ -5987,6 +5991,15 @@
           if (hint) text.appendChild(hint);
           if (input.type === "checkbox") input.classList.add("set__switch");
           line.append(text, input);
+          // "Automatic saving (minutes)": the dialog put the unit apart from the name
+          const unit = old.querySelector(".field__unit");
+          if (unit) {
+            const wrap = document.createElement("span");
+            wrap.className = "set__unit";
+            unit.className = "";
+            input.replaceWith(wrap);
+            wrap.append(input, unit);
+          }
           old.remove();
           return line;
         };
@@ -6078,7 +6091,7 @@
         };
         const general = document.createElement("div");
         general.className = "settings__pane";
-        general.append(heading(T("General")), card("lang", ...(Shell.touch ? [] : ["wheel", "wheelSpeed", "zoomSpeed"]), ...(discord ? ["discord"] : [])), ...(Flow && !Shell.touch ? [card("workspace", "flowDirection", "flowPairs", "flowGap", "flowPerRow")] : []), card("newTextStyle", "language", "ligature", "hyphenate", "textOnTop", "typeUnit", ...(Shell.touch ? [] : ["sizeStep"])), card("placeAt"));
+        general.append(heading(T("General")), card("lang", ...(Shell.touch ? [] : ["wheel", "wheelSpeed", "zoomSpeed"]), ...(discord ? ["discord"] : [])), ...(Flow && !Shell.touch ? [card("workspace", "flowDirection", "flowPairs", "flowGap", "flowPerRow")] : []), card("newTextStyle", "language", "ligature", "hyphenate", "textOnTop", "typeUnit", ...(Shell.touch ? [] : ["sizeStep"])), card("placeAt", ...(canAutoSave ? ["autoSave"] : [])));
         if (canChooseFolder) general.appendChild(folderCard());
         // With them off, a word in yellow under the switch about what that means
         if (updatesShown) {
@@ -6284,6 +6297,10 @@
     settings.zoomSpeed = answer.zoomSpeed;
     if (NEW_TEXT_STYLES.includes(answer.newTextStyle)) settings.newTextStyle = answer.newTextStyle;
     settings.placeAt = answer.placeAt === "view" ? "view" : "page";
+    if (canAutoSave) {
+      const minutes = parseFloat(String(answer.autoSave).replace(",", "."));
+      if (minutes >= 0) setAutoSave(Math.min(AUTO_SAVE_MAX, minutes));
+    }
     if (answer.wheelSpeed) settings.wheelSpeed = answer.wheelSpeed;
     if (answer.workspace) {
       const whole = (value, fallback) => (Number.isFinite(parseFloat(value)) ? parseFloat(value) : fallback);
@@ -17080,6 +17097,8 @@
     };
   });
   let defaultFolder = null;
+  // Where the browser can write over a file: elsewhere, a save is a download
+  const canAutoSave = typeof window.showOpenFilePicker === "function" && !Shell.touch;
   const canChooseFolder = typeof window.showDirectoryPicker === "function" && !Shell.touch;
   if (canChooseFolder) {
     folderStore("readonly", (store) => store.get("default"))
@@ -19228,6 +19247,8 @@
     if (!doc.handle && doc.home) return saveHome(doc, { block });
     if (doc.handle && /\.ps[db]$/i.test(doc.name)) {
       try {
+        // An automatic save asks nothing: what needs an answer waits for Save
+        if (automatic && (!(await writable(doc.handle, false)) || (await changedOnDisk(doc)))) return false;
         if (doc.handle.requestPermission && (await doc.handle.requestPermission({ mode: "readwrite" })) !== "granted") return saveAsNow(doc, { block });
         if (await changedOnDisk(doc)) {
           const answer = await dialog({ title: doc.name, body: T("This file changed on disk after it was opened or saved here. Replace it with your version?"), ok: T("Replace"), also: T("Save As…") });
@@ -19244,14 +19265,15 @@
         }
         ops.fileWritten(doc, built.file || await handle.getFile());
         ops.markSaved(doc, built.savedId);
-        toast(fill(T("Saved {name}."), { name: doc.name }));
+        if (!quiet) toast(fill(T("Saved {name}."), { name: doc.name }));
         return true;
       } catch (error) {
+        if (automatic && error.name === "SecurityError") return false;
         // A place the system protects, opened by a double-click: it can be read, not written
         if (error.name === "SecurityError") return saveAsNow(doc, { block });
         console.error(error);
         reportError(error);
-        toast(fill(T("Could not save: {error}"), { error: whyNot(error) }), true);
+        if (!quiet) toast(fill(T("Could not save: {error}"), { error: whyNot(error) }), true);
         return false;
       }
     }
@@ -19332,6 +19354,49 @@
       ops.closeDoc(left);
     });
   };
+
+  // Settings > Automatic saving: every so many minutes, each open page with changes is saved
+  // where Save would ask nothing: its own PSD, or for a page of the chapter the one beside its
+  // picture. The others keep their changes for Save.
+  let autoSaveAt = 0;
+  let autoSaving = false;
+  // The pages already said to wait for a first Save
+  const autoSaveTold = new WeakSet();
+  const setAutoSave = (minutes) => {
+    if (minutes !== settings.autoSave || !autoSaveAt) autoSaveAt = Date.now() + minutes * 60000;
+    settings.autoSave = minutes;
+  };
+  const autoSave = async () => {
+    if (autoSaving) return;
+    autoSaving = true;
+    try {
+      for (const doc of app.docs.slice()) {
+        if (!app.docs.includes(doc) || !PS.isDirty(doc) || savingDocs.has(doc) || studio.isContents(doc) || keepForGeneration(doc)) continue;
+        // Never in the middle of a stroke, a text or a dialog
+        await pageFree(doc);
+        if (!settings.autoSave || !app.docs.includes(doc) || !PS.isDirty(doc) || savingDocs.has(doc)) continue;
+        const ref = pageOf(doc) >= 0 ? chapter.pages[pageOf(doc)] : null;
+        let saved = false;
+        const asks = doc.idml || doc.home || needsCopy(doc);
+        if (!asks && ref) saved = await saveBatchPage({ doc, ref }, { quiet: true });
+        else if (!asks && doc.handle && (doc.handle.archive || /\.ps[db]$/i.test(doc.name))) saved = await save(doc, { automatic: true, quiet: true });
+        if (saved) autoSaveTold.delete(doc);
+        else if (!autoSaveTold.has(doc) && app.docs.includes(doc)) {
+          autoSaveTold.add(doc);
+          toast(fill(T("{name} couldn't be saved automatically: save it yourself once."), { name: doc.name }), true);
+        }
+      }
+    } catch (error) {
+      console.warn("TypeR web: an automatic save failed", error);
+    } finally {
+      autoSaving = false;
+      autoSaveAt = Date.now() + settings.autoSave * 60000;
+    }
+  };
+  if (canAutoSave) {
+    setAutoSave(settings.autoSave);
+    setInterval(() => { if (settings.autoSave && Date.now() >= autoSaveAt) autoSave(); }, 1000);
+  }
 
   // The pages picked, open: in Flow by their names, or else in the tabs. Null when none is.
   const docsPicked = () => {
@@ -20297,11 +20362,6 @@
       batchSaving = false;
     }
   };
-  const convertedPsd = async (item) => {
-    const file = item.page ? await chapterFile(item.page) : item.file || (await item.handle.getFile());
-    const head = new DataView(await file.slice(0, 26).arrayBuffer());
-    return head.byteLength === 26 && (head.getUint16(22) > 8 || head.getUint16(24) === 4);
-  };
   const batchSaveNow = async () => {
     const choice = await askBatchSave();
     if (!choice) return;
@@ -20315,12 +20375,10 @@
     // A dropped folder can be read, not yet written to
     if (root && root.queryPermission && (await root.queryPermission({ mode: "readwrite" })) !== "granted" && (await root.requestPermission({ mode: "readwrite" })) !== "granted") return;
     const formats = BATCH_FORMATS.filter((format) => settings.formats[format.id]);
-    // Which PSDs would lose their 16 bits or their CMYK: saved beside the original, never over
-    // it. A closed one is only rewritten by an action, and its header is enough to tell.
-    for (const item of items) {
-      item.needsCopy = item.doc ? needsCopy(item.doc)
-        : Boolean(action && settings.formats.psd && /\.ps[db]$/i.test(item.name)) && (await convertedPsd(item).catch(() => false));
-    }
+    // A straight copy of a closed PSD needs no rendering. Check everything
+    // else before the first write, while it is still possible to stop the lot.
+    const check = items.filter(item => item.doc || action || formats.some(format => format.id !== "psd"));
+    if (check.length && !(await studio.preflight(check))) return;
     // Each format's subfolder, or none. Two formats given one name share its folder, written
     // as the first one has it: Windows and macOS see "Export" and "export" as one folder.
     const spelt = new Map();
@@ -23134,8 +23192,26 @@
       ops.invertMask(null, "quick");
       return;
     }
-    const layer = maskedTarget();
-    if (layer) ops.invertMask(layer.id);
+    const masked = maskedTarget();
+    if (masked) {
+      ops.invertMask(masked.id);
+      return;
+    }
+    if (pixelsOnly()) return;
+    settleForResize();
+    // A placed picture keeps its own pixels: an Invert clipped to it does it, and undoes it
+    const layer = activeLayer();
+    if (layer && layer.embedded && !layer.locked && !layer.clipping) {
+      studio.invertAbove(layer);
+      return;
+    }
+    const begun = ops.levelsBegin({ histogram: false });
+    if (begun.error) {
+      toast(levelsWhy(begun.error));
+      return;
+    }
+    const table = Uint8Array.from({ length: 256 }, (_, v) => 255 - v);
+    ops.levelsEnd([table, table, table], "Invert");
   };
   // \: the targeted mask in red over the page; Alt + click on its thumbnail: alone, in grey
   const toggleMaskView = (mode) => {
@@ -24815,7 +24891,10 @@
   const clearKeys = () => { const clear = SHORTCUTS.find((one) => one.id === "Edit:Clear"); return (clear && clear.item.keys) || ""; };
   const selectTextItem = { label: "Text", id: "Select: Text", keys: "Alt+Shift+D", enabled: () => hasDoc() && !textFind.running && TextMask.available(), action: () => selectText() };
   const studio = window.TypeRStudioTools({ T, fill, dialog, toast, working, activeLayer, activeLayers, hasDoc, hasSelection,
-    pickedDocs, stage:ui.stage, toDoc, toScreen, view, canvas:() => docCanvas, composed:doc=>doc===composedDoc && !needCompose, readPage:file=>Flow?.readPage(file), recordStep, chapter: () => chapter, pageKey, chapterFile, switchDoc, toHex, maskPainting, redraw: () => schedule(false), finish: () => { if (editing) endEdit(); } });
+    pickedDocs, stage:ui.stage, toDoc, toScreen, view, canvas:() => docCanvas, composed:doc=>doc===composedDoc && !needCompose, readPage:file=>Flow?.readPage(file), needsCopy, recordStep, chapter: () => chapter, pageKey, chapterFile, switchDoc, toHex, maskPainting, redraw: () => schedule(false), hud,
+    // Whether a press can take a guide, and whether it can take one already on the page
+    guidePress: (event) => event.button === 0 && !spacing && !pinch && !pointers.size && !pageBusy(),
+    movesGuides: (event) => (app.tool === "move" || moveLent(event)) && !hitHandle(event), finish: () => { if (editing) endEdit(); } });
   TYPER_MENU.splice(5,0,...studio.lettering.scriptItems);
   // Studio's own layer commands, each put where it belongs. Those on texts are in Text, and
   // keep the ids they had in Layer.
@@ -24911,8 +24990,8 @@
       // Photoshop has no key for it
       { label: "Brightness/Contrast…", enabled: hasDoc, action: showBrightnessContrast },
       { label: "Levels…", keys: "Cmd+L", enabled: hasDoc, action: showLevels },
-      // On a mask or the Quick Mask: black and white change places
-      { label: "Invert", keys: "Cmd+I", enabled: () => Boolean(maskedTarget() || (app.doc && app.doc.state.quickMask)), action: invertTarget },
+      // On the active layer, a mask or the Quick Mask
+      { label: "Invert", keys: "Cmd+I", enabled: hasDoc, action: invertTarget },
       { label: "Mode", submenu: [
         { label: "Grayscale", enabled: hasDoc, check: () => hasDoc() && PS.colorModeOf(app.doc) === PS.GRAYSCALE, action: () => ops.convertColorMode(PS.GRAYSCALE) },
         { label: "RGB Color", enabled: hasDoc, check: () => hasDoc() && PS.colorModeOf(app.doc) === PS.RGB, action: () => ops.convertColorMode(PS.RGB) },

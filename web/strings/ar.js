@@ -60,7 +60,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Find and Replace…": "بحث واستبدال…",
     "Match Case": "مطابقة حالة الأحرف",
     "Whole Words": "كلمات كاملة",
-    "Text overflow": "تجاوز النص للإطار",
+    "Preflight…": "فحص قبل التصدير…",
+    "Text cut off: enlarge its box": "النص مقطوع: كبّر الإطار",
     "Save Selection…": "حفظ التحديد…",
     "Save Path…": "حفظ المسار…",
     "Select and Mask…": "تحديد وقناع…",
@@ -2256,5 +2257,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Modified": "معدّل",
     "Saved": "محفوظ",
     "Focus mode": "وضع التركيز",
+    "Automatic saving (minutes)": "الحفظ التلقائي (بالدقائق)",
+    "0: off. New documents need a first Save.": "0: متوقف. يجب حفظ المستندات الجديدة مرة أولى.",
+    "{name} couldn't be saved automatically: save it yourself once.": "تعذّر حفظ {name} تلقائيًا: احفظه بنفسك مرة واحدة.",
   },
 });

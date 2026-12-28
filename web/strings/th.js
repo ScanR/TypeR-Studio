@@ -60,7 +60,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Find and Replace…": "ค้นหาและแทนที่…",
     "Match Case": "ตรงตามตัวพิมพ์",
     "Whole Words": "ทั้งคำ",
-    "Text overflow": "ข้อความล้นกรอบ",
+    "Preflight…": "ตรวจก่อนส่งออก…",
+    "Text cut off: enlarge its box": "ข้อความถูกตัด ขยายกรอบ",
     "Save Selection…": "บันทึกส่วนที่เลือก…",
     "Save Path…": "บันทึกเส้นพาธ…",
     "Select and Mask…": "เลือกและมาสก์…",
@@ -2256,5 +2257,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Modified": "แก้ไขแล้ว",
     "Saved": "บันทึกแล้ว",
     "Focus mode": "โหมดโฟกัส",
+    "Automatic saving (minutes)": "บันทึกอัตโนมัติ (นาที)",
+    "0: off. New documents need a first Save.": "0: ปิด เอกสารใหม่ต้องบันทึกครั้งแรกก่อน",
+    "{name} couldn't be saved automatically: save it yourself once.": "บันทึก {name} อัตโนมัติไม่ได้: โปรดบันทึกเองหนึ่งครั้ง",
   },
 });

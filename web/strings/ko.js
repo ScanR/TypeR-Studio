@@ -60,7 +60,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Find and Replace…": "찾기 및 바꾸기…",
     "Match Case": "대소문자 구분",
     "Whole Words": "단어 단위",
-    "Text overflow": "텍스트 넘침",
+    "Preflight…": "내보내기 전 검사…",
+    "Text cut off: enlarge its box": "텍스트가 잘렸습니다. 상자를 키우세요",
     "Save Selection…": "선택 영역 저장…",
     "Save Path…": "패스 저장…",
     "Select and Mask…": "선택 및 마스크…",
@@ -2256,5 +2257,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Modified": "수정됨",
     "Saved": "저장됨",
     "Focus mode": "집중 모드",
+    "Automatic saving (minutes)": "자동 저장(분)",
+    "0: off. New documents need a first Save.": "0: 끔. 새 문서는 먼저 한 번 저장해야 합니다.",
+    "{name} couldn't be saved automatically: save it yourself once.": "{name}을(를) 자동 저장할 수 없습니다. 한 번 직접 저장하세요.",
   },
 });

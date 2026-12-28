@@ -60,7 +60,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Find and Replace…": "查找和替换…",
     "Match Case": "区分大小写",
     "Whole Words": "全字匹配",
-    "Text overflow": "文本溢出",
+    "Preflight…": "导出前检查…",
+    "Text cut off: enlarge its box": "文字被截断：请放大文本框",
     "Save Selection…": "存储选区…",
     "Save Path…": "存储路径…",
     "Select and Mask…": "选择并遮住…",
@@ -2256,5 +2257,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Modified": "已修改",
     "Saved": "已保存",
     "Focus mode": "专注模式",
+    "Automatic saving (minutes)": "自动保存（分钟）",
+    "0: off. New documents need a first Save.": "0：关闭。新文档需要先保存一次。",
+    "{name} couldn't be saved automatically: save it yourself once.": "无法自动保存 {name}：请先手动保存一次。",
   },
 });

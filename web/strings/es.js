@@ -60,7 +60,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Find and Replace…": "Buscar y reemplazar…",
     "Match Case": "Distinguir mayúsculas",
     "Whole Words": "Palabras completas",
-    "Text overflow": "Texto desbordado",
+    "Preflight…": "Comprobación preliminar…",
+    "Text cut off: enlarge its box": "Texto cortado: agranda el cuadro",
     "Save Selection…": "Guardar selección…",
     "Save Path…": "Guardar trazado…",
     "Select and Mask…": "Seleccionar y aplicar máscara…",
@@ -2256,5 +2257,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Modified": "Modificado",
     "Saved": "Guardado",
     "Focus mode": "Modo de concentración",
+    "Automatic saving (minutes)": "Guardado automático (minutos)",
+    "0: off. New documents need a first Save.": "0: desactivado. Los documentos nuevos deben guardarse antes una vez.",
+    "{name} couldn't be saved automatically: save it yourself once.": "No se pudo guardar {name} automáticamente: guárdalo una vez manualmente.",
   },
 });

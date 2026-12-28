@@ -1,0 +1,12 @@
+{
+  "name": "typer-feedback",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test.mjs",
+    "deploy": "npm ci && wrangler deploy"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.25.0"
+  }
+}

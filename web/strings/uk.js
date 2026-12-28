@@ -60,7 +60,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Find and Replace…": "Знайти й замінити…",
     "Match Case": "Враховувати регістр",
     "Whole Words": "Цілі слова",
-    "Text overflow": "Текст поза рамкою",
+    "Preflight…": "Перевірка перед експортом…",
+    "Text cut off: enlarge its box": "Текст обрізано: збільште рамку",
     "Save Selection…": "Зберегти виділення…",
     "Save Path…": "Зберегти контур…",
     "Select and Mask…": "Виділити й маскувати…",
@@ -2256,5 +2257,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Modified": "Змінено",
     "Saved": "Збережено",
     "Focus mode": "Режим зосередження",
+    "Automatic saving (minutes)": "Автозбереження (хвилини)",
+    "0: off. New documents need a first Save.": "0: вимкнено. Новий документ спершу потрібно зберегти вручну.",
+    "{name} couldn't be saved automatically: save it yourself once.": "Не вдалося автоматично зберегти {name}: збережіть файл один раз вручну.",
   },
 });
