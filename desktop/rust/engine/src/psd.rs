@@ -96,7 +96,7 @@ impl Image {
         let (mode, data) = source.split_at_checked(2)?;
         let mode = u16::from_be_bytes(mode.try_into().ok()?);
         let unit = size / 4;
-        let mut output = vec![0; size];
+        let mut output = Vec::with_capacity(unit);
         let number = |i: usize| if i == colors { 3 } else { i };
         match mode {
             0 | 2 => {
@@ -123,7 +123,7 @@ impl Image {
                         data,
                     })
                     .collect();
-                self.decode(&channels, &mut output)?;
+                self.append(&channels, &mut output)?;
             }
             1 => {
                 let word = if self.large { 4 } else { 2 };
@@ -144,14 +144,18 @@ impl Image {
                         data,
                     })
                     .collect();
-                self.decode(&channels, &mut output)?;
+                self.append(&channels, &mut output)?;
             }
             _ => return None,
         }
-        Some(output)
+        Some(output.into_flattened())
     }
-    pub fn decode(self, channels: &[Channel<'_>], dest: &mut [u8]) -> Option<()> {
-        if dest.len() != self.byte_len()? || channels.is_empty() || channels.len() > 4 {
+
+    /// Append RGBA data to a layer and mask packet using four-byte words
+    /// (one word per pixel for 8-bit data, two or four for deeper samples).
+    pub fn append(self, channels: &[Channel<'_>], dest: &mut Vec<[u8; 4]>) -> Option<()> {
+        let size = self.byte_len()?;
+        if channels.is_empty() || channels.len() > 4 {
             return None;
         }
         let mut present = [false; 4];
@@ -164,7 +168,12 @@ impl Image {
         if !(present[0] && (self.gray || (present[1] && present[2]))) {
             return None;
         }
-        let decoded: Option<Vec<_>> = channels.par_iter().map(|&ch| self.unpack(ch)).collect();
+        let decoded: Option<Vec<_>> =
+            if channels.len() == 1 || channels.iter().all(|c| c.compression == 0) {
+                channels.iter().map(|&ch| self.unpack(ch)).collect()
+            } else {
+                channels.par_iter().map(|&ch| self.unpack(ch)).collect()
+            };
         let data = decoded?;
         let mut planes = [&[][..]; 4];
         let mut planar = [false; 4];
@@ -180,26 +189,19 @@ impl Image {
         }
         let [red, green, blue, alpha] = planes;
         if self.bytes == 1 {
-            dest.par_chunks_mut(64 * 1024)
-                .enumerate()
-                .for_each(|(piece, chunk)| {
-                    let base = piece * (64 * 1024 / 4);
-                    let n = chunk.len() / 4;
-                    let r = &red[base..base + n];
-                    let g = &green[base..base + n];
-                    let b = &blue[base..base + n];
-                    if alpha.is_empty() {
-                        for (i, p) in chunk.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                            p.copy_from_slice(&[r[i], g[i], b[i], 255]);
-                        }
-                    } else {
-                        let a = &alpha[base..base + n];
-                        for (i, p) in chunk.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                            p.copy_from_slice(&[r[i], g[i], b[i], a[i]]);
-                        }
-                    }
-                });
+            // Appending directly to the shared allocation avoids clearing
+            // every pixel first. These channel reads are contiguous and
+            // interleaving them is cheaper than waking the worker pool.
+            let rgb = red.iter().zip(green).zip(blue);
+            if alpha.is_empty() {
+                dest.extend(rgb.map(|((&r, &g), &b)| [r, g, b, 255]));
+            } else {
+                dest.extend(rgb.zip(alpha).map(|(((&r, &g), &b), &a)| [r, g, b, a]));
+            }
         } else {
+            let start = dest.len();
+            dest.resize(start + size / 4, [0; 4]);
+            let dest = dest[start..].as_flattened_mut();
             let width = self.width;
             let unit = self.bytes;
             let row = unit * width;
@@ -282,4 +284,109 @@ fn unpack_rows(
         .with_min_len((65536 / row).max(1))
         .try_for_each(|(dest, src)| packbits::unpack(src, dest))?;
     Some(pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn raw(plane: usize, data: &[u8]) -> Channel<'_> {
+        Channel {
+            plane,
+            compression: 0,
+            data,
+        }
+    }
+    #[test]
+    fn interleaved_packets_preserve_every_region_and_alpha() {
+        let mut dest = vec![[11, 22, 33, 44]];
+        let mut expected = dest.clone();
+        let length = 257;
+        let samples: Vec<_> = (0..4 * length).map(|k| (k * 53 + 7) as u8).collect();
+        let mut parts = samples.chunks_exact(length);
+        let [red, green, blue, alpha] = std::array::from_fn(|_| parts.next().unwrap());
+        for width in [
+            1, 3, 7, 8, 15, 16, 17, 31, 32, 63, 64, 127, 128, 255, 256, 257,
+        ] {
+            let shape = Image {
+                width,
+                height: 1,
+                bytes: 1,
+                gray: false,
+                large: false,
+            };
+            let mut channels = vec![
+                raw(2, &blue[..width]),
+                raw(0, &red[..width]),
+                raw(1, &green[..width]),
+            ];
+            for transparent in [false, true] {
+                if transparent {
+                    channels.insert(1, raw(3, &alpha[..width]));
+                }
+                shape.append(&channels, &mut dest).unwrap();
+                for i in 0..width {
+                    expected.push([
+                        red[i],
+                        green[i],
+                        blue[i],
+                        if transparent { alpha[i] } else { 255 },
+                    ]);
+                }
+                let gray = Image {
+                    gray: true,
+                    ..shape
+                };
+                let mut mask = vec![raw(0, &green[..width])];
+                if transparent {
+                    mask.push(raw(3, &alpha[..width]));
+                }
+                gray.append(&mask, &mut dest).unwrap();
+                for i in 0..width {
+                    expected.push([
+                        green[i],
+                        green[i],
+                        green[i],
+                        if transparent { alpha[i] } else { 255 },
+                    ]);
+                }
+            }
+        }
+        assert_eq!(dest, expected);
+    }
+
+    #[test]
+    fn deep_channels_append_in_native_byte_order_without_replacing_prior_pixels() {
+        let shape = Image {
+            width: 3,
+            height: 1,
+            bytes: 2,
+            gray: true,
+            large: true,
+        };
+        let mut packet = vec![[11, 22, 33, 44]];
+        let values = [0x1234u16, 0, 0xfffe];
+        let bytes = values.map(u16::to_be_bytes);
+        let channel = raw(0, bytes.as_flattened());
+        assert_eq!(shape.append(&[channel, channel], &mut packet), None);
+        assert_eq!(shape.append(&[raw(0, &[12, 34])], &mut packet), None);
+        assert_eq!(packet, [[11, 22, 33, 44]]);
+        shape.append(&[channel], &mut packet).unwrap();
+        let deep = Image { bytes: 4, ..shape };
+        let floats = [0x3f123456u32, 0, 1.0f32.to_bits()];
+        let input = floats.map(u32::to_be_bytes);
+        deep.append(&[raw(0, input.as_flattened())], &mut packet)
+            .unwrap();
+        let mut expected = vec![11, 22, 33, 44];
+        for v in values {
+            for c in [v, v, v, u16::MAX] {
+                expected.extend(c.to_ne_bytes());
+            }
+        }
+        for v in floats {
+            for c in [v, v, v, 1.0f32.to_bits()] {
+                expected.extend(c.to_ne_bytes());
+            }
+        }
+        assert_eq!(packet.into_flattened(), expected);
+    }
 }

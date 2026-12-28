@@ -68,11 +68,10 @@ pub fn decode(
                 total += (to - from) as usize;
                 ensure!(total <= LIMIT, "DataError");
             }
-            regions.push((shape, count, &r.channels));
+            regions.push((shape, &r.channels));
         }
-        let mut pixels = vec![0; size];
-        let mut offset = 0;
-        for (shape, count, parts) in regions {
+        let mut pixels = Vec::with_capacity(size / 4);
+        for (shape, parts) in regions {
             let mut buffers = Vec::new();
             for &(_, _, from, to) in parts {
                 buffers.push(file.data(from, to)?);
@@ -86,12 +85,10 @@ pub fn decode(
                     data,
                 })
                 .collect();
-            shape
-                .decode(&channels, &mut pixels[offset..offset + count])
-                .context("DataError")?;
-            offset += count;
+            shape.append(&channels, &mut pixels).context("DataError")?;
         }
-        Ok(pixels)
+        ensure!(pixels.len() == size / 4, "DataError");
+        Ok(pixels.into_flattened())
     };
     if let Some(id) = req.snapshot.as_deref() {
         snapshots.inspect(id, read)
