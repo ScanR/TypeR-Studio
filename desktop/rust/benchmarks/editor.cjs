@@ -107,6 +107,19 @@ async function measure(name,task,index) {
        Math.abs(img.previewInk-ref.previewInk)>ref.previewInk*.00002||
        ((k==="normal"||k==="multiply")&&img.digest!==ref.digest))throw Error("Blended page changed for "+k);
   }
+  const patches=totals.filter(o=>o.task==="localLayers"&&o.result);
+  for(const sample of patches){
+    const same=patches.find(o=>o.name===sample.name).result;
+    let count=0;
+    for(const [name,ref]of Object.entries(patches[0].result)){
+      const row=sample.result[name];
+      count+=row.count;
+      if(row.digest!==same[name].digest||row.count!==ref.count||
+         Math.abs(row.ink-ref.ink)>ref.ink*.00002||Math.abs(row.energy-ref.energy)>ref.energy*.00001)
+        throw Error("Local layer preview changed for "+name);
+    }
+    if(count!==210)throw Error("Incomplete local layer previews");
+  }
   const bounds=totals.filter(o=>o.task==="bounds"&&o.result).map(o=>o.result);
   for(const sample of bounds)for(const [kind,row]of Object.entries(sample)){
     if(!row.extents||row.extents!==bounds[0][kind].extents)throw Error("Transform handles differ for "+kind);

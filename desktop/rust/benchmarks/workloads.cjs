@@ -217,6 +217,7 @@ module.exports={
   screen:require("./screen.cjs"),
   paragraph:require("./paragraph.cjs"),
   layers:require("./layers.cjs"),
+  localLayers:require("./local-layers.cjs"),
   bounds:require("./bounds.cjs"),
   imported:require("./import-layers.cjs"),
   decoded:require("./decoded.cjs"),
