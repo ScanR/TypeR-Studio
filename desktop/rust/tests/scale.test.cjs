@@ -156,6 +156,50 @@ test("Image Size and screentone display",async t=>{
     });
     assert.deepEqual(result,[]);
   });
+  await t.test("The Rust and web detectors agree on fractional greys at all three thresholds",async t=>{
+    const report=await app.evaluate(async()=>{
+      const list=[];
+      for(const scalar of [true,false]){
+        const bytes=await __typerTestCall("raster",{scalar});
+        if(WebAssembly.validate(bytes))list.push(new WebAssembly.Instance(await WebAssembly.compile(bytes),{math:Math}).exports);
+      }
+      const D=TypeRDesktop,prior=D.screenDetector;
+      const results=[0,0];
+      try{
+        D.screenDetector=null;
+        const w=29,h=15;
+        const page=()=>{
+          const data=new Uint8ClampedArray(w*h*4);
+          return {width:w,height:h,data,getContext:()=>({getImageData:()=>({data})})};
+        };
+        const a=page(),b=page();
+        for(let base=16;base<=188;base+=4)for(let red=0;red<9;red++)for(let pattern=0;pattern<5;pattern++){
+          for(let i=0;i<w*h;i++){
+            const cx=i%w,cy=i/w|0;
+            const on=(cx+cy)%3===1;
+            const value=base+(pattern===1&&on?12:pattern===3&&on?1:0);
+            const test=pattern===0?value+12:pattern===1?base+22:pattern===2?base+(on?24:-8):
+              pattern===3?value+12:base+(on?-10:10);
+            a.data.set([value+red,value,value+2,255],i*4);
+            b.data.set([test+red,test,test+2,255],i*4);
+          }
+          const expect=+TypeRScreentones(a,b);
+          for(const api of list){
+            const one=api.plane(0,w*h),two=api.plane(1,w*h);
+            new Uint8Array(api.memory.buffer,one,w*h*4).set(a.data);
+            new Uint8Array(api.memory.buffer,two,w*h*4).set(b.data);
+            const got=api.screen_detect(w,h);
+            if(got!==expect)throw Error([base,red,pattern,expect,got]);
+          }
+          results[expect]++;
+        }
+        return {kernels:list.length,results};
+      }finally{D.screenDetector=prior;}
+    });
+    t.diagnostic(JSON.stringify(report));
+    assert.ok(report.kernels>=1);
+    assert.ok(report.results.every(n=>n>0));
+  });
   for(const [w,h]of [[28,12],[13,256],[28,19],[72,79],[113,291],[533,487],[1369,1057]]){
     await t.test("Manual screen, dots, gradients and borders at "+w+" × "+h,async()=>{
       const result=await app.evaluate(({w,h})=>{
@@ -261,7 +305,7 @@ test("The two screentone samples share one readback without changing colour or a
 });
 
 test("The first small view reuses only the screentone levels it displays",
-  {skip:process.platform!=="darwin"},async t=>{
+  {skip:process.platform==="win32"},async t=>{
   const work=workspace(),app=await launch(work);
   t.after(async()=>{try{await app.close();}finally{work.remove();}});
   const report=await app.evaluate(async()=>{
