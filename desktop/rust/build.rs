@@ -107,7 +107,9 @@ fn main() {
                 cargo.args(["--features", "typer-glyphs/color"]);
             }
         }
-        let stack = "-Clink-arg=-zstack-size=262144";
+        // Omit fixed-width padding for resolved WebAssembly relocations.
+        // The production renderer modules have no debug offsets to keep.
+        let stack = "-Clink-arg=-zstack-size=262144 -Clink-arg=--compress-relocations";
         let flags = if simd {
             format!("{stack} -Ctarget-feature=+simd128")
         } else {
