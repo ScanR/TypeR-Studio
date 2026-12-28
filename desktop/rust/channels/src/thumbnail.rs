@@ -74,6 +74,69 @@ impl Axis {
         })
     }
 }
+// Native PSD previews must reproduce the result of reading an RGBA
+// canvas back from WebKit. Uniform alpha is common even within a mixed
+// page. Check all four samples while adding the row, no extra pass.
+#[cfg(all(target_os = "macos", target_arch = "aarch64", target_feature = "neon"))]
+#[inline]
+fn uniform<const N: usize>(pixels: &[[u8; N]]) -> Option<[u32; 4]> {
+    if N != 4 || pixels.len() < 8 {
+        return None;
+    }
+    let k = pixels[0][3];
+    if pixels[pixels.len() - 1][3] != k || pixels[pixels.len() / 2][3] != k {
+        return None;
+    }
+    let a = u32::from(k);
+    let scale = RECIPROCAL[k as usize];
+    let (blocks, tail) = pixels.as_chunks::<4>();
+    use core::arch::aarch64::*;
+    // SAFETY: NEON is enabled for this target. Each block contains
+    // exactly four contiguous [u8;4] pixels. vld1q_u8 allows unaligned
+    // reads and vst1q_u32 writes exactly the four lanes of the result.
+    let mut sum = [0_u32; 4];
+    unsafe {
+        let mut low = vdupq_n_u32(0);
+        let mut high = low;
+        for block in blocks {
+            let packed = vld1q_u8(block.as_ptr().cast());
+            let alpha = vshrq_n_u32(vreinterpretq_u32_u8(packed), 24);
+            if vmaxvq_u32(veorq_u32(alpha, vdupq_n_u32(a))) != 0 {
+                return None;
+            }
+            let lift = |bytes| {
+                if k == 255 {
+                    return bytes;
+                }
+                // As in recovered(), use exact rounded division by 255.
+                let t = vaddq_u16(vmulq_n_u16(bytes, k.into()), vdupq_n_u16(128));
+                let digit = vshrq_n_u16(vaddq_u16(t, vshrq_n_u16(t, 8)), 8);
+                let straight = |v| vmovn_u32(vrshrq_n_u32(vmulq_n_u32(vmovl_u16(v), scale), 23));
+                vcombine_u16(
+                    straight(vget_low_u16(digit)),
+                    straight(vget_high_u16(digit)),
+                )
+            };
+            let pair = vaddq_u16(
+                lift(vmovl_u8(vget_low_u8(packed))),
+                lift(vmovl_high_u8(packed)),
+            );
+            low = vaddw_u16(low, vget_low_u16(pair));
+            high = vaddw_high_u16(high, pair);
+        }
+        vst1q_u32(sum.as_mut_ptr(), vaddq_u32(low, high));
+    }
+    for p in tail {
+        if p[3] != k {
+            return None;
+        }
+        for c in 0..3 {
+            sum[c] += recovered(u32::from(p[c]), a, scale);
+        }
+    }
+    Some([sum[0] * a, sum[1] * a, sum[2] * a, pixels.len() as u32 * a])
+}
+
 #[derive(Clone, Copy, Default)]
 struct Cell([u64; 4]);
 impl Cell {
@@ -103,6 +166,11 @@ impl Cell {
             return [v, v, v, pixels.len() as u32 * 255];
         }
         let mut sum = [0_u32; 4];
+        #[cfg(all(target_os = "macos", target_arch = "aarch64", target_feature = "neon"))]
+        if DISPLAY && let Some(s) = uniform(pixels) {
+            return s;
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64", target_feature = "neon")))]
         if DISPLAY && let Some(first) = pixels.first() {
             // Large contiguous areas usually have one opacity. Hoist
             // the reciprocal and let the compiler vectorize the row.
@@ -348,6 +416,42 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn same_alpha_interior_has_exact_coverage_even_across_short_tails() {
+        for a in 0..=255_u8 {
+            let mut row: Vec<_> = (0..=255_u8)
+                .map(|i| [i, i.wrapping_mul(151), 255 - i, a])
+                .collect();
+            let check = |row: &[Pixel]| {
+                let mut expected = [0_u32; 4];
+                for &[r, g, b, a] in row {
+                    let alpha = u32::from(a);
+                    for (dst, src) in expected.iter_mut().zip([r, g, b]) {
+                        let p = (u32::from(src) * alpha + 127) / 255;
+                        let straight = (p * 255 + alpha / 2).checked_div(alpha).unwrap_or_default();
+                        *dst += straight * alpha;
+                    }
+                    expected[3] += alpha;
+                }
+                assert_eq!(Cell::sum::<4, true>(row), expected, "{a} {}", row.len());
+            };
+            for n in [0, 1, 2, 3, 7, 8, 9, 10, 11, 15, 16, 17, 255, 256] {
+                check(&row[..n]);
+            }
+            // A single different alpha can occur anywhere, including in
+            // the unsampled tail after a long, seemingly uniform stretch.
+            for index in 0..35 {
+                row[index][3] = a.wrapping_add(1);
+                check(&row[..35]);
+                row[index][3] = a;
+            }
+        }
+        let white = vec![[255; 4]; 60000];
+        assert_eq!(
+            Cell::sum::<4, true>(&white),
+            [3_901_500_000, 3_901_500_000, 3_901_500_000, 15_300_000]
+        );
     }
     #[test]
     fn flattened_thumbnails_preserve_originals_and_match_canvas_readback() {
