@@ -58,6 +58,16 @@ fn byte(n: f64) -> u8 {
     n.round_ties_even() as u8
 }
 
+// Fully transparent pixels contribute nothing to either neighbourhood.
+// Their hidden RGB is preserved even if the visible artwork is grayscale.
+fn grayscale(pixels: &[u8]) -> bool {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|&[r, g, b, a]| a == 0 || (r == g && g == b))
+}
+
 impl<'a> Image<'a> {
     pub fn new(
         width: usize,
@@ -90,6 +100,70 @@ impl<'a> Image<'a> {
             Median { radius, threshold } if (1..=32).contains(&radius) => {
                 median::filter(self, &mut out, radius, threshold)
             }
+            Subject { tolerance } if (0.0..=255.).contains(&tolerance) => {
+                subject::remove_background(self, &mut out, tolerance);
+                return Ok(out);
+            }
+            Deform(map) => {
+                deform::render(self, &mut out, map)?;
+                return Ok(out);
+            }
+            local => {
+                let channel = matches!(local, Channel { .. });
+                local.edit(self.width, self.height, &mut out)?;
+                if channel {
+                    return Ok(out);
+                }
+            }
+        }
+        if let Some(mask) = self.mask {
+            out.par_chunks_mut(16384)
+                .zip(self.pixels.par_chunks(16384))
+                .zip(mask.par_chunks(16384))
+                .for_each(|((dst, src), mask)| {
+                    for ((px, old), m) in dst
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src.as_chunks::<4>().0)
+                        .zip(mask.as_chunks::<4>().0)
+                    {
+                        if m[3] == 255 {
+                            continue;
+                        }
+                        let a = m[3] as f64 / 255.;
+                        for k in 0..3 {
+                            px[k] = byte(old[k] as f64 + (px[k] as f64 - old[k] as f64) * a);
+                        }
+                    }
+                });
+        }
+        Ok(out)
+    }
+}
+
+impl Filter<'_> {
+    /// Reuse an incoming page when the operation can complete without
+    /// consulting a second copy of the original pixels.
+    pub fn apply_owned(
+        self,
+        width: usize,
+        height: usize,
+        mut pixels: Vec<u8>,
+    ) -> Result<Vec<u8>, &'static str> {
+        let image = Image::new(width, height, &pixels, None)?;
+        match self {
+            Self::Channel { .. } | Self::Noise { .. } | Self::Unsharp { .. } => {
+                self.edit(width, height, &mut pixels)?;
+                Ok(pixels)
+            }
+            _ => image.apply(self),
+        }
+    }
+
+    fn edit(self, width: usize, height: usize, out: &mut [u8]) -> Result<(), &'static str> {
+        use Filter::*;
+        match self {
             Unsharp {
                 radius,
                 threshold,
@@ -98,7 +172,7 @@ impl<'a> Image<'a> {
                 && strength.is_finite()
                 && threshold.is_finite() =>
             {
-                blur::unsharp(self, &mut out, radius, threshold, strength);
+                blur::unsharp(width, height, out, radius, threshold, strength);
             }
             Noise {
                 strength,
@@ -138,40 +212,9 @@ impl<'a> Image<'a> {
                         p[3] = byte(if inverse { 255. - value } else { value });
                     }
                 });
-                return Ok(out);
-            }
-            Subject { tolerance } if (0.0..=255.).contains(&tolerance) => {
-                subject::remove_background(self, &mut out, tolerance);
-                return Ok(out);
-            }
-            Deform(map) => {
-                deform::render(self, &mut out, map)?;
-                return Ok(out);
             }
             _ => return Err("Invalid filter options"),
         }
-        if let Some(mask) = self.mask {
-            out.par_chunks_mut(16384)
-                .zip(self.pixels.par_chunks(16384))
-                .zip(mask.par_chunks(16384))
-                .for_each(|((dst, src), mask)| {
-                    for ((px, old), m) in dst
-                        .as_chunks_mut::<4>()
-                        .0
-                        .iter_mut()
-                        .zip(src.as_chunks::<4>().0)
-                        .zip(mask.as_chunks::<4>().0)
-                    {
-                        if m[3] == 255 {
-                            continue;
-                        }
-                        let a = m[3] as f64 / 255.;
-                        for k in 0..3 {
-                            px[k] = byte(old[k] as f64 + (px[k] as f64 - old[k] as f64) * a);
-                        }
-                    }
-                });
-        }
-        Ok(out)
+        Ok(())
     }
 }

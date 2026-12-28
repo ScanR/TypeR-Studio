@@ -24,10 +24,19 @@ test("Native image filters vs shipping worker",async t=>{
       worker.onerror=e=>reject(Error(e.message));
       worker.postMessage(payload);
     });
-    window.compareNative=async(mode,v,dims)=>{
+    window.compareNative=async(mode,v,dims,kind="rgba")=>{
       let bytes=0;
       for(const [w,h] of dims){
         const pixels=image(w,h);
+        if(kind!=="rgba"){
+          const p=pixels.data;
+          for(let i=0;i<p.length;i+=4){
+            if(kind==="scan"||kind==="photo")p[i+3]=255;
+            if(kind==="faded")p[i+3]=119;
+            // Transparent pixels can contain arbitrary hidden colours.
+            if(kind!=="photo"&&p[i+3])p[i+1]=p[i+2]=p[i];
+          }
+        }
         if(mode==="subject" && w>20) {
           pixels.data.fill(255);
           for(let x=3;x<w-3;x++)for(let y=3;y<h-3;y++){
@@ -70,6 +79,48 @@ test("Native image filters vs shipping worker",async t=>{
       assert.equal(count,(1+11+6+17*19+91*126)*8);
     });
   }
+  for(const kind of ["scan","photo","faded","ink"])await t.test("Unsharp, median and dust on "+kind,async()=>{
+    const bytes=await page.evaluate(async kind=>{
+      let n=0;
+      for(const [mode,v] of [
+        ["sharp",{radius:0.2,threshold:0,strength:500}],
+        ["sharp",{radius:6,threshold:19,strength:121}],
+        ["median",{radius:7}],["dust",{radius:4,threshold:17}]
+      ])n+=await window.compareNative(mode,v,[[9,1],[1,19],[91,126]],kind);
+      return n;
+    },kind);
+    assert.equal(bytes,(9+19+91*126)*4*8);
+  });
+  await t.test("Filter workers transfer only the requested buffers and snapshot the others",async()=>{
+    const report=await page.evaluate(async()=>{
+      const results=[];
+      for(const method of ["array","options","copy"]){
+        const pixels=new ImageData(317,209),mask=new ImageData(317,209);
+        for(let i=0;i<pixels.data.length;i++){
+          pixels.data[i]=i%4===3?255:i*17%256;
+          mask.data[i]=i%256;
+        }
+        const payload={mode:"sharp",v:{radius:1.75,threshold:0,strength:170},pixels,mask};
+        const ref=await TypeRDesktop.filter(payload);
+        const worker=TypeRDesktop.createFilterWorker();
+        const result=new Promise((resolve,reject)=>{
+          worker.onmessage=e=>resolve(e.data);
+          worker.onerror=reject;
+          const transfer=[pixels.data.buffer,mask.data.buffer];
+          worker.postMessage(payload,method==="array"?transfer:method==="options"?{transfer}:undefined);
+        });
+        const copied=method==="copy";
+        const size=copied?pixels.width*pixels.height*4:0;
+        const transferred=pixels.data.byteLength===size&&mask.data.byteLength===size;
+        if(copied){pixels.data.fill(0);mask.data.fill(0);}
+        const actual=await result;
+        worker.terminate();
+        results.push([transferred,ref.data.findIndex((v,i)=>actual.data[i]!==v)]);
+      }
+      return results;
+    });
+    assert.deepEqual(report,[[true,-1],[true,-1],[true,-1]]);
+  });
   await t.test("Noise preserves alpha, transparent pixels, masks and monochrome",async()=>{
     assert.deepEqual(await page.evaluate(async()=>{
       const pixels=new ImageData(512,200),mask=new ImageData(512,200);

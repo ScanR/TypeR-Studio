@@ -21,8 +21,17 @@ desktop.filter=async ({mode,v,pixels,mask},signal)=>{
 desktop.createFilterWorker=()=>{
   const controller=new AbortController();
   return {
-    postMessage(data){
-      desktop.filter(data,controller.signal).then(result=>{
+    postMessage(data,options){
+      // Fetch synchronously takes its own copy of the input bytes. Once
+      // it has done so, honour the caller's transfer list just like the
+      // web worker, instead of keeping a second page until a later GC.
+      const request=desktop.filter(data,controller.signal);
+      const transfer=Array.isArray(options)?options:options?.transfer;
+      if(transfer?.length){
+        try{structuredClone(null,{transfer});}
+        catch(error){request.catch(()=>{});throw error;}
+      }
+      request.then(result=>{
         if (!controller.signal.aborted) this.onmessage?.({data:result});
       },error=>{if (!controller.signal.aborted) this.onerror?.(error);});
     },

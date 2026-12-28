@@ -374,7 +374,7 @@ impl Studio {
                     None => Value::Null,
                 }
             }
-            "engine/filter" => return Ok(Output::Bytes(crate::engine::filter(args, body)?)),
+            "engine/filter" => return Ok(Output::Bytes(crate::engine::filter(args, bytes)?)),
             "tiff" => return Ok(Output::Bytes(crate::tiff::decode(&self.files, args, body)?)),
             "zip/package" => return crate::archive::package::request(&self.files, args, body),
             "zip/index" => crate::archive::index(&self.files, args)?,

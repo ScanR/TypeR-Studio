@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use typer_engine::{Filter, Image, Transform};
 
-pub fn filter(meta: &Value, body: &[u8]) -> Result<Vec<u8>> {
+pub fn filter(meta: &Value, mut body: Vec<u8>) -> Result<Vec<u8>> {
     let w = meta["width"].as_u64().context("width")? as usize;
     let h = meta["height"].as_u64().context("height")? as usize;
     let len = w
@@ -16,7 +16,6 @@ pub fn filter(meta: &Value, body: &[u8]) -> Result<Vec<u8>> {
     } else {
         (None, rest)
     };
-    let image = Image::new(w, h, pixels, mask).map_err(anyhow::Error::msg)?;
     let v = &meta["v"];
     let number = |key: &str| {
         v[key]
@@ -84,7 +83,14 @@ pub fn filter(meta: &Value, body: &[u8]) -> Result<Vec<u8>> {
         )?)),
         _ => bail!("Unknown filter"),
     };
-    image.apply(filter).map_err(anyhow::Error::msg)
+    if let Some(mask) = mask {
+        Image::new(w, h, pixels, Some(mask))
+            .and_then(|image| image.apply(filter))
+            .map_err(anyhow::Error::msg)
+    } else {
+        body.truncate(len);
+        filter.apply_owned(w, h, body).map_err(anyhow::Error::msg)
+    }
 }
 use crate::protocol::Output;
 use serde_json::json;
