@@ -2,7 +2,7 @@
 // List every measure where Rust does not beat Electron.
 // node benchmarks/verdict.cjs reports/suite [--all]
 // Accepts report files and folders. The exit code is 1 while one measure
-// remains slower or heavier than the reference.
+// remains slower or heavier than the reference, 2 for incomplete data.
 const fs=require("node:fs"),path=require("node:path");
 const median=list=>{
   const rows=[...list].sort((a,b)=>a-b),mid=rows.length>>1;
@@ -11,7 +11,7 @@ const median=list=>{
 // WebKit rounds performance.now() to 1 ms. A measure cannot be told apart
 // from the reference below that step, nor below 3% between two medians.
 const CLOCK=1,NOISE=1.03,MEMORY=4;
-const timed=/^(?:ms|again|alive|ready|times)$|[a-z]Ms$|^cpu(?:Open|Save|IO)?Ms$/;
+const timed=/^(?:ms|again|alive|ready|times|duration)$|[a-zA-Z0-9]Ms$/;
 const sized=/MiB$/;
 function kind(name){
   if(name==="fps")return "fps";
@@ -49,19 +49,66 @@ const STEPS=[
 const INDICATIVE=/ deltaMiB$|^editor\/\w+ cpuMs$/;
 function collect(files){
   const table=new Map(),failures=[];
+  if(!files.length)failures.push(["suite","both","No reports"]);
   for(const file of files){
-    const {samples}=JSON.parse(fs.readFileSync(file,"utf8"));
-    if(!Array.isArray(samples))continue;
+    const basename=path.basename(file,".json");
+    const {samples,suite}=JSON.parse(fs.readFileSync(file,"utf8"));
+    if(suite&&suite.status!==0)failures.push([basename,"both","Benchmark process failed"]);
+    if(!Array.isArray(samples)||!samples.some(s=>s&&!s.warmup&&s.name!=="system")){
+      failures.push([basename,"both","No measurements"]);
+      continue;
+    }
+    const pairs=new Map(),seen=new Set();
     for(const sample of samples){
-      if(sample.warmup)continue;
-      const head=[path.basename(file,".json"),sample.task,sample.type,sample.mode].filter(v=>typeof v==="string").join("/");
-      if(sample.error||sample.errors?.length){failures.push([head,sample.name,String(sample.error||sample.errors[0]).slice(0,160)]);continue;}
-      const {name,task,type,mode,index,...body}=sample;
+      if(sample?.warmup)continue;
+      const {name,task,type,mode,index,error,errors,...body}=sample||{};
+      const head=[task?"editor":basename,task,type,mode].filter(v=>typeof v==="string").join("/");
+      if(error||errors?.length)failures.push([head,name,String(error||errors[0]).slice(0,160)]);
+      if(name==="system"&&basename==="cadence")continue;
+      if(!["electron","rust"].includes(name)||!Number.isSafeInteger(index)||index<0){
+        failures.push([head,name,"Invalid runtime or run index"]);
+        continue;
+      }
+      const id=head+" #"+index;
+      if(!pairs.has(id))pairs.set(id,{index});
+      const pair=pairs.get(id);
+      if(pair[name]){
+        failures.push([id,name,"Duplicate sample"]);
+        continue;
+      }
+      const metrics=pair[name]=new Map();
+      seen.add(JSON.stringify([name,index,task||type||""]));
+      if(error||errors?.length)continue;
       leaves(body,[],null,(trail,value,measure)=>{
         const key=head+" "+trail.filter(t=>t!=="result"&&t!=="output").join(".");
-        if(!table.has(key))table.set(key,{measure,electron:[],rust:[]});
-        table.get(key)[name]?.push(value);
+        metrics.set(key,{value,measure});
       });
+      if(!metrics.size)failures.push([id,name,"No numeric measurements"]);
+    }
+    if(suite){
+      for(const scenario of suite.cases)for(let i=0;i<suite.iterations;i++)for(const runtime of ["electron","rust"]){
+        if(!seen.has(JSON.stringify([runtime,i,scenario])))
+          failures.push([basename+(scenario?"/"+scenario:"")+" #"+i,runtime,"Missing run"]);
+      }
+    }
+    for(const [id,pair]of pairs){
+      const {electron,rust}=pair;
+      if(!electron||!rust){
+        failures.push([id,electron?"rust":"electron","Missing paired sample"]);
+        continue;
+      }
+      if(!electron.size||!rust.size)continue;
+      for(const key of new Set([...electron.keys(),...rust.keys()])){
+        const e=electron.get(key),r=rust.get(key);
+        if(!e||!r){
+          failures.push([key+" #"+pair.index,e?"rust":"electron","Missing measurement"]);
+          continue;
+        }
+        if(!table.has(key))table.set(key,{measure:e.measure,electron:[],rust:[]});
+        const entry=table.get(key);
+        entry.electron.push(e.value);
+        entry.rust.push(r.value);
+      }
     }
   }
   return {table,failures};
@@ -73,7 +120,8 @@ function judge(table){
     const e=median(electron),r=median(rust);
     const slack=measure==="ms"?CLOCK:measure==="MiB"?MEMORY:0;
     const worse=measure==="fps"?r<e/NOISE:r>e*NOISE&&r-e>slack;
-    rows.push({key,measure,electron:e,rust:r,ratio:e?r/e:r?Infinity:1,worse,indicative:INDICATIVE.test(key),
+    const better=measure==="fps"?e<r/NOISE:e>r*NOISE&&e-r>slack;
+    rows.push({key,measure,electron:e,rust:r,ratio:e?r/e:r?Infinity:1,worse,better,indicative:INDICATIVE.test(key),
       runs:Math.min(electron.length,rust.length)});
   }
   const byKey=new Map(rows.map(row=>[row.key,row]));
@@ -92,11 +140,12 @@ if(require.main===module){
     fs.readdirSync(entry).filter(f=>f.endsWith(".json")).sort().map(f=>path.join(entry,f)):[entry]);
   const {table,failures}=collect(files),rows=judge(table);
   const show=rows.filter(r=>all||r.worse).sort((a,b)=>a.indicative-b.indicative||b.ratio-a.ratio);
-  const fmt=v=>v>=100?v.toFixed(0):v.toFixed(1);
-  for(const row of show)console.log([!row.worse?"+":row.indicative?"~":"-",row.key,fmt(row.electron)+" → "+fmt(row.rust)+" "+row.measure,"×"+row.ratio.toFixed(2)].join("  "));
+  const fmt=v=>v===0?"0":v<.1?v.toPrecision(2):v.toFixed(v>=100?0:v<1?2:1);
+  for(const row of show)console.log([row.better?"+":!row.worse?"=":row.indicative?"~":"-",row.key,fmt(row.electron)+" → "+fmt(row.rust)+" "+row.measure,"×"+row.ratio.toFixed(2)].join("  "));
   for(const [head,name,text]of failures)console.log("!  "+head+"  "+name+"  "+text);
-  const main=rows.filter(r=>!r.indicative),worse=main.filter(r=>r.worse).length;
-  console.log(main.length+" measures, "+(main.length-worse)+" at least as good, "+worse+" behind, "+failures.length+" failed runs");
+  const main=rows.filter(r=>!r.indicative),worse=main.filter(r=>r.worse).length,better=main.filter(r=>r.better).length;
+  console.log(main.length+" measures, "+better+" ahead, "+(main.length-worse-better)+" within tolerance, "+worse+" behind, "+failures.length+" errors");
   console.log("~ steps of an operation that is ahead as a whole, and indicative totals");
-  if(worse||failures.length)process.exitCode=1;
+  if(failures.length)process.exitCode=2;
+  else if(worse)process.exitCode=1;
 }

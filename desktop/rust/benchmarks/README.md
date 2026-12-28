@@ -23,9 +23,17 @@ node benchmarks/suite.cjs 3 reports/suite
 node benchmarks/verdict.cjs reports/suite --all
 ```
 
-`verdict.cjs` compare les médianes. Un écart est signalé au-delà de 3 % et d’une milliseconde (la résolution de l’horloge de WebKit), ou de 4 Mio. Une étape d’une opération plus longue est marquée `~` quand l’opération entière est devant. C’est aussi le cas de `deltaMiB`, déjà compris dans le pic, et du temps processeur des scénarios de `editor.cjs`, qui contient la fabrication de leurs images. Laisser l’écran allumé pendant toute la durée.
+`verdict.cjs` compare les médianes de chaque indicateur, y compris les p50 et p95 des interactions. Un gain (`+`) ou un retard (`-`) doit dépasser 3 % et, pour les durées, une milliseconde (la résolution de l’horloge de WebKit). Pour la mémoire, l’écart doit dépasser 3 % et 4 Mio. Les résultats dans cette marge (`=`) sont comptés séparément. Une étape plus lente est marquée `~` quand l’opération entière reste dans la marge ou gagne du temps. Le supplément de mémoire `deltaMiB`, déjà compris dans le pic, et le temps processeur des scénarios de `editor.cjs`, qui inclut la fabrication des images, sont aussi indicatifs.
 
-Lancer les mesures en série. Garder la même résolution, le même facteur d’échelle et le même mode d’alimentation. Ne pas exécuter d’autre build ou d’essai graphique pendant les relevés. Le premier argument est le nombre de répétitions par application. Le deuxième est le fichier de résultats.
+La commande renvoie 0 si aucune mesure principale ne recule, 1 si au moins une recule et 2 en cas de comparaison incomplète. Les deux applications doivent fournir les mêmes mesures à chaque passage. La suite vérifie aussi le nombre de répétitions par scénario et les codes de sortie des processus. Elle ne relit que les rapports du lancement en cours, même si le dossier en contient d’autres.
+
+On peut limiter la comparaison aux filtres sur une photo couleur, une page grise et une page encrée. Chaque essai vérifie l’empreinte des cinq images produites.
+
+```sh
+node benchmarks/suite.cjs 3 reports/filters filters grayFilters inkFilters
+```
+
+Laisser l’écran allumé pendant toute la durée. Lancer les mesures en série. Garder la même résolution, le même facteur d’échelle et le même mode d’alimentation. Ne pas exécuter d’autre build ou d’essai graphique pendant les relevés. Le premier argument est le nombre de répétitions par application. Le deuxième est le fichier de résultats.
 
 ```sh
 node benchmarks/launch.cjs 15 reports/launch.json

@@ -119,8 +119,16 @@ async function measure(name,task,index) {
       throw Error("Feathered region changed");
     }
   }
-  for(const task of ["packets","metadata","revisions","links","script","manual","frames","edits","actions","history","drop","folders","smart","contrast","vectors","upscaled","upscaler","channels","spreads","textblock","asian","vision","pen","hyphen","paragraph","screen","stylus","catalog","hit","materials","layout","paper","ground","stencil","levels","fixer","filters","composite","blur","tones","detail","selection","patch","inpaint","healing","warp","align","bubbles","paint","styles","lettering","detection","range","rings","rooms","clean","outline"]){
-    const unique=new Set(totals.filter(o=>o.task===task&&o.result).map(o=>!["smart","filters","composite","blur","paint","styles","range","clean"].includes(task)?o.result.hash:Object.keys(o.result).sort().map(key=>o.result[key].hash).join()));
+  const grouped=new Set(["smart","filters","grayFilters","inkFilters","composite","blur","paint","styles","range","clean"]);
+  for(const task of ["packets","metadata","revisions","links","script","manual","frames","edits","actions","history","drop","folders","smart","contrast","vectors","upscaled","upscaler","channels","spreads","textblock","asian","vision","pen","hyphen","paragraph","screen","stylus","catalog","hit","materials","layout","paper","ground","stencil","levels","fixer","filters","grayFilters","inkFilters","composite","blur","tones","detail","selection","patch","inpaint","healing","warp","align","bubbles","paint","styles","lettering","detection","range","rings","rooms","clean","outline"]){
+    const unique=new Set(totals.filter(o=>o.task===task&&o.result).map(({result})=>{
+      const keys=grouped.has(task)?Object.keys(result).sort():[""];
+      return JSON.stringify(keys.map(key=>{
+        const hash=(key?result[key]:result).hash;
+        if(hash==null||hash==="")throw Error("Missing fingerprint in "+task+" "+key);
+        return [key,hash];
+      }));
+    }));
     if(unique.size>1)throw Error("Pixel mismatch in "+task);
   }
 })().catch(err=>{console.error(err);process.exitCode=1;});

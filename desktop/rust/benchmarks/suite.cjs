@@ -1,24 +1,53 @@
 "use strict";
-// Run every comparison in series, then list the measures still behind.
+// Compare complete, paired reports from this invocation, in series.
 // node benchmarks/suite.cjs 5 reports/suite [name...]
 const {spawnSync}=require("node:child_process");
 const fs=require("node:fs"),path=require("node:path");
 const root=path.resolve(__dirname,"..");
-const runs=String(Number(process.argv[2]||3));
-const out=path.resolve(process.argv[3]||"reports/suite");
-const jobs={
-  launch:["launch",String(Number(runs)*2+1)],cadence:["cadence",runs],chapter:["chapter",runs],
-  open:["open",runs],pictures:["pictures",runs],scan:["scan",runs],save:["save",runs],
-  batch:["batch",runs],archive:["archive",runs],rar:["archive",runs,"--rar"],session:["session",runs],
-  editor:["editor",runs]
-};
-const wanted=process.argv.length>4?process.argv.slice(4):Object.keys(jobs);
-fs.mkdirSync(out,{recursive:true});
-for(const name of wanted){
-  const [script,count,...extra]=jobs[name]||["editor",runs,name];
-  const begun=Date.now();
-  const {status}=spawnSync(process.execPath,[path.join(__dirname,script+".cjs"),count,path.join(out,name+".json"),...extra],
-    {cwd:root,stdio:["ignore",fs.openSync(path.join(out,name+".log"),"w"),"inherit"]});
-  console.log(name,status===0?"ok":"failed",Math.round((Date.now()-begun)/1000)+" s");
+function runSuite([count="3",directory="reports/suite",...names],run=spawnSync){
+  const runs=Number(count),out=path.resolve(directory);
+  if(!Number.isSafeInteger(runs)||runs<1)throw Error("Use a positive run count");
+  const jobs=["launch","cadence","chapter","open","pictures","scan","save","batch","archive","rar","session","editor"];
+  const wanted=names.length?[...new Set(names)]:jobs;
+  const workloads=Object.keys(require("./workloads.cjs"));
+  for(const name of wanted)if(!jobs.includes(name)&&!workloads.includes(name))throw Error("Unknown benchmark "+name);
+  fs.mkdirSync(out,{recursive:true});
+  // A killed process may leave a partial report, or none at all. Never
+  // substitute an old file, even when reusing the same output directory.
+  const temp=fs.mkdtempSync(path.join(out,".run-"));
+  const files=[];
+  let failed=false;
+  for(const name of wanted){
+    const single=!jobs.includes(name);
+    if(single&&wanted.includes("editor"))continue;
+    const script=single?"editor":name==="rar"?"archive":name;
+    const iterations=name==="launch"?2*runs+1:runs;
+    const extra=single?[name]:name==="rar"?["--rar"]:[];
+    const file=path.join(temp,name+".json");
+    const start=Date.now(),log=fs.openSync(path.join(out,name+".log"),"w");
+    let status;
+    try{
+      const result=run(process.execPath,[path.join(__dirname,script+".cjs"),String(iterations),file,...extra],
+        {cwd:root,stdio:["ignore",log,"inherit"]});
+      if(result.error)console.error(result.error.message);
+      status=result.status;
+    }finally{fs.closeSync(log);}
+    const ok=status===0&&fs.existsSync(file);
+    console.log(name,ok?"ok":"failed",Math.round((Date.now()-start)/1000)+" s");
+    failed ||= !ok;
+    if(!fs.existsSync(file))continue;
+    const data=JSON.parse(fs.readFileSync(file,"utf8"));
+    const cases=single?[name]:name==="editor"?workloads:name==="save"?["color","mono","gray"]:[""];
+    data.suite={iterations,cases,status};
+    fs.writeFileSync(file,JSON.stringify(data,null,2)+"\n");
+    const destination=path.join(out,name+".json");
+    fs.renameSync(file,destination);
+    files.push(destination);
+  }
+  fs.rmdirSync(temp);
+  if(!files.length)return 2;
+  const verdict=run(process.execPath,[path.join(__dirname,"verdict.cjs"),...files],{cwd:root,stdio:"inherit"});
+  return failed?2:verdict.status??2;
 }
-process.exitCode=spawnSync(process.execPath,[path.join(__dirname,"verdict.cjs"),out],{cwd:root,stdio:"inherit"}).status;
+module.exports={runSuite};
+if(require.main===module)process.exitCode=runSuite(process.argv.slice(2));

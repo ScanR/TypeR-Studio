@@ -61,7 +61,7 @@ async function detail(source,make){
   const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",result)),x=>x.toString(16).padStart(2,"0")).join("");
   return {ms,hash};
 }
-async function filters(options){
+async function filters(kind){
   const start=performance.now.bind(performance);
   const w=1600,h=2100,seed0=123461;
   let seed=seed0;
@@ -69,6 +69,13 @@ async function filters(options){
   for(let i=0;i<pixels.length;i+=4){
     seed=(Math.imul(seed,1664525)+1013904223)>>>0;
     pixels[i]=seed&255;pixels[i+1]=seed>>>12&255;pixels[i+2]=seed>>>24;pixels[i+3]=255;
+  }
+  // The unsharp and median kernels have separate paths for grayscale
+  // pages. Exercise both a dense screentone and ink with white margins.
+  if(kind)for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const i=4*(y*w+x);
+    const value=kind==="ink"&&(x%73>=19||y%103>=47)?255:pixels[i];
+    pixels[i]=pixels[i+1]=pixels[i+2]=value;
   }
   const output={};
   for(const [mode,v] of [
@@ -230,7 +237,8 @@ module.exports={
   perspective:"("+require("./perspective.cjs")+")("+require("../tests/perspective-fixture.cjs")+")",
   fixer:"("+require("./fixer.cjs")+")()",
   levels:"("+require("./levels.cjs")+")("+require("../tests/levels-fixture.cjs")+")",
-  filters:"("+filters+")()",export:"("+exporting+")()",fonts:"("+fonts+")()",
+  filters:"("+filters+")()",grayFilters:"("+filters+")('gray')",inkFilters:"("+filters+")('ink')",
+  export:"("+exporting+")()",fonts:"("+fonts+")()",
   detail:"("+detail+")("+JSON.stringify(extract("web/photoshop.js","  const matchTones =","  const restoreSolidBackgrounds ="))+","+require("../tests/detail-fixture.cjs")+")",
   tones:"("+tones+")("+JSON.stringify(toneSource)+")",
 };
