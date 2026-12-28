@@ -50,12 +50,14 @@
         (i===rows.length-1||alpha===row.alpha)&&(!i||software===(sw&&softwareBlend(row.canvas.getContext("2d"))));
     });
   }
-  function apply(image,over,row,sw){
+  function apply(image,over,row,sw,backdrop=image){
     const step=65536*4;
     const cpu=sw&&softwareBlend(row.canvas.getContext("2d"));
     const above=over.data,dst=image.data;
     for(let i=0;i<dst.length;i+=step){
-      if(!desktop.blendRgba(dst.subarray(i,i+step),above.subarray(i,i+step),row.blend,row.alpha,cpu))return false;
+      const part=dst.subarray(i,i+step);
+      const lower=backdrop===image?part:backdrop.data.subarray(i,i+step);
+      if(!desktop.blendRgba(part,above.subarray(i,i+step),row.blend,row.alpha,cpu,lower))return false;
     }
     return true;
   }
@@ -113,8 +115,9 @@
     const upper=same?retained.upper:read(last);
     const output=same?retained.output:new ImageData(w,h);
     retained=null;
-    output.data.set(base.data);
-    if(!apply(output,upper,rows[last],sw))return false;
+    // Blend directly from the saved lower pixels into each output band.
+    // Copying the entire backdrop first costs up to 16 MiB per slider tick.
+    if(!apply(output,upper,rows[last],sw,base))return false;
     const entries=rows.map(({canvas,blend,alpha})=>({ref:new WeakRef(canvas),blend,alpha,software:sw&&softwareBlend(canvas.getContext("2d"))}));
     retained={w,h,entries,lower:base,upper,output};
     used=performance.now();

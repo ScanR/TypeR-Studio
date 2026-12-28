@@ -228,7 +228,7 @@ test("An immutable Linux proof reuses its prefix and drops it before any in-plac
   const report=await app.evaluate(async()=>{
     const D=TypeRDesktop,PS=TypeRPhotoshop,w=619,h=469;
     await D.rasterReady;
-    let seed=381,checked=0;
+    let seed=381,checked=0,largest=0;
     const image=(sw=true)=>{
       const canvas=PS.newCanvas(w,h),ctx=canvas.getContext("2d",{willReadFrequently:sw});
       const data=ctx.createImageData(w,h);
@@ -257,7 +257,15 @@ test("An immutable Linux proof reuses its prefix and drops it before any in-plac
       if(area){
         ctx.putImageData(reference,0,0);
       }
-      const handled=D.paintStack(ctx,rows,false,area);
+      // Only a band should cross the JavaScript heap on an opacity
+      // change. A copy of the page here used to precede every pass.
+      let handled;
+      const write=Uint8ClampedArray.prototype.set;
+      Uint8ClampedArray.prototype.set=function(data,...args){
+        if(name==="last")largest=Math.max(largest,data.length);
+        return write.call(this,data,...args);
+      };
+      try{handled=D.paintStack(ctx,rows,false,area);}finally{Uint8ClampedArray.prototype.set=write;}
       if(!handled)throw Error("Missing proof "+name);
       const actual=ctx.getImageData(0,0,w,h).data;
       for(let i=0;i<actual.length;i++){
@@ -283,13 +291,14 @@ test("An immutable Linux proof reuses its prefix and drops it before any in-plac
     const changed=compare("changed");
     rows.reverse();
     const wrongBase=D.paintStack(ctx,rows,false);
-    return {checked,cold,warm,partial,last,earlier,changed,wrongBase};
+    return {checked,cold,warm,partial,last,earlier,changed,wrongBase,largest};
   });
   t.diagnostic(JSON.stringify(report));
   assert.equal(report.checked,619*469*4*6);
   assert.ok(report.cold>0&&report.earlier>0&&report.changed>0);
   assert.deepEqual([report.warm,report.partial,report.last],[0,0,0]);
   assert.equal(report.wrongBase,false);
+  assert.ok(report.largest>0&&report.largest<=65536*4);
   assert.deepEqual(app.problems,[]);
 });
 

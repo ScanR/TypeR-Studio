@@ -219,14 +219,14 @@ function graphicsRetry(){
 
   const effectBlends=["source-over","multiply","screen","darken","lighten","exclusion","difference","overlay","hard-light"];
   const layerBlends=effectBlends.concat("lighter","soft-light","color-burn","color-dodge","hue","saturation","color","luminosity","source-atop");
-  desktop.blendRgba=(dst,src,mode,alpha=1,software=false)=>{
+  desktop.blendRgba=(dst,src,mode,alpha=1,software=false,lower=dst)=>{
     const code=layerBlends.indexOf(mode);
-    if(code<0||src.length!==dst.length)return false;
+    if(code<0||src.length!==dst.length||lower.length!==dst.length)return false;
     const n=src.length/4,api=planes(n);
     if(!api)return false;
     const from=api.plane(0,n),to=api.plane(1,n);
     bytes(api,from,src.length).set(src);
-    bytes(api,to,dst.length).set(dst);
+    bytes(api,to,dst.length).set(lower);
     api.composite_rgba(code,Math.round(alpha*255),+software);
     dst.set(bytes(api,to,dst.length));
     return true;
