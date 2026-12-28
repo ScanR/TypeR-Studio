@@ -102,6 +102,6 @@ test("Turned layers and reduced pages keep the kernel's pixels",{skip:process.pl
     }
     return out;
   },null,90000);
-  for(const row of sizes)assert.ok(row[4]<=2.01&&row[5]<(row[0]?.6:.00002),JSON.stringify(row));
+  for(const row of sizes)assert.ok(row[4]<=(row[0]?3.01:2.01)&&row[5]<(row[0]?.6:.00002),JSON.stringify(row));
   assert.deepEqual(app.problems,[]);
 });

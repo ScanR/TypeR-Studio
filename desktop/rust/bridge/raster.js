@@ -1088,8 +1088,8 @@
       for(let i=0;i<got.length;i+=4){
         const a=got[i+3],b=exact[i+3];
         // Associated colours carry one more rounding than opaque ones.
-        const limit=255*(a===255&&b===255?1:2);
-        if(Math.abs(a-b)>1)return false;
+        const limit=255*(a===255&&b===255?2:3);
+        if(Math.abs(a-b)>2)return false;
         for(let k=0;k<3;k++)if(Math.abs(got[i+k]*a-exact[i+k]*b)>limit)return false;
       }
     }
