@@ -218,7 +218,12 @@
         port1.postMessage({buffer:bytes.buffer},[bytes.buffer]);
       }catch{port1.postMessage({});}
     };
-    return {port:port2,close:()=>port1.close()};
+    return {port:port2,close:()=>port1.close(),
+      composite:async(alpha,w,h)=>{
+        const bytes=await call("decode/psd-merged",{...ref,alpha});
+        if(bytes.byteLength!==w*h*4)throw new DOMException("Composite","DataError");
+        return {typerImage:true,typerDecoded:true,width:w,height:h,data:new Uint8ClampedArray(bytes.buffer,bytes.byteOffset,bytes.byteLength)};
+      }};
   };
   desktop.preparePsd=(psd,options,features,writer)=>{
     const mode=psd.colorMode??3;

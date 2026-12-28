@@ -201,12 +201,32 @@ test("Indexed editing of PSDs and PSBs",async t=>{
     const result=await app.evaluate(async name=>{
       const h=await benchDirectory.getFileHandle(name);
       const f=await TypeRDesktop.openSource(h);
-      const psd=await TypeRPSD.readIndexed(f,name);
-      const doc=await TypeRPhotoshop.ops.readDetached(f,name);
-      try{return [!!psd,doc.width,doc.height,!!doc.state.layers[0]?.bitmap];}
-      finally{TypeRPhotoshop.ops.dropDetached(doc);}
+      const D=TypeRDesktop,reader=D.psdReader;
+      let calls=0;
+      try{
+        D.psdReader=file=>{
+          const connection=reader(file),draw=connection.composite;
+          connection.composite=async(...args)=>{calls++;return draw(...args);};
+          return connection;
+        };
+        const psd=await TypeRPSD.readIndexed(f,name);
+        const doc=await TypeRPhotoshop.ops.readDetached(f,name);
+        try{
+          const direct=await describeSource(psd);
+          // Simulate an older bridge. The worker must still be able to
+          // decode the same original through its private message port.
+          D.psdReader=file=>{
+            const connection=reader(file);
+            delete connection.composite;
+            return connection;
+          };
+          const legacy=await describeSource(await TypeRPSD.readIndexed(f,name));
+          return {direct,legacy,details:[calls,doc.width,doc.height,!!doc.state.layers[0]?.bitmap]};
+        }finally{TypeRPhotoshop.ops.dropDetached(doc);}
+      }finally{D.psdReader=reader;}
     },name);
-    assert.deepEqual(result,[true,w,h,true]);
+    assert.deepEqual(result.details,[2,w,h,true]);
+    assert.deepEqual(result.direct,result.legacy);
   });
   await t.test("Reload releases pinned originals and a pending exclusive save",async()=>{
     const file=path.join(dir,"uncommitted.psd");

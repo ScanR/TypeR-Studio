@@ -223,7 +223,7 @@ const textTree = (nodes) => (nodes || []).filter(node => node.text || node.child
   effects: node.effects?.stroke ? { stroke: node.effects.stroke } : undefined,
   children: node.children && textTree(node.children),
 }));
-const read = async ({ buffer, textOnly, decoder, indexed }, stats) => {
+const read = async ({ buffer, textOnly, decoder, indexed, directComposite }, stats) => {
   const bytes = new Uint8Array(buffer);
   if (textOnly) {
     const psd = lib.readPsd(bytes, { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true, logMissingFeatures: false });
@@ -252,6 +252,14 @@ const read = async ({ buffer, textOnly, decoder, indexed }, stats) => {
     if (!decoder || info?.globalAlpha || info?.layersInGlobalInfo) throw Error("Composite matte");
     const names = psd.imageResources?.alphaChannelNames || [];
     const alpha = channels > (colorMode === 1 ? 1 : 3) + names.length;
+    if (directComposite && depth === 8) {
+      // Only metadata is needed here. Deliver the merged pixels once,
+      // straight from the native reader to the canvas.
+      psd.typerMergedAlpha = alpha;
+      delete psd.rawCompositeData;
+      delete psd.rawCompositeDataInfo;
+      return psd;
+    }
     const buffer = await new Promise(resolve => {
       decoder.onmessage = ({ data }) => resolve(data.buffer);
       decoder.onmessageerror = () => resolve(null);

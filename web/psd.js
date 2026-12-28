@@ -1319,7 +1319,11 @@
     const { original, buffer } = source;
     const reader = window.TypeRDesktop.psdReader(original);
     try {
-      const psd = await askWorker("read", { buffer, indexed: true, decoder: reader.port }, [buffer, reader.port]);
+      const psd = await askWorker("read", { buffer, indexed: true, decoder: reader.port, directComposite: !!reader.composite }, [buffer, reader.port]);
+      if (typeof psd.typerMergedAlpha === "boolean") {
+        psd.imageData = await reader.composite(psd.typerMergedAlpha, psd.width, psd.height);
+        delete psd.typerMergedAlpha;
+      }
       withCanvases(psd, original);
       return await read(null, name, null, false, psd);
     } catch {
