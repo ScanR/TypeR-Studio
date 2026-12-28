@@ -25,7 +25,6 @@
     gl.linkProgram(program);
     const key=name=>gl.getUniformLocation(program,name);
     let mode,opacity,software,origin,extent,straightBase,started=false;
-    const proof=desktop.proveSurface(gl);
     function ready(){
       if(gl.isContextLost())throw Error("Context lost");
       if(started)return true;
@@ -207,8 +206,7 @@
         read=next;
         gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,planes[read]);
       }
-      if(gl.isContextLost())throw Error("Incomplete frame");
-      proof(()=>{disabled=true;drop();});
+      desktop.checkSurface(gl);
       if(!rect&&rows.every(r=>r.static))snapshot=record(rows);
       return surface;
     }

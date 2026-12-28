@@ -1138,22 +1138,10 @@
     }
   };
   desktop.uploadPixels=uploadPixels;
-  // Asking WebGL for an error waits for the whole frame on the graphics
-  // process. Ask once it is certainly done. If a frame was incomplete,
-  // compute it again on the CPU and show the page anew.
-  desktop.proveSurface=gl=>{
-    const repairs=[];
-    let timer;
-    return repair=>{
-      repairs.push(repair);
-      timer ||= setTimeout(()=>{
-        timer=null;
-        const list=repairs.splice(0);
-        if(!gl.isContextLost()&&gl.getError()===gl.NO_ERROR)return;
-        for(const repair of list)try{repair();}catch(error){console.warn("TypeR GPU",error);}
-        dispatchEvent(new Event("resize"));
-      },80);
-    };
+  // The result can be saved, sampled or edited in this very event.
+  // Never publish an incomplete frame or repaint a committed layer later.
+  desktop.checkSurface=gl=>{
+    if(gl.isContextLost()||gl.getError()!==gl.NO_ERROR)throw Error("Incomplete frame");
   };
   // A full-size tilted layer can stay on the GPU. Compile on the
   // first preview and use the scalar or SIMD sampler until it is ready.
@@ -1181,7 +1169,6 @@
     }
     const whole=build(""),edge=build("#define RIM\n");
     let at,timer,texture,held="";
-    const proof=desktop.proveSurface(gl);
     function ready(){
       if(gl.isContextLost())throw Error("Lost GPU surface");
       if(at)return true;
@@ -1221,7 +1208,7 @@
       clearTimeout(timer);
       timer=setTimeout(release,2400);
     }
-    function draw(source,target,params,repair){
+    function draw(source,target,params){
       const w=target.width,h=target.height;
       if(Math.max(w,h,source.width,source.height)>limit||!ready())return false;
       open(w,h);
@@ -1236,8 +1223,8 @@
       gl.useProgram(whole);
       gl.uniform4fv(at.whole,params);
       gl.drawArrays(gl.TRIANGLES,0,3);
+      desktop.checkSurface(gl);
       target.getContext("2d").drawImage(sheet,0,0);
-      proof(repair);
       return true;
     }
     // Disjoint boxes around the four sides, one band of rows at a time.
@@ -1267,7 +1254,7 @@
     // The plain filter of WebKit is the one of the kernel, except for the
     // pixels crossed by a side, where each has its own antialiasing. Draw
     // the picture inside the graphics process and put exact sides on it.
-    function frame(source,target,params,[sx,sy,w,h],matrix,fill,repair){
+    function frame(source,target,params,[sx,sy,w,h],matrix,fill){
       const width=target.width,height=target.height,sw=source.width,sh=source.height;
       if(Math.max(width,height,sw,sh)>limit||Math.min(w,h)<48||!ready())return false;
       open(width,height);
@@ -1306,7 +1293,7 @@
             for(const [x,y,right,bottom]of boxes)ctx.drawImage(sheet,x,y,right-x,bottom-y,x,y,right-x,bottom-y);
           }
         }finally{ctx.restore();}
-        proof(repair);
+        desktop.checkSurface(gl);
         return true;
       }finally{for(const tex of bands)gl.deleteTexture(tex);}
     }
@@ -1333,9 +1320,9 @@
         if(transformer.ready()){
           const api=planes(4096),a=gpuCanvas(64,64),b=gpuCanvas(64,64);
           const ptr=api.transform_setup(64,64,0,0,64,64,.9,.2,-.2,.9,3,3,0);
-          const params=new Float32Array(api.memory.buffer,ptr,20).slice(),fail=()=>{unavailable=true;};
-          transformer.draw(a.canvas,b.canvas,params,fail);
-          transformer.frame(a.canvas,b.canvas,params,[0,0,64,64],[.9,.2,-.2,.9,3,3],undefined,fail);
+          const params=new Float32Array(api.memory.buffer,ptr,20).slice();
+          transformer.draw(a.canvas,b.canvas,params);
+          transformer.frame(a.canvas,b.canvas,params,[0,0,64,64],[.9,.2,-.2,.9,3,3]);
           // Not on a timer: any later call would wake the graphics driver.
           transformer.release();
           break;
@@ -1406,14 +1393,18 @@
           transformer?.release();
           transformer=null;
         };
-        const params=new Float32Array(api.memory.buffer,ptr,20).slice(),repair=()=>{discard();target.getContext("2d").clearRect(0,0,width,height);compute();};
+        const params=new Float32Array(api.memory.buffer,ptr,20).slice();
         try{
           // An enlargement uses the cubic filter, which only the shader has.
           // A strong reduction loses precision in the texture unit.
           const plain=!params[18]&&Math.min(params[6],params[7])>=.4&&(reduces ??= checkReduction());
-          if(plain?transformer?.frame(source,target,params,[sx,sy,w,h],[a,b,c,d,tx,ty],fill,repair):
-            transformer?.draw(source,target,params,repair))return true;
-        }catch{discard();}
+          if(plain?transformer?.frame(source,target,params,[sx,sy,w,h],[a,b,c,d,tx,ty],fill):
+            transformer?.draw(source,target,params))return true;
+        }catch{
+          discard();
+          // The interior may have been drawn before the edge pass failed.
+          target.getContext("2d").clearRect(0,0,width,height);
+        }
       }
     }
     try{return compute();}

@@ -68,6 +68,9 @@ const stack=async ({w,h,seed=221,software,large})=>{
     max=Math.max(max,peak);changed+=mismatches;total+=actual.length;
   }
   D.paintStack=swap;
+  // Don't leave a pending screen repaint of this document in the next
+  // test. A different page legitimately evicts the one retained frame.
+  ops.closeDoc(doc);
   return {active,frames,max,errors,changed,total,bad};
 };
 test("Opacity, RGB components and layer stacks",async t=>{
