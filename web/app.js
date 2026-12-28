@@ -1106,10 +1106,15 @@
   // small; changed since, it keeps what it had and is looked at again once the changes stop.
   const pageTones = new WeakMap();
   let tonesTimer = 0;
-  const tonesOf = (doc) => {
+  const tonesOf = (doc, scale) => {
     const known = pageTones.get(doc);
     if (!known) {
-      const tones = PS.toned(docCanvas);
+      // In the native editor the detector and the first small view
+      // need the same reductions. Borrow only levels the view can use.
+      // Bound the extra lifetime of the first level on large, untoned scans.
+      const share = window.TypeRDesktop?.screenDetector && scale <= 0.5 && docCanvas.width * docCanvas.height <= 16 * 1024 * 1024;
+      const displayLevel = (k) => scale * 2 ** k <= 1 ? pageAt(2 ** -k) : null;
+      const tones = PS.toned(docCanvas, share ? displayLevel : null);
       pageTones.set(doc, { tones, stale: false });
       return tones;
     }
@@ -1275,7 +1280,7 @@
     ctx.imageSmoothingEnabled = v.zoom < 2;
     // While something moves, speed: the sharp picture comes when it stops
     ctx.imageSmoothingQuality = quality;
-    const tones = v.zoom * ratio < 1 && tonesOf(doc);
+    const tones = v.zoom * ratio < 1 && tonesOf(doc, v.zoom * ratio);
     const small = tones && v.zoom * ratio <= 0.5 ? pageAt(v.zoom * ratio) : null;
     if (!tones && pageHalves.length && v.zoom * ratio < 1) pageHalves.splice(0).forEach((half) => (half.canvas.width = half.canvas.height = 0));
     const part = !small && PS.offCard(docCanvas) ? partOnScreen(doc, x, y, v.zoom, partial ? dirty : null) : null;

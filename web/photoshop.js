@@ -3179,15 +3179,18 @@
   };
   // Whether a page has screentones (see screentones.js): looked at a quarter and an eighth of its size
   // (smaller for a large page), where a screentone beats whatever its fineness
-  const toned = (source) => {
+  const toned = (source, displayLevel = null) => {
     let first = 2;
     while ((source.width * source.height) / 4 ** first > 1.5e6) first++;
     let from = source;
+    let owned = false;
     let found = false;
     for (let k = 1; k <= first + 1 && !found && from.width >= 24 && from.height >= 24; k++) {
-      const half = newCanvas(from.width / 2, from.height / 2);
-      halve(from, half);
-      if (from !== source) from.width = from.height = 0;
+      const shared = typeof displayLevel === "function" && displayLevel(k);
+      const half = shared || newCanvas(from.width / 2, from.height / 2);
+      if (!shared) halve(from, half);
+      if (owned) from.width = from.height = 0;
+      owned = !shared;
       from = half;
       if (k < first) continue;
       const detected = window.TypeRDesktop?.screenDetector?.(half, source, true);
@@ -3202,7 +3205,7 @@
       found = window.TypeRScreentones(half, plain);
       plain.width = plain.height = 0;
     }
-    if (from !== source) from.width = from.height = 0;
+    if (owned) from.width = from.height = 0;
     return found;
   };
   // `source` made `width` × `height` (smaller): halved while it stays as large, then drawn

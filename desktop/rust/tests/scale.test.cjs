@@ -238,3 +238,72 @@ test("The two screentone samples share one readback without changing colour or a
   assert.ok(report.seen>=3&&report.bytes>1_000_000);
   assert.deepEqual(app.problems,[]);
 });
+
+test("The first small view reuses only the screentone levels it displays",
+  {skip:process.platform!=="darwin"},async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const PS=TypeRPhotoshop,A=TypeRApp,D=TypeRDesktop,{ops}=PS;
+    const frame=()=>new Promise(requestAnimationFrame);
+    await D.rasterReady;
+    const prior=PS.toned,draw=PS.drawReduced;
+    const pages=[];
+    const width=1201,height=1799;
+    let active;
+    PS.toned=(source,borrow)=>{
+      if(!active||active.checked)return prior(source,borrow);
+      const item=active;
+      item.checked=true;
+      const expected=prior(source);
+      const levels=[];
+      const actual=prior(source,borrow&&((k)=>{
+        const half=borrow(k);
+        if(half)levels.push(half);
+        return half;
+      }));
+      if(actual!==expected||!expected)throw Error("Screentone detection changed");
+      let from=source;
+      for(const canvas of levels){
+        const copy=PS.newCanvas(from.width/2,from.height/2);
+        PS.halve(from,copy);
+        const pixels=c=>c.getContext("2d").getImageData(0,0,c.width,c.height).data;
+        const a=pixels(copy),b=pixels(canvas);
+        if(a.length!==b.length||a.some((v,i)=>v!==b[i]))throw Error("Stale reduction");
+        if(from!==source)from.width=0;
+        from=copy;
+      }
+      if(from!==source)from.width=0;
+      item.last=levels.at(-1);
+      item.count=levels.length;
+      return actual;
+    };
+    PS.drawReduced=(ctx,canvas,...more)=>{
+      if(active?.last===canvas)active.reused=true;
+      return draw(ctx,canvas,...more);
+    };
+    try{
+      for(const [i,scale]of [.5,.24,.125,.76,.25].entries()){
+        const bitmap=PS.newCanvas(width,height),ctx=bitmap.getContext("2d");
+        const img=ctx.createImageData(width,height);
+        for(let j=0;j<width*height;j++){
+          const tone=(j%width+(j/width|0)+i)%5?240:30;
+          img.data[j*4]=img.data[j*4+1]=img.data[j*4+2]=tone;img.data[j*4+3]=255;
+        }
+        ctx.putImageData(img,0,0);
+        const doc=ops.newDocument({name:"Screen",width,height,resolution:72,background:"#ffffff"});
+        const layer={bitmap,kind:"raster",id:PS.newId(),name:"Screen",dx:0,dy:0,opacity:1,blend:"normal",visible:true};
+        ops.setLayers([layer],"Tones",{activeIds:[layer.id]});
+        A.zoomTo(scale/window.devicePixelRatio);
+        active={count:0,reused:false};
+        await frame();await frame();
+        pages.push([active.count,active.reused,!!active.checked]);
+        active=null;
+        ops.closeDoc(doc);
+      }
+    }finally{PS.toned=prior;PS.drawReduced=draw;}
+    return pages;
+  },null,30000);
+  assert.deepEqual(report,[[1,true,true],[2,true,true],[2,false,true],[0,false,true],[2,true,true]]);
+  assert.deepEqual(app.problems,[]);
+});
