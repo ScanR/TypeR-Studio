@@ -71,9 +71,15 @@ const desktop = {
     // opening of a page.
     let quiet;
     const stop=window.TypeRPhotoshop?.on?.(()=>{
-      if(!window.TypeRPhotoshop.app.docs.length)return;
       clearTimeout(quiet);
-      quiet=setTimeout(()=>{stop?.();desktop.preparePage?.();},400);
+      if(!window.TypeRPhotoshop.app.docs.length)return;
+      quiet=setTimeout(()=>{
+        // A quick open and close should not start workers in an empty
+        // editor or consume the warm-up meant for the next document.
+        if(!window.TypeRPhotoshop.app.docs.length)return;
+        stop?.();
+        desktop.preparePage?.();
+      },400);
     });
   },
   setMenu:model=>send("menu",model),

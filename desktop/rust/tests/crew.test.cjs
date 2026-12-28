@@ -184,3 +184,27 @@ test("A late worker cannot overwrite the page's retry",()=>{
     assert.equal(crew.present(),mode!=="timeout");
   }
 });
+
+test("Only a page that stays open starts the idle crew",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const counts=await app.evaluate(async()=>{
+    const D=TypeRDesktop,PS=TypeRPhotoshop;
+    const ready=D.preparePage,calls=[];
+    const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+    const page=name=>PS.ops.newDocument({name,width:410,height:640,resolution:72,background:"#ffffff"});
+    D.preparePage=()=>{calls.push(PS.app.docs.map(doc=>doc.name));return ready?.();};
+    try{
+      const brief=page("Brief");
+      PS.ops.closeDoc(brief);
+      await pause(675);
+      const emptyCalls=calls.splice(0);
+      const next=page("Keep");
+      for(let i=0;i<50&&!calls.length;i++)await pause(50);
+      PS.ops.closeDoc(next);
+      return {emptyCalls,visible:calls};
+    }finally{D.preparePage=ready;}
+  });
+  assert.deepEqual(counts.emptyCalls,[]);
+  assert.deepEqual(counts.visible,[["Keep"]]);
+});
