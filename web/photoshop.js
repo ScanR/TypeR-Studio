@@ -12997,12 +12997,29 @@
   };
   const layerWithBreaks = (layer, doc, model, breaks) => {
     const { textKey, ranges, cuts } = textWithBreaks(model, breaks);
-    const params = clone(layer.params);
+    const current = layer.params.layerText;
+    // Point text goes through shifted(), which already clones the finished
+    // parameters and their styles. Keep only the edited ranges in this draft.
+    const draft = window.TypeRDesktop?.applyBreaks && layer.kind === "text" && !layer.warp && !boxShape(current) &&
+      !layer.raster && !meshOn(layer) && !envelopeOn(layer) && !spinOf(layer);
+    const params = draft ? { ...layer.params, layerText: { ...current,
+      paragraphStyleRange: current.paragraphStyleRange.map((range) => ({ ...range })) } } : clone(layer.params);
     const lt = params.layerText;
     lt.textKey = textKey;
     lt.textStyleRange = ranges.length ? ranges : lt.textStyleRange;
     lt.paragraphStyleRange.forEach((range) => { range.to = textKey.length; });
     const next = Object.assign({}, layer, { params, raster: null, manualBreaks: true, cuts });
+    // The Rust point-text preview only needs ink bounds, without placing
+    // every line twice. Warps, imported rasters and envelopes use boxOf.
+    if (draft) {
+      const bounds = (text) => {
+        const { box } = relativeLayout(text, doc.resolution);
+        const [x, y] = anchorOf(text, doc);
+        return rectFrom(box.left + x, box.top + y, box.right + x, box.bottom + y);
+      };
+      const old = bounds(current), box = bounds(lt);
+      return shifted(next, old.xMid - box.xMid, old.yMid - box.yMid, doc);
+    }
     const before = boxOf(layer, doc);
     const shape = boxShape(lt);
     if (!shape) return centredOn(next, doc, before.xMid, before.yMid);

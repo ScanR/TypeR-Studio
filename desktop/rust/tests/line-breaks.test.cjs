@@ -70,5 +70,40 @@ test("Manual line breaks and graphemes",async t=>{
     assert.deepEqual(report.before.breaks,[1,4,6]);
     assert.deepEqual(report.after.breaks,[2,6]);
   });
+  await t.test("Point-text previews match fresh layouts and keep source styles independent",async()=>{
+    const result=await app.evaluate(()=>{
+      const D=TypeRDesktop,PS=TypeRPhotoshop,{ops}=PS;
+      const doc=ops.newDocument({name:"Aperçus.psd",width:1237,height:1823,resolution:91,background:"#fff"});
+      const id=ops.newText(151,379,"Écoute, il se passe quelque chose…  ici !").id;
+      ops.setTextStyle([id],{syntheticItalic:true,syntheticBold:true},null,null,[2,16]);
+      const base=doc.state.layers.find(l=>l.id===id);
+      const source=JSON.stringify(base);
+      const apply=D.applyBreaks;
+      let count=0;
+      try{
+        for(const orientation of ["horizontal","vertical"])for(const rot of [false,true]){
+          const layer={...base,params:structuredClone(base.params),rotated:rot,spin:rot?[.7,.64,-.6,.7]:null};
+          layer.params.layerText.textShape=[{textType:"point",orientation}];
+          const model=PS.lineModel(layer,doc);
+          const before=JSON.stringify({params:layer.params,model});
+          for(const breaks of [[],[3,9,12],[8,11],[4,6,9,12,18,31,37]]){
+            D.applyBreaks=null;
+            const expected=PS.layerWithBreaks(layer,doc,model,breaks);
+            D.applyBreaks=apply;
+            const result=PS.layerWithBreaks(layer,doc,model,breaks),lt=result.params.layerText;
+            if(JSON.stringify(expected)!==JSON.stringify(result))throw Error("Layout changed for "+orientation+" "+breaks);
+            lt.textStyleRange[0].textStyle.size=901;
+            lt.paragraphStyleRange[0].to=-1;
+            lt.textShape[0].orientation="test";
+            lt.textClickPoint.horizontal=-271;
+            if(JSON.stringify({params:layer.params,model})!==before)throw Error("Edited the source layer");
+            count++;
+          }
+        }
+      }finally{D.applyBreaks=apply;ops.closeDoc(doc);}
+      return {count,stable:JSON.stringify(base)===source};
+    });
+    assert.deepEqual(result,{count:16,stable:true});
+  });
   assert.deepEqual(app.problems,[]);
 });

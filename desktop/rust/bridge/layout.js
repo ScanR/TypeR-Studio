@@ -585,15 +585,19 @@
   desktop.applyBreaks=(chars,set,lib)=>engine(null,api=>{
     const n=chars.length;
     if(n>textLimit)return;
-    const text=chars.map(item=>item.ch).join("");
-    const ptr=api.manual_input(text.length,n,0);
+    let units=0;
+    for(const item of chars)units+=item.ch.length;
+    if(units>textLimit)return;
+    const ptr=api.manual_input(units,n,0);
     if(!ptr)return;
-    putText(new Uint16Array(api.memory.buffer,ptr,text.length),0,text);
+    const input=new Uint16Array(api.memory.buffer,ptr,units);
     const runs=new Uint32Array(api.memory.buffer,api.manual_runs(),n*3);
     for(let i=0,end=0,style=0;i<n;i++){
       const item=chars[i],previous=i&&chars[i-1];
       if(!previous||previous.style!==item.style)style=i;
-      runs[i*3]=end+=item.ch.length;
+      if(item.ch.length===1)input[end++]=item.ch.charCodeAt(0);
+      else for(let j=0;j<item.ch.length;j++)input[end++]=item.ch.charCodeAt(j);
+      runs[i*3]=end;
       runs[i*3+1]=style;
       let flags=0;
       if(i&&set.has(i)){
@@ -609,6 +613,7 @@
     const marks=new Uint32Array(api.memory.buffer,api.manual_cuts(),api.manual_cut_count()*4);
     const ranges=[],cuts=[];
     for(let i=0;i<data.length;i+=3)ranges.push({from:data[i],to:data[i+1],textStyle:chars[data[i+2]].style});
+    const text=marks.length?stringOf(new Uint16Array(api.memory.buffer,ptr,units)):"";
     for(let i=0;i<marks.length;i+=4){
       const kind=marks[i],a=marks[i+1],b=marks[i+2],c=marks[i+3];
       if(kind===1)cuts.push(lib.spaceKey(text.slice(a,b),text.slice(b+1,c)));
