@@ -33,10 +33,11 @@ impl<'a> View<'a> {
                     .context("DataError")?,
             )),
             Self::File(mut file) => {
-                let mut data = vec![0; (end - start) as usize];
                 file.seek(SeekFrom::Start(start))?;
-                file.read_exact(&mut data)?;
-                Ok(Cow::Owned(data))
+                Ok(Cow::Owned(crate::util::read_bytes(
+                    file,
+                    (end - start) as usize,
+                )?))
             }
         }
     }

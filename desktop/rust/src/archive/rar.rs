@@ -111,10 +111,9 @@ pub(super) fn read(files: &Files, args: &Value) -> Result<Vec<u8>> {
             let end = blocks.entries[idx].end;
             let start = end.checked_sub(entry.size).context("DataError")?;
             ensure!(start >= blocks.entries[idx].start, "DataError");
-            let mut bytes = vec![0; entry.size as usize];
             let mut file = input;
             file.seek(SeekFrom::Start(start))?;
-            file.read_exact(&mut bytes)?;
+            let bytes = crate::util::read_bytes(file, entry.size as usize)?;
             ensure!(crc32(&bytes) == expected, "DataError");
             return Ok(bytes);
         }

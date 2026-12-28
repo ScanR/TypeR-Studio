@@ -100,12 +100,11 @@ impl Record {
         file.seek(SeekFrom::Start(at))?;
         let begin = out.len();
         let size = self.size as usize;
-        out.resize(begin + size.max(1), 0);
         if self.method == 0 {
-            file.read_exact(&mut out[begin..begin + size])?;
+            crate::util::append_exact(file, out, size)?;
         } else {
-            let mut packed = vec![0; self.packed as usize];
-            file.read_exact(&mut packed)?;
+            let packed = crate::util::read_bytes(file, self.packed as usize)?;
+            out.resize(begin + size.max(1), 0);
             let count = Decompressor::new()
                 .deflate_decompress(&packed, &mut out[begin..])
                 .map_err(|_| anyhow::anyhow!("DataError"))?;
@@ -119,10 +118,10 @@ impl Record {
 impl Directory {
     fn parse(mut file: impl Read + Seek, len: u64, validate: bool) -> Result<Self> {
         ensure!((22..=MAX_BOOK).contains(&len), "DataError");
-        let mut tail = vec![0; len.min(22 + 65535) as usize];
-        let base = len - tail.len() as u64;
+        let size = len.min(22 + 65535);
+        let base = len - size;
         file.seek(SeekFrom::Start(base))?;
-        file.read_exact(&mut tail)?;
+        let mut tail = crate::util::read_bytes(&mut file, size as usize)?;
         let at = (0..=tail.len() - 22)
             .rev()
             .find(|&at| {
@@ -143,9 +142,8 @@ impl Directory {
         // reader. An ordinary directory of 5,000 pages is under a megabyte.
         ensure!(bytes <= 32 * 1024 * 1024, "NotSupportedError");
         let comment = tail.split_off(at + 22);
-        let mut headers = vec![0; bytes as usize];
         file.seek(SeekFrom::Start(offset))?;
-        file.read_exact(&mut headers)?;
+        let headers = crate::util::read_bytes(&mut file, bytes as usize)?;
         let mut entries = Vec::with_capacity(count);
         let mut cursor = 0;
         let mut expanded = 0;

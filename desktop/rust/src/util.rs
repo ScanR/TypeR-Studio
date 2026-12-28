@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
     fs,
-    io::Write,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -12,6 +12,23 @@ pub fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+/// Let Read fill Vec's spare capacity rather than zeroing every page
+/// before copying it. A member must never consume the next one's header.
+pub fn append_exact(reader: impl Read, out: &mut Vec<u8>, size: usize) -> io::Result<()> {
+    out.try_reserve_exact(size)
+        .map_err(|_| io::ErrorKind::OutOfMemory)?;
+    if reader.take(size as u64).read_to_end(out)? != size {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
+}
+
+pub fn read_bytes(reader: impl Read, size: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    append_exact(reader, &mut bytes, size)?;
+    Ok(bytes)
 }
 
 pub fn token() -> String {
@@ -169,4 +186,23 @@ pub fn urgent() {
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
     }
+}
+
+#[test]
+fn bounded_reads_keep_the_prefix_and_leave_the_following_record_unread() {
+    let mut input = &b"onetwoend"[..];
+    let mut data = b"abc".to_vec();
+    append_exact(&mut input, &mut data, 3).unwrap();
+    assert_eq!(data, b"abcone");
+    assert!(read_bytes(&mut input, 0).unwrap().is_empty());
+    assert_eq!(read_bytes(&mut input, 3).unwrap(), b"two");
+    assert_eq!(input, b"end");
+    assert_eq!(
+        read_bytes(input, 4).unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    assert_eq!(
+        read_bytes(&b""[..], usize::MAX).unwrap_err().kind(),
+        io::ErrorKind::OutOfMemory
+    );
 }

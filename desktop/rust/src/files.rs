@@ -3,7 +3,7 @@
 // the relative components need to survive structured cloning into IndexedDB.
 use crate::{
     assets::mime,
-    util::{ext, leaf, read_json, token, write_json},
+    util::{ext, leaf, read_bytes, read_json, token, write_json},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -395,11 +395,10 @@ impl Files {
                 && length <= 64 * 1024 * 1024,
             "NotReadableError"
         );
-        let mut bytes = vec![0; length.min((meta.len() - offset) as usize)];
         if offset != 0 {
             file.seek(SeekFrom::Start(offset))?;
         }
-        file.read_exact(&mut bytes)?;
+        let bytes = read_bytes(&file, length.min((meta.len() - offset) as usize))?;
         ensure!(stamp(&file.metadata()?) == expected, "NotReadableError");
         Ok(bytes)
     }
@@ -408,7 +407,7 @@ impl Files {
     /// its content in the same answer. A larger one is read in blocks.
     pub fn open(&self, key: &Key, known: Option<&str>) -> Result<(Value, Vec<u8>)> {
         let path = self.path(key, false, false)?;
-        let mut file = File::open(&path)?;
+        let file = File::open(&path)?;
         let meta = file.metadata()?;
         ensure!(meta.is_file(), "TypeMismatchError");
         let info = file_info(&path, &meta);
@@ -416,8 +415,7 @@ impl Files {
         if known == Some(&version) || meta.len() > 64 * 1024 * 1024 {
             return Ok((info, Vec::new()));
         }
-        let mut bytes = vec![0; meta.len() as usize];
-        file.read_exact(&mut bytes)?;
+        let bytes = read_bytes(&file, meta.len() as usize)?;
         ensure!(stamp(&file.metadata()?) == version, "NotReadableError");
         Ok((info, bytes))
     }

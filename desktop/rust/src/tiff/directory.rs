@@ -50,9 +50,7 @@ pub(super) fn load(
 ) -> Result<Vec<u8>> {
     ensure!(offset + size as u64 <= len, "DataError");
     r.seek(SeekFrom::Start(offset))?;
-    let mut buffer = vec![0; size];
-    r.read_exact(&mut buffer)?;
-    Ok(buffer)
+    Ok(crate::util::read_bytes(r, size)?)
 }
 
 fn field(
