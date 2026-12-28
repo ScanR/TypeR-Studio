@@ -171,6 +171,12 @@ fn tune_engine() {
         }
     }
 }
+// A pair of PSDs can leave tens of MiB of inactive large allocations
+// in the host between calls. Launch Services and direct starts use the
+// same allocator setting. It does not belong to WebKit's XPC processes.
+#[cfg(target_os = "macos")]
+const HOST_CACHE: (&str, &str) = ("MallocLargeCache", "0");
+
 /// macOS copies the environment of its helper processes before `main`.
 /// Finder and `open` take these names from Info.plist. Only a direct start
 /// of the executable needs this one replacement of the process image.
@@ -188,6 +194,9 @@ fn tune_engine() {
         let mut next = std::process::Command::new(exe);
         if let Some(name) = args.next() {
             next.arg0(name);
+        }
+        if std::env::var_os(HOST_CACHE.0).is_none() {
+            next.env(HOST_CACHE.0, HOST_CACHE.1);
         }
         let error = next
             .args(args)

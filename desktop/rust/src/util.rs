@@ -141,6 +141,13 @@ pub fn log(dir: &Path, message: impl std::fmt::Display) {
 }
 pub fn hidden(exe: &Path) -> std::process::Command {
     let mut command = std::process::Command::new(exe);
+    // Keep host allocator settings out of Python, Torch and local AI.
+    #[cfg(target_os = "macos")]
+    if std::env::var_os(crate::HOST_CACHE.0).as_deref()
+        == Some(std::ffi::OsStr::new(crate::HOST_CACHE.1))
+    {
+        command.env_remove(crate::HOST_CACHE.0);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

@@ -20,6 +20,9 @@ async function check(){
   assert.equal(product.CFBundleIdentifier,pkg.build.appId+".rust");
   assert.equal(product.CFBundleShortVersionString,pkg.version);
   assert.equal(product.CFBundleVersion,pkg.version);
+  assert.deepEqual(product.LSEnvironment,require("../scripts/engine.cjs"));
+  assert.equal(product.LSEnvironment.MallocLargeCache,"0");
+  assert.equal(product.LSEnvironment.__XPC_MallocLargeCache,undefined);
   assert.deepEqual(product.CFBundleURLTypes.map(t=>t.CFBundleURLSchemes),pkg.build.protocols.map(t=>t.schemes));
   assert.equal(product.CFBundleExecutable,path.basename(bin));
   assert.equal(product.LSMinimumSystemVersion,"13.0");
