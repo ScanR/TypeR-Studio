@@ -184,3 +184,27 @@ test("TypeR Studio desktop",async t=>{
     assert.ok(await page.evaluate(()=>TypeRPhotoshop.app.doc.state.layers.some(l=>l.name==="Do not lose")));
   });
 });
+
+if(process.platform==="linux")test("WebKitGTK keeps the editor alive through a view transition",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  if(!await app.evaluate(()=>typeof document.startViewTransition==="function")){
+    t.skip("No view transitions in the installed WebKitGTK");
+    return;
+  }
+  // With some software compositor settings a transition can terminate
+  // WebKit after a successful launch, even when canvas readback works.
+  const kept=await app.evaluate(async()=>{
+    const PS=TypeRPhotoshop;
+    const doc=PS.ops.newDocument({name:"Test",width:440,height:672,resolution:72});
+    const stage=document.getElementById("stage");
+    await stage.animate([{opacity:.95},{opacity:1}],{duration:35}).finished;
+    const transition=document.startViewTransition(()=>{stage.style.opacity=".95";});
+    await transition.finished;
+    await new Promise(requestAnimationFrame);
+    return PS.app.doc===doc&&stage.style.opacity==="0.95";
+  },null,10000);
+  assert.equal(kept,true);
+  assert.equal(app.events.filter(e=>e.event==="ready").length,1);
+  assert.deepEqual(app.problems,[]);
+});
