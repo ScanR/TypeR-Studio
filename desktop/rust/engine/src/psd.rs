@@ -135,23 +135,36 @@ impl Image {
             1 => {
                 let word = if self.large { 4 } else { 2 };
                 let (table, stream) = data.split_at_checked(self.height * word * count)?;
-                let pixels = unpack_rows(
-                    table,
-                    stream,
-                    word,
-                    self.height * needed,
-                    self.width * self.bytes,
-                )?;
-                let channels: Vec<_> = pixels
-                    .chunks_exact(unit)
-                    .enumerate()
-                    .map(|(i, data)| Channel {
-                        plane: number(i),
-                        compression: 0,
-                        data,
-                    })
-                    .collect();
-                self.append(&channels, &mut output)?;
+                let height = self.height;
+                let width = self.width * self.bytes;
+                // The merged image stores all lengths before the first
+                // row. With three equal RGB planes only the first plane
+                // and optional alpha need to be unpacked.
+                if colors == 3
+                    && self.bytes == 1
+                    && size >= 128 * 1024
+                    && let Some((lengths, data, rest)) = repeated_plane(table, stream, word, height)
+                {
+                    let red = unpack_rows(lengths, data, word, height, width)?;
+                    let opacity = if alpha {
+                        unpack_rows(&table[3 * word * height..], rest, word, height, width)?
+                    } else {
+                        Vec::new()
+                    };
+                    append_gray(&red, &opacity, &mut output);
+                } else {
+                    let pixels = unpack_rows(table, stream, word, height * needed, width)?;
+                    let channels: Vec<_> = pixels
+                        .chunks_exact(unit)
+                        .enumerate()
+                        .map(|(i, data)| Channel {
+                            plane: number(i),
+                            compression: 0,
+                            data,
+                        })
+                        .collect();
+                    self.append(&channels, &mut output)?;
+                }
             }
             _ => return None,
         }
@@ -178,6 +191,26 @@ impl Image {
         if !(present[0] && (self.gray || (present[1] && present[2]))) {
             return None;
         }
+        // RGB scans often contain three identical encoded planes. Keep
+        // their original descriptors but unpack just one copy. Alpha can
+        // precede the colour channels in both PSD and PSB files.
+        if !self.gray && self.bytes == 1 && size >= 128 * 1024 {
+            let red = channels.iter().find(|c| c.plane == 0)?;
+            if red.compression != 0
+                && channels.iter().all(|c| {
+                    c.plane == 3
+                        || c.plane == 0
+                        || (c.compression == red.compression && c.data == red.data)
+                })
+            {
+                let single = Image { gray: true, ..self };
+                return if let Some(alpha) = channels.iter().find(|c| c.plane == 3) {
+                    single.append(&[*red, *alpha], dest)
+                } else {
+                    single.append(&[*red], dest)
+                };
+            }
+        }
         let decoded: Option<Vec<_>> =
             if channels.len() == 1 || channels.iter().all(|c| c.compression == 0) {
                 channels.iter().map(|&ch| self.unpack(ch)).collect()
@@ -202,6 +235,10 @@ impl Image {
             // Appending directly to the shared allocation avoids clearing
             // every pixel first. These channel reads are contiguous and
             // interleaving them is cheaper than waking the worker pool.
+            if self.gray {
+                append_gray(red, alpha, dest);
+                return Some(());
+            }
             let rgb = red.iter().zip(green).zip(blue);
             if alpha.is_empty() {
                 dest.extend(rgb.map(|((&r, &g), &b)| [r, g, b, 255]));
@@ -261,6 +298,43 @@ impl Image {
     }
 }
 
+fn append_gray(gray: &[u8], alpha: &[u8], dest: &mut Vec<[u8; 4]>) {
+    if alpha.is_empty() {
+        dest.extend(gray.iter().map(|&v| [v, v, v, 255]));
+    } else {
+        dest.extend(gray.iter().zip(alpha).map(|(&v, &a)| [v, v, v, a]));
+    }
+}
+
+fn row_size(length: &[u8]) -> Option<usize> {
+    Some(if length.len() == 4 {
+        u32::from_be_bytes(length.try_into().ok()?) as usize
+    } else {
+        u16::from_be_bytes(length.try_into().ok()?) as usize
+    })
+}
+
+// Equal row counts alone say nothing about the colours. Compare the
+// complete compressed data too, including PackBits commands and padding.
+fn repeated_plane<'a>(
+    table: &'a [u8],
+    stream: &'a [u8],
+    word: usize,
+    height: usize,
+) -> Option<(&'a [u8], &'a [u8], &'a [u8])> {
+    let stride = word * height;
+    let first = &table[..stride];
+    if first != &table[stride..2 * stride] || first != &table[2 * stride..3 * stride] {
+        return None;
+    }
+    let size = first
+        .chunks_exact(word)
+        .try_fold(0usize, |n, row| n.checked_add(row_size(row)?))?;
+    let (rgb, rest) = stream.split_at_checked(size.checked_mul(3)?)?;
+    let red = &rgb[..size];
+    (red == &rgb[size..2 * size] && red == &rgb[2 * size..]).then_some((first, red, rest))
+}
+
 fn unpack_rows(
     lengths: &[u8],
     compressed: &[u8],
@@ -273,11 +347,7 @@ fn unpack_rows(
         .chunks_exact(word)
         .take(height)
         .map(|p| {
-            let len = if word == 4 {
-                u32::from_be_bytes(p.try_into().ok()?) as usize
-            } else {
-                u16::from_be_bytes(p.try_into().ok()?) as usize
-            };
+            let len = row_size(p)?;
             let start = pos;
             pos = pos.checked_add(len)?;
             compressed.get(start..pos)
@@ -306,6 +376,88 @@ mod tests {
             data,
         }
     }
+    #[test]
+    fn identical_rgb_runs_keep_alpha_and_single_coloured_pixels() {
+        const W: usize = 129;
+        const H: usize = 257;
+        let values = |k: usize| (k * 19 + k / W) as u8;
+        let row = |alpha: bool| -> Vec<u8> {
+            let mut rows = Vec::new();
+            for y in 0..H {
+                rows.push(127);
+                for x in 0..W {
+                    if x == 128 {
+                        rows.push(0);
+                    }
+                    let c = values(y * W + x);
+                    rows.push(if alpha { 255 - c } else { c });
+                }
+            }
+            rows
+        };
+        let red = row(false);
+        let opacity = row(true);
+        for large in [false, true] {
+            let table = if large {
+                ((W + 2) as u32).to_be_bytes().repeat(H)
+            } else {
+                ((W + 2) as u16).to_be_bytes().repeat(H)
+            };
+            let im = Image {
+                width: W,
+                height: H,
+                bytes: 1,
+                gray: false,
+                large,
+            };
+            for alpha in [false, true] {
+                for tint in [false, true] {
+                    let mut blue = red.clone();
+                    if tint {
+                        *blue.last_mut().unwrap() ^= 1;
+                    }
+                    let mut rows = vec![&red, &red, &blue];
+                    if alpha {
+                        rows.push(&opacity);
+                    }
+                    let mut merged = vec![0, 1];
+                    merged.extend(table.repeat(rows.len()));
+                    let mut expected = Vec::new();
+                    for k in 0..W * H {
+                        let c = values(k);
+                        let b = if tint && k + 1 == W * H { c ^ 1 } else { c };
+                        expected.push([c, c, b, if alpha { 255 - c } else { 255 }]);
+                    }
+                    let layers: Vec<_> = rows
+                        .iter()
+                        .map(|pixels| {
+                            merged.extend_from_slice(pixels);
+                            [table.as_slice(), pixels.as_slice()].concat()
+                        })
+                        .collect();
+                    let actual = im.merged(&merged, rows.len(), alpha, 0).unwrap();
+                    assert_eq!(actual, expected.as_flattened());
+                    merged.pop();
+                    assert!(im.merged(&merged, rows.len(), alpha, 0).is_none());
+                    let parts: Vec<_> = layers
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .map(|(plane, data)| Channel {
+                            plane,
+                            compression: 1,
+                            data,
+                        })
+                        .collect();
+                    let mut output = vec![[1, 2, 3, 4]];
+                    im.append(&parts, &mut output).unwrap();
+                    assert_eq!(output[0], [1, 2, 3, 4]);
+                    assert_eq!(&output[1..], expected);
+                }
+            }
+        }
+    }
+
     #[test]
     fn interleaved_packets_preserve_every_region_and_alpha() {
         let mut dest = vec![[11, 22, 33, 44]];
