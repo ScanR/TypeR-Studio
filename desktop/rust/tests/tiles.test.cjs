@@ -6,6 +6,47 @@ test("WebKit presents only dirty tiles without changing brush pixels",{skip:proc
   const work=workspace(),app=await launch(work);
   t.after(async()=>{try{await app.close();}finally{work.remove();}});
   await app.waitForFunction(()=>TypeRDesktop.presetUndo&&TypeRDesktop.drawPatch&&TypeRBrushEngine.begin({settings:{size:2,angleBy:{},hardness:1}}).composite);
+
+  await t.test("Reducing the next patch cannot sample the previous border",async()=>{
+    const checked=await app.evaluate(()=>{
+      const draw=TypeRDesktop.drawPatch;
+      const canvas=(w,h,read=true)=>{
+        const c=document.createElement("canvas");
+        c.width=w;c.height=h;
+        return c.getContext("2d",{willReadFrequently:read});
+      };
+      const src=canvas(1500,1500),dst=canvas(96,96),ref=canvas(96,96);
+      let compared=0,cases=0;
+      const pixels=src.createImageData(512,512);
+      for(let i=0;i<512*512;i++)pixels.data.set([i*11&255,i*3&255,i>>7&255,(i>>8^i>>3)&255],i*4);
+      src.putImageData(pixels,315,283);
+      for(const scale of [.021,.075,.25,.47,.77,1]){
+        for(let i=0;i<38;i++){
+          const w=(i*7)%46+30,h=(i*31)%35+30,sx=319+(17*i)%237,sy=287+(29*i)%220;
+          const x=i%2?7.25:7,y=i%3?11:8.875,dw=w*scale,dh=h*scale;
+          for(const ctx of [ref,dst]){
+            ctx.globalCompositeOperation="copy";
+            ctx.fillStyle="rgba(210,101,123,.85)";
+            ctx.fillRect(0,0,96,96);
+            ctx.globalCompositeOperation="source-over";
+            ctx.imageSmoothingQuality=scale<.1?"high":"low";
+          }
+          if(!draw(dst,src.canvas,sx,sy,w,h,x,y,dw,dh))throw Error("Patch skipped");
+          const fresh=canvas(Math.ceil(w/64)*64,Math.ceil(h/64)*64);
+          fresh.putImageData(src.getImageData(sx,sy,w,h),0,0);
+          ref.drawImage(fresh.canvas,0,0,w,h,x,y,dw,dh);
+          fresh.canvas.width=0;
+          const a=dst.getImageData(0,0,96,96).data,b=ref.getImageData(0,0,96,96).data;
+          const changed=a.findIndex((v,j)=>v!==b[j]);
+          if(changed>=0)throw Error("Stale tile "+[scale,i,w,h,changed,a[changed],b[changed]]);
+          compared+=a.length;cases++;
+        }
+      }
+      return {compared,cases};
+    });
+    assert.equal(checked.cases,228);
+    assert.equal(checked.compared,228*96*96*4);
+  });
   await t.test("all 65,536 pairs of alpha and component survive CPU to screen transfers",async()=>{
     const result=await app.evaluate(()=>{
       const draw=TypeRDesktop.drawPatch;

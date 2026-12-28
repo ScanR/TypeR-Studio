@@ -3,10 +3,11 @@
 // Crop first, on the same side of the process boundary as the source.
 if(platform==="mac"){
   const buffers=new Map();
-  let idle;
+  let idle,lastWidth=0,lastHeight=0;
   const release=()=>{
     for(const canvas of buffers.values())canvas.width=canvas.height=0;
     buffers.clear();
+    lastWidth=lastHeight=0;
   };
   desktop.drawPatch=(ctx,src,sx,sy,w,h,x,y,dw,dh)=>{
     const total=src.width*src.height;
@@ -24,13 +25,21 @@ if(platform==="mac"){
       patch=document.createElement("canvas");
       buffers.set(cpu,patch);
     }
-    if(patch.width<w||patch.width>2*w)patch.width=Math.ceil(w/64)*64;
-    if(patch.height<h||patch.height>2*h)patch.height=Math.ceil(h/64)*64;
+    // Even assigning its current width clears a canvas. In particular,
+    // small brush marks should keep the same 64-pixel backing tile.
+    const width=Math.ceil(w/64)*64,height=Math.ceil(h/64)*64;
+    if(patch.width!==width&&(patch.width<w||patch.width>2*w))patch.width=width;
+    if(patch.height!==height&&(patch.height<h||patch.height>2*h))patch.height=height;
     clearTimeout(idle);
     idle=setTimeout(release,2400);
     const tile=patch.getContext("2d",{willReadFrequently:cpu});
-    if(cpu)tile.putImageData(source.getImageData(sx,sy,w,h),0,0);
-    else{
+    if(cpu){
+      // A filtered draw can sample pixels just beyond the source rect.
+      // Reset the padding before putting a smaller patch over the last.
+      if(w<lastWidth||h<lastHeight)tile.clearRect(0,0,lastWidth,lastHeight);
+      tile.putImageData(source.getImageData(sx,sy,w,h),0,0);
+      lastWidth=w;lastHeight=h;
+    }else{
       tile.globalCompositeOperation="copy";
       tile.drawImage(src,sx,sy,w,h,0,0,w,h);
     }
