@@ -1,11 +1,24 @@
 "use strict";
 const {launch,workspace}=require("./driver.cjs");
-const {matrixCases,transform}=require("./transform.cjs");
+const {matrixCases,edgeCases,transform}=require("./transform.cjs");
 const test=require("node:test"),assert=require("node:assert/strict");
 test("Free Transform of a raster layer and linked mask",async t=>{
   const work=workspace(),app=await launch(work);
   t.after(async()=>{try{await app.close();}finally{work.remove();}});
   assert.equal(await app.evaluate(()=>TypeRDesktop.rasterReady),true);
+  for(const {spec,alpha} of edgeCases){
+    await t.test("Boundary coverage, "+spec.name,async()=>{
+      const {image,box:[,,w,h],handled}=await app.evaluate(transform,spec);
+      assert.equal(handled,1);
+      const bytes=Buffer.from(image,"base64"),mid=(h>>1)*w;
+      const at=[0,w-1,w*(h-1),w*h-1,mid,mid+w-1,w>>1,(h-1)*w+(w>>1)];
+      const actual=at.map(i=>bytes[i*4+3]);
+      for(let i=0;i<alpha.length;i++){
+        assert.ok(Math.abs(actual[i]-alpha[i])<=(alpha[i]===0?0:1),
+          spec.name+" alpha "+actual+" expected "+alpha);
+      }
+    });
+  }
   for(const [name,matrix] of matrixCases){
     await t.test(name,async()=>{
       const spec={w:73,h:49,crop:4,offset:[-11,6],matrix,kind:"flat"};

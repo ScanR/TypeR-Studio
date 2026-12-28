@@ -1456,13 +1456,13 @@ const firstThumbs=new WeakMap();
       if(crew.present()){
         cacheScan(target);
         if(crewStrips(api,source,target.getContext("2d"),width,height,(y,end)=>api.transform_source(...layout,y,end),
-          (job,y,end)=>job.call("transform_strip",...layout,y,end),262144))return true;
+          (job,y,end)=>job.call("transform_strip",...layout,y,end,left,top),262144))return true;
       }
       const src=api.plane(0,n),dst=api.plane(1,m);
       if(!src||!dst)return false;
       const data=source.getContext("2d").getImageData(0,0,sw,sh).data;
       bytes(api,src,n*4).set(data);
-      if(!api.transform_pixels(...layout))return false;
+      if(!api.transform_pixels(...layout,left,top))return false;
       const out=new Uint8ClampedArray(api.memory.buffer,dst,m*4);
       cacheScan(target);
       target.getContext("2d").putImageData(new ImageData(out,width,height),0,0);

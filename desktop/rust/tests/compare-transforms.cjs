@@ -4,7 +4,7 @@
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {launch,workspace}=require("./driver.cjs");
 const {start}=require("./reference.cjs");
-const {matrixCases,transform}=require("./transform.cjs");
+const {matrixCases,edgeCases,transform}=require("./transform.cjs");
 const large=!!process.env.TYPER_LARGE_TESTS;
 const specs=["flat","bars","color","alpha"].flatMap(kind=>matrixCases.map(([name,matrix])=>({w:83,h:67,kind,name,matrix})));
 specs.push(...["crop","mask","black"].flatMap(mode=>matrixCases.map(([name,matrix])=>({w:83,h:67,kind:mode==="crop"?"color":"alpha",name,matrix,mask:mode!=="crop",white:mode==="mask",crop:5,offset:[-12,7],mode}))),
@@ -20,7 +20,14 @@ specs.push(...["crop","mask","black"].flatMap(mode=>matrixCases.map(([name,matri
  const matrix=[Math.cos(t)*a,Math.sin(t)*a,-Math.sin(t+skew)*b,Math.cos(t+skew)*b,(Math.sin(i)*300)%152,Math.cos(i)*(-51)];
  return {w:width,h:height,matrix,kind:["lines","alpha","color","flat"][i0],name:"f"+i,offset:[i%11-6,i%7-4],crop:i%5,mask:i%5===3,white:i%2===0};
 }));
+specs.push(...edgeCases.map(({spec})=>spec),
+  {name:"turned crop",kind:"alpha",w:101,h:79,crop:4,matrix:[0,-1.3,-1.3,0,98,126.6]},
+  {name:"inverted crop",kind:"alpha",w:101,h:79,crop:4,matrix:[-1.3,0,0,-1.3,126.6,98]});
 if(large){
+  specs.push(
+    {name:"translated turn",kind:"grid",w:1013,h:1301,offset:[-127,347],matrix:[0,-1.3,1.3,0,-737.9,71.3]},
+    {name:"thin corner",kind:"lines",w:1013,h:1301,offset:[-127,347],matrix:[.55,.5,.5,.499,7,-90]},
+    {name:"tilted corner",kind:"flat",w:1281,h:1117,matrix:[.639393392,.392015422,.473898606,.528696615,.661291277,.634480942]});
   for(const [name,w,h,kind,crop]of [
     ["down",1600,2400,"lines",0],["tight",1800,2400,"color",11],
     ["swivel",1300,1840,"alpha",7],["diagonal",1281,1517,"bars",0],

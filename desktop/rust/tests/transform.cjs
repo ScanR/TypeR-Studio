@@ -56,4 +56,17 @@ async function transform({w,h,matrix,kind="color",mask=false,white=false,crop=0,
       handled,ms:[start-before,placed-start,read-placed]};
   }finally{if(orig)TypeRDesktop.transformPicture=orig;ops.closeDoc(doc);}
 }
-module.exports={matrixCases,transform};
+// Samples on either side of a half pixel, far from the page origin,
+// and outside the two edges meeting at a sharp corner. Expected alpha
+// is ordered TL, TR, BL, BR and then left, right, top, bottom midpoints.
+const edgeCases=[
+  ["just inside",80,100,[1.5,0,0,1.5,.4981,.4981],[128,0,0,0,128,0,128,0]],
+  ["exact tie",80,100,[1.5,0,0,1.5,.5,.5],[0,0,0,128,0,128,0,128]],
+  ["inverted",80,100,[1.3,0,0,-1.3,.5,130.5],[0,0,0,128,0,128,0,128]],
+  ["turned",80,100,[0,.75,-.75,0,75.5,.5],[0,0,0,128,0,128,0,128]],
+  ["translated",93,67,[.975,0,0,.975,124.32499,-337.82501],[0,0,128,0,128,0,0,210],[-127,347]],
+  ["far away",93,67,[1.1,0,0,1.1,-5689.8,-2651.6],[128,128,51,51,128,204,128,51],[5173,2411]],
+  ["acute",151,163,[.530330086,.530330086,.486760796,.516879026,.785532622,.794229709],[23,0,0,0,0,0,0,0]],
+  ["oblique",151,163,[.742661997,.104657336,.694401949,.148006529,.824959758,.557455685],[43,0,0,29,0,0,0,0]]
+].map(([name,w,h,matrix,alpha,offset])=>({spec:{name,w,h,matrix,kind:"flat",offset},alpha}));
+module.exports={matrixCases,edgeCases,transform};

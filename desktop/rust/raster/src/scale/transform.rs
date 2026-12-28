@@ -20,6 +20,7 @@ struct Plane {
     normal_y: f64,
     along_x: f64,
     along_y: f64,
+    cosine: f64,
     corner: [f64; 2],
     rectangular: bool,
     cubic: bool,
@@ -40,7 +41,13 @@ impl Plane {
         let id = a / det;
         let dot = a * c + b * d;
         let cos = (dot / (wx * wy)).clamp(-1., 1.);
-        let corner = [1. - cos, 1. + cos].map(|v| (2. / v.max(1e-12)).sqrt() - 1.);
+        // Across the bisector of a corner of angle t, the distance
+        // to either edge is shortened by sin(t/2). Interpolate back to
+        // perpendicular distance at the two normals bounding the join.
+        let corner = [1. - cos, 1. + cos].map(|v| {
+            let half = (0.5 * v.max(1e-12)).sqrt();
+            0.5 / (half * (1. + half))
+        });
         Some(Self {
             a: ia,
             b: ib,
@@ -52,6 +59,7 @@ impl Plane {
             normal_y: det.abs() / wx,
             along_x: dot / (wx * wx),
             along_y: dot / (wy * wy),
+            cosine: cos,
             corner,
             rectangular: (a == 0. && d == 0.) || (b == 0. && c == 0.),
             cubic: wx.min(wy) > 1.0000001,
@@ -159,7 +167,16 @@ impl Source {
         scaled(values, column.weights, cover as f32)
     }
 
-    fn warp(&self, src: &mut [Pixel], out: &mut [Pixel], width: usize, start: usize, plane: Plane) {
+    fn warp(
+        &self,
+        src: &mut [Pixel],
+        out: &mut [Pixel],
+        width: usize,
+        start: usize,
+        plane: Plane,
+        bounds: Option<super::Bounds>,
+    ) {
+        let [cols, rows] = bounds.unwrap_or([0..width, 0..usize::MAX]);
         let size = [self.width as f64, self.height as f64];
         // Beyond the antialias fringe the fill is constant, even at
         // a clipped corner. Use a whole pixel to keep rounding clear.
@@ -184,7 +201,11 @@ impl Source {
             let j = j + start;
             let px = plane.c * (j as f64 + 0.5) + plane.e;
             let py = plane.d * (j as f64 + 0.5) + plane.f;
-            let outer = plane.clip(0..width, [px, py], size, margin);
+            if !rows.contains(&j) || cols.start >= width || cols.is_empty() {
+                row.fill(self.empty());
+                continue;
+            }
+            let outer = plane.clip(cols.start..cols.end.min(width), [px, py], size, margin);
             row[..outer.start].fill(self.empty());
             row[outer.end..].fill(self.empty());
             if outer.is_empty() {
@@ -260,25 +281,20 @@ impl Source {
         let vy = plane.normal_y * y.min(span_y - y);
         let mut cover = (vx.min(vy) + 0.5).min(1.);
         if plane.rectangular {
-            let col = if plane.a + plane.c < 0. {
-                span_x - x
-            } else {
-                x
-            };
-            let line = if plane.b + plane.d < 0. {
-                span_y - y
-            } else {
-                y
-            };
-            if col <= 0. || col > span_x || line <= 0. || line > span_y {
-                cover = 0.;
-            } else if cropped {
+            if cropped {
                 cover = 1.;
             }
-        } else if vx < 0. && vy < 0. {
-            // The fringe tapers where the two edge bands meet.
-            let corner = usize::from((x < 0.) != (y < 0.));
-            cover += vx.max(vy) * plane.corner[corner];
+        } else if cover < 0.5 && vx.max(vy) < 0.5 {
+            // At a sheared corner a sample can lie beyond both segments
+            // while still inside one of their infinite half-planes.
+            let opposite = (x > span_x * 0.5) != (y > span_y * 0.5);
+            let cos = if opposite {
+                -plane.cosine
+            } else {
+                plane.cosine
+            };
+            let join = vx.max(vy) + vx.min(vy) * cos;
+            cover += join.min(0.) * plane.corner[usize::from(opposite)];
         }
         if cover <= 0. {
             return self.empty();
@@ -318,9 +334,48 @@ struct Placement {
     w: usize,
     h: usize,
     matrix: [f64; 6],
+    origin: [f64; 2],
     fill: u32,
 }
 impl Placement {
+    /// Decide which pixel centres a transformed rectangle covers before
+    /// rounding texture coordinates. Page offsets can be much larger than
+    /// the layer. The multiply and translation each round to single
+    /// precision, including on an axis flipped by a quarter turn.
+    fn rect_clip(&self) -> Option<super::Bounds> {
+        let [a, b, c, d, e, f] = self.matrix;
+        let [x, y] = self.origin.map(|v| if v.is_finite() { v } else { 0. });
+        let mut consistent = true;
+        let mut edge = |q: f64, offset: f64, start: f64, length: usize| {
+            let t = (offset - q * start) as f32;
+            let m = q as f32;
+            let inverse = m.recip();
+            let at = |s: f32| s * m + t;
+            let ends = [start, start + length as f64].map(|s| {
+                let centre = (at(s as f32) + 0.5).floor();
+                // If a snapped boundary is not representable in local
+                // space, use geometric coverage for the entire image.
+                let local = centre * inverse - t * inverse;
+                if (at(local) - centre).abs() > 1. / 4096. {
+                    consistent = false;
+                }
+                centre as usize
+            });
+            ends[0].min(ends[1])..ends[0].max(ends[1])
+        };
+        let axes = if b == 0. && c == 0. {
+            [edge(a, e, x, self.w), edge(d, f, y, self.h)]
+        } else if a == 0. && d == 0. {
+            [edge(c, e, y, self.h), edge(b, f, x, self.w)]
+        } else {
+            return None;
+        };
+        Some(if consistent {
+            axes
+        } else {
+            [0..self.width, 0..self.height]
+        })
+    }
     // A plain reduction or enlargement follows Image Size exactly.
     fn scale(&self) -> Option<super::Scale> {
         let [a, b, c, d, e, f] = self.matrix;
@@ -392,7 +447,7 @@ impl Placement {
     }
     fn paint(&self, band: Option<(usize, usize)>) -> u32 {
         if let Some(scale) = self.scale() {
-            return scale.paint(band);
+            return scale.paint(band, self.rect_clip());
         }
         let (start, end, rows) = match band {
             Some((start, end)) => match self.rows(start, end) {
@@ -411,8 +466,14 @@ impl Placement {
             let Some(plane) = Plane::inverse(self.matrix) else {
                 return 0;
             };
-            self.source(rows.start)
-                .warp(&mut p.src, &mut p.dst, self.width, start, plane);
+            self.source(rows.start).warp(
+                &mut p.src,
+                &mut p.dst,
+                self.width,
+                start,
+                plane,
+                self.rect_clip(),
+            );
             1
         })
     }
@@ -435,6 +496,8 @@ pub extern "C" fn transform_pixels(
     e: f64,
     f: f64,
     fill: u32,
+    page_x: f64,
+    page_y: f64,
 ) -> u32 {
     Placement {
         sw,
@@ -446,6 +509,7 @@ pub extern "C" fn transform_pixels(
         w,
         h,
         matrix: [a, b, c, d, e, f],
+        origin: [page_x, page_y],
         fill,
     }
     .paint(None)
@@ -481,6 +545,7 @@ pub extern "C" fn transform_source(
         w,
         h,
         matrix: [a, b, c, d, e, f],
+        origin: [0., 0.],
         fill,
     }
     .rows(start, end)
@@ -505,6 +570,8 @@ pub extern "C" fn transform_strip(
     fill: u32,
     start: usize,
     end: usize,
+    page_x: f64,
+    page_y: f64,
 ) -> u32 {
     Placement {
         sw,
@@ -516,6 +583,7 @@ pub extern "C" fn transform_strip(
         w,
         h,
         matrix: [a, b, c, d, e, f],
+        origin: [page_x, page_y],
         fill,
     }
     .paint(Some((start, end)))
@@ -593,6 +661,102 @@ mod gpu {
 mod tests {
     use super::*;
     #[test]
+    fn rectangular_coverage_precedes_texture_rounding() {
+        let placed = Placement {
+            sw: 80,
+            sh: 100,
+            width: 121,
+            height: 151,
+            left: 0,
+            top: 0,
+            w: 80,
+            h: 100,
+            origin: [0., 0.],
+            matrix: [1.5, 0., 0., 1.5, 0.4981, 0.4981],
+            fill: 0,
+        };
+        assert_eq!(placed.rect_clip(), Some([0..120, 0..150]));
+        let tie = Placement {
+            matrix: [1.5, 0., 0., 1.5, 0.5, 0.5],
+            ..placed
+        };
+        assert_eq!(tie.rect_clip(), Some([1..121, 1..151]));
+        let turn = Placement {
+            width: 76,
+            height: 61,
+            matrix: [0., 0.75, -0.75, 0., 75.5, 0.5],
+            ..placed
+        };
+        assert_eq!(turn.rect_clip(), Some([1..76, 1..61]));
+        let large = Placement {
+            sw: 93,
+            sh: 67,
+            w: 93,
+            h: 67,
+            width: 103,
+            height: 75,
+            origin: [5173., 2411.],
+            matrix: [1.1, 0., 0., 1.1, 0.5, 0.5],
+            ..placed
+        };
+        assert_eq!(large.rect_clip(), Some([0..103, 0..75]));
+        // A mask fills the area outside the snapped bounds with its
+        // default colour. A plain layer leaves it transparent.
+        for fill in [0, 1, 2] {
+            let job = Placement { fill, ..turn };
+            let source = job.source(0);
+            let mut rows = vec![[255; 4]; job.width * job.height];
+            let mut input = vec![[0, 0, 0, 255]; job.sw * job.sh];
+            source.warp(
+                &mut input,
+                &mut rows,
+                job.width,
+                0,
+                Plane::inverse(job.matrix).unwrap(),
+                job.rect_clip(),
+            );
+            assert!(rows[..job.width].iter().all(|p| *p == source.empty()));
+            assert!(
+                rows.chunks_exact(job.width)
+                    .all(|row| row[0] == source.empty())
+            );
+            assert_eq!(rows[job.width + 1], [0, 0, 0, 255]);
+        }
+    }
+
+    #[test]
+    fn skew_coverage_is_symmetric_across_a_bisector() {
+        let side = 32;
+        let src = Source {
+            stride: side,
+            rows: side,
+            first: 0,
+            left: 0,
+            top: 0,
+            width: side,
+            height: side,
+            fill: 0,
+        };
+        let pixels = vec![[255; 4]; side * side];
+        for theta in [0.03_f64, 0.25, 0.78, 1.3, 1.9, 2.38, 3.0] {
+            let plane = Plane::inverse([1., 0., theta.cos(), theta.sin(), 0., 0.]).unwrap();
+            for d in [0., 0.125, 0.25, 0.45, 0.5, 0.65] {
+                let u = -d / (2. * (theta * 0.5).cos());
+                let expected = ((0.5 - d) * 255.).round_ties_even() as u8;
+                let near = src.fringe(&pixels, &plane, u, u);
+                let far = src.fringe(&pixels, &plane, side as f64 - u, side as f64 - u);
+                assert!(
+                    near[3].abs_diff(expected) <= 1,
+                    "angle {theta}, distance {d}: {near:?}"
+                );
+                assert!(
+                    far[3].abs_diff(expected) <= 1,
+                    "angle {theta}, distance {d}: {far:?}"
+                );
+            }
+        }
+    }
+    #[test]
     fn bands_match_the_whole_page_for_every_kind_of_transform() {
         let (sw, sh) = (97, 131);
         let mut seed = 913u32;
@@ -640,6 +804,7 @@ mod tests {
                             w,
                             h,
                             matrix,
+                            origin: [0., 0.],
                             fill,
                         };
                         pixels::with(|p| {
@@ -682,6 +847,7 @@ mod tests {
             w: 20,
             h: 30,
             matrix: [0.8, 0.6, -0.6, 0.8, 12., 0.],
+            origin: [0., 0.],
             fill: 0,
         };
         for (start, end) in [(0, 0), (4, 3), (35, 36), (0, 36), (3, usize::MAX)] {

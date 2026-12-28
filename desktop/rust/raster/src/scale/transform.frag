@@ -67,8 +67,11 @@ void main(){
     color=paint==0.?vec4(0.):paint==2.?vec4(1.):vec4(0.,0.,0.,1.);
     return;
  }
- if(dist.x<0.&&dist.y<0.){
-   coverage+=max(dist.x,dist.y)*((p.x<0.)!=(p.y<0.)?corners.y:corners.x);
+ if(coverage<.5&&max(dist.x,dist.y)<.5){
+   bool opposite=(p.x>box.x*.5)!=(p.y>box.y*.5);
+   float cosine=sign(slope.x)*sqrt(clamp(slope.x*slope.y,0.,1.));
+   float join=max(dist.x,dist.y)+min(dist.x,dist.y)*(opposite?-cosine:cosine);
+   coverage+=min(join,0.)*(opposite?corners.y:corners.x);
  }
  vec2 q=origin+clamp(p+(p-clamp(p,vec2(0.),box)).yx*slope,vec2(0.),box)-.5;
  ivec2 at=ivec2(floor(q));

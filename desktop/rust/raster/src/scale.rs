@@ -13,7 +13,10 @@ use crate::{
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 use vector::{FloatPixel, horizontal, scaled, zero};
 
+type Bounds = [std::ops::Range<usize>; 2];
+
 struct Axis {
+    clip: Option<std::ops::Range<usize>>,
     input: usize,
     first: usize,
     base: usize,
@@ -32,6 +35,7 @@ impl Axis {
         let right = if end.fract() > 0.5 { snap(end) } else { end };
         Self {
             input,
+            clip: None,
             first: 0,
             base: 0,
             offset: left,
@@ -45,7 +49,17 @@ impl Axis {
         let d = index as f32 - self.offset;
         let v = (1.0 + d).min(self.span - d);
         // The image quad only draws fragments covering a pixel centre.
-        if v < 0.5 || d <= -0.5 { 0. } else { v.min(1.) }
+        if let Some(clip) = &self.clip {
+            if clip.contains(&index) {
+                v.clamp(0., 1.)
+            } else {
+                0.
+            }
+        } else if v < 0.5 || d <= -0.5 {
+            0.
+        } else {
+            v.min(1.)
+        }
     }
     fn clamp(&self, index: i32) -> usize {
         index.clamp(0, self.input as i32 - 1) as usize - self.base
@@ -296,7 +310,7 @@ impl Scale {
             y.linear(start).a..y.linear(end - 1).b + 1
         })
     }
-    fn paint(self, strip: Option<(usize, usize)>) -> u32 {
+    fn paint(self, strip: Option<(usize, usize)>, bounds: Option<Bounds>) -> u32 {
         let Self {
             sw,
             sh,
@@ -334,12 +348,16 @@ impl Scale {
                 quarter(&p.src, &mut p.dst, w);
                 return 1;
             }
-            let x = Axis::new(sw, dx, dw);
-            let y = Axis {
+            let mut x = Axis::new(sw, dx, dw);
+            let mut y = Axis {
                 first: start,
                 base: source.start,
                 ..Axis::new(sh, dy, dh)
             };
+            if let Some([cols, rows]) = bounds {
+                x.clip = Some(cols);
+                y.clip = Some(rows);
+            }
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
             if dx == 0.
                 && dy == 0.
@@ -404,7 +422,7 @@ pub extern "C" fn scale_pixels(
         dw,
         dh,
     }
-    .paint(None)
+    .paint(None, None)
 }
 
 /// Half-open source rows, packed in two u16s (both axes are below 60001).
@@ -458,7 +476,7 @@ pub extern "C" fn scale_strip(
         dw,
         dh,
     }
-    .paint(Some((start, end)))
+    .paint(Some((start, end)), None)
 }
 #[cfg(test)]
 mod tests {
