@@ -96,6 +96,17 @@ impl Studio {
 
     fn call(&self, method: &str, args: &Value, bytes: Vec<u8>) -> Result<Output> {
         let body = bytes.as_slice();
+        // A short body can leave the file size unchanged on an overwrite.
+        // Reject it before changing the temporary file or recovery store.
+        if matches!(
+            method,
+            "fs/write" | "zip/save" | "zip/append" | "recovery/put"
+        ) {
+            ensure!(
+                args["length"].as_u64() == Some(body.len() as u64),
+                "DataError"
+            );
+        }
         let result = match method {
             #[cfg(not(windows))]
             "sample" => json!(crate::sampler::pick(&self.proxy)?),

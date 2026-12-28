@@ -128,7 +128,8 @@
         const id=await writer.reserve();
         const data=result instanceof Uint8Array?result:new Uint8Array(result);
         for(let pos=0;pos<data.length;pos+=CHUNK){
-          await call("fs/write",{id,expected:pos,offset:pos},data.subarray(pos,pos+CHUNK));
+          const bytes=data.subarray(pos,pos+CHUNK);
+          await call("fs/write",{id,expected:pos,offset:pos,length:bytes.byteLength},bytes);
         }
         return writer.commit(id,data.length);
       },

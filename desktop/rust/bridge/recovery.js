@@ -29,7 +29,7 @@ desktop.recoveryV1=(()=>{
         const upload=async()=>{
           const bytes=await get(at,length);
           requireValid(bytes.byteLength===length);
-          return [await request("put",{rgba},bytes,scratch),length];
+          return [await request("put",{rgba,length},bytes,scratch),length];
         };
         promises.push(upload());
       }

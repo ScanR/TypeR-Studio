@@ -35,6 +35,19 @@ test("Streaming and atomic replacement",async t=>{
       return [b.byteLength,await f.text(),await copy.text(),new TextDecoder().decode(await f.arrayBuffer())];
     }),[0,...Array(3).fill("AB1234GHIxKL"+"\0".repeat(6))]);
   });
+
+  await t.test("A short transport packet cannot partially overwrite an existing page",async()=>{
+    const initial=fs.readFileSync(file);
+    const ok=await app.evaluate(async()=>{
+      const {id,size}=await __typerTestCall("fs/begin",{key:book.key,keep:true});
+      try{
+        return await __typerTestCall("fs/write",{id,offset:1,expected:size,length:4},new Uint8Array([5,2]))
+          .then(()=>false,e=>e.name==="DataError");
+      }finally{await __typerTestCall("fs/abort",{id});}
+    });
+    assert.ok(ok);
+    assert.deepEqual(fs.readFileSync(file),initial);
+  });
   await t.test("Competing streams cannot silently overwrite one another",async()=>{
     const count=await app.evaluate(async()=>{
       const writers=await Promise.all([book.createWritable(),book.createWritable()]);

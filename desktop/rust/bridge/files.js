@@ -1,6 +1,28 @@
 // Structured-cloned handles keep only their kind, display name and opaque key.
 // std::fs and all access checks live in Rust. No Base64 for chapter or PSD data.
 const CHUNK = 16 * 1024 * 1024;
+// Overlap one read with the previous write. Settle both before aborting
+// a lease. Reject a short read even when the Blob reports success.
+async function sendBlob(blob,name,put,readError="NotReadableError"){
+  const part=4*1024*1024;
+  const total=blob.size;
+  const owned=blob.slice===Blob.prototype.slice;
+  const read=async at=>{
+    const end=Math.min(at+part,total);
+    const bytes=await blob.slice(at,end).arrayBuffer();
+    if(bytes.byteLength!==end-at)throw new DOMException(name,readError);
+    return new Uint8Array(bytes);
+  };
+  if(!total)return;
+  let bytes=await read(0);
+  for(let offset=part;offset<total;offset+=part){
+    const [sent,next]=await Promise.allSettled([put(bytes,owned,offset-part),read(offset)]);
+    if(sent.status==="rejected")throw sent.reason;
+    if(next.status==="rejected")throw next.reason;
+    bytes=next.value;
+  }
+  await put(bytes,owned,total-bytes.byteLength);
+}
 const snapshots = new WeakMap();
 const fileKeys = new WeakMap();
 const memberIndexes = new WeakMap();
@@ -191,15 +213,21 @@ desktop.chapterZip=async(file,handle,rar=false)=>{
       const args={...grant,member:next.name,replaces:previous?.name,time:rar?next.time:time};
       let meta;
       try{
-        if(next.blob.size<=CHUNK && encodeURIComponent(next.name).length+encodeURIComponent(previous?.name||"").length<3000){
-          meta=await call("zip/save",args,new Uint8Array(await next.blob.arrayBuffer()));
+        const size=next.blob.size;
+        if(size<=CHUNK && encodeURIComponent(next.name).length+encodeURIComponent(previous?.name||"").length<3000){
+          const bytes=new Uint8Array(await next.blob.arrayBuffer());
+          if(bytes.byteLength!==size)throw new DOMException(next.name,"DataError");
+          const pending=call("zip/save",{...args,length:size},bytes);
+          if(next.blob.arrayBuffer===Blob.prototype.arrayBuffer)retirePixels(bytes);
+          meta=await pending;
         }else{
-          const id=await call("zip/begin",{...args,size:next.blob.size});
+          const id=await call("zip/begin",{...args,size});
           try{
-            for(let at=0;at<next.blob.size;at+=CHUNK){
-              const piece=next.blob.slice(at,at+CHUNK);
-              await call("zip/append",{id,at},new Uint8Array(await piece.arrayBuffer()));
-            }
+            await sendBlob(next.blob,next.name,(bytes,owned,at)=>{
+              const sent=call("zip/append",{id,at,length:bytes.byteLength},bytes);
+              if(owned)retirePixels(bytes);
+              return sent;
+            },"DataError");
             meta=await call("zip/finish",{id});
           }catch(error){
             await call("zip/abort",{id}).catch(()=>{});
@@ -450,7 +478,7 @@ class FileSystemFileHandle extends FileSystemHandle {
     };
     const put=async(bytes,owned=false)=>{
       const length=bytes.byteLength;
-      const saved=call("fs/write",{id,offset:position,expected:size},bytes);
+      const saved=call("fs/write",{id,offset:position,expected:size,length},bytes);
       // fetch has copied the bytes. A caller-owned view can still be reused.
       if(owned)retirePixels(bytes);
       await saved;
@@ -485,28 +513,9 @@ class FileSystemFileHandle extends FileSystemHandle {
         // small combining buffer and transfer large blobs directly in slices.
         if(data instanceof Blob){
           await flush();
-          // Overlap one read with the previous write. Settle both before
-          // aborting a lease, and refuse a short read even without an error.
-          const total=data.size,owned=data.slice===Blob.prototype.slice;
-          if(!total)return;
-          const part=4*1024*1024;
-          const read=async at=>{
-            const end=Math.min(at+part,total);
-            const bytes=await data.slice(at,end).arrayBuffer();
-            if(bytes.byteLength!==end-at)throw new DOMException(handle.name,"NotReadableError");
-            return new Uint8Array(bytes);
-          };
-          let bytes=await read(0);
-          for(let offset=part;offset<total;offset+=part){
-            const [sent,next]=await Promise.allSettled([put(bytes,owned),read(offset)]);
-            if(sent.status==="rejected")throw sent.reason;
-            if(next.status==="rejected")throw next.reason;
-            bytes=next.value;
-          }
-          await put(bytes,owned);
+          await sendBlob(data,handle.name,put);
           return;
-        }
-        const bytes=ArrayBuffer.isView(data)?new Uint8Array(data.buffer,data.byteOffset,data.byteLength):
+        }        const bytes=ArrayBuffer.isView(data)?new Uint8Array(data.buffer,data.byteOffset,data.byteLength):
           data instanceof ArrayBuffer?new Uint8Array(data):new TextEncoder().encode(String(data));
         if(!bytes.length)return;
         if(bytes.length<256*1024){

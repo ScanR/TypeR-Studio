@@ -140,3 +140,45 @@ test("ZIP member checks and serialised rewrites",async t=>{
     assert.deepEqual(fs.readFileSync(file),before);
   });
 });
+
+test("Short page reads do not replace an archive member, including in the single-request path",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const {rar5}=require("./rar-fixture.cjs");
+  const entries=[{name:"page.psd",data:Buffer.from("previous page")}];
+  for(const [kind,bytes] of [["zip",archive(entries).bytes],["rar",rar5(entries)]]){
+    await t.test(kind,async()=>{
+      const file=path.join(work.dir,"intact."+kind);
+      fs.writeFileSync(file,bytes);
+      await app.pick(file);
+      const output=await app.evaluate(async()=>{
+        const [handle]=await showOpenFilePicker();
+        const meta=await TypeRDesktop.openSource(handle);
+        const {archive:a,entries}=await TypeRChapterArchive.open(meta,handle,/\.psd$/i);
+        const original=entries[0].handle;
+        const change=async large=>{
+          const blob=new Blob([new Uint8Array(large?16*1024*1024+57:100)]);
+          if(large){
+            const slice=blob.slice.bind(blob);
+            blob.slice=(start,end)=>slice(start,Math.min(end,blob.size-1));
+          }else blob.arrayBuffer=async()=>new ArrayBuffer(99);
+          return a.save(original,"page.psd",blob).then(()=>false,e=>e.name==="DataError");
+        };
+        const single=await change(false),stream=await change(true);
+        const previous=await original.getFile().then(f=>f.text(),e=>e.name);
+        return [single,stream,previous];
+      },null,30000);
+      assert.deepEqual(output,[true,true,"previous page"]);
+      assert.deepEqual(fs.readFileSync(file),bytes);
+      await app.pick(file);
+      assert.deepEqual(await app.evaluate(async()=>{
+        const [handle]=await showOpenFilePicker();
+        const meta=await TypeRDesktop.openSource(handle);
+        const {archive:a,entries}=await TypeRChapterArchive.open(meta,handle,/\.psd$/i);
+        const saved=await a.save(entries[0].handle,"page.psd",new Blob(["retried"]));
+        return (await saved.getFile()).text();
+      }),"retried");
+    });
+  }
+  assert.deepEqual(app.problems,[]);
+});
