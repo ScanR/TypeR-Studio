@@ -56,6 +56,45 @@ impl TextureAxis {
         [(l.clamp(1, 255)) as u8, (r.clamp(1, 255)) as u8]
     }
 }
+
+// Adding a symmetric pair before multiplying can move an alpha value
+// across a half-integer. Only near a tie, replay the samples from left
+// to right in normalized units. Accumulate each product in f64 before
+// rounding the sum to f32, including on machines without a fused multiply.
+fn resolve_half(
+    src: &[u8],
+    j: usize,
+    stride: usize,
+    centre: f32,
+    pairs: impl DoubleEndedIterator<Item = (usize, u8, u8, f32)> + Clone,
+) -> u8 {
+    let sample = |i: usize, k: usize, f: u8| {
+        let p = u32::from(f);
+        let unit = (u32::from(src[i]) * (256 - p) + u32::from(src[k]) * p + 8) >> 4;
+        unit as f32 / (255. * 16.)
+    };
+    let add = |value: f32, weight: f32, sum: f32| {
+        (f64::from(value) * f64::from(weight) + f64::from(sum)) as f32
+    };
+    let mut sum = 0.;
+    for (offset, frac, _, weight) in pairs.clone().rev() {
+        sum = add(
+            sample(j - offset, j - offset - stride, frac),
+            weight * 16.,
+            sum,
+        );
+    }
+    sum = add(f32::from(src[j]) / 255., centre, sum);
+    for (offset, _, frac, weight) in pairs {
+        sum = add(
+            sample(j + offset, j + offset + stride, frac),
+            weight * 16.,
+            sum,
+        );
+    }
+    (f64::from(sum) * 255.).round_ties_even() as u8
+}
+
 struct Kernel {
     weights: Vec<f32>,
     pairs: Vec<Pair>,
@@ -64,15 +103,32 @@ struct Kernel {
 impl Kernel {
     fn gaussian(sigma: f64) -> Self {
         let r = (3. * sigma).ceil() as usize;
-        let mut weights: Vec<_> = (0..=r)
-            .map(|d| (-0.5 * (d * d) as f64 / (sigma * sigma)).exp())
-            .collect();
-        let total = 1. + 2. * weights[1..].iter().sum::<f64>();
-        for x in &mut weights {
-            *x /= total;
-        }
-        // A 3x3 or 5x5 kernel is evaluated in one pass, so its horizontal
-        // intermediate stays unrounded. Wider kernels run in two passes.
+        // A 3x3 or 5x5 filter runs in one pass. Larger filters normalize
+        // the weights in single precision, from one edge to the other.
+        let weights: Vec<f32> = if r < 3 {
+            let raw: Vec<_> = (0..=r)
+                .map(|d| (-0.5 * (d * d) as f64 / (sigma * sigma)).exp())
+                .collect();
+            let total = 1. + 2. * raw[1..].iter().sum::<f64>();
+            raw.into_iter().map(|x| (x / total) as f32).collect()
+        } else {
+            let s = sigma as f32;
+            let k = 1. / (2. * s * s);
+            let mut raw: Vec<_> = (0..=r)
+                .map(|d| f64::from(-k * (d * d) as f32).exp() as f32)
+                .collect();
+            let scale = 1.
+                / raw
+                    .iter()
+                    .rev()
+                    .chain(raw.iter().skip(1))
+                    .copied()
+                    .sum::<f32>();
+            for x in &mut raw {
+                *x *= scale;
+            }
+            raw
+        };
         let mut pairs = Vec::new();
         if r >= 3 {
             for j in (1 - r % 2..r).step_by(2) {
@@ -80,18 +136,14 @@ impl Kernel {
                 let b = weights[j + 1];
                 pairs.push(Pair {
                     near: j,
-                    distance: (j as f64 + b / (a + b)) as f32,
-                    weight: ((a + b) / 16.) as f32,
+                    distance: j as f32 + b / (a + b),
+                    weight: (a + b) / 16.,
                 });
             }
         }
-        let centre = if r.is_multiple_of(2) {
-            weights[0] as f32
-        } else {
-            0.
-        };
+        let centre = if r.is_multiple_of(2) { weights[0] } else { 0. };
         Self {
-            weights: weights.into_iter().map(|x| x as f32).collect(),
+            weights,
             pairs,
             centre,
         }
@@ -126,7 +178,18 @@ impl Kernel {
                         * (tap(j + n, j + n + 1, u32::from(r))
                             + tap(j - n, j - n - 1, u32::from(l)));
                 }
-                *p = (sum + 0.5) as u8;
+                let rounded = (sum + 0.5) as u8;
+                *p = if (sum - rounded as f32).abs() > 0.5 - 1. / 2048. {
+                    let row = &table[i * self.pairs.len()..];
+                    let taps = self
+                        .pairs
+                        .iter()
+                        .zip(row)
+                        .map(|(pair, &[l, r])| (pair.near, l, r, pair.weight));
+                    resolve_half(&tmp, j, 1, self.centre, taps)
+                } else {
+                    rounded
+                };
             }
         }
         debug_assert_eq!(data.len(), w * h);
@@ -342,11 +405,23 @@ fn process(src: &mut [Pixel], w: usize, h: usize, sigma: f64) {
         Kernel::gaussian(sigma).small(src, w, h);
         return;
     }
+    // The final reduction vanishes when it scales the image by less
+    // than a thousandth. The first pass still uses the input padding.
+    const TOLERANCE: f32 = 0.001;
+    let near = sigma > 4. && 4.0f32 / sigma as f32 >= 1. - TOLERANCE;
+    let input_edge = |kernel: &Kernel| {
+        if near {
+            (3. * sigma - f64::from(TOLERANCE)).ceil() as usize + 1
+        } else {
+            kernel.weights.len()
+        }
+    };
+    let sigma = if near { 4. } else { sigma };
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     if sigma <= 4. {
         let kernel = Kernel::gaussian(sigma);
         let edge = kernel.weights.len(); // radius plus one transparent pixel
-        pairs::surface(src, w, h, &kernel, edge, edge);
+        pairs::surface(src, w, h, &kernel, &kernel, input_edge(&kernel), edge);
         return;
     }
     let ratio = (4. / sigma).min(1.);
@@ -389,7 +464,24 @@ fn process(src: &mut [Pixel], w: usize, h: usize, sigma: f64) {
     }
     let pad = usize::from(ratio < 1.);
     let (mw, mh) = (width - 2 * pad, height - 2 * pad);
-    let kernel = Kernel::gaussian(sigma.min(4.));
+    // Each axis is reduced independently. A rounded scale and its
+    // reciprocal may put the filter just below the maximum sigma.
+    let effective = |dim: usize| {
+        if sigma <= 4. {
+            return sigma;
+        }
+        let s = sigma as f32;
+        let extent = dim as f32 + 2. * (s * 3.).ceil();
+        let wanted = 4. / s;
+        let scaled = extent * wanted;
+        let factor = extent / scaled;
+        f64::from((s * (1. / factor)).min(4.))
+    };
+    let (sx, sy) = (effective(w), effective(h));
+    let kernel = Kernel::gaussian(sx);
+    let vertical = (sy != sx).then(|| Kernel::gaussian(sy));
+    let vertical = vertical.as_ref().unwrap_or(&kernel);
+
     // The horizontal pass reads the original padded bounds, rounded
     // outwards after reduction. The vertical one reads the intermediate
     // surface bounded by the reduced radius. Both already have the ring.
@@ -397,19 +489,19 @@ fn process(src: &mut [Pixel], w: usize, h: usize, sigma: f64) {
         let half = (w as f64 * 0.5 + (sigma * 3.).ceil()) * ratio;
         (half - 1e-6).ceil() as usize - mw / 2
     } else {
-        kernel.weights.len()
+        input_edge(&kernel)
     };
     let y_edge = kernel.weights.len() - pad;
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     {
-        pairs::surface(&mut mask, width, height, &kernel, x_edge, y_edge);
+        pairs::surface(&mut mask, width, height, &kernel, vertical, x_edge, y_edge);
     }
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     {
         let mut tmp = vec![0; mask.len()];
         kernel.along(&mask, &mut tmp, width, height, x_edge);
         transpose(&tmp, &mut mask, width, height);
-        kernel.along(&mask, &mut tmp, height, width, y_edge);
+        vertical.along(&mask, &mut tmp, height, width, y_edge);
         transpose(&tmp, &mut mask, height, width);
     }
     if pad != 0 {
@@ -523,6 +615,37 @@ mod tests {
                 181, 139, 162, 80, 164, 170, 156, 122,
             ]
         );
+    }
+
+    #[test]
+    fn coverage_either_side_of_half_agrees_with_the_accelerated_editor() {
+        for (sigma, row, expected) in [
+            (1., &[62, 49, 137, 117, 165, 86, 42][..], 127),
+            (
+                1.5,
+                &[53, 123, 193, 239, 93, 87, 224, 4, 49, 33, 224][..],
+                128,
+            ),
+            (
+                4.,
+                &[
+                    191, 217, 94, 114, 5, 0, 171, 27, 43, 131, 95, 82, 214, 166, 154, 205, 215, 15,
+                    117, 100, 180, 38, 24, 241, 249,
+                ][..],
+                128,
+            ),
+        ] {
+            let w = row.len();
+            let mut pixels: Vec<_> = row
+                .iter()
+                .copied()
+                .cycle()
+                .take(w * w)
+                .map(|a| [0, 0, 0, a])
+                .collect();
+            process(&mut pixels, w, w, sigma);
+            assert_eq!(pixels[w * w / 2][3], expected);
+        }
     }
     #[test]
     fn texture_padding_can_move_a_tap_across_a_half_step() {

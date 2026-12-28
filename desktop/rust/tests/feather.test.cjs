@@ -121,6 +121,34 @@ test("Feathered selections fade into transparency outside the canvas",{skip:proc
       "eea2cc0ebdc988b25c772508274a8f2c5087b18ada7b7adfe6cc3e2ce9d88d26"
     ]);
   });
+  await t.test("the contour preserves fractional alpha through the first reduction",async()=>{
+    // Alpha bytes from Electron on either side of the near-identity cutoff.
+    // These radii also exercise the three-quarter texture allocation and
+    // values close to a tie in both Gaussian passes.
+    const digest=await app.evaluate(async()=>{
+      const PS=TypeRPhotoshop,w=1280,h=117,n=w*h;
+      const sizes=[.7,1.05,3.2,4,4.0001,4.0009,4.001,4.004,8,24,55,80];
+      const input=PS.newCanvas(w,h).getContext("2d",{willReadFrequently:true});
+      const dst=PS.newCanvas(w,h).getContext("2d",{willReadFrequently:true});
+      const image=input.createImageData(w,h);
+      let seed=889899;
+      for(let i=0;i<n;i++){
+        seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+        image.data[i*4+3]=Math.floor(i/w)<h/2?seed>>>24:seed>>>31?255:0;
+      }
+      input.putImageData(image,0,0);
+      const alpha=new Uint8Array(sizes.length*n);
+      let at=0;
+      for(const sigma of sizes){
+        if(!TypeRDesktop.featherAlpha(input.canvas,dst,w,h,sigma))throw Error("Feather unavailable");
+        const rgba=dst.getImageData(0,0,w,h).data;
+        for(let i=3;i<rgba.length;i+=4)alpha[at++]=rgba[i];
+      }
+      const bytes=new Uint8Array(await crypto.subtle.digest("SHA-256",alpha));
+      return Array.from(bytes,v=>v.toString(16).padStart(2,"0")).join("");
+    });
+    assert.equal(digest,"bf1a054458ab94d058d2f0eaca0d6f461b318781875d6d97e9b1f3f0abad7aa7");
+  });
   await t.test("the last reduction covers both ends and every overlapping vector tail",async t=>{
     const report=await app.evaluate(async()=>{
       const compile=async scalar=>{

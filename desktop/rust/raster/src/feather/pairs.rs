@@ -136,6 +136,7 @@ pub(super) fn surface<A: Alpha>(
     w: usize,
     h: usize,
     kernel: &Kernel,
+    vertical: &Kernel,
     x_edge: usize,
     y_edge: usize,
 ) {
@@ -259,12 +260,12 @@ pub(super) fn surface<A: Alpha>(
             } else {
                 column.clear();
                 column.extend(
-                    kernel
+                    vertical
                         .pairs
                         .iter()
                         .map(|&pair| Tap::vertical(ay, y, pair, stride)),
                 );
-                line(input, kernel.centre, &column, count, stride, store);
+                line(input, vertical.centre, &column, count, stride, store);
             }
         }
         if last < h {
@@ -341,13 +342,71 @@ fn line(
                 c = f32x4_add(c, f32x4_mul(lo(v), weight));
                 d = f32x4_add(d, f32x4_mul(hi(v), weight));
             }
-            let round = |x| i32x4_trunc_sat_f32x4(f32x4_add(x, f32x4_splat(0.5)));
-            let write = |a, b| {
-                let v = i16x8_narrow_i32x4(round(a), round(b));
-                u8x16_narrow_i16x8(v, v)
+            // Adding 512 puts every possible alpha in the same exponent
+            // range, with 14 fractional bits. Align the integer byte for
+            // the shuffle and move a narrow band around each half-step
+            // to [0,32] in the low half-word. That band covers rounding
+            // error from either accumulation order (at most 13 taps).
+            let fixed = |v| i32x4_shl(f32x4_add(v, f32x4_splat(512.5 + 1. / 4096.)), 2);
+            let (a, b, c, d) = (fixed(a), fixed(b), fixed(c), fixed(d));
+            let select = |x, y| {
+                i8x16_shuffle::<2, 6, 10, 14, 18, 22, 26, 30, 2, 6, 10, 14, 18, 22, 26, 30>(x, y)
             };
-            set(start, write(a, b));
-            set(start + 8, write(c, d));
+            let u = select(a, b);
+            let v = select(c, d);
+
+            // The high half-words also participate in the fast rejection.
+            // Their shifted exponent makes them strictly larger than 32.
+            let is_close = |p| u16x8_lt(p, u16x8_splat(33));
+            let nearest = u16x8_min(u16x8_min(a, b), u16x8_min(c, d));
+            if v128_any_true(is_close(nearest)) {
+                let near = |x, y| is_close(i16x8_shuffle::<0, 2, 4, 6, 8, 10, 12, 14>(x, y));
+                let mask = u8x16_bitmask(i8x16_narrow_i16x8(near(a, b), near(c, d)));
+                let packed = i64x2_shuffle::<0, 2>(u, v);
+                let value = resolve(
+                    src,
+                    j,
+                    step,
+                    centre,
+                    &weights[base..base + count],
+                    mask,
+                    packed,
+                );
+                set(start, value);
+                set(start + 8, i64x2_shuffle::<1, 1>(value, value));
+            } else {
+                set(start, u);
+                set(start + 8, v);
+            }
         }
     }
+}
+
+#[cold]
+fn resolve(
+    src: &[u8],
+    j: usize,
+    step: usize,
+    centre: f32,
+    taps: &[Tap],
+    mut mask: u16,
+    v: v128,
+) -> v128 {
+    // Each v128 and byte array is 16 bytes, with no invalid bit patterns.
+    let bytes = |v| unsafe { std::mem::transmute::<v128, [u8; 16]>(v) };
+    let mut lanes = bytes(v);
+    while mask != 0 {
+        let i = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        let samples = taps.iter().map(|t| {
+            (
+                t.offset,
+                bytes(t.lp)[i],
+                bytes(t.rp)[i],
+                f32x4_extract_lane::<0>(t.weight),
+            )
+        });
+        lanes[i] = super::resolve_half(src, j + i, step, centre, samples);
+    }
+    unsafe { std::mem::transmute::<[u8; 16], v128>(lanes) }
 }
