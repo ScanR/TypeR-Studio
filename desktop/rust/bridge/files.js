@@ -556,18 +556,27 @@ class FileSystemFileHandle extends FileSystemHandle {
           await flush();
           await sendBlob(data,handle.name,put);
           return;
-        }        const bytes=ArrayBuffer.isView(data)?new Uint8Array(data.buffer,data.byteOffset,data.byteLength):
+        }
+        const bytes=ArrayBuffer.isView(data)?new Uint8Array(data.buffer,data.byteOffset,data.byteLength):
           data instanceof ArrayBuffer?new Uint8Array(data):new TextEncoder().encode(String(data));
-        if(!bytes.length)return;
-        if(bytes.length<256*1024){
+        // A transfer can detach the caller's buffer during a native write.
+        // Its view then reports zero bytes. Keep the requested length so
+        // close cannot publish just the chunks already sent.
+        const length=bytes.byteLength;
+        if(!length)return;
+        if(length<256*1024){
           pending??=new Uint8Array(512*1024);
-          if(buffered+bytes.length>pending.length)await flush();
+          if(buffered+length>pending.length)await flush();
+          if(bytes.byteLength!==length)throw new DOMException(handle.name,"NotReadableError");
           pending.set(bytes,buffered);
-          buffered+=bytes.length;
+          buffered+=length;
           return;
         }
-        await flush();
-        for(let offset=0;offset<bytes.length;offset+=CHUNK)await put(bytes.subarray(offset,offset+CHUNK));
+        if(buffered)await flush();
+        for(let offset=0;offset<length;offset+=CHUNK){
+          if(bytes.byteLength!==length)throw new DOMException(handle.name,"NotReadableError");
+          await put(bytes.subarray(offset,offset+CHUNK));
+        }
       }catch(error){await abort().catch(()=>{});throw error;}
     };
     const close=async()=>{

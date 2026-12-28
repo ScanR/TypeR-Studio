@@ -88,6 +88,43 @@ test("Streaming and atomic replacement",async t=>{
     assert.equal(data.subarray(5119,5122).toString(),"end");
     assert.ok(data.every((byte,i)=>i>=5119&&i<=5121||byte===Math.floor(i/5120)%251+1));
   });
+  await t.test("Losing a typed array mid-write cannot commit a partial document",async()=>{
+    const initial=fs.readFileSync(file);
+    const results=await app.evaluate(async()=>{
+      const output=[];
+      for(const kind of ["view","buffer","positioned"]){
+        const buffer=new ArrayBuffer(16*1024*1024+57);
+        const view=new Uint8Array(buffer);
+        view.fill(71);
+        const out=await book.createWritable({mode:"exclusive"});
+        const data=kind==="buffer"?buffer:kind==="view"?view:{type:"write",position:12,data:view};
+        const subarray=Uint8Array.prototype.subarray;
+        let interrupted=false;
+        try{
+          Uint8Array.prototype.subarray=function(...args){
+            const part=subarray.apply(this,args);
+            if(!interrupted&&this.buffer===buffer){
+              interrupted=true;
+              queueMicrotask(()=>structuredClone(buffer,{transfer:[buffer]}));
+            }
+            return part;
+          };
+          try{
+            await out.write(data);
+            await out.close();
+            output.push("committed");
+          }catch(error){output.push(interrupted&&buffer.byteLength===0?error.name:"not interrupted");}
+        }finally{
+          Uint8Array.prototype.subarray=subarray;
+          await out.abort().catch(()=>{});
+        }
+      }
+      return output;
+    },null,30000);
+    assert.deepEqual(results,Array(3).fill("NotReadableError"));
+    assert.deepEqual(fs.readFileSync(file),initial);
+  });
+
   await t.test("A failed or short Blob read never commits a partial document",async()=>{
     const initial=fs.readFileSync(file);
     const results=await app.evaluate(async()=>{
