@@ -72,6 +72,33 @@ async function main() {
           }
         } finally { Canvas.getContext = original; }
       }
+      // A pixel inspection between undo and redo must not switch the
+      // antialiasing of the next solid stroke. Read the actual layer here,
+      // as the retouch tools do, including on an accelerated page.
+      for (const steps of [1, 13]) {
+        const width = 2400, height = 3500;
+        const doc = ops.newDocument({ name: "Quick undo", width, height, resolution: 72 });
+        const layer = PS.newRaster("Retouch");
+        ops.setLayers([layer], "Retouch", { activeIds: [layer.id] });
+        const points = [[24, 15], [width - 36, height - 25], [27, height - 65], [width - 86, 29], [1020, 2040]];
+        const ctx = () => PS.visualOf(doc.state.layers[0], doc).canvas.getContext("2d");
+        for (let i = 0; i < 301; i++) {
+          const [x, y] = points[i % points.length];
+          const color = { red: 185 - i % 115, green: i * 7 % 256, blue: 83 };
+          if (!ops.beginStroke(layer.id, { color, size: 29, opacity: i % 2 ? .42 : 1, hardness: 100, erase: i % 9 === 3 }))
+            throw Error("The stroke did not start");
+          ops.extendStroke(x + i % 21, y + i % 9);
+          ops.extendStroke(x + 38 - i % 7, y + 49 - i % 41);
+          ops.endStroke();
+        }
+        const original = ctx().getImageData(0, 0, width, height).data;
+        const head = doc.historyIndex;
+        ops.stepDoc(doc, head - steps);
+        ctx().getImageData(0, 0, 120, 112);
+        ops.stepDoc(doc, head);
+        compare(original, ctx().getImageData(0, 0, width, height).data, "Redo after reading pixels, " + steps);
+        ops.closeDoc(doc);
+      }
     });
     if (errors.length) throw errors[0];
     console.log("Brush opacity, erasure and selection edges survive a long undo and full replay");
