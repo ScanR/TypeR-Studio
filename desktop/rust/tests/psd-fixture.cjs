@@ -7,9 +7,9 @@ const xmp=Buffer.from("<xmpmeta>ひらがな &amp; Français</xmpmeta>");
 const resource=(id,b)=>Buffer.concat([Buffer.from("8BIM"),short(id),short(0),word(b.length),b,Buffer.alloc(b.length%2)]);
 // A real merged section independent of TypeR's writer. Some PSBs have a
 // completely sparse layers section, which must never fit into a JS File.
-function sample(file,{w,h,mode=3,depth=8,pack=false,big=false,hidden=false,layers=0}) {
+function sample(file,{w,h,mode=3,depth=8,pack=false,big=false,hidden=false,layers=0,metadata=xmp}) {
   const count=mode+1;
-  const rsc=Buffer.concat([resource(1057,Buffer.from([0,0,0,1,hidden?0:1])),resource(1060,xmp)]);
+  const rsc=Buffer.concat([resource(1057,Buffer.from([0,0,0,1,hidden?0:1])),resource(1060,metadata)]);
   const header=Buffer.concat([Buffer.from("8BPS"),short(big?2:1),Buffer.alloc(6),short(count),word(h),word(w),short(depth),short(mode),
     word(0),word(rsc.length),rsc,big?long(layers):word(layers)]);
   const fd=fs.openSync(file,"w");

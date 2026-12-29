@@ -397,6 +397,12 @@
         }
       } catch { /* use the same decoder as the web app, including layered-only PSDs */ }
       const file = snapshot || (what === "size" && !page.file.metadataOnly ? page.file : await host.fileOf(page));
+      // Keep that very snapshot for the full layer decoder. A second
+      // read could already be a different revision of the chapter.
+      if (what === "reading" && !snapshot) {
+        const made = await ask(what, file, longest).catch(() => null);
+        return made?.bitmap ? made : { source: file };
+      }
       return ask(what, file, longest);
     };
     const ask = (what, file, longest) => new Promise((resolve, reject) => {
@@ -1479,7 +1485,7 @@
         stale = true;
         host.schedule();
       },
-      readPage: file => preview("reading", null, 1500, file),
+      readPage: (file, page) => preview("reading", page, 1500, file),
       // For tests and the demos: what Flow holds
       state: () => ({ pending, centre, picked: Array.from(picked), pairs: pairsOn() ? { shift: shiftNow(), found: pairing.found, chosen: pairing.chosen, reading: pairing.reading } : null, pages: slots.map((slot) => ({ key: slot.key, name: slot.name, open: Boolean(slot.doc), front: slot.doc === app.doc, x: slot.x, y: slot.y, width: slot.w, height: slot.h, shown: slot.shown, placed: Boolean(slot.place), title: slot.title, picture: slot.picture ? [slot.picture.width, slot.picture.height] : null, margins: slot.margins || null })) }),
     };

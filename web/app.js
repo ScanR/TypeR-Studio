@@ -24930,7 +24930,7 @@
   const clearKeys = () => { const clear = SHORTCUTS.find((one) => one.id === "Edit:Clear"); return (clear && clear.item.keys) || ""; };
   const selectTextItem = { label: "Text", id: "Select: Text", keys: "Alt+Shift+D", enabled: () => hasDoc() && !textFind.running && TextMask.available(), action: () => selectText() };
   const studio = window.TypeRStudioTools({ T, fill, dialog, toast, working, activeLayer, activeLayers, hasDoc, hasSelection,
-    pickedDocs, stage:ui.stage, toDoc, toScreen, view, canvas:() => docCanvas, composed:doc=>doc===composedDoc && !needCompose, readPage:file=>Flow?.readPage(file), needsCopy, recordStep, chapter: () => chapter, pageKey, chapterFile, switchDoc, toHex, maskPainting, redraw: () => schedule(false), hud,
+    pickedDocs, stage:ui.stage, toDoc, toScreen, view, canvas:() => docCanvas, composed:doc=>doc===composedDoc && !needCompose, readPage:(file,page)=>Flow?.readPage(file,page), needsCopy, recordStep, chapter: () => chapter, pageKey, chapterFile, switchDoc, toHex, maskPainting, redraw: () => schedule(false), hud,
     // Whether a press can take a guide, and whether it can take one already on the page
     guidePress: (event) => event.button === 0 && !spacing && !pinch && !pointers.size && !pageBusy(),
     movesGuides: (event) => (app.tool === "move" || moveLent(event)) && !hitHandle(event), finish: () => { if (editing) endEdit(); } });

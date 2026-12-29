@@ -524,11 +524,20 @@ window.TypeRLettering = function (host) {
     try {
       if (!doc) {
         host.working(item.name);
-        const file = await host.chapterFile(item.page);
-        if (/\.ps[db]$/i.test(item.name)) {
-          try { made = await host.readPage(file); } catch { /* decode without Flow */ }
+        const psd = /\.ps[db]$/i.test(item.name);
+        // Flow can ask the desktop for just the composite and notes.
+        // Other readers still receive a real File for the worker.
+        const direct = psd && item.page?.handle && window.TypeRDesktop?.pagePreview;
+        const file = direct ? null : await host.chapterFile(item.page);
+        if (psd) {
+          try { made = await host.readPage(file,item.page); } catch { /* decode without Flow */ }
         }
-        if (!made?.bitmap) doc = await ops.readDetached(file,item.name);
+        if (made?.bitmap) {
+          if (direct) item.page.missing = false;
+        } else {
+          const source = file || made?.source || await host.chapterFile(item.page,true);
+          doc = await ops.readDetached(source,item.name);
+        }
       }
       const {width,height} = doc || made;
       const scale = Math.min(1,1500/width,12000/height);

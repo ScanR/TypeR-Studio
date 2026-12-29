@@ -239,6 +239,7 @@ desktop.chapterZip=async(file,handle,rar=false)=>{
   return {
     entries,read,
     readMetadata:(entry,typed)=>call("decode/psd-text",{...grant,member:entry.name,typed}),
+    readPreview:(entry,ask,longest)=>flowPreview({...grant,member:entry.name},ask,longest),
     async readFile(entry,name,options,edit){
       if(edit&&entry.size>=1048576&&/\.ps[db]$/i.test(name)){
         const page=await desktop.archivePsd?.({...grant,member:entry.name},entry.size,name,options);
@@ -417,14 +418,21 @@ desktop.readTiff=async file=>{
 
 // Flow reads just the composite. Keep the opaque file reference on this
 // side of the worker boundary. A modified snapshot falls back to its Blob.
+const flowPreview=(grant,ask,longest)=>call("flow",{ask,...grant,longest})
+  .then(result=>result instanceof Uint8Array?result.buffer:result);
 desktop.pagePreview = (ask, handle, file, longest) => {
+  // Flow asks for all sizes at once. Do not inflate an entire archive
+  // just to lay out its placeholders.
+  if(!file && handle?.kind==="archive" && ask!=="size" && /\.ps[db]$/i.test(handle.name)){
+    return handle.readPreview?.(ask,longest);
+  }
   const grant = fileKeys.get(file) || (handle?.typerRustHandle === 1 && { key:handle.key });
   if (grant && ask!=="size" && /\.tiff?$/i.test(file?.name || handle?.name)) {
     const source=file && grant.stamp ? file : desktop.openSource(handle);
     return Promise.resolve(source).then(desktop.readTiff).then(out=>out && {tiff:out.image});
   }
   if (!grant || (ask !== "size" && !/\.ps[db]$/i.test(file?.name || handle?.name))) return null;
-  return call("flow", { ask, ...grant, longest }).then(result => result instanceof Uint8Array ? result.buffer : result);
+  return flowPreview(grant,ask,longest);
 };
 let locating;
 const locateStart = (name, directory) => {

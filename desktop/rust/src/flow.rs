@@ -342,28 +342,37 @@ fn composite(r: &mut (impl Read + Seek), info: &Header, longest: usize) -> Resul
     })
 }
 
-pub fn inspect(files: &Files, args: &Value) -> Result<Output> {
-    let key: Key = serde_json::from_value(args["key"].clone())?;
+fn preview(mut r: impl Read + Seek, len: u64, args: &Value) -> Result<Output> {
     let task = args["ask"].as_str().context("DataError")?;
+    if task == "size" {
+        return Ok(Output::Json(json!({"size":dimensions(&mut r)?})));
+    }
+    let info = header(&mut r, len, task == "reading")?;
+    let longest = match task {
+        "margins" => 512,
+        "reading" => ((info.h as f64 / info.w as f64).max(1.) * 1500.)
+            .round()
+            .min(12000.) as usize,
+        "picture" => (args["longest"].as_u64().unwrap_or(0) as usize).clamp(1, 12000),
+        _ => bail!("DataError"),
+    };
+    let result = composite(&mut r, &info, longest)?;
+    Ok(if task == "margins" {
+        Output::Json(result.margins())
+    } else {
+        Output::Bytes(result.data)
+    })
+}
+
+pub fn inspect(files: &Files, args: &Value) -> Result<Output> {
+    if args.get("member").is_some() {
+        // Use the very same revision, name and CRC checks as a full read.
+        // Only the reduced composite, margins or dimensions cross the bridge.
+        let page = crate::archive::read(files, args)?;
+        return preview(std::io::Cursor::new(&page), page.len() as u64, args);
+    }
+    let key: Key = serde_json::from_value(args["key"].clone())?;
     files.inspect(&key, args["stamp"].as_str(), |file, len| {
-        let mut r = BufReader::with_capacity(64 * 1024, file);
-        if task == "size" {
-            return Ok(Output::Json(json!({"size":dimensions(&mut r)?})));
-        }
-        let info = header(&mut r, len, task == "reading")?;
-        let longest = match task {
-            "margins" => 512,
-            "reading" => ((info.h as f64 / info.w as f64).max(1.) * 1500.)
-                .round()
-                .min(12000.) as usize,
-            "picture" => (args["longest"].as_u64().unwrap_or(0) as usize).clamp(1, 12000),
-            _ => bail!("DataError"),
-        };
-        let result = composite(&mut r, &info, longest)?;
-        Ok(if task == "margins" {
-            Output::Json(result.margins())
-        } else {
-            Output::Bytes(result.data)
-        })
+        preview(BufReader::with_capacity(64 * 1024, file), len, args)
     })
 }
