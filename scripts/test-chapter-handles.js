@@ -46,6 +46,31 @@ async function test() {
       };
     });
     assert.deepEqual(result, { firstOpen: true, closed: true, scanned: 1, live: 2, same: true, text: "Saved" });
+    // Two chapters can have identically named pages of equal size and
+    // date. Scan the closed page once per chapter even then.
+    assert.deepEqual(await page.evaluate(async () => {
+      const first = TypeRApp.chapterPage("web-file://01.psd");
+      const second = TypeRApp.chapterPage("web-file://02.psd");
+      const bytes = await (await second.handle.getFile()).arrayBuffer();
+      const H = window.TypeRHarmonize, digest = H.digest;
+      const reads = [];
+      H.digest = async doc => {
+        reads.push(doc.name);
+        return digest(doc);
+      };
+      try {
+        for (let i = 0; i < 2; i++) {
+          const file = new File([bytes], "03.psd", { lastModified: 1700000000000 });
+          TypeRApp.setPages([first, { file }], true, true, true);
+          await TypeRApp.panelQuickAction("page");
+          await TypeRApp.panelQuickAction("page");
+        }
+      } finally {
+        H.digest = digest;
+        TypeRApp.setPages([first, second], true, true, true);
+      }
+      return reads;
+    }), ["03.psd", "03.psd"]);
     // Let the debounced chapter write finish before reloading. Pause the
     // restored file read to unlink the chapter while it is still pending.
     await page.evaluate(async () => {
