@@ -1,7 +1,7 @@
 {
   "name": "typer-studio",
   "productName": "TypeR Studio",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "minContentShell": "0.1.0",
   "description": "TypeR's Photoshop-like workspace for manga and comics typesetters, as a desktop app.",
   "homepage": "https://typer.hayasaku.fr",
@@ -12,6 +12,8 @@
   "main": "src/main.js",
   "scripts": {
     "content": "node scripts/build-content.js",
+    "build:web-raster": "node scripts/build-web-raster.js",
+    "dist:transition": "node scripts/build-transition.js",
     "start": "npm run content && node scripts/start.js",
     "test": "npm run content && node scripts/test-e2e.js",
     "update-key": "node scripts/generate-update-key.js",
