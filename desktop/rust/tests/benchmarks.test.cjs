@@ -252,3 +252,47 @@ for(const job of ["panel","reading"])test("The "+job+" run plan requires both ap
   assert.equal(simulate("rar"),2);
   assert.deepEqual(collect([folder]).failures,[[job,"both","Expected 6 runs, got 4"]]);
 });
+test("A fast but different image is excluded even when another check has already failed",t=>{
+  const folder=dir(t),file=path.join(folder,"editor.json");
+  const samples=[];
+  for(const name of ["electron","rust"]){
+    const baseline=name==="electron",ms=baseline?30:1;
+    const add=(task,fields)=>samples.push({name,task,index:0,result:{ms,...fields}});
+    add("columns",{glyphs:4,coverage:130000,length:baseline?20:21});
+    add("bubbles",{hash:baseline?"ef":"ab"});
+    add("captions",{hash:name,edited:name+"-edit"});
+  }
+  fs.writeFileSync(file,JSON.stringify({checks:"editor-v1",samples}));
+  const {table,failures}=collect([file]);
+  assert.deepEqual(failures.map(([head])=>head).sort(),["editor/bubbles","editor/columns"]);
+  assert.match(JSON.stringify(failures),/Vertical text changed/);
+  assert.match(JSON.stringify(failures),/Fingerprint mismatch in bubbles/);
+  assert.deepEqual([...table.keys()],["editor/captions ms"]);
+  const verdict=evaluate(file);
+  assert.equal(verdict.status,2);
+  assert.match(verdict.stdout,/1 measures, 1 ahead, 0 within tolerance, 0 behind, 2 errors/);
+  const summary=require("../benchmarks/report.cjs").data(folder);
+  assert.equal(summary.total,1);
+  assert.equal(summary.errors.length,2);
+  // A stale status on a legacy report cannot hide an unknown validator.
+  fs.writeFileSync(file,JSON.stringify({checks:"editor-v2",samples}));
+  const newer=collect([file]);
+  assert.equal(newer.table.size,0);
+  assert.match(JSON.stringify(newer.failures),/Unknown checks/);
+});
+test("A drag and a transform still have to produce the same image",t=>{
+  const file=path.join(dir(t),"editor.json");
+  const samples=[];
+  for(const task of ["transform","drag"])for(const name of ["electron","rust"]){
+    const turn={ms:5,box:[0,0,20,10],ink:1250,hash:task};
+    samples.push({task,name,index:0,result:{quarterTurn:turn}});
+  }
+  fs.writeFileSync(file,JSON.stringify({checks:"editor-v1",samples}));
+  const {table,failures}=collect([file]);
+  assert.match(JSON.stringify(failures),/Free Transform changed/);
+  assert.equal(table.size,0);
+  for(const sample of samples)sample.result.quarterTurn.hash="ok";
+  fs.writeFileSync(file,JSON.stringify({checks:"editor-v1",samples}));
+  assert.deepEqual(collect([file]).failures,[]);
+  assert.equal(collect([file]).table.size,2);
+});

@@ -135,6 +135,17 @@ function collect(inputs){
       failures.push([basename,"both","No measurements"]);
       continue;
     }
+    const excluded=new Set();
+    if(report.checks!==undefined){
+      if(report.checks!=="editor-v1"){
+        failures.push([basename,"both","Unknown checks"]);
+        continue;
+      }
+      for(const {tasks,reason}of require("./editor-checks.cjs").checkImages(samples)){
+        failures.push(["editor/"+tasks.join("+"),"both",String(reason).slice(0,160)]);
+        for(const task of tasks)excluded.add(task);
+      }
+    }
     const pairs=new Map(),seen=new Set(),schemas=new Map();
     for(const sample of samples){
       if(sample?.warmup)continue;
@@ -147,7 +158,7 @@ function collect(inputs){
         continue;
       }
       const id=head+" #"+index;
-      if(!pairs.has(id))pairs.set(id,{index});
+      if(!pairs.has(id))pairs.set(id,{index,task});
       const pair=pairs.get(id);
       if(pair[name]){
         failures.push([id,name,"Duplicate sample"]);
@@ -185,7 +196,7 @@ function collect(inputs){
         failures.push([id,electron?"rust":"electron","Missing paired sample"]);
         continue;
       }
-      if(!electron.size||!rust.size)continue;
+      if(!electron.size||!rust.size||excluded.has(pair.task))continue;
       for(const key of new Set([...electron.keys(),...rust.keys()])){
         const e=electron.get(key),r=rust.get(key);
         if(!e||!r){

@@ -52,6 +52,8 @@ node benchmarks/verdict.cjs reports/suite --all
 
 La commande renvoie 0 si aucune mesure principale ne recule, 1 si au moins une recule et 2 en cas de comparaison incomplète. Les deux applications doivent fournir les mêmes mesures à chaque passage, avec au moins une durée ou une cadence par tâche de l’éditeur. Un temps absent des deux côtés lors d’un seul passage invalide aussi la série. La suite vérifie aussi le nombre de répétitions par scénario et les codes de sortie des processus. Elle ne relit que les rapports du lancement en cours, même si le dossier en contient d’autres.
 
+Les comparaisons de rendu du groupe `editor` sont rejouées quand on ouvre un nouveau rapport. Un écart laisse les mesures dans le JSON d’origine, les écarte des scores et signale le cas dans le bilan. Les autres cas restent vérifiés. Les deux tests de transformation partagent leur référence et sont écartés ensemble en cas d’écart. Les anciens rapports gardent les contrôles de leur version.
+
 On peut limiter la comparaison aux filtres sur une photo couleur, une page grise et une page encrée. Chaque essai vérifie l’empreinte des cinq images produites.
 
 ```sh
