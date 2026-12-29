@@ -12787,15 +12787,32 @@
     return next;
   };
 
+  // Pixel layers and their duplicates share immutable bitmaps. Keep a weak
+  // reference to the last resize while another layer or redo still owns it.
+  // Never reuse paint previews, masks or an in-place drawing surface.
+  const scaledPictures = new WeakMap();
+
   // A picture at (x, y) of the page, as it lands on the scaled page. Its edges stay where they
   // fall, between pixels too, so that the layers keep lining up.
-  const scaledPixels = (source, x, y, sx, sy) => {
+  const scaledPixels = (source, x, y, sx, sy, shared = false) => {
     const left = Math.floor(x * sx + 1e-6);
     const top = Math.floor(y * sy + 1e-6);
-    const canvas = newCanvas(Math.ceil((x + source.width) * sx - 1e-6) - left, Math.ceil((y + source.height) * sy - 1e-6) - top);
+    const width = Math.ceil((x + source.width) * sx - 1e-6) - left;
+    const height = Math.ceil((y + source.height) * sy - 1e-6) - top;
+    const dx = x * sx - left, dy = y * sy - top;
+    const previous = shared && scaledPictures.get(source);
+    if (previous && previous.sx === sx && previous.sy === sy && previous.dx === dx && previous.dy === dy &&
+        previous.w === source.width && previous.h === source.height) {
+      const canvas = previous.ref.deref();
+      if (canvas && canvas.width === width && canvas.height === height && !canvas.getContext("2d").isContextLost?.()) {
+        return { canvas, left, top };
+      }
+    }
+    const canvas = newCanvas(width, height);
     const ctx = canvas.getContext("2d");
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(source, x * sx - left, y * sy - top, source.width * sx, source.height * sy);
+    ctx.drawImage(source, dx, dy, source.width * sx, source.height * sy);
+    if (shared) scaledPictures.set(source, { sx, sy, dx, dy, w: source.width, h: source.height, ref: new WeakRef(canvas) });
     return { canvas, left, top };
   };
 
@@ -12803,7 +12820,8 @@
     const masks = scaledMasks(layer, doc, sx, sy);
     const visual = layer.embedded ? rasterVisual(layer,doc) : visualOf(Object.assign({}, layer, { mask: null, vectorMask: null }), doc);
     if (!visual) return layer.mask || layer.vectorMask ? Object.assign({}, layer, masks, { dx: 0, dy: 0 }) : layer;
-    const p = scaledPixels(visual.canvas, visual.x, visual.y, sx, sy);
+    const shared = visual.canvas === layer.bitmap && !layer.paint?.length && !doc.liveStroke && !looseOn(doc) && typeof WeakRef === "function";
+    const p = scaledPixels(visual.canvas, visual.x, visual.y, sx, sy, shared);
     return Object.assign(withPixels(layer, p.canvas, p.left, p.top, masks.mask || null), masks.vectorMask ? { vectorMask: masks.vectorMask } : null);
   };
 
