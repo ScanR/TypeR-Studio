@@ -15,8 +15,9 @@ Object.defineProperty(window,"__typerEvent",{value:dispatch});
 const post = window.ipc.postMessage.bind(window.ipc);
 const send = (method,value) => post(JSON.stringify({credential,method,value}));
 const nativeFetch = window.fetch.bind(window);
-const call = async (method,args={},binary,signal) => {
+const call = async (method,args={},binary,signal,output) => {
   const headers = {"X-TypeR-Session": credential};
+  if(platform==="linux"&&(method==="fs/open"||method==="fs/read"||method==="zip/read"))headers["X-TypeR-Spans"]="1";
   if (binary !== undefined) headers["X-TypeR-Meta"]=encodeURIComponent(JSON.stringify(args));
   const result=await nativeFetch("/__studio/"+method,{method:"POST",headers,signal,cache:"no-store",
     body:binary===undefined ? JSON.stringify(args) : binary});
@@ -24,9 +25,14 @@ const call = async (method,args={},binary,signal) => {
     const {name,message} = await result.json().catch(()=>({name:"UnknownError",message:method}));
     throw new DOMException(message,name);
   }
-  if (result.headers.get("content-type")==="application/octet-stream") {
+  const type=result.headers.get("content-type");
+  if (type==="application/octet-stream"||(platform==="linux"&&type==="application/x-typer-spans")) {
     const about = result.headers.get("x-typer-about");
-    const bytes = new Uint8Array(await result.arrayBuffer());
+    const input=new Uint8Array(await result.arrayBuffer());
+    let bytes=input;
+    if(type==="application/x-typer-spans"){
+      try{bytes=expandFile(input,output);}finally{retirePixels(input);}
+    }
     return about ? {about:JSON.parse(decodeURIComponent(about)),bytes} : bytes;
   }
   return result.json();

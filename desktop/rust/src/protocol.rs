@@ -1,3 +1,5 @@
+mod spans;
+
 use crate::{
     Message,
     assets::{Assets, Reply, empty},
@@ -570,12 +572,20 @@ impl Studio {
             None => serde_json::from_slice(request.body()),
         };
         let Ok(args) = args else { return empty(400) };
+        // Large responses are especially expensive to assemble in WebKitGTK.
+        // Old bridges and the other platforms keep their raw byte contract.
+        let compact = cfg!(target_os = "linux")
+            && matches!(method, "fs/open" | "fs/read" | "zip/read")
+            && request
+                .headers()
+                .get("x-typer-spans")
+                .is_some_and(|v| v == "1");
         let response = Response::builder()
             .header("Cache-Control", "no-store")
             .header("X-Content-Type-Options", "nosniff");
         let method = method.to_owned();
         let mut about = None;
-        let (status, mime, body) = match self.call(&method, &args, request.into_body()) {
+        let (status, mime, mut body) = match self.call(&method, &args, request.into_body()) {
             Ok(Output::Bytes(bytes)) => (200, "application/octet-stream", bytes),
             Ok(Output::Described(value, bytes)) => {
                 about = Some(value.to_string());
@@ -609,6 +619,11 @@ impl Studio {
                         .into_bytes(),
                 )
             }
+        };
+        let mime = if compact && mime == "application/octet-stream" && spans::pack(&mut body) {
+            "application/x-typer-spans"
+        } else {
+            mime
         };
         // Any name of a file fits in ASCII once escaped.
         let response = match &about {
@@ -662,7 +677,12 @@ impl Studio {
                                 let sent = request.body().len();
                                 drained(|| {
                                     let answer = state.handle(request);
-                                    if sent.max(answer.body().len()) >= 1024 * 1024 {
+                                    // Compact replies can still own the allocation of an entire page.
+                                    let allocation = match answer.body() {
+                                        std::borrow::Cow::Owned(bytes) => bytes.capacity(),
+                                        std::borrow::Cow::Borrowed(bytes) => bytes.len(),
+                                    };
+                                    if sent.max(allocation) >= 1024 * 1024 {
                                         heavy.store(true, Relaxed);
                                     }
                                     reply.respond(answer);

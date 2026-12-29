@@ -7,6 +7,7 @@ const loadSource=name=>fs.readFileSync(path.join(__dirname,"..",name),"utf8");
 const bridge=name=>loadSource("bridge/"+name+".js");
 function editor(platform){
   const desktop=[bridge("runtime")];
+  if(platform==="linux")desktop.push(bridge("spans"));
   if(platform!=="win32")desktop.push(bridge("clipboard"));
   desktop.push(bridge("engine"),bridge("crew"),bridge("raster"));
   if(platform==="linux")desktop.push(bridge("layers-cpu"));

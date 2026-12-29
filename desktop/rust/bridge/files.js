@@ -30,10 +30,10 @@ const fileKeys = new WeakMap();
 // bytes into the blob registry and immediately read them back.
 const pairReads=platform==="linux";
 const readStep=pairReads?4*1024*1024:CHUNK;
-async function readRange(grant,offset,length){
+async function readRange(grant,offset,length,output){
   const bytes=grant.snapshot?
     await call("decode/psd-range",{snapshot:grant.snapshot,start:offset,end:offset+length}):
-    await call("fs/read",{...grant,offset,length});
+    await call("fs/read",{...grant,offset,length},undefined,undefined,output);
   if(bytes.byteLength!==length)throw new DOMException("Short read","NotReadableError");
   return bytes;
 }
@@ -42,7 +42,11 @@ async function readRange(grant,offset,length){
 async function readParts(grant,start,size,output){
   const parts=[];
   const read=async at=>{
-    const data=await readRange(grant,start+at,Math.min(readStep,size-at));
+    const length=Math.min(readStep,size-at);
+    // Each concurrent read owns a disjoint, freshly zeroed range.
+    const target=pairReads&&!grant.snapshot?output?.subarray(at,at+length):null;
+    const data=await readRange(grant,start+at,length,target);
+    if(data===target)return;
     if(output){
       output.set(data,at);
       retirePixels(data);
