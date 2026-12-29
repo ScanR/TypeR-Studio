@@ -5710,7 +5710,7 @@
   // canvas mixed the two colours plainly, and the pixel is given Photoshop's blend of them
   // instead, each channel (see textGamma). Only pixels the stroke fills, whose colour lies
   // between the two.
-  const blendOnStroke = (canvas, ctx, letters, stroke, band) => {
+  const strokeMixer = (letters, stroke) => {
     const from = [stroke.r, stroke.g, stroke.b];
     const to = [letters.r, letters.g, letters.b];
     // Read on the channel where the two colours are furthest apart
@@ -5722,19 +5722,25 @@
       for (let i = 0; i < 256; i++) table[i] = Math.round(((i / 255) * (to[j] / 255) ** TEXT_GAMMA + (1 - i / 255) * (from[j] / 255) ** TEXT_GAMMA) ** (1 / TEXT_GAMMA) * 255);
       return table;
     });
+    return (px) => {
+      for (let i = 0; i < px.length; i += 4) {
+        if (px[i + 3] !== 255) continue;
+        const a = (px[i + c] - from[c]) / span;
+        if (!(a > 0.004 && a < 0.996)) continue;
+        if (Math.abs(px[i] - from[0] - a * (to[0] - from[0])) > 3 || Math.abs(px[i + 1] - from[1] - a * (to[1] - from[1])) > 3 || Math.abs(px[i + 2] - from[2] - a * (to[2] - from[2])) > 3) continue;
+        const at = Math.round(a * 255);
+        px[i] = tables[0][at];
+        px[i + 1] = tables[1][at];
+        px[i + 2] = tables[2][at];
+      }
+    };
+  };
+  const blendOnStroke = (canvas, ctx, letters, stroke, band) => {
+    const mix = strokeMixer(letters, stroke);
+    if (!mix) return;
     const top = band ? band[0] : 0;
     const image = ctx.getImageData(0, top, canvas.width, band ? band[1] - band[0] : canvas.height);
-    const px = image.data;
-    for (let i = 0; i < px.length; i += 4) {
-      if (px[i + 3] !== 255) continue;
-      const a = (px[i + c] - from[c]) / span;
-      if (!(a > 0.004 && a < 0.996)) continue;
-      if (Math.abs(px[i] - from[0] - a * (to[0] - from[0])) > 3 || Math.abs(px[i + 1] - from[1] - a * (to[1] - from[1])) > 3 || Math.abs(px[i + 2] - from[2] - a * (to[2] - from[2])) > 3) continue;
-      const at = Math.round(a * 255);
-      px[i] = tables[0][at];
-      px[i + 1] = tables[1][at];
-      px[i + 2] = tables[2][at];
-    }
+    mix(image.data);
     ctx.putImageData(image, 0, top);
   };
   // A text's lines on a canvas, through `transform`, then the anti-aliasing and the blend of
@@ -5763,7 +5769,7 @@
         !straight, languageTagOf, stemWidthOf, directionOf(layer.params.layerText) === "rtl",
         overlay ? strokeKeyOf(stroke) + "|" + antiAlias + "|" + Fonts.generation : null,
         !skipFinish && !bands && antiAlias !== "antiAliasNone" ? blendedEdges(layer, stroke, opacity) : null,
-        cache);
+        cache, !skipFinish && !bands && !overlay && antiAlias !== "antiAliasNone" && strokeUnder(layer, stroke) ? strokeMixer : null);
     if (direct === "blended") return true;
     if (!direct && whole === "native") return false;
     if (!direct) drawFromOutlines(canvas, ctx, transform, k, (g, x0, y0, tileW, tileH) => {

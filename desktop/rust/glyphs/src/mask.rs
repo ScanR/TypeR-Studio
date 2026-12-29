@@ -259,6 +259,85 @@ impl Mask {
             (sum.abs() * 255. + 0.5) as u8
         })
     }
+    #[inline]
+    fn coverage(v: f32, pad: f64) -> u8 {
+        let v = v.abs();
+        // The desktop downsamples by repeated halving, dropping small
+        // fractional remainders only on partially covered pixels.
+        if v >= 0.99999 {
+            255
+        } else {
+            (255. * v + 0.5 - pad as f32) as u8
+        }
+    }
+
+    /// One colour over a solid exterior stroke. An opaque pixel depends
+    /// solely on the coverage of the face. Preserve the straight RGBA of
+    /// translucent pixels, including thin outlines smaller than one pixel.
+    pub fn on_stroke(
+        &self,
+        out: &mut [u8],
+        pad: f64,
+        [fill, outline]: [u32; 2],
+        edge: Option<&Self>,
+        (border, sweep): (&Self, Option<&Self>),
+        table: &[[u8; 4]; 256],
+    ) {
+        let front = fill.to_le_bytes();
+        let back = outline.to_le_bytes();
+        let stride = self.w + 1;
+        let mix = |a: u8, b: u8| {
+            if a.saturating_add(b) == 255 {
+                table[a as usize]
+            } else if b == 0 {
+                [front[0], front[1], front[2], a]
+            } else if a == 0 {
+                [back[0], back[1], back[2], b]
+            } else {
+                let ink = super::runs::Ink::new(front, back, a, [b, 0]);
+                super::outline::Style::new(0, 255)
+                    .shade(0, ink)
+                    .paint(ink.face)
+            }
+        };
+        for (row, line) in out.chunks_exact_mut(self.w * 4).enumerate() {
+            let (mut center, mut extra, mut outer, mut other) = (0f32, 0f32, 0f32, 0f32);
+            let pixels = line.as_chunks_mut::<4>().0;
+            let start = row * stride;
+            let mut last = mix(0, 0);
+            for (i, chunk) in pixels.chunks_mut(8).enumerate() {
+                let at = start + i * 8;
+                // A constant span keeps the last rounded result. Check all
+                // active masks before skipping their winding updates.
+                let empty = |m: &Self| {
+                    m.deltas[at..at + chunk.len()]
+                        .iter()
+                        .all(|n| n.to_bits() == 0)
+                };
+                if empty(self) && empty(border) && edge.is_none_or(empty) && sweep.is_none_or(empty)
+                {
+                    chunk.fill(last);
+                    continue;
+                }
+                for (j, pixel) in chunk.iter_mut().enumerate() {
+                    let at = at + j;
+                    center += self.deltas[at];
+                    if let Some(e) = edge {
+                        extra += e.deltas[at];
+                    }
+                    outer += border.deltas[at];
+                    if let Some(mask) = sweep {
+                        other += mask.deltas[at];
+                    }
+                    let a = Self::coverage(center.abs().max(extra.abs()), pad);
+                    let b = Self::coverage(outer.abs().max(other.abs()), pad);
+                    last = mix(a, b);
+                    *pixel = last;
+                }
+            }
+        }
+    }
+
     pub fn compose(
         &self,
         out: &mut [u8],
@@ -270,16 +349,7 @@ impl Mask {
     ) {
         let front = fill.to_le_bytes();
         let back = outline.to_le_bytes();
-        let coverage = |v: f32| {
-            let v = v.abs();
-            // The desktop downsamples by repeated halving, dropping small
-            // fractional remainders only on partially covered pixels.
-            if v >= 0.99999 {
-                255
-            } else {
-                (255. * v + 0.5 - pad as f32) as u8
-            }
-        };
+        let coverage = |v| Self::coverage(v, pad);
         let stride = self.w + 1;
         let plain =
             runs.is_none() && planes[0][0].is_none() && planes[1][0].is_none() && !style.only();
@@ -472,6 +542,77 @@ mod tests {
                     );
                     assert_eq!(reference, actual, "width {w}, pad {pad}");
                 }
+            }
+        }
+    }
+    #[test]
+    fn border_palette_matches_separate_paint_and_gamma() {
+        let table = std::array::from_fn(|i| [i as u8, 29, (255 - i) as u8, 255]);
+        let colours = [0x006ac0ff, 0x008a1429];
+        for (w, h) in [(1, 13), (7, 19), (9, 17), (39, 7), (256, 256)] {
+            let make = |channel: usize| {
+                let mut m = Mask::default();
+                m.reset(w, h);
+                for (y, row) in m.deltas.chunks_exact_mut(w + 1).enumerate() {
+                    let mut previous = 0.;
+                    for (x, p) in row[..w].iter_mut().enumerate() {
+                        let n = if w == 256 {
+                            match channel {
+                                0 => x,
+                                1 => y,
+                                _ => 0,
+                            }
+                        } else if (x + y) % 23 < 10 {
+                            0
+                        } else {
+                            (x * 121 + y * 77 + channel * 23) % 256
+                        };
+                        let next = n as f32 / 255.;
+                        *p = next - previous;
+                        previous = next;
+                    }
+                }
+                m
+            };
+            let ink = make(0);
+            let edge = make(2);
+            let border = make(1);
+            let extra = make(3);
+            for (edge, sweep, pad) in [
+                (None, None, 0.),
+                (Some(&edge), None, 0.75),
+                (None, Some(&extra), 0.75),
+                (Some(&edge), Some(&extra), 0.),
+            ] {
+                let mut raw = vec![0; 4 * w * h];
+                let mut normal = raw.clone();
+                let mut actual = vec![0xff; raw.len()];
+                ink.compose(&mut raw, pad, colours, None, edge, Default::default());
+                ink.compose(
+                    &mut normal,
+                    pad,
+                    colours,
+                    None,
+                    edge,
+                    (
+                        super::super::outline::Style::new(0, 255),
+                        [[Some(&border), sweep], [None, None]],
+                        None,
+                        None,
+                    ),
+                );
+                for (a, px) in raw
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(normal.as_chunks_mut::<4>().0)
+                {
+                    if px[3] == 255 {
+                        *px = table[a[3] as usize];
+                    }
+                }
+                ink.on_stroke(&mut actual, pad, colours, edge, (&border, sweep), &table);
+                assert!(normal == actual, "width {w}, pad {pad}");
             }
         }
     }

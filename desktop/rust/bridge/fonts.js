@@ -973,6 +973,25 @@ if(platform==="mac"||platform==="linux"){
     ctx.putImageData(new ImageData(new Uint8ClampedArray(api.memory.buffer,ptr,w*h*4),w,h),0,0);
     return true;
   }
+  const strokePalettes=new Map();
+  function strokePalette(ink,back,correct){
+    const from=[back.r,back.g,back.b],to=[ink.r,ink.g,ink.b];
+    if(!from.concat(to).every(v=>Number.isInteger(v)&&v>=0&&v<=255))return;
+    const key=packed(ink)+":"+packed(back);
+    let palette=strokePalettes.get(key);
+    if(palette)return palette;
+    // On an opaque outer border, its contribution is exactly 255-a.
+    // Reproduce the renderer's channel rounding before gamma correction.
+    palette=new Uint8ClampedArray(1024);
+    for(let i=0;i<256;i++){
+      for(let j=0;j<3;j++)palette[4*i+j]=Math.round((i*to[j]+(255-i)*from[j])/255);
+      palette[4*i+3]=255;
+    }
+    correct(ink,back)?.(palette);
+    if(strokePalettes.size>=16)strokePalettes.clear();
+    strokePalettes.set(key,palette);
+    return palette;
+  }
   // Each coverage value is read back as straight RGBA before blending.
   // Ask the current canvas backend once per ink so low-alpha coloured
   // edges retain exactly its premultiply and unpremultiply rounding.
@@ -1023,7 +1042,7 @@ if(platform==="mac"||platform==="linux"){
     }
     return {width:w,height:h,parts,area};
   }
-  desktop.drawGlyphs=(ctx,lines,x0,y0,zoom,antiAlias,ink,stroke,resolve,weightOf,spacingOf,vertical=false,languageOf,stemWidthOf,rtl=false,overlayKey,gamma,entry)=>{
+  desktop.drawGlyphs=(ctx,lines,x0,y0,zoom,antiAlias,ink,stroke,resolve,weightOf,spacingOf,vertical=false,languageOf,stemWidthOf,rtl=false,overlayKey,gamma,entry,under)=>{
     if(!module||(ink&&!supported(ink))||(stroke&&!supported(stroke.color)))return false;
     const {width:w,height:h}=ctx.canvas;
     if(!w||!h||w*h>2097152)return false;
@@ -1127,7 +1146,8 @@ if(platform==="mac"||platform==="linux"){
               edge,stroke?.size||0,flags,smallRatio(style,size,bytes),scaleX,scaleY,weight.right,weight.down,weight.page))return false;
         }
       }
-      const table=gamma&&ink&&!stroke&&coveragePalette(ink,gamma);
+      const table=under&&stroke&&ink&&!parts&&!overlayKey&&!mode&&alpha===255
+        ?strokePalette(ink,stroke.color,under):gamma&&ink&&!stroke&&coveragePalette(ink,gamma);
       if(table){
         // All the outlines have been read. Reuse the text input buffer
         // for the final 256 RGBA values, one for each possible coverage.
@@ -1135,7 +1155,7 @@ if(platform==="mac"||platform==="linux"){
         if(!slot)return false;
         new Uint8Array(api.memory.buffer,slot,table.byteLength).set(table);
       }
-      const ptr=api.finish_text(pad,colour,outline,parts?3:0,!!table);
+      const ptr=api.finish_text(pad,colour,outline,parts?3:0,!table?0:stroke?2:1);
       if(!ptr)return false;
       if(overlayKey)retainOverlay(lines,overlayKey,w,h);
       const atlas=table&&entry&&w*h>256*1024&&glyphAtlas(w,h);

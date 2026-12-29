@@ -48,6 +48,8 @@ async function compare(names){
       F.refresh();
       D.drawGlyphs=(...args)=>{
         // Suppress the final transfer table to exercise the two canvas passes.
+        // The separate outer-stroke palette is covered in glyph-border.
+        args[18]=null;
         if(!use)args[16]=null;
         const result=draw(...args);
         if(result==="blended"){

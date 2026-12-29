@@ -471,7 +471,7 @@ pub extern "C" fn finish_text(
     fill: u32,
     outline: u32,
     part: u32,
-    blend: bool,
+    blend: u32,
 ) -> *const u8 {
     GLYPHS.with_borrow_mut(|s| {
         let n = s.oversample;
@@ -485,7 +485,7 @@ pub extern "C" fn finish_text(
         // Once the last run is shaped the input buffer can hold a table
         // of straight RGBA pixels for a single ink. Only the final pass
         // applies it, after any neighbouring runs have been composited.
-        let palette = if blend {
+        let palette = if blend != 0 {
             let (pixels, []) = s.data.as_chunks::<4>() else {
                 return std::ptr::null();
             };
@@ -508,17 +508,34 @@ pub extern "C" fn finish_text(
             }
         }
         s.width = 0;
+        let edge = s.edged.then_some(&s.edge);
+        let planes = s.borders.each_ref().map(|b| b.masks());
+        // A whole outer stroke in one ink has no overlay records, colour
+        // changes or interior contours to carry to a later pass.
+        if blend == 2
+            && let (0, [[Some(main), sweep], [None, None]], Some(table)) = (part, planes, palette)
+        {
+            s.ink.on_stroke(
+                &mut s.pixels,
+                pad,
+                [fill, outline],
+                edge,
+                (main, sweep),
+                table,
+            );
+            return s.pixels.as_ptr();
+        }
         s.ink.compose(
             &mut s.pixels,
             pad,
             [fill, outline],
             (part != 0).then_some((&mut s.runs, part == 3)),
-            s.edged.then_some(&s.edge),
+            edge,
             (
                 s.border_style,
-                s.borders.each_ref().map(|b| b.masks()),
+                planes,
                 Some(&mut s.colours),
-                palette,
+                palette.filter(|_| blend == 1),
             ),
         );
         s.pixels.as_ptr()
