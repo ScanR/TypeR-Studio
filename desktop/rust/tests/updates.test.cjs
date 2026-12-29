@@ -165,4 +165,74 @@ test("signed, incremental offline releases",async t=>{
     assert.deepEqual(await localized(),[hash(changed.get(language)),files["web/strings/ja.js"].sha256]);
     assert.deepEqual(page.problems,[]);
   });
+  const content=path.join(work.profile,"content");
+  const state=()=>JSON.parse(fs.readFileSync(path.join(content,"state.json")));
+  await t.test("Repair a confirmed update with a damaged boot script or missing reader, even offline at startup",async()=>{
+    changed.delete(html);
+    const script="web/desktop.js";
+    const good=Buffer.concat([fs.readFileSync(path.join(REPO,script)),Buffer.from("\n/* revalidated */\n")]);
+    changed.set(script,good);
+    manifest=publish();
+    const id=JSON.parse(manifest.payload).id,previous=state().id;
+    const overlay=path.join(content,id);
+    const ready=async()=>{
+      await page.close();
+      page=await boot();
+      assert.equal(state().id,id);
+      assert.equal(state().confirmed,true);
+      assert.equal(await page.evaluate(async()=>(await(await fetch("desktop.js")).text()).includes("/* revalidated */")),true);
+      assert.deepEqual(page.problems,[]);
+      await page.close();
+    };
+    assert.equal(await check(page),"ready");
+    await ready();
+    for(const name of [script,"web/session.js"]){
+      if(name===script){
+        const bad=Buffer.from(good);
+        bad[bad.length-3]^=1;
+        fs.writeFileSync(path.join(overlay,name),bad);
+      }else{
+        fs.unlinkSync(path.join(overlay,name));
+      }
+      requests.length=0;
+      page=await boot("test-dom");
+      assert.equal(state().id,previous);
+      assert.ok(!state().refused.includes(id));
+      if(!page.events.some(e=>e.event==="ready"))await page.waitEvent("ready");
+      assert.deepEqual(requests,[]);
+      assert.equal(await hasMark(),true);
+      assert.equal(await page.evaluate(async()=>(await(await fetch("desktop.js")).text()).includes("/* revalidated */")),false);
+      assert.equal(await check(page),"ready");
+      assert.deepEqual(requests,["web/desktop-update.json",script]);
+      await ready();
+    }
+  });
+  await t.test("The watchdog cannot loop on a previously confirmed page that stops booting",{
+    skip:process.env.TYPER_LARGE_TESTS!=="1",timeout:60000
+  },async()=>{
+    page=await boot();
+    const previous=state().id;
+    changed.set(html,Buffer.from('<!doctype html><title>stalled launch</title><script>'+
+      'if(!localStorage.getItem("stalled")){'+
+      'TypeRDesktop.alive();TypeRDesktop.ready();}</script>'));
+    manifest=publish();
+    const id=JSON.parse(manifest.payload).id;
+    assert.equal(await check(page),"ready");
+    await page.close();
+    page=await boot();
+    assert.equal(state().id,id);
+    assert.equal(state().confirmed,true);
+    await page.close();
+    page=await launch({...work,env,until:"test-dom",options:{storage:{stalled:"1"}}});
+    assert.equal(await page.evaluate(()=>document.title),"stalled launch");
+    assert.deepEqual(await page.stopped,[0,null]);
+    assert.ok(!page.events.some(e=>e.event==="alive"));
+    page.discardStore();
+    assert.equal(state().id,previous);
+    page=await boot();
+    assert.ok(state().refused.includes(id));
+    assert.equal(await hasMark(),true);
+    assert.equal(await check(page),"none");
+    assert.deepEqual(page.problems,[]);
+  });
 });

@@ -658,12 +658,24 @@ fn run() -> Result<()> {
             }
         }
         if watchdog.is_some_and(|t| Instant::now() >= t) {
-            log(
-                &studio.profile,
-                "Content failed to load, reverting on next launch",
-            );
             quit = true;
-            restart = true;
+            restart = match studio.updates.failed_boot(&studio.assets.info.id) {
+                Ok(()) => {
+                    log(
+                        &studio.profile,
+                        "Content failed to load, reverting on next launch",
+                    );
+                    true
+                }
+                Err(error) => {
+                    // A restart without a persisted fallback can loop.
+                    log(
+                        &studio.profile,
+                        format!("Could not roll back content: {error:#}"),
+                    );
+                    false
+                }
+            };
         }
         let account_deadline = accounts.tick(&view);
         *flow = if quit {

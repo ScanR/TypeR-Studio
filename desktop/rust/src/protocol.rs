@@ -61,9 +61,9 @@ impl Studio {
     ) -> Result<Arc<Self>> {
         let files = Files::new(&profile);
         let updates = crate::updates::Updates::new(&profile, testing)?;
-        let assets = updates.choose()?;
+        let (assets, startup) = updates.choose();
         Ok(Arc::new(Self {
-            startup: Default::default(),
+            startup,
             uploads: Default::default(),
             pages: Default::default(),
             psd_sources: Default::default(),

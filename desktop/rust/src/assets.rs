@@ -58,22 +58,32 @@ pub struct Assets {
 // Keep each URL, MIME type and validator. Only the first request needs
 // the prepared copy. After ready the map stays empty until a page reload.
 #[derive(Default)]
-pub struct Startup(std::sync::Mutex<Option<BTreeMap<String, Vec<u8>>>>);
+pub struct Startup {
+    built_in: std::sync::Mutex<Option<BTreeMap<String, Vec<u8>>>>,
+    checked: std::sync::Mutex<BTreeMap<String, Vec<u8>>>,
+}
 impl Startup {
     pub fn clear(&self) {
-        *self.0.lock().unwrap() = Some(BTreeMap::new());
+        self.checked.lock().unwrap().clear();
+        *self.built_in.lock().unwrap() = Some(BTreeMap::new());
     }
     pub fn reset(&self) {
-        *self.0.lock().unwrap() = None;
+        self.checked.lock().unwrap().clear();
+        *self.built_in.lock().unwrap() = None;
     }
     fn take(&self, assets: &Assets, file: &str) -> Option<Vec<u8>> {
-        let mut batch = self.0.lock().unwrap();
+        if assets.folder.is_some()
+            && let Some(data) = self.checked.lock().unwrap().remove(file)
+        {
+            return Some(data);
+        }
+        let mut batch = self.built_in.lock().unwrap();
         batch
             .get_or_insert_with(|| assets.startup_files().unwrap_or_default())
             .remove(file)
     }
     pub fn prepare(&self, assets: &Assets) {
-        let mut batch = self.0.lock().unwrap();
+        let mut batch = self.built_in.lock().unwrap();
         batch.get_or_insert_with(|| assets.startup_files().unwrap_or_default());
     }
 }
@@ -123,18 +133,64 @@ impl Assets {
                 .all(|(k, v)| self.matches(k, v))
     }
     pub const SESSION: &str = "web/session.js";
-    pub fn supports_recovery(&self) -> Result<bool> {
+    fn has_reader(bytes: &[u8]) -> bool {
         const CAPABILITY: &[u8] = b".recoveryV1";
+        bytes
+            .windows(CAPABILITY.len())
+            .any(|part| part == CAPABILITY)
+    }
+    pub fn supports_recovery(&self) -> Result<bool> {
         let Some(entry) = self.info.files.get(Self::SESSION) else {
             return Ok(false);
         };
         if SEED.matches(Self::SESSION, entry) {
             return Ok(true);
         }
-        Ok(self
-            .read(Self::SESSION)?
-            .windows(CAPABILITY.len())
-            .any(|part| part == CAPABILITY))
+        Ok(Self::has_reader(&self.read(Self::SESSION)?))
+    }
+
+    // A confirmed overlay may have lost a script since the last launch.
+    // Check changed boot resources before creating the window. Hand those
+    // exact bytes to the first requests, within a bounded staging budget.
+    // Everything else still goes through read() on demand.
+    pub fn checked_startup(&self) -> Result<Startup> {
+        let mut startup = Startup::default();
+        let mut budget = 8 * 1024 * 1024;
+        let mut check = |file: &str| -> Result<()> {
+            let Some(entry) = self.info.files.get(file) else {
+                // A newer site can retire or rename a script. Only the
+                // entry point and the recovery reader must still exist.
+                ensure!(
+                    file != "web/index.html" && file != Self::SESSION,
+                    "Missing startup resource"
+                );
+                return Ok(());
+            };
+            if SEED.matches(file, entry) {
+                return Ok(());
+            }
+            let bytes = self.read(file)?;
+            if file == Self::SESSION {
+                ensure!(Self::has_reader(&bytes), "Incompatible session reader");
+            }
+            if bytes.len() <= budget {
+                budget -= bytes.len();
+                startup
+                    .checked
+                    .get_mut()
+                    .unwrap()
+                    .insert(file.to_owned(), bytes.into_owned());
+            }
+            Ok(())
+        };
+        check("web/index.html")?;
+        check(Self::SESSION)?;
+        for file in &SEED.info.startup {
+            if file != Self::SESSION {
+                check(file)?;
+            }
+        }
+        Ok(startup)
     }
     pub fn matches(&self, file: &str, entry: &Asset) -> bool {
         self.info
@@ -522,6 +578,24 @@ mod tests {
         assert_eq!(see("web/app.js").body().as_ref(), original["web/app.js"]);
         startup.clear();
         assert!(startup.take(&assets, "web/desktop.js").is_none());
+        // A boot check captures the exact validated bytes for the first
+        // request. Later reads cannot reuse them or accept a modified file.
+        let first = assets.checked_startup().unwrap();
+        std::fs::write(root.path().join(changed), b"invalid editor").unwrap();
+        assert_eq!(
+            first.take(&assets, changed).as_deref(),
+            Some(data.as_slice())
+        );
+        assert!(first.take(&assets, changed).is_none());
+        assert!(assets.read(changed).is_err());
+        assert!(assets.checked_startup().is_err());
+        std::fs::write(root.path().join(changed), data).unwrap();
+        let cleared = assets.checked_startup().unwrap();
+        cleared.clear();
+        assert!(cleared.take(&assets, changed).is_none());
+        let reset = assets.checked_startup().unwrap();
+        reset.reset();
+        assert!(reset.take(&assets, changed).is_none());
         assert_eq!(
             see("web/desktop.js").body().as_ref(),
             original["web/desktop.js"]
