@@ -12546,6 +12546,7 @@
     keysSeen: { meta: false, ctrl: false, alt: false, shift: false, key: "" },
     keysMuted: null,
     tool: "wand",
+    wandShape: "rectangle",
     tolerance: 32,
     cleanTolerance: 32,
     cleanMargin: 6,
@@ -12977,11 +12978,15 @@
   // A click made while the panel works waits for the moment the panel listens
   // again: in Photoshop such a click is queued by the application itself
   let waitingSelectionEvent = null;
-  const fireWhenIdle = (send) => {
+  // The panel can queue a wand click or a rectangle, but it needs the actual outline
+  // for an ellipse. Keep it selected through Smart Paste's 600 ms settling period.
+  let lastSmartPaste = 0;
+  const fireWhenIdle = (selection, send) => {
     waitingSelectionEvent = send;
     const attempt = () => {
       if (waitingSelectionEvent !== send) return;
-      if (app.pendingActions > 0 || Date.now() - app.lastAction < 460) {
+      const settling = selection.source === "ellipse" && Date.now() - lastSmartPaste < 660;
+      if (app.pendingActions > 0 || Date.now() - app.lastAction < 460 || settling) {
         setTimeout(attempt, 60);
         return;
       }
@@ -17165,7 +17170,7 @@
       if (combining) firePanelEvent(EVENT_HISTORY);
       else {
         const descriptor = descriptorFor(final);
-        fireWhenIdle(() => {
+        fireWhenIdle(final, () => {
           if (doc === app.doc && doc.state.selection === final) firePanelEvent(EVENT_SET, descriptor);
         });
       }
@@ -22984,7 +22989,9 @@
   // ExtendScript's evalScript: the panel sends a line of JavaScript
   const evalScript = (script, callback, fromPanel) => {
     const source = String(script);
-    const quiet = QUIET_CALL.test(source) || SMART_PASTE_CALL.test(source);
+    const smartPaste = SMART_PASTE_CALL.test(source);
+    const quiet = QUIET_CALL.test(source) || smartPaste;
+    if (smartPaste) lastSmartPaste = Date.now();
     if (!quiet) {
       app.pendingActions++;
       app.lastAction = Date.now();
@@ -23003,6 +23010,7 @@
       result = "";
     }
     const finish = (value) => {
+      if (smartPaste) lastSmartPaste = Date.now();
       if (!quiet) {
         app.pendingActions = Math.max(0, app.pendingActions - 1);
         app.lastAction = Date.now();

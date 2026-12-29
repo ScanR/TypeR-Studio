@@ -2156,7 +2156,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.": "Kéo: chọn · Shift: hình tròn · Alt: từ tâm · Space: di chuyển · Shift/Alt trước: thêm/bớt.",
     "Drag around an area · Shift before: add · Alt before: subtract.": "Kéo quanh một vùng · Shift trước: thêm · Alt trước: bớt.",
     "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.": "Nhấp: góc · Shift: 45° · Alt: vẽ tay · Nhấp đúp / Enter: khép · Backspace: hoàn tác · Esc: hủy.",
-    "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.": "Nhấp bong bóng: TypeR dán dòng tiếp theo · Shift: thêm · Alt: bớt.",
+    "Click: bubble · Drag: rectangle or ellipse · Shift: add · Alt: subtract.": "Nhấp: bong bóng · Kéo: hình chữ nhật hoặc hình elip · Shift: thêm · Alt: bớt.",
     "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.": "Tô để chọn · Alt: bớt · [ ]: cỡ · W: Magic Wand.",
     "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.": "Kéo cạnh hoặc vẽ khung · Shift: tỉ lệ · Alt: từ tâm · Enter: cắt · Esc: hủy.",
     "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.": "Vẽ trên layer pixel · [ ]: cỡ · Alt: hút màu · Alt + kéo chuột phải: cỡ / độ cứng.",

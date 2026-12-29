@@ -2156,7 +2156,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.": "Sürükle: seç · Shift: daire · Alt: merkezden · Boşluk: taşı · Önce Shift/Alt: ekle/çıkar.",
     "Drag around an area · Shift before: add · Alt before: subtract.": "Bir alanın etrafını çiz · Önce Shift: ekle · Önce Alt: çıkar.",
     "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.": "Tıkla: köşe · Shift: 45° · Alt: serbest el · Çift tıkla / Enter: kapat · Backspace: geri al · Esc: iptal.",
-    "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.": "Bir balona tıkla: TypeR sonraki satırı yapıştırır · Shift: ekle · Alt: çıkar.",
+    "Click: bubble · Drag: rectangle or ellipse · Shift: add · Alt: subtract.": "Tıkla: balon · Sürükle: dikdörtgen veya elips · Shift: ekle · Alt: çıkar.",
     "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.": "Seçmek için boya · Alt: çıkar · [ ]: boyut · W: Sihirli Değnek.",
     "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.": "Kenarları sürükle veya çerçeve çiz · Shift: oran · Alt: merkezden · Enter: kırp · Esc: iptal.",
     "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.": "Piksel katmanında boya · [ ]: boyut · Alt: damlalık · Alt + sağ sürükle: boyut / sertlik.",

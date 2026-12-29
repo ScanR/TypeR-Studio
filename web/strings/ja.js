@@ -2156,7 +2156,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.": "ドラッグ：選択 · Shift：正円 · Alt：中心から · スペース：移動 · 先に Shift/Alt：追加/削除。",
     "Drag around an area · Shift before: add · Alt before: subtract.": "範囲をドラッグで囲む · 先に Shift：追加 · 先に Alt：削除。",
     "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.": "クリック：頂点 · Shift：45° · Alt：フリーハンド · ダブルクリック / Enter：閉じる · Backspace：1 つ戻る · Esc：キャンセル。",
-    "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.": "吹き出しをクリック：TypeR が次の行を流し込み · Shift：追加 · Alt：削除。",
+    "Click: bubble · Drag: rectangle or ellipse · Shift: add · Alt: subtract.": "クリック：吹き出し · ドラッグ：長方形または楕円 · Shift：追加 · Alt：削除。",
     "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.": "塗って選択 · Alt：削除 · [ ]：サイズ · W：自動選択ツール。",
     "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.": "辺をドラッグまたは枠を描画 · Shift：比率固定 · Alt：中心から · Enter：切り抜き · Esc：キャンセル。",
     "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.": "ピクセルレイヤーに描画 · [ ]：サイズ · Alt：スポイト · Alt + 右ドラッグ：サイズ / 硬さ。",

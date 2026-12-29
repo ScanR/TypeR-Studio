@@ -2156,7 +2156,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.": "ลาก: เลือก · Shift: วงกลม · Alt: จากกึ่งกลาง · Space: ย้าย · กด Shift/Alt ก่อน: เพิ่ม/ลบ",
     "Drag around an area · Shift before: add · Alt before: subtract.": "ลากรอบพื้นที่ · กด Shift ก่อน: เพิ่ม · กด Alt ก่อน: ลบ",
     "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.": "คลิก: มุม · Shift: 45° · Alt: วาดอิสระ · ดับเบิลคลิก / Enter: ปิด · Backspace: ย้อนกลับ · Esc: ยกเลิก",
-    "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.": "คลิกบอลลูน: TypeR วางบรรทัดถัดไป · Shift: เพิ่ม · Alt: ลบ",
+    "Click: bubble · Drag: rectangle or ellipse · Shift: add · Alt: subtract.": "คลิก: บอลลูน · ลาก: สี่เหลี่ยมผืนผ้าหรือวงรี · Shift: เพิ่ม · Alt: ลบ",
     "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.": "ระบายเพื่อเลือก · Alt: ลบ · [ ]: ขนาด · W: Magic Wand",
     "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.": "ลากขอบหรือวาดกรอบ · Shift: คงสัดส่วน · Alt: จากกึ่งกลาง · Enter: ครอบตัด · Esc: ยกเลิก",
     "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.": "ระบายบนเลเยอร์พิกเซล · [ ]: ขนาด · Alt: ดูดสี · Alt + ลากคลิกขวา: ขนาด / ความแข็ง",

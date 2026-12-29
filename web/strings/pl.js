@@ -2156,7 +2156,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.": "Przeciągnij: zaznacz · Shift: okrąg · Alt: od środka · Spacja: przesuń · Shift/Alt przed: dodaj/odejmij.",
     "Drag around an area · Shift before: add · Alt before: subtract.": "Obrysuj obszar · Shift przed: dodaj · Alt przed: odejmij.",
     "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.": "Klik: narożnik · Shift: 45° · Alt: odręcznie · Dwuklik / Enter: zamknij · Backspace: cofnij · Esc: anuluj.",
-    "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.": "Kliknij dymek: TypeR wklei następną linię · Shift: dodaj · Alt: odejmij.",
+    "Click: bubble · Drag: rectangle or ellipse · Shift: add · Alt: subtract.": "Klik: dymek · Przeciągnij: prostokąt lub elipsa · Shift: dodaj · Alt: odejmij.",
     "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.": "Maluj, aby zaznaczyć · Alt: odejmij · [ ]: rozmiar · W: Różdżka.",
     "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.": "Przeciągnij krawędzie lub narysuj ramkę · Shift: proporcje · Alt: od środka · Enter: kadruj · Esc: anuluj.",
     "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.": "Maluj na warstwie pikselowej · [ ]: rozmiar · Alt: zakraplacz · Alt + przeciąganie prawym: rozmiar / twardość.",

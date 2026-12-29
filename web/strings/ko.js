@@ -2156,7 +2156,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.": "드래그: 선택 · Shift: 정원 · Alt: 중심에서 · Space: 이동 · 먼저 Shift/Alt: 추가/빼기.",
     "Drag around an area · Shift before: add · Alt before: subtract.": "영역을 감싸 드래그 · 먼저 Shift: 추가 · 먼저 Alt: 빼기.",
     "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.": "클릭: 꼭짓점 · Shift: 45° · Alt: 자유 그리기 · 더블클릭 / Enter: 닫기 · Backspace: 되돌리기 · Esc: 취소.",
-    "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.": "말풍선 클릭: TypeR이 다음 줄 붙여넣기 · Shift: 추가 · Alt: 빼기.",
+    "Click: bubble · Drag: rectangle or ellipse · Shift: add · Alt: subtract.": "클릭: 말풍선 · 드래그: 사각형 또는 타원 · Shift: 추가 · Alt: 빼기.",
     "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.": "칠해서 선택 · Alt: 빼기 · [ ]: 크기 · W: 마술봉 도구.",
     "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.": "가장자리 드래그 또는 틀 그리기 · Shift: 비율 고정 · Alt: 중심에서 · Enter: 자르기 · Esc: 취소.",
     "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.": "픽셀 레이어에 칠하기 · [ ]: 크기 · Alt: 스포이드 · Alt + 우클릭 드래그: 크기 / 경도.",

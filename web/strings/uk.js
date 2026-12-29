@@ -2156,7 +2156,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.": "Перетягування: виділення · Shift: коло · Alt: від центру · Пробіл: зсув · Shift/Alt до початку: додати/відняти.",
     "Drag around an area · Shift before: add · Alt before: subtract.": "Обведіть ділянку · Shift до початку: додати · Alt до початку: відняти.",
     "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.": "Клацання: кут · Shift: 45° · Alt: від руки · Подвійне клацання / Enter: замкнути · Backspace: скасувати крок · Esc: скасувати.",
-    "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.": "Клацніть хмаринку: TypeR вставить наступну репліку · Shift: додати · Alt: відняти.",
+    "Click: bubble · Drag: rectangle or ellipse · Shift: add · Alt: subtract.": "Клацання: хмаринка · Перетягування: прямокутник або еліпс · Shift: додати · Alt: відняти.",
     "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.": "Малюйте для виділення · Alt: відняти · [ ]: розмір · W: Чарівна паличка.",
     "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.": "Тягніть краї або намалюйте рамку · Shift: пропорції · Alt: від центру · Enter: кадрувати · Esc: скасувати.",
     "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.": "Малювання на піксельному шарі · [ ]: розмір · Alt: піпетка · Alt + ПКМ і перетягування: розмір / жорсткість.",

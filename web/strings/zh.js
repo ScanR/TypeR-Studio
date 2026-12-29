@@ -2156,7 +2156,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.": "拖动：选择 · Shift：正圆 · Alt：从中心 · 空格：移动 · 先按 Shift/Alt：添加/减去。",
     "Drag around an area · Shift before: add · Alt before: subtract.": "沿区域外围拖动 · 先按 Shift：添加 · 先按 Alt：减去。",
     "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.": "单击：顶点 · Shift：45° · Alt：徒手 · 双击 / Enter：闭合 · Backspace：撤销一点 · Esc：取消。",
-    "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.": "单击气泡：TypeR 填入下一行 · Shift：添加 · Alt：减去。",
+    "Click: bubble · Drag: rectangle or ellipse · Shift: add · Alt: subtract.": "单击：气泡 · 拖动：矩形或椭圆 · Shift：添加 · Alt：减去。",
     "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.": "涂抹选择 · Alt：减去 · [ ]：大小 · W：魔棒工具。",
     "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.": "拖动边缘或拉框 · Shift：锁定比例 · Alt：从中心 · Enter：裁剪 · Esc：取消。",
     "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.": "在像素图层绘制 · [ ]：大小 · Alt：吸管 · Alt + 右键拖动：大小 / 硬度。",

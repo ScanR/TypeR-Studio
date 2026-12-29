@@ -3572,7 +3572,7 @@
     ellipse: "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.",
     lasso: "Drag around an area · Shift before: add · Alt before: subtract.",
     polygon: "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.",
-    wand: "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.",
+    wand: "Click: bubble · Drag: rectangle or ellipse · Shift: add · Alt: subtract.",
     quickSelect: "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.",
     crop: "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.",
     brush: "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.",
@@ -4465,6 +4465,7 @@
 
   /* ---------------------------- the options bar --------------------------- */
 
+  const isMarquee = (kind) => kind === "rectangle" || kind === "ellipse";
   const SELECTION_TOOLS = new Set(["rectangle", "ellipse", "lasso", "polygon", "wand"]);
   // Those whose click, when adding or taking away, leaves out the text found under it
   const LEAVE_TOOLS = new Set(["rectangle", "ellipse", "lasso"]);
@@ -6387,12 +6388,13 @@
   };
   // The Magic Wand's and the Magic Eraser's options come back after a reload too, as in Photoshop
   const STORE_WAND = "typer.web.wand";
-  const WAND_FIELDS = { tolerance: "number", contiguous: "boolean", sampleAll: "boolean", magicTolerance: "number", magicAntiAlias: "boolean", magicContiguous: "boolean", magicSampleAll: "boolean", bucketTolerance: "number", bucketAntiAlias: "boolean", bucketContiguous: "boolean", bucketSampleAll: "boolean" };
+  const WAND_FIELDS = { wandShape: "string", tolerance: "number", contiguous: "boolean", sampleAll: "boolean", magicTolerance: "number", magicAntiAlias: "boolean", magicContiguous: "boolean", magicSampleAll: "boolean", bucketTolerance: "number", bucketAntiAlias: "boolean", bucketContiguous: "boolean", bucketSampleAll: "boolean" };
   try {
     const saved = JSON.parse(window.localStorage.getItem(STORE_WAND)) || {};
     Object.keys(WAND_FIELDS).forEach((field) => {
       const value = saved[field];
       if (typeof value !== WAND_FIELDS[field]) return;
+      if (field === "wandShape" && !isMarquee(value)) return;
       if (typeof value === "number" && !(value >= 0 && value <= 255)) return;
       app[field] = value;
     });
@@ -10554,6 +10556,16 @@
       if (isMarquee(tool)) marqueeStyleOptions(bar);
     }
     if (tool === "wand") {
+      const shapes = document.createElement("span");
+      shapes.className = "obar__group";
+      for (const shape of ["rectangle", "ellipse"]) {
+        shapes.appendChild(iconButton(shape, T(toolEntry(shape)[1]), app.wandShape === shape, () => {
+          app.wandShape = shape;
+          keepWand();
+          renderOptions();
+        }));
+      }
+      bar.appendChild(shapes);
       bar.appendChild(scrubbed(T("Tolerance"), numberInput(app.tolerance, 0, 255, (value) => { app.tolerance = Math.max(0, Math.min(255, value)); keepWand(); })));
       bar.appendChild(checkbox(T("Contiguous"), app.contiguous !== false, (on) => { app.contiguous = on; keepWand(); }));
       bar.appendChild(checkbox(T("Sample all layers"), app.sampleAll, (on) => { app.sampleAll = on; keepWand(); }));
@@ -11128,7 +11140,8 @@
   const marqueeBox = (current, event) => {
     let [x0, y0] = current.start;
     let [x1, y1] = current.last;
-    const style = marqueeStyle(current.kind);
+    // The wand draws freely even if a fixed size or ratio is set on the marquee tools.
+    const style = marqueeStyle(current.tool || current.kind);
     const centred = event.altKey && !current.altAtStart;
     if (style === "size") {
       const [width, height] = app.marqueeSize;
@@ -11152,8 +11165,6 @@
     }
     return [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
   };
-
-  const isMarquee = (kind) => kind === "rectangle" || kind === "ellipse";
 
   // The Bubble Cleaner, once the button is up: the bubble under a click, or what a box holds
   const CLEAN_REFUSALS = {
@@ -11854,7 +11865,8 @@
     }
     // With no selection, Shift and Alt held before the click have nothing to add to or take
     // from: they draw a square, or from the centre, as in Photoshop
-    const blank = isMarquee(tool) && !doc.state.selection && !textStep();
+    const kind = tool === "wand" ? app.wandShape : tool;
+    const blank = isMarquee(kind) && !doc.state.selection && !textStep();
     if (blank) Object.assign(base, { shiftAtStart: false, altAtStart: false });
     const mode = blank ? app.selectionMode : selectionMode(event);
     const plain = !event.shiftKey && !event.altKey && mode === "new";
@@ -11874,8 +11886,8 @@
     // out, a drag draws as ever
     const leaves = LEAVE_TOOLS.has(tool) && !event.shiftKey && !event.altKey && (mode === "add" || mode === "subtract") ? textAreaAt(point) : null;
     const clearOnClick = LEAVE_TOOLS.has(tool) && !event.shiftKey && !event.altKey && !textBatch?.review && textSelection();
-    gesture = Object.assign(base, { kind: tool, mode, points: [point], leaves, clearOnClick });
-    ui.stage.classList.toggle("is-marquee", isMarquee(tool));
+    gesture = Object.assign(base, { kind, tool, mode, points: [point], leaves, clearOnClick });
+    ui.stage.classList.toggle("is-marquee", isMarquee(kind));
     ui.stage.setPointerCapture(event.pointerId);
     // A fixed size shows where it lands from the press on
     if (marqueeStyle(tool) === "size" && !leaves && !clearOnClick) drawMarquee(gesture, event);
@@ -12468,9 +12480,9 @@
     } else if (current.clearOnClick && !current.moved && !current.leaves) {
       if (app.doc.state.selection) ops.deselect();
       else ops.quietSelection(null, "Deselect");
-    } else if (kind === "wand") {
-      if (!current.moved) ops.wandAt(point[0], point[1], mode);
-    } else if (kind === "rectangle" || kind === "ellipse") {
+    } else if (current.tool === "wand" && !current.moved) {
+      ops.wandAt(point[0], point[1], mode);
+    } else if (isMarquee(kind)) {
       // A fixed size needs no drag: a click puts it down
       if (current.moved || (marqueeStyle(kind) === "size" && !current.leaves)) {
         carryMarquee(current, point);
