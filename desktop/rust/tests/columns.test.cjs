@@ -2,24 +2,25 @@
 const path=require("node:path"),fs=require("node:fs");
 const assert=require("node:assert/strict"),test=require("node:test");
 const {launch,workspace}=require("./driver.cjs");
-test("Vertical dialogue is ready to export on the first frame",{skip:process.platform!=="darwin"},async t=>{
+test("Vertical dialogue is ready to export on the first frame",{skip:process.platform==="win32"},async t=>{
   const work=workspace(),fresh=workspace(),target=path.join(work.profile,"Colonne.psd");
   let app=await launch(work);
   t.after(async()=>{try{if(app)await app.close();}finally{work.remove();fresh.remove();}});
-  const have=await app.evaluate(async()=>{
+  const cjk=process.platform==="linux"?["NotoSansCJKjp-Regular","NotoSansCJKsc-Regular"]:["HiraginoSans-W3","PingFangSC-Regular"];
+  const have=await app.evaluate(async namesToCheck=>{
     const names=(await window.queryLocalFonts()).map(f=>f.postscriptName);
-    return ["HiraginoSans-W3","PingFangSC-Regular"].every(n=>names.includes(n));
-  });
+    return namesToCheck.every(n=>names.includes(n));
+  },cjk);
   if(!have){t.skip("The test machine has no matching CJK faces");return;}
-  const prepare=async()=>{
+  const prepare=async ([jp,sc])=>{
     const PS=TypeRPhotoshop,{ops}=PS;
     const doc=ops.newDocument({name:"Colonne",width:800,height:960,resolution:72,background:"#ffffff"});
     const base=ops.newText(200,100,"A");
     const result=[];
     const layers=[
       ["WildjessNormal","Wildjess","Normal","japaneseLanguage","「海と雪」っ、月12歳。"],
-      ["PingFangSC-Regular","PingFang SC","Regular","simplifiedChineseLanguage","月亮。昨日11点"],
-      ["HiraginoSans-W3","Hiragino Sans","W3","japaneseLanguage","待って……（誰）"]
+      [sc,sc==="PingFangSC-Regular"?"PingFang SC":"Noto Sans CJK SC","Regular","simplifiedChineseLanguage","月亮。昨日11点"],
+      [jp,...(jp==="HiraginoSans-W3"?["Hiragino Sans","W3"]:["Noto Sans CJK JP","Regular"]),"japaneseLanguage","待って……（誰）"]
     ].map(([fontPostScriptName,fontName,fontStyleName,textLanguage,textKey],i)=>{
       const l=structuredClone(base);
       l.name="T"+i;l.id=PS.newId();
@@ -41,10 +42,11 @@ test("Vertical dialogue is ready to export on the first frame",{skip:process.pla
     const selected=layers.slice(0,1);
     await TypeRFonts.ready(["WildjessNormal"],selected);
     const first=describe(layers[0]);
-    const alt=TypeRFonts.get("HiraginoSans-W3");
-    result.push([!!alt?.ink,!!alt?.ready,!!TypeRDesktop.ideographFamily(TypeRFonts.get("WildjessNormal"),"ja")]);
+    const alt=TypeRFonts.get(jp),latin=TypeRFonts.get("WildjessNormal");
+    const fallback=TypeRDesktop.measureGlyphs(latin,{},"」「",1024,0,true,false,"ja");
+    result.push([!!alt?.ink,!!alt?.ready,jp==="HiraginoSans-W3"?!!TypeRDesktop.ideographFamily(latin,"ja"):Math.abs(fallback?.width-1536)<.01]);
     result.push(first);
-    await TypeRFonts.ready(["PingFangSC-Regular","HiraginoSans-W3"],layers);
+    await TypeRFonts.ready([sc,jp],layers);
     ops.setLayers([doc.state.layers[0],...layers],"New",{activeIds:[layers[0].id]});
     result.push(layers.map(l=>!!TypeRFonts.verticalOf(TypeRFonts.resolve(l.params.layerText.textStyleRange[0].textStyle))));
     const w=await (await showSaveFilePicker()).createWritable();
@@ -54,7 +56,7 @@ test("Vertical dialogue is ready to export on the first frame",{skip:process.pla
     return result;
   };
   await app.pick(target);
-  const [available,first,variants,measured]=await app.evaluate(prepare,null,60000);
+  const [available,first,variants,measured]=await app.evaluate(prepare,cjk,60000);
   assert.deepEqual(available,[true,true,true]);
   assert.deepEqual(variants,[true,true,true]);
   assert.ok(first[3]>25&&first[5]>5);

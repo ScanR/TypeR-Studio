@@ -520,7 +520,12 @@ impl Fonts {
                         }
                     }
                 }
-                json!({"list":unique.into_values().collect::<Vec<_>>(),"serial":index.serial})
+                let list = unique.into_values().collect::<Vec<_>>();
+                let serial = index.serial;
+                #[cfg(target_os = "linux")]
+                return json!({"list":list,"serial":serial,"columns":fontconfig::column_faces()});
+                #[cfg(not(target_os = "linux"))]
+                json!({"list":list,"serial":serial})
             }
         }
     }

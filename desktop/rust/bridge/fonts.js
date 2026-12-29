@@ -8,7 +8,7 @@ if (permissions) {
 }
 // The native watch invalidates this snapshot as soon as the catalogue
 // changes. Keep the opaque revisions in the closures, out of the web API.
-let catalogue,catalogueSerial,windowsScan,windowsRevisions;
+let catalogue,catalogueSerial,windowsScan,windowsRevisions,columnFonts;
 function windowsFontFiles(){
   if(windowsScan)return windowsScan;
   const scan=call("fonts/windows").then(entries=>{
@@ -32,9 +32,10 @@ window.queryLocalFonts = async function localFonts({postscriptNames}={}) {
   // chosen face can be mistaken for an uninstalled font on reload.
   if(windowsScan)await windowsScan.catch(()=>null);
   const names = postscriptNames && new Set(postscriptNames);
-  const pending=catalogue ||= call("fonts/list").then(({list,serial})=>{
+  const pending=catalogue ||= call("fonts/list").then(({list,serial,columns})=>{
     if(catalogue!==pending)return;
     catalogueSerial=serial;
+    columnFonts=columns;
     return list.map(({id,revision,index,mapByName,serif,...meta})=>{
       if(serif)serifs.add(meta.postscriptName);
       const read=async()=>{
@@ -239,6 +240,7 @@ if(platform==="mac"||platform==="linux"){
     (lang==="ja"&&proportionalKana.test(font.postScriptName)?8192:0);
   const substitute=(font,lang)=>{
     const bold=font.weight>=600;
+    if(platform==="linux")return columnFonts?.[lang]?.[bold?1:0];
     if(serifs.has(font.postScriptName)){
       if(lang==="jp-serif")return bold?"HiraMinProN-W6":"HiraMinProN-W3";
       if(lang==="kr-serif")return "AppleMyungjo";
@@ -283,11 +285,12 @@ if(platform==="mac"||platform==="linux"){
           const wait=variant(font);
           if(wait)pending.push(wait);
         }
-        if(platform!=="mac")continue;
+        if(platform==="linux"&&!vertical)continue;
         const part=text.slice(range.from,range.to);
         if(!asian.test(part))continue;
+        if(platform==="linux"&&!columnFonts&&!fonts.installedListed())await fonts.useInstalled();
         const lang=ps.languageTagOf(style),name=substitute(font,lang);
-        if(!axes.has(name)||font.postScriptName===name||needed.has(name))continue;
+        if(!name||platform==="mac"&&!axes.has(name)||font.postScriptName===name||needed.has(name))continue;
         const bytes=program(font);
         try{
           engine();
@@ -484,7 +487,7 @@ if(platform==="mac"||platform==="linux"){
   let watchingSubstitutes=false;
   function regionalFace(font,lang){
     const name=substitute(font,lang);
-    if(!axes.has(name)||font.postScriptName===name)return;
+    if(!name||platform==="mac"&&!axes.has(name)||font.postScriptName===name)return;
     const fonts=window.TypeRFonts,found=fonts.get(name);
     if(!found||found.source!=="local")return;
     if(!watchingSubstitutes){
@@ -496,7 +499,7 @@ if(platform==="mac"||platform==="linux"){
           if(!entry&&current&&!fonts.isMissing(ps))continue;
           if(entry?.face)document.fonts.delete(entry.face);
           fallbacks.delete(ps);
-          layouts=new WeakMap();measured=0;
+          layouts=new WeakMap();selected=new WeakMap();measured=choiceCount=0;
         }
       });
     }
@@ -514,6 +517,12 @@ if(platform==="mac"||platform==="linux"){
     }
     const existing=fallbacks.get(name);
     if(existing?.bytes!==bytes){
+      // The selected Linux face is already available through Fontconfig.
+      // Keep its bytes for shaping without installing a second CSS copy.
+      if(platform==="linux"){
+        fallbacks.set(name,{bytes,ink:found.ink});
+        return bytes;
+      }
       const family="TypeR-CJK-"+name;
       const face=new FontFace(family,found.src||bytes,{
         unicodeRange:"U+2E80-312F, U+3190-9FFF, U+AC00-D7AF, U+F900-FAFF, U+FE30-FE6F, U+FF01-FFEF, U+20000-3FFFF",
@@ -534,7 +543,7 @@ if(platform==="mac"||platform==="linux"){
     let loaded=true;
     const add=(locale)=>{
       const name=substitute(font,locale);
-      if(name===font.postScriptName)return;
+      if(!name||name===font.postScriptName)return;
       const actual=regionalFace(font,locale);
       const bytes=actual||firstGlyphs?.(name,shown);
       if(!actual)loaded=false;
@@ -907,7 +916,7 @@ if(platform==="mac"||platform==="linux"){
         }
       }
     }
-    if(!row&&column&&platform==="mac"&&column!=="axis"&&(asian.test(shown)||shown.includes("→"))){
+    if(!row&&column&&column!=="axis"&&(platform==="mac"||column===true)&&(asian.test(shown)||shown.includes("→"))){
       const {list,loaded}=regionalPrograms(font,lang,shown);
       const backup=list.length>1?list:list[0];
       if(backup){
@@ -1125,7 +1134,7 @@ if(platform==="mac"||platform==="linux"){
             flags|=256|(languageCode(lang)<<5);
             if(g)flags|=1<<28;
             if(g&&window.TypeRFonts.verticalOf(font))flags|=16;
-            if(east&&!(flags&FALLBACK)){
+            if(east&&(vertical||platform==="mac")&&!(flags&FALLBACK)){
               const name=substitute(font,lang);
               const spare=selected.get(bytes)?.get("c"+lang+"/"+item.shown)?.alias||fallbacks.get(name)?.bytes||provisional.get(name)?.bytes;
               if(spare&&spare!==bytes){
