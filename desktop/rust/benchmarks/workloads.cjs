@@ -208,6 +208,7 @@ module.exports={
   script:require("./script.cjs"),
   manual:require("./manual.cjs"),
   frames:require("./frames.cjs"),
+  captions:require("./captions.cjs"),
   edits:require("./edits.cjs"),
   history:require("./history.cjs"),
   actions:require("./actions.cjs"),

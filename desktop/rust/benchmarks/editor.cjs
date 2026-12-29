@@ -120,6 +120,14 @@ async function measure(name,task,index) {
     }
     if(count!==210)throw Error("Incomplete local layer previews");
   }
+  // WebKit and Chromium rasterize text differently. Within one renderer
+  // the complete image and the image after editing must both be stable.
+  const captions=totals.filter(o=>o.task==="captions"&&o.result);
+  for(const {name,result}of captions){
+    const ref=captions.find(o=>o.name===name).result;
+    if(!result.hash||!result.edited||result.hash!==ref.hash||result.edited!==ref.edited)
+      throw Error("Inconsistent page of captions in "+name);
+  }
   const bounds=totals.filter(o=>o.task==="bounds"&&o.result).map(o=>o.result);
   for(const sample of bounds)for(const [kind,row]of Object.entries(sample)){
     if(!row.extents||row.extents!==bounds[0][kind].extents)throw Error("Transform handles differ for "+kind);

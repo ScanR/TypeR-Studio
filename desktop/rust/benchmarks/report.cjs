@@ -72,7 +72,7 @@ const tasks={
   "drop":"Déplacement de calques", "revisions":"Mise à jour du script", "links":"Liens du script",
   "stems":"Fûts des lettres", "metadata":"Métadonnées PSD", "packets":"Paquets XMP",
   "contours":"Contours du lettrage", "script":"Script", "manual":"Sauts de ligne",
-  "frames":"Blocs de texte", "edits":"Rechercher et remplacer", "history":"Historique",
+  "captions":"144 textes", "frames":"Blocs de texte", "edits":"Rechercher et remplacer", "history":"Historique",
   "actions":"Actions du chapitre", "hit":"Ciblage des calques", "rooms":"Intérieur des bulles",
   "stylus":"Stylet", "screen":"Trames", "paragraph":"Paragraphe", "layers":"Fusion",
   "bounds":"Limites de la transformation", "imported":"PSD importé", "decoded":"Décodage PSD / PSB",
@@ -175,6 +175,8 @@ function lookup(key){
       if(task==="localLayers"&&["caption","speech","sfx","panel","overlays"].includes(p)){
           return {caption:"cartouche, 85 réglages",speech:"bulle, 42 réglages",sfx:"onomatopée, 28 réglages",panel:"case, 23 réglages",overlays:"calques superposés, 32 réglages"}[p];
       }
+      if(task==="captions"&&["firstMs","repeatMs","editMs","undoMs"].includes(p))
+          return {firstMs:"premier rendu",repeatMs:"nouvel affichage",editMs:"après correction",undoMs:"après annulation"}[p];
       if(task==="layers"&&p==="previewMs")return "cinq opacités";
       if(task==="paint"&&p==="dodge")return "Densité –";
       return Object.hasOwn(labels,p)?labels[p]:p.replace("~",".").replace(/([a-z])([A-Z])/g,"$1 $2");
