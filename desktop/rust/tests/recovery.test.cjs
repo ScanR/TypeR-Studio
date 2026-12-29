@@ -506,3 +506,39 @@ test("Recovery checks every changed strip, a shared typed view and a resized can
   },null,60000);
   assert.deepEqual(report,[[0,0,0,0,0,0,20,27],[29,0,0,29,0,0,31,27],[29,44,128,29,44,128,31,27]]);
 });
+
+test("Reusing a canvas ID never substitutes a previous same-sized image",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const store=TypeRDesktop.recoveryV1,uid="new-surface",keep={uid};
+    const image=hex=>{
+      const c=TypeRPhotoshop.newCanvas(173,226);
+      const ctx=c.getContext("2d",{willReadFrequently:true});
+      ctx.fillStyle=hex;ctx.fillRect(0,0,c.width,c.height);
+      return c;
+    };
+    const a=image("#dd1122"),b=image("#aabbcc");
+    const save=async (canvas,session)=>{
+      if(!await store.save({uid,name:"Canvas",at:0},new Map([[7,canvas]]),null,session,()=>true))throw Error("Save");
+    };
+    const sample=canvas=>Array.from(canvas.getContext("2d").getImageData(7,9,1,1).data);
+    const restore=async(session,previous)=>{
+      await store.load({uid,rev:previous.revision},session,new Map());
+      return store.loadPixels(session.pixels.get(7));
+    };
+    await save(a,keep);
+    await save(b,keep);
+    const local={uid},next=await restore(local,keep);
+    const value=sample(next);
+    let read=0;
+    const ctx=next.getContext("2d"),original=ctx.getImageData.bind(ctx);
+    ctx.getImageData=(...args)=>{read++;return original(...args);};
+    await save(next,local);
+    const fresh={uid},again=await restore(fresh,local);
+    await store.forget(fresh);
+    return {value,read,again:sample(again)};
+  });
+  assert.deepEqual(report,{value:[170,187,204,255],read:0,again:[170,187,204,255]});
+  assert.deepEqual(app.problems,[]);
+});

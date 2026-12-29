@@ -91,6 +91,9 @@ desktop.recoveryV1=(()=>{
     requireValid(Type&&length%Type.BYTES_PER_ELEMENT===0);
     return new Type(buffer,offset,length/Type.BYTES_PER_ELEMENT);
   }
+  // Pixel IDs are local to the page. A different same-sized canvas
+  // under a reused ID is a new image. Never hold an undo canvas alive.
+  const originals=new WeakMap();
   async function savePixels(source,previous){
     if(ArrayBuffer.isView(source))return {type:source.constructor.name,refs:await external(bytesOf(source),previous?.refs)};
     const {width:w,height:h}=source;
@@ -105,7 +108,8 @@ desktop.recoveryV1=(()=>{
     // pixel differently. Preserve the layer's original surface setting.
     return {w,h,refs,cpu:!!ctx.getContextAttributes?.().willReadFrequently,scan:cachedScans.has(source)};
   }
-  async function loadPixels({type,refs,w,h,cpu,scan}){
+  async function loadPixels(row){
+    const {type,refs,w,h,cpu,scan}=row;
     if(type){
       const buffer=await readArray(refs);
       return view(type,buffer,0,buffer.byteLength);
@@ -122,6 +126,7 @@ desktop.recoveryV1=(()=>{
         retirePixels(b);
       });
     }
+    originals.set(row,new WeakRef(canvas));
     return canvas;
   }
 
@@ -310,8 +315,9 @@ desktop.recoveryV1=(()=>{
     for(const [id,source]of used){
       if(!alive())return false;
       const cached=repair?undefined:keep.pixels?.get(id);
-      const row=cached&&cached.w===source.width&&cached.h===source.height&&!cached.type?
+      const row=cached&&cached.w===source.width&&cached.h===source.height&&originals.get(cached)?.deref()===source?
         cached:await savePixels(source,cached);
+      if(!row.type&&row!==cached)originals.set(row,new WeakRef(source));
       addParts(keys,row);pix.set(id,row);
     }
     let pkg;
