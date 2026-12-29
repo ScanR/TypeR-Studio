@@ -327,7 +327,7 @@
     }
   };
 
-  const saveDoc = async (doc, { index, at }) => {
+  const saveDoc = async (doc, { index, at }, batch) => {
     let keep = kept.get(doc);
     if (!keep) {
       keep = newKeep(newUid());
@@ -371,14 +371,16 @@
       // The desktop publishes a page and its immutable pixels in a single
       // revision. Sessions imported from Electron keep their original store
       // until closed, so a failed conversion cannot strand a document.
-      const saved = await recovery.save(record, used, shared ? pkg.files : null, keep, () => app.docs.includes(doc));
-      if (saved) {
+      const committed = () => {
         keep.content = content;
         keep.index = index;
         keep.at = at;
         keep.view = view;
         keep.package = shared;
-      }
+      };
+      const saved = await recovery.save(record, used, shared ? pkg.files : null, keep,
+        () => app.docs.includes(doc), batch && { batch, kept: committed });
+      if (saved) committed();
       return;
     }
     // The pixels first: a record never points at something that isn't there
@@ -521,6 +523,7 @@
       }
       // The page on screen first, and a page that doesn't fit leaves its turn to the others
       const order = tabOrder();
+      const batch = app.docs.length > 2 ? recovery?.batch?.() : null;
       for (const doc of [app.doc, ...app.docs.filter((other) => other !== app.doc)]) {
         if (!doc || !app.docs.includes(doc)) continue;
         const keep = kept.get(doc);
@@ -535,10 +538,15 @@
           continue;
         }
         try {
-          await saveDoc(doc, tab);
+          await saveDoc(doc, tab, doc === app.doc ? null : batch);
         } catch (error) {
           refused = refused || error;
         }
+      }
+      try {
+        await batch?.finish();
+      } catch (error) {
+        refused = refused || error;
       }
       const active = app.doc && kept.get(app.doc);
       if (active) window.localStorage.setItem(ACTIVE, active.uid);

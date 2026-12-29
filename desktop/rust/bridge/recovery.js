@@ -309,14 +309,64 @@ desktop.recoveryV1=(()=>{
   // Protect at most one page's masks from collection during repeated
   // edits. Neither the page nor a discarded buffer is kept alive here.
   let recent=new WeakMap();
-  async function save(record,used,files,keep,alive,repair=false){
+  // Keep the active tab on its direct path. Small background records
+  // share directory flushes, not revisions or success/failure flags.
+  function batch(){
+    const pending=[];
+    let failed,first;
+    async function flush(){
+      const pages=pending.splice(0).filter(p=>p.alive());
+      let revisions=[];
+      if(pages.length>1){
+        try{
+          const body=new Uint8Array(pages.reduce((n,p)=>n+p.bytes.length,0));
+          let at=0;
+          const rows=pages.map(({uid,rev,bytes})=>{
+            body.set(bytes,at);
+            at+=bytes.length;
+            return {uid,rev,bytes:bytes.length};
+          });
+          const reply=await request("commit-many",{length:at,pages:rows},body,true);
+          requireValid(Array.isArray(reply)&&reply.length===pages.length&&
+            reply.every(rev=>rev===null||(typeof rev==="string"&&/^[a-f0-9]{32}$/.test(rev))));
+          revisions=reply;
+        }catch{} // A single commit retries with the original revision.
+      }
+      for(const [i,page] of pages.entries()){
+        try{
+          const rev=revisions[i];
+          if((rev||page.alive())&&await page.commit(rev))page.kept();
+        }catch(error){failed??=error;}
+      }
+    }
+    return {
+      async add(page){
+        if(!pending.length)first=performance.now();
+        pending.push(page);
+        if(pending.length>=16||performance.now()-first>=80)await flush();
+      },
+      flush,
+      async finish(){
+        await flush();
+        if(failed)throw failed;
+      }
+    };
+  }
+  async function save(record,used,files,keep,alive,pending,repair=false){
     const {uid,name,at}=record,keys=new Set();
     const pix=new Map(),g=graph(record),externalAssets=new WeakMap();
+    // Do not hold other pages behind an external file or a large upload.
+    let group=pending&&!files&&!g.assets.length&&g.size<=256*1024;
+    if(pending&&!group)await pending.batch.flush();
     for(const [id,source]of used){
       if(!alive())return false;
       const cached=repair?undefined:keep.pixels?.get(id);
-      const row=cached&&cached.w===source.width&&cached.h===source.height&&originals.get(cached)?.deref()===source?
-        cached:await savePixels(source,cached);
+      const match=cached&&cached.w===source.width&&cached.h===source.height&&originals.get(cached)?.deref()===source;
+      if(group&&!match&&(source.byteLength??source.width*source.height*4)>1048576){
+        await pending.batch.flush();
+        group=false;
+      }
+      const row=match?cached:await savePixels(source,cached);
       if(!row.type&&row!==cached)originals.set(row,new WeakRef(source));
       addParts(keys,row);pix.set(id,row);
     }
@@ -357,22 +407,31 @@ desktop.recoveryV1=(()=>{
     meta.setUint32(4+head.length,json.length,true);bytes.set(json,8+head.length);
     let offset=8+head.length+json.length;
     for(const tail of g.tail){bytes.set(tail,offset);offset+=tail.length;}
-    try{
-      keep.revision=await request("commit",{uid,rev:keep.revision,length:bytes.byteLength},bytes,true);
-    }catch(error){
-      // A file may have vanished or changed since the last save. Retry
-      // once from the live data, with the original revision still required.
-      if(!repair&&error.message==="RecoveryBlockError"&&alive())
-        return save(record,used,files,keep,alive,true);
-      throw error;
+    const rev=keep.revision;
+    async function commit(accepted){
+      try{
+        keep.revision=accepted||await request("commit",{uid,rev,length:bytes.byteLength},bytes,true);
+      }catch(error){
+        // A file may have vanished or changed since the last save. Retry
+        // once from the live data, with the original revision still required.
+        if(!repair&&error.message==="RecoveryBlockError"&&alive())
+          return save(record,used,files,keep,alive,null,true);
+        throw error;
+      }
+      keep.pixels=pix;
+      keep.assets=externalAssets;
+      if(budget<chunk)recent=new WeakMap([[keep,held]]);
+      else recent.delete(keep);
+      trackPackage(keep,files,pkg);
+      if(repair&&files)packages.get(files).data=pkg;
+      return true;
     }
-    keep.pixels=pix;
-    keep.assets=externalAssets;
-    if(budget<chunk)recent=new WeakMap([[keep,held]]);
-    else recent.delete(keep);
-    trackPackage(keep,files,pkg);
-    if(repair&&files)packages.get(files).data=pkg;
-    return true;
+    if(group&&bytes.length<=256*1024){
+      await pending.batch.add({uid,rev,bytes,alive,commit,kept:pending.kept});
+      return false;
+    }
+    if(group)await pending.batch.flush();
+    return alive()&&commit();
   }
   async function load(summary,keep,shelf){
     const {uid,rev}=summary;
@@ -406,7 +465,7 @@ desktop.recoveryV1=(()=>{
     trackPackage(keep,null);
   }
   return {
-    opened,save,load,loadPixels,sharedViews:true,
+    opened,save,load,loadPixels,batch,sharedViews:true,
     space:()=>request("space"),
     async forget(keep){
       if(keep.revision)await request("forget",{uid:keep.uid,rev:keep.revision});

@@ -290,6 +290,81 @@ impl Store {
         s.verified.insert(key.to_owned(), version);
         Ok(())
     }
+    fn record(uid: &str, input: &[u8]) -> Result<(Head, Vec<u8>)> {
+        ensure!(
+            input.len() > 4 && input.len() <= EXTERNAL + MAX_RECORD + 4,
+            "Invalid record size"
+        );
+        let len = u32::from_le_bytes(input[..4].try_into().unwrap()) as usize;
+        ensure!(
+            len < EXTERNAL && len + 4 < input.len() && input.len() - 4 - len <= MAX_RECORD,
+            "Invalid document header"
+        );
+        let mut head: Head = serde_json::from_slice(&input[4..4 + len])?;
+        ensure!(
+            head.uid == uid && head.name.len() <= 65536,
+            "Invalid document identity"
+        );
+        head.blocks.sort_unstable();
+        head.blocks.dedup();
+        head.rev = token();
+        let encoded = pack(&input[4 + len..], false);
+        Ok((head, encoded))
+    }
+
+    // All block renames precede this barrier. The state lock then keeps
+    // other writers out until every dependent page has been published.
+    fn sync_blocks<'a>(&self, s: &State, mut heads: impl Iterator<Item = &'a Head>) -> Result<()> {
+        if cfg!(unix) && heads.any(|head| head.blocks.iter().any(|key| s.new.contains(key))) {
+            fs::File::open(&self.root)?.sync_all()?;
+        }
+        Ok(())
+    }
+
+    fn commit_many(&self, epoch: &str, pages: &[Value], input: &[u8]) -> Result<Value> {
+        ensure!(
+            (1..=16).contains(&pages.len()) && input.len() <= 4 * 1024 * 1024,
+            "Invalid recovery batch"
+        );
+        // Validate every boundary and identity before publishing any page.
+        // A truncated request must not be mistaken for a shorter batch.
+        let mut tail = input;
+        let mut seen = HashSet::new();
+        let mut records = Vec::with_capacity(pages.len());
+        for item in pages {
+            let uid = item["uid"].as_str().context("Missing recovery id")?;
+            ensure!(
+                valid_uid(uid) && seen.insert(uid),
+                "Invalid document identity"
+            );
+            let size = usize::try_from(item["bytes"].as_u64().context("Missing record size")?)?;
+            let (page, rest) = tail.split_at_checked(size).context("Invalid record size")?;
+            records.push((uid, item["rev"].as_str(), Self::record(uid, page)?));
+            tail = rest;
+        }
+        ensure!(tail.is_empty(), "Trailing record data");
+        let mut s = self.state.lock().unwrap();
+        s.check(epoch)?;
+        self.sync_blocks(&s, records.iter().map(|(_, _, (head, _))| head))?;
+        let mut result = Vec::with_capacity(records.len());
+        let mut previous = Vec::with_capacity(records.len());
+        for (uid, expected, next) in records {
+            match self.change(&mut s, uid, expected, Some(next)) {
+                Ok((rev, old)) => {
+                    previous.extend(old);
+                    result.push(rev);
+                }
+                // Retry just this page through the ordinary commit path,
+                // including block repair and the original revision check.
+                Err(_) => result.push(Value::Null),
+            }
+        }
+        if result.iter().any(Value::is_string) {
+            self.release(&mut s, previous);
+        }
+        Ok(Value::Array(result))
+    }
+
     fn replace(
         &self,
         epoch: &str,
@@ -299,6 +374,9 @@ impl Store {
     ) -> Result<Value> {
         let mut s = self.state.lock().unwrap();
         s.check(epoch)?;
+        if let Some((head, _)) = &next {
+            self.sync_blocks(&s, std::iter::once(head))?;
+        }
         let (reply, previous) = self.change(&mut s, uid, expected, next)?;
         self.release(&mut s, previous);
         Ok(reply)
@@ -353,10 +431,6 @@ impl Store {
                 self.check_block(s, key).context("RecoveryBlockError")?;
             }
             let bytes = wrap(&head, &encoded)?;
-            #[cfg(unix)]
-            if head.blocks.iter().any(|key| s.new.contains(key)) {
-                fs::File::open(&self.root)?.sync_all()?;
-            }
             stage(&self.page(uid), &bytes)?;
             for key in &head.blocks {
                 s.new.remove(key);
@@ -433,27 +507,12 @@ impl Store {
                 ensure!(Some(head.rev.as_str()) == prior, "InvalidModificationError");
                 return unpack(payload, MAX_RECORD).map(Output::Bytes);
             }
-            "commit" => {
-                ensure!(
-                    input.len() > 4 && input.len() <= EXTERNAL + MAX_RECORD + 4,
-                    "Invalid record size"
-                );
-                let len = u32::from_le_bytes(input[..4].try_into().unwrap()) as usize;
-                ensure!(
-                    len < EXTERNAL && len + 4 < input.len() && input.len() - 4 - len <= MAX_RECORD,
-                    "Invalid document header"
-                );
-                let mut head: Head = serde_json::from_slice(&input[4..4 + len])?;
-                ensure!(
-                    head.uid == uid && head.name.len() <= 65536,
-                    "Invalid document identity"
-                );
-                head.blocks.sort_unstable();
-                head.blocks.dedup();
-                head.rev = token();
-                let encoded = pack(&input[4 + len..], false);
-                self.replace(epoch, uid, prior, Some((head, encoded)))?
-            }
+            "commit" => self.replace(epoch, uid, prior, Some(Self::record(uid, input)?))?,
+            "commit-many" => self.commit_many(
+                epoch,
+                args["pages"].as_array().context("Invalid recovery batch")?,
+                input,
+            )?,
             "forget" => self.replace(epoch, uid, prior, None)?,
             "forget-many" => self.forget_many(
                 epoch,

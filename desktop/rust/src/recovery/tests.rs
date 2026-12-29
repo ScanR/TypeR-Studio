@@ -279,3 +279,130 @@ fn a_failed_page_deletion_keeps_its_blocks_and_allows_its_neighbours_to_close() 
     );
     assert!(!store.block(&block).exists());
 }
+
+fn batch_record(uid: &str, rev: Option<&str>, blocks: &[&str], data: &[u8]) -> (Value, Vec<u8>) {
+    let head = json!({"uid":uid,"name":uid,"rev":"","blocks":blocks,"at":0});
+    let header = serde_json::to_vec(&head).unwrap();
+    let mut packet = (header.len() as u32).to_le_bytes().to_vec();
+    packet.extend(header);
+    packet.extend(data);
+    (json!({"uid":uid,"rev":rev,"bytes":packet.len()}), packet)
+}
+
+#[test]
+fn validate_the_whole_frame_before_publishing_the_first_page() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path());
+    let epoch = open(&store);
+    let (a, bytes) = batch_record("first-page", None, &[], b"keep");
+    let (b, tail) = batch_record("second-page", None, &[], b"last");
+    let good = [bytes.as_slice(), tail.as_slice()].concat();
+    let batch = |epoch: &str, pages: Value, data: &[u8]| {
+        store.request("commit-many", &json!({"epoch":epoch,"pages":pages}), data)
+    };
+    assert!(batch("wrong", json!([a, b]), &good).is_err());
+    assert!(batch(&epoch, json!([a, b]), &good[..good.len() - 1]).is_err());
+    assert!(batch(&epoch, json!([a]), &good).is_err());
+    assert!(
+        batch(
+            &epoch,
+            json!([a, b]),
+            &[bytes.clone(), bytes.clone()].concat()
+        )
+        .is_err()
+    );
+    assert!(
+        batch(
+            &epoch,
+            json!([a, a]),
+            &[bytes.clone(), bytes.clone()].concat()
+        )
+        .is_err()
+    );
+    assert!(batch(&epoch, json!([]), &[]).is_err());
+    assert!(
+        batch(
+            &epoch,
+            json!([a,{"uid":"broken-id","bytes":u64::MAX}]),
+            &good
+        )
+        .is_err()
+    );
+    let mut broken = good.clone();
+    broken[bytes.len()..bytes.len() + 4].fill(0xff);
+    assert!(batch(&epoch, json!([a, b]), &broken).is_err());
+    assert!(!store.page("first-page").exists());
+    assert_eq!(store.open().unwrap()["records"], json!([]));
+    let out = batch(&epoch, json!([a, b]), &good).unwrap();
+    let Output::Json(out) = out else { panic!() };
+    assert_eq!(out.as_array().unwrap().len(), 2);
+    assert!(out[0].is_string() && out[1].is_string() && out[0] != out[1]);
+}
+
+#[test]
+fn grouped_edits_move_references_without_ever_dropping_the_last_block() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path());
+    let epoch = open(&store);
+    let common = write(&store, &epoch, &[12; 8888]);
+    let retiring = write(&store, &epoch, b"previous page");
+    let one = commit(
+        &store,
+        &epoch,
+        "one-doc",
+        None,
+        &[&common, &retiring],
+        b"old",
+    )
+    .unwrap();
+    let stale = commit(&store, &epoch, "two-doc", None, &[], b"untouched").unwrap();
+    let old = fs::read(store.page("two-doc")).unwrap();
+    let fresh = write(&store, &epoch, b"very new");
+    let broken = write(&store, &epoch, b"bad");
+    fs::write(store.block(&broken), b"invalid").unwrap();
+    let items = [
+        batch_record("one-doc", Some(&one), &[&fresh], b"new"),
+        batch_record("two-doc", Some("stale"), &[], b"no"),
+        batch_record("third-page", None, &[&broken], b"no"),
+        batch_record("last-page", None, &[&fresh, &common, &common], b"shared"),
+    ];
+    let (pages, data): (Vec<_>, Vec<_>) = items.into_iter().unzip();
+    let Output::Json(revs) = store
+        .request(
+            "commit-many",
+            &json!({"epoch":epoch,"pages":pages}),
+            &data.concat(),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(revs[0].is_string() && revs[0] != one && revs[3].is_string());
+    assert!(revs[1].is_null() && revs[2].is_null());
+    assert_eq!(fs::read(store.page("two-doc")).unwrap(), old);
+    assert!(!store.page("third-page").exists());
+    assert!(!store.block(&retiring).exists());
+    assert_eq!(store.read_block(&common).unwrap(), vec![12; 8888]);
+    assert_eq!(store.read_block(&fresh).unwrap(), b"very new");
+    store.reset();
+    let epoch = open(&store);
+    for (uid, rev, expected) in [
+        ("one-doc", &revs[0], &b"new"[..]),
+        ("two-doc", &json!(stale), b"untouched"),
+        ("last-page", &revs[3], b"shared"),
+    ] {
+        let Output::Bytes(body) = store
+            .request("get", &json!({"uid":uid,"epoch":epoch,"rev":rev}), &[])
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(body, expected);
+    }
+    assert_eq!(
+        store.open().unwrap()["records"].as_array().unwrap().len(),
+        3
+    );
+    assert_eq!(store.state.lock().unwrap().counts[&common], 1);
+    assert_eq!(store.state.lock().unwrap().counts[&fresh], 2);
+}
