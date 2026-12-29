@@ -4376,15 +4376,29 @@
     return { canvas, left, top };
   };
   const markRaster = (entry, ops) => {
-    if (entry.marks.some((item) => item.count === ops.length)) return;
+    // A redo may still reach a saved picture. Once a new stroke crosses that
+    // step on a different branch, its replacement must win, even at equal depth.
+    while (entry.marks.length && entry.marks.at(-1).count >= ops.length) {
+      const mark = entry.marks.at(-1);
+      if (mark.count === ops.length && mark.ops.every((op, i) => op === ops[i])) return;
+      entry.marks.pop();
+      rasterBytes -= mark.bytes;
+      entry.bytes -= mark.bytes;
+      releaseRasterMark(mark);
+    }
     const { width, height } = entry.canvas;
     const pixels = readOften.has(entry.canvas) && window.TypeRDesktop?.capturePaint?.(entry.ctx, entry.paintedTiles, UNDO_TILE);
     const snapshot = pixels ? { pixels } : paintSnapshot(entry);
     const bytes = pixels ? pixels.bytes : snapshot.canvas.width * snapshot.canvas.height * 4;
     entry.marks.push({ ...snapshot, bytes, width, height, ops, count: ops.length, bitmap: entry.bitmap, cx0: entry.cx0, cy0: entry.cy0 });
     let change = bytes;
-    if (entry.marks.length > 2) {
+    // Keep the last two checkpoints as before. Small marks can cover the
+    // rest of undo history for at most one layer of pixels (32 MiB max).
+    const capacity = Math.min(UNDO_MAX_BYTES, width * height * 4);
+    let reserved = entry.marks.reduce((sum, item) => sum + item.bytes, 0);
+    while (entry.marks.length > 2 && (entry.marks.length > Math.ceil(MAX_HISTORY / MARK_EVERY) || reserved > capacity)) {
       const gone = entry.marks.shift();
+      reserved -= gone.bytes;
       change -= gone.bytes;
       releaseRasterMark(gone);
     }
@@ -4440,7 +4454,12 @@
         return entry;
       }
     }
-    const usable = entry && covers && entry.bitmap === layer.bitmap && entry.paint.length <= paint.length && entry.paint.every((op, i) => op === paint[i]);
+    // Skip the intervening strokes on a long redo when their pixels survive.
+    const forward = covers && entry.bitmap === layer.bitmap && paint.length > entry.paint.length + 4 &&
+      entry.marks.some((m) => m.count > entry.paint.length && m.count <= paint.length &&
+        m.cx0 === entry.cx0 && m.cy0 === entry.cy0 && m.width === entry.canvas.width && m.height === entry.canvas.height &&
+        m.ops.every((op, i) => op === paint[i]));
+    const usable = !forward && covers && entry.bitmap === layer.bitmap && entry.paint.length <= paint.length && entry.paint.every((op, i) => op === paint[i]);
     if (!usable) {
       const w = layer.bitmap ? layer.bitmap.width : 0;
       const h = layer.bitmap ? layer.bitmap.height : 0;
@@ -4457,8 +4476,10 @@
       const ctx = canvas.getContext("2d", cpu ? { willReadFrequently: true } : undefined);
       if (cpu) readOften.add(canvas);
       // Undo starts from the nearest picture saved along the way, not from the first stroke
-      const reusableMarks = entry ? entry.marks.filter((item) => item.bitmap === layer.bitmap && item.count <= paint.length && item.ops.every((op, i) => op === paint[i])) : [];
-      const mark = reusableMarks.filter((item) => item.cx0 === cx0 && item.cy0 === cy0 && item.width === canvas.width && item.height === canvas.height).pop();
+      const reusableMarks = entry ? entry.marks.filter((item) => item.bitmap === layer.bitmap &&
+        (item.count <= paint.length ? item.ops.every((op, i) => op === paint[i]) :
+          paint.every((op, i) => op === item.ops[i]))) : [];
+      const mark = reusableMarks.filter((item) => item.count <= paint.length && item.cx0 === cx0 && item.cy0 === cy0 && item.width === canvas.width && item.height === canvas.height).pop();
       if (mark?.pixels) mark.pixels.draw(ctx);
       else if (mark?.tiles) copyPaintTiles(ctx, mark.canvas, mark.tiles, mark.columns, true);
       else if (mark) ctx.drawImage(mark.canvas, mark.left, mark.top);
@@ -4488,8 +4509,8 @@
     if (entry.paint.length < paint.length) {
       let dirty = null;
       const trackUndo = paint.length - entry.paint.length <= 4;
-      // Only two checkpoints survive. Replaying a restored chapter must not
-      // allocate dozens of full-page canvases or a prefix for every stroke.
+      // Replaying a restored chapter only needs the last two checkpoints.
+      // Never allocate a full-page picture or a prefix for every stroke.
       const oldestMark = (Math.floor(paint.length / MARK_EVERY) - 1) * MARK_EVERY;
       let bounded = true;
       const replay = !trackUndo && window.TypeRDesktop?.strokeReplay?.(entry.ctx, drawOp);
