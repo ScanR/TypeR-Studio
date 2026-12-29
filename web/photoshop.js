@@ -6080,16 +6080,29 @@
     for (const item of textKept) {
       if (textBytes <= TEXT_BUDGET || textKept.size === 1 || item === latest) break;
       const layer = visible?.get(item.owner);
-      if (layer && layer.visible !== false && !item.unblended && item.text === objectKey(layer.params?.layerText)) continue;
+      if (layer && layer.visible !== false && !item.unblended &&
+          item.generation === Fonts.generation && item.text === objectKey(layer.params?.layerText)) continue;
       dropText(item);
     }
-    while (textBytes > TEXT_BUDGET + extra && textKept.size > 1) dropText(textKept.values().next().value);
+    const limit = TEXT_BUDGET + extra;
+    // Over the limit even with current, visible letters alone. Evicting
+    // the oldest would remove the next layer in every full repaint.
+    // Keep a stable prefix and rotate through the tail. A stroke and
+    // its fill may still need each other while this layer is drawn.
+    if (latest && textBytes > limit && textKept.size > 1) {
+      const items = Array.from(textKept);
+      for (let i = items.length - 2; i >= 0 && textBytes > limit; i--) {
+        const item = items[i];
+        if (item.owner !== latest.owner && item.forLayout !== latest.forLayout) dropText(item);
+      }
+    }
+    while (textBytes > limit && textKept.size > 1) dropText(textKept.values().next().value);
   };
   const keepText = (forLayout, key, entry, layer) => {
     forLayout.set(key, entry);
     const bytes = entry.canvas.width * entry.canvas.height * 4;
     const owner = layer.id;
-    const item = { forLayout, key, entry, bytes, owner, text: objectKey(layer.params.layerText), unblended: layer.unblended };
+    const item = { forLayout, key, entry, bytes, owner, text: objectKey(layer.params.layerText), unblended: layer.unblended, generation: Fonts.generation };
     textKept.add(item);
     textBytes += bytes;
     if (owner != null) {
