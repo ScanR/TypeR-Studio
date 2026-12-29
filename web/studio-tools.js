@@ -55,7 +55,7 @@ window.TypeRStudioTools = function (host) {
     if (!item.page && (item.file || item.handle)) return ops.openBehind(await inputFile(item),item.name,item.handle);
     if (!item.page || !chapter()?.pages.includes(item.page)) throw new Error(fill(T("{name} can't be opened. Use a PSD, PNG, JPEG or WebP."),{name:item.name}));
     const found = app.docs.find((d) => d.path === pageKey(item.page));
-    item.doc = found || await ops.openBehind(await chapterFile(item.page), item.name, item.page.handle);
+    item.doc = found || await ops.openBehind(await chapterFile(item.page,true), item.name, item.page.handle);
     return item.doc;
   };
   const eachPage = async (items, visit) => {
@@ -64,7 +64,8 @@ window.TypeRStudioTools = function (host) {
         working(fill(T("Opening {name}…"), { name: item.name }));
         if (!item.doc && !/\.ps[db]$/i.test(item.name)) continue;
         if (!item.doc) await new Promise(resolve => setTimeout(resolve,0));
-        const doc = item.doc || await ops.readDetached(await inputFile(item), item.name, true);
+        const scan = !item.doc && !item.file && window.TypeRDesktop?.psdMetadata?.(item.page?.handle || item.handle);
+        const doc = item.doc || await ops.readDetached(await (scan || inputFile(item)), item.name, true);
         try { await visit(doc, item); } finally { if (doc !== item.doc) ops.dropDetached(doc); }
       }
     } finally { working(null); }
@@ -112,7 +113,7 @@ window.TypeRStudioTools = function (host) {
         working(fill(T("Saving {name}…"),{name:item.name}));
         const shown = app.docs.includes(item.doc) ? item.doc : app.docs.find(d => item.page && d.path === pageKey(item.page));
         if (!shown && !item.page) continue;
-        const doc = shown || await ops.readDetached(await chapterFile(item.page),item.name);
+        const doc = shown || await ops.readDetached(await chapterFile(item.page,true),item.name);
         try {
           const change = changes(doc,item);
           if (!change) continue;
@@ -407,14 +408,20 @@ window.TypeRStudioTools = function (host) {
     return report(issues,batch);
   }
   function replaced(layer, hits, replacement) {
-    const lt = { ...layer.params.layerText };
-    for (const {start,end} of hits.slice().reverse()) {
-      const after = lt.textKey.slice(0,start)+replacement+lt.textKey.slice(end);
+    const changed = window.TypeRDesktop?.replaceText?.(layer.params.layerText,hits,replacement);
+    const lt = changed || { ...layer.params.layerText };
+    if (!changed) for (let i=hits.length-1;i>=0;i--) {
+      const {start,end} = hits[i];
+      const word = Array.isArray(replacement) ? replacement[i] : replacement;
+      const after = lt.textKey.slice(0,start)+word+lt.textKey.slice(end);
       lt.textStyleRange = PS.rangesAfterEdit(lt,after,[start,end]);
-      const move = (at) => at <= start ? at : at < end ? start + replacement.length : at + replacement.length - (end-start);
+      const move = (at) => at <= start ? at : at < end ? start + word.length : at + word.length - (end-start);
       if (lt.paragraphStyleRange) lt.paragraphStyleRange = lt.paragraphStyleRange.map((r) => ({...r,from:move(r.from),to:move(r.to)}));
       lt.textKey = after;
     }
+    return withText(layer,lt);
+  }
+  function withText(layer,lt) {
     const name = lt.textKey.replace(/[\r\n]+/g," ").slice(0,60) || layer.name;
     return { ...layer, params:{ ...layer.params, layerText:lt }, name, raster:null, source:null };
   }
@@ -477,6 +484,7 @@ window.TypeRStudioTools = function (host) {
     if (issues.length) await report(issues);
   }
 
+  const filterWorker = () => window.TypeRDesktop?.createFilterWorker?.() || new Worker("studio-worker.js");
   async function fromImage(subject) {
     const doc = app.doc, state = doc.state;
     const title = subject ? "Select Subject…" : "Load Channel…";
@@ -485,7 +493,7 @@ window.TypeRStudioTools = function (host) {
       check("all","Sample all layers",true)]);
     if (!v || doc !== app.doc || doc.state !== state) return;
     const box = state.selection?.bounds || {left:0,top:0,width:doc.width,height:doc.height};
-    const worker = new Worker("studio-worker.js");
+    const worker = filterWorker();
     working(named(title));
     try {
       const composed = PS.paintAlone(doc,v.all ? state.layers : [{...activeLayer(),visible:true,blend:"normal"}]);
@@ -1289,7 +1297,7 @@ window.TypeRStudioTools = function (host) {
           const halo = haloOf(mode,values), l = Math.max(0,x-halo), t = Math.max(0,y-halo);
           const width = Math.min(pic.canvas.width,x+W+halo)-l, height = Math.min(pic.canvas.height,y+H+halo)-t;
           timer = setTimeout(async () => {
-            const job = worker = new Worker("studio-worker.js");
+            const job = worker = filterWorker();
             try {
               const mask = selection && PS.selectionCanvas(selection).getContext("2d").getImageData(l+pic.x-selection.bounds.left,t+pic.y-selection.bounds.top,width,height);
               const result = await runWorker(job,mode,values,c.getImageData(l,t,width,height),mask);
@@ -1345,7 +1353,7 @@ window.TypeRStudioTools = function (host) {
   }
   async function applyFilter(doc,layer,{canvas,x,y,mask:targetMask},left,top,w,h,mode,v,title) {
     const state = doc.state, s = state.selection, box = s?.bounds;
-    const worker = new Worker("studio-worker.js");
+    const worker = filterWorker();
     working(named(title));
     try {
       const out = newCanvas(canvas.width,canvas.height);
@@ -1373,7 +1381,7 @@ window.TypeRStudioTools = function (host) {
   }
 
   const lettering = window.TypeRLettering({ ...host, command, ask, check, number, choice, text, element, named, texts,
-    eachPage, pagesFor, pick, editPages, replaced, textOf, open, chapterPages, scopeFields });
+    eachPage, pagesFor, pick, editPages, replaced, withText, textOf, open, chapterPages, scopeFields });
   return {
     lettering, preflight, runFilter:filter, adjustment, invertAbove, drawGuides, layout, smartBlur, editContents, updateContents,
     isContents: (doc) => contents.has(doc),

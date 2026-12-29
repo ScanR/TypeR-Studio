@@ -5,13 +5,57 @@ const BORDER = 24, GPU_STEP = 400, SMALL_STEP = 144;
 // Models trimming their output (waifu2x) need tiles of 48n + 16 px, and more
 // context than the 28 px the widest of them removes.
 const CROP_BORDER = 32, CROP_STEP = 48;
+let raster;
+const Half = self.Float16Array || Uint16Array;
+const raw = data => new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+function putStrip(strip) {
+  const pointer = raster.upscale_strip(strip.length / 4);
+  if (!pointer) return false;
+  new Uint8Array(raster.memory.buffer, pointer, strip.length).set(strip);
+  return true;
+}
+function prepareTile(pixels, x, y, channels) {
+  const address = raster.upscale_input(x, y, channels, +!!custom?.nhwc, +(pixels.BYTES_PER_ELEMENT === 4));
+  if (!address) return false;
+  raw(pixels).set(new Uint8Array(raster.memory.buffer, address, pixels.byteLength));
+  return true;
+}
+function renderTile(result, x, y, colors, mono, width, height) {
+  const wide = +(result.BYTES_PER_ELEMENT === 4);
+  const target = raster.upscale_result(colors, scale, wide);
+  if (!target) return;
+  new Uint8Array(raster.memory.buffer, target, result.byteLength).set(raw(result));
+  const address = raster.upscale_draw(x, y, scale, colors, +!!custom?.interleaved, wide, +!!mono);
+  if (!address) return;
+  return new ImageData(new Uint8ClampedArray(raster.memory.buffer, address, 4 * width * height), width, height);
+}
+function inputNumber(value) {
+  if (Half !== Uint16Array || custom?.type === "float32" || !value) return value;
+  const power = Math.floor(Math.log2(value));
+  const bits = value * 2 ** (10 - power), floor = Math.trunc(bits);
+  return ((power + 14) << 10) + (bits - floor === 0.5 ? floor + (floor & 1) : Math.round(bits));
+}
+function outputNumber(tensor, index) {
+  const n = tensor[index];
+  if (Half !== Uint16Array || tensor.BYTES_PER_ELEMENT === 4) return n;
+  const exponent = (n >> 10) & 31, fraction = n & 1023;
+  const value = !exponent ? fraction / 16777216 : exponent === 31 ? (fraction ? NaN : Infinity) : (1024 + fraction) * 2 ** (exponent - 25);
+  return n & 0x8000 ? -value : value;
+}
 let gpuStep = GPU_STEP;
 let scale = 2, custom = null;
 function grid(width, height, limit) {
   const align = custom?.crop ? CROP_STEP : 16;
   limit -= limit % align;
-  const step = length => align * Math.ceil(length / Math.ceil(length / limit) / align);
   const border = custom?.border ?? BORDER;
+  const step = length => align * Math.ceil(length / Math.ceil(length / limit) / align);
+  // The compiled grid only knows steps of 16: give it the size of these tiles.
+  const side = (length, fixed) => fixed || (custom?.crop ? step(length) + 2 * border : 0);
+  const plan = raster?.upscale_grid?.(width, height, limit, side(width, custom?.width), side(height, custom?.height), border);
+  if (plan) {
+    const [dx, dy, w, h, border, count] = new Uint32Array(raster.memory.buffer, plan, 6);
+    return { dx, dy, w, h, border, count, work: w * h * count, compiled: true };
+  }
   const dx = custom?.width ? custom.width - 2 * border : step(width);
   const dy = custom?.height ? custom.height - 2 * border : step(height);
   const w = dx + 2 * border, h = dy + 2 * border;
@@ -106,7 +150,7 @@ async function inspect() {
   scale = factor;
 }
 function allocate(plane) {
-  const ArrayType = custom?.type === "float32" ? Float32Array : Float16Array;
+  const ArrayType = custom?.type === "float32" ? Float32Array : Half;
   return new ArrayType(plane * (custom?.channels || 3));
 }
 async function runModel(pixels, w, h) {
@@ -125,7 +169,7 @@ async function infer(pixels, w, h) {
       postMessage({ tile: { width: w, height: h, bytes: new Uint8Array(pixels.buffer) } });
     });
     if (bytes.byteLength !== w * h * 6 * scale ** 2) throw Error("CUDA output");
-    return new Float16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
+    return new Half(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
   }
   const { data, dims, type } = await runModel(pixels, w, h);
   const colors = custom?.colors || 3;
@@ -133,7 +177,7 @@ async function infer(pixels, w, h) {
   const tw = w * scale - 2 * crop, th = h * scale - 2 * crop;
   const expected = custom?.interleaved ? [1, th, tw, colors] : [1, colors, th, tw];
   if (dims.join() !== expected.join()) throw Error("ONNX output");
-  const result = type === "float32" ? data : new Float16Array(data.buffer, data.byteOffset, data.length);
+  const result = type === "float32" ? data : new Half(data.buffer, data.byteOffset, data.length);
   return crop ? untrim(result, tw, th, crop, colors) : result;
 }
 // Put a trimmed output back at its place in a full tile. The missing edges
@@ -152,10 +196,21 @@ function untrim(result, tw, th, crop, colors) {
 function classify(bitmap) {
   const { width, height } = bitmap;
   const ctx = new OffscreenCanvas(128, 128).getContext("2d");
-  ctx.drawImage(bitmap, 0, 0, 128, 128);
+  if (bitmap.pixels) {
+    const input = new OffscreenCanvas(width, height);
+    input.getContext("2d").putImageData(new ImageData(bitmap.pixels, width, height), 0, 0);
+    ctx.drawImage(input, 0, 0, 128, 128);
+    input.width = 0;
+  } else ctx.drawImage(bitmap, 0, 0, 128, 128);
   const { data } = ctx.getImageData(0, 0, 128, 128);
-  let color = 0;
-  for (let i = 0; i < data.length; i += 4) {
+  let choice;
+  if (raster?.upscale_classify) {
+    const address = raster.plane(0, 128 * 128);
+    new Uint8Array(raster.memory.buffer, address, data.length).set(data);
+    choice = raster.upscale_classify();
+  }
+  let color = choice === 1 ? 33 : 0;
+  if (!choice) for (let i = 0; i < data.length; i += 4) {
     const r = data[i], g = data[i + 1], b = data[i + 2];
     if (data[i + 3] && Math.max(r, g, b) - Math.min(r, g, b) > 12) color++;
   }
@@ -168,13 +223,33 @@ function mirror(i, size) {
   const t = Math.abs(i) % (2 * size);
   return t < size ? t : 2 * size - t - 1;
 }
-async function upscale(bitmap, mono, target = scale) {
+// Returning a single transferable surface lets the Rust encoder write
+// straight to the chosen folder. Keep the canvas encoder for larger pages.
+async function exportPage(canvas, rawOutput) {
+  const { width, height } = canvas;
+  if (rawOutput && width * height <= 32 * 1024 * 1024) {
+    try {
+      const ctx = canvas.getContext("2d");
+      const pixels = ctx.getImageData(0, 0, width, height).data;
+      if (!ctx.isContextLost?.()) return { pixels, width, height };
+    } catch { /* use the canvas encoder */ }
+  }
+  return canvas.convertToBlob({ type: "image/png" });
+}
+async function upscale(bitmap, mono, target = scale, rawOutput = false) {
   const { width, height } = bitmap;
   const largest = Math.max(scale, target);
   if (width * height * largest ** 2 > 240000000 || Math.max(width, height) * largest > 32767) throw Error(width + " × " + height);
-  const src = new OffscreenCanvas(width, height).getContext("2d", { willReadFrequently: true });
-  src.drawImage(bitmap, 0, 0);
-  bitmap.close();
+  // Complete horizontal strips are contiguous in a decoded RGBA page.
+  // Avoid a full canvas copy and any premultiplication round trip.
+  const src = bitmap.pixels ? {
+    canvas: { width, height },
+    getImageData: (_, y, w, h) => ({ data: bitmap.pixels.subarray(4 * y * w, 4 * (y + h) * w) }),
+  } : new OffscreenCanvas(width, height).getContext("2d", { willReadFrequently: true });
+  if (!bitmap.pixels) {
+    src.drawImage(bitmap, 0, 0);
+    bitmap.close();
+  }
   const out = new OffscreenCanvas(width * scale, height * scale);
   const ctx = out.getContext("2d");
   if (!ctx) throw Error(width + " × " + height);
@@ -185,20 +260,20 @@ async function upscale(bitmap, mono, target = scale) {
     const layout = grid(width, height, limit);
     const success = await draw(src, ctx, mono, layout);
     if (success) {
-      if (target === scale) return out.convertToBlob({ type: "image/png" });
+      if (target === scale) return exportPage(out, rawOutput);
       // Resize the assembled page once, avoiding discontinuities between tiles.
       const resized = new OffscreenCanvas(Math.round(width * target), Math.round(height * target));
       const dest = resized.getContext("2d");
       dest.imageSmoothingQuality = "high";
       dest.drawImage(out, 0, 0, resized.width, resized.height);
       out.width = 0;
-      return resized.convertToBlob({ type: "image/png" });
+      return exportPage(resized, rawOutput);
     }
     if (gpuStep > SMALL_STEP && Math.max(layout.dx, layout.dy) > SMALL_STEP) gpuStep = SMALL_STEP;
     else await cpu();
   }
 }
-async function draw(src, ctx, mono, { dx, dy, w, h, border, count }) {
+async function draw(src, ctx, mono, { dx, dy, w, h, border, count, compiled }) {
   const { width, height } = src.canvas;
   const plane = w * h;
   const pixels = allocate(plane);
@@ -210,14 +285,15 @@ async function draw(src, ctx, mono, { dx, dy, w, h, border, count }) {
     // above y - border when very few rows remain.
     const top = Math.max(0, Math.min(height - h, y - border));
     const strip = src.getImageData(0, top, width, Math.min(h, height)).data;
+    const ready = compiled && putStrip(strip);
     for (let x = 0; x < width; x += dx) {
-      for (let j = 0; j < h; j++) {
+      if (!(ready && prepareTile(pixels, x, y, channels))) for (let j = 0; j < h; j++) {
         const row = (mirror(y + j - border, height) - top) * width;
         for (let i = 0; i < w; i++) {
           const index = (row + mirror(x + i - border, width)) * 4;
           const p = j * w + i;
-          if (channels === 1) pixels[p] = (0.299 * strip[index] + 0.587 * strip[index+1] + 0.114 * strip[index+2]) / 255;
-          else for (let c = 0; c < channels; c++) pixels[custom?.nhwc ? p * channels + c : p + plane * c] = strip[index + c] / 255;
+          if (channels === 1) pixels[p] = inputNumber((0.299 * strip[index] + 0.587 * strip[index+1] + 0.114 * strip[index+2]) / 255);
+          else for (let c = 0; c < channels; c++) pixels[custom?.nhwc ? p * channels + c : p + plane * c] = inputNumber(strip[index + c] / 255);
         }
       }
       let result;
@@ -227,18 +303,21 @@ async function draw(src, ctx, mono, { dx, dy, w, h, border, count }) {
         console.warn(error);
         return false;
       }
-      const tile = ctx.createImageData(scale * Math.min(dx, width - x), scale * Math.min(dy, height - y));
-      for (let j = 0; j < tile.height; j++) {
+      const tw = scale * Math.min(dx, width - x), th = scale * Math.min(dy, height - y);
+      const rendered = ready && renderTile(result, x, y, colors, mono, tw, th);
+      const tile = rendered || ctx.createImageData(tw, th);
+      if (!rendered) for (let j = 0; j < tile.height; j++) {
         for (let i = 0; i < tile.width; i++) {
           const offset = (j + scale * border) * scale * w + i + scale * border;
           const p = custom?.interleaved ? offset * colors : offset;
           const k = 4 * (j * tile.width + i);
-          const r = result[p], g = colors === 1 ? r : result[p + stride], b = colors === 1 ? r : result[p + 2 * stride];
+          const r = outputNumber(result, p), g = colors === 1 ? r : outputNumber(result, p + stride);
+          const b = colors === 1 ? r : outputNumber(result, p + 2 * stride);
           const gray = (r + g + b) / 3;
           tile.data[k] = 255 * (mono ? gray : r);
           tile.data[k + 1] = 255 * (mono ? gray : g);
           tile.data[k + 2] = 255 * (mono ? gray : b);
-          tile.data[k + 3] = colors === 4 ? 255 * result[p + 3 * stride] :
+          tile.data[k + 3] = colors === 4 ? 255 * outputNumber(result, p + 3 * stride) :
             strip[4 * ((y - top + Math.floor(j / scale)) * width + x + Math.floor(i / scale)) + 3];
         }
       }
@@ -249,6 +328,13 @@ async function draw(src, ctx, mono, { dx, dy, w, h, border, count }) {
   return true;
 }
 self.onmessage = async ({ data }) => {
+  if (data.type === "raster") {
+    try {
+      const module = data.payload instanceof WebAssembly.Module ? data.payload : new WebAssembly.Module(data.payload);
+      raster = new WebAssembly.Instance(module, { math: Math }).exports;
+    } catch { raster = null; }
+    return;
+  }
   try {
     let value;
     if (data.cudaReply) { reply(data); reply = null; return; }
@@ -260,10 +346,10 @@ self.onmessage = async ({ data }) => {
     else if (data.runtime) await init(data);
     else if (data.model) value = await load(data.model, data.imported);
     else {
-      const bitmap = await createImageBitmap(data.file);
-      try { value = data.scan ? classify(bitmap) : await upscale(bitmap, data.mono, data.target); }
-      finally { bitmap.close(); }
+      const bitmap = data.frame || await createImageBitmap(data.file);
+      try { value = data.scan ? classify(bitmap) : await upscale(bitmap, data.mono, data.target, data.rawOutput); }
+      finally { bitmap.close?.(); }
     }
-    postMessage({ value });
+    postMessage({ value }, value?.pixels ? [value.pixels.buffer] : []);
   } catch (e) { postMessage({ error: String(e.message || e) }); }
 };

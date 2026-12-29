@@ -72,11 +72,13 @@
     if (ascii(bytes, 0, 15) !== "SQLite format 3") fail("not a database");
     const pageSize = be16(bytes, 16) === 1 ? 65536 : be16(bytes, 16);
     if (pageSize < 512) fail("page size");
+    const encoding = TEXT[be32(bytes, 56)] || "utf-8";
     return {
       pageSize,
+      reader: root.TypeRCatalog?.(bytes, encoding),
       usable: pageSize - bytes[20],
       count: Math.floor(bytes.length / pageSize),
-      encoding: TEXT[be32(bytes, 56)] || "utf-8",
+      encoding,
       page: (n) => (n >= 1 && n * pageSize <= bytes.length ? bytes.subarray((n - 1) * pageSize, n * pageSize) : null),
     };
   };
@@ -198,8 +200,9 @@
       if (known && known.root !== rootPage) known.root = 0;
       else if (!known) tables.set(name, { root: rootPage, columns: columnsOf(sql) });
     };
-    if (source.page(1)) walkTable(source, 1, (rowid, payload) => {
-      const row = recordOf(payload, source.encoding);
+    const read = (page, wanted, receive) => source.reader ? source.reader(page, wanted, receive) :
+      walkTable(source, page, (id, payload) => receive(id, recordOf(payload, source.encoding, wanted)));
+    if (source.page(1)) read(1, null, (rowid, row) => {
       if (row[0] === "table") addTable(row[1], row[3], row[4]);
     });
     else {
@@ -241,8 +244,7 @@
         if (!table || !table.root) return [];
         const wanted = only ? new Set(only.map((column) => table.columns.indexOf(column)).filter((i) => i >= 0)) : null;
         const out = [];
-        walkTable(source, table.root, (rowid, payload) => {
-          const values = recordOf(payload, source.encoding, wanted);
+        read(table.root, wanted, (rowid, values) => {
           const row = {};
           table.columns.forEach((column, i) => {
             if (wanted && !wanted.has(i)) return;
@@ -304,6 +306,8 @@
   const pictureOf = (attribute, stream) => {
     const { width, height, across, down } = attribute;
     if (!(width > 0 && height > 0) || width * height > 120e6 || across * down > 1e6) return null;
+    const native = root.TypeRMaterial?.(attribute, stream);
+    if (native !== undefined) return native;
     const blocks = blocksOf(stream, across * down);
     const color = attribute.planes === 4;
     const bits = attribute.alphaRow === 32;
@@ -774,10 +778,14 @@
       const list = (id) => {
         const row = id ? vectors.lists.get(id) : null;
         const data = row && row.VectorData ? external.get(ascii(row.VectorData, 0, row.VectorData.length)) : null;
-        return data ? vectorObjects(data) : null;
+        return data || null;
       };
-      const lists = { fills: list(layer.VectorNormalFillIndex), balloons: list(layer.VectorNormalBalloonIndex), strokes: list(layer.VectorNormalStrokeIndex) };
-      return lists.fills || lists.balloons || lists.strokes ? vectorPicture(lists, vectors.styles, vectors.graphs) : null;
+      const records = [list(layer.VectorNormalFillIndex), list(layer.VectorNormalBalloonIndex), list(layer.VectorNormalStrokeIndex)];
+      if (!records.some(Boolean)) return null;
+      const rendered = root.TypeRClipVectors?.(records, vectors.styles, vectors.graphs, true);
+      if (rendered !== undefined) return rendered;
+      const [fills, balloons, strokes] = records.map(data => data ? vectorObjects(data) : null);
+      return vectorPicture({ fills, balloons, strokes }, vectors.styles, vectors.graphs);
     };
     const layers = byMainId(db.rows("Layer", layerColumns.filter((column) => db.columns("Layer").includes(column))));
     const materials = [];
@@ -813,6 +821,7 @@
       const box = shown && inkBox(shown);
       if (box) return { picture: cropPicture(shown, box), tiling: false };
       const traced = vectorsOf(layer);
+      if (traced?.typerPacked) return { picture: traced, tiling: false };
       const inked = traced && inkBox(traced);
       return inked ? { picture: cropPicture(traced, inked), tiling: false } : null;
     };

@@ -9,6 +9,7 @@
   "use strict";
 
   const PS = window.TypeRPhotoshop;
+  const recovery = window.TypeRDesktop?.recoveryV1;
   const { app, ops } = PS;
   const ACTIVE = "typer.web.activeDocument";
   const WAIT = 400;
@@ -57,6 +58,10 @@
     return opening;
   };
 
+  // Open the database while the native application is loading the panel.
+  // Read records only when restoring, after any setup/import has finished.
+  if (window.TypeRDesktop?.preloadWorkspace) openDb().catch(() => {});
+
   // `name`: one store, handed to `act`, or several, `act` getting the transaction
   const inStore = async (name, mode, act) => {
     const db = await openDb();
@@ -93,13 +98,32 @@
   const newUid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
   // What makes a document differ from its record. Every change makes a new state.
-  const contentOf = (doc) => [doc.state, doc.historyIndex, doc.history.length, doc.history[doc.historyIndex], doc.savedId, doc.name, doc.path, doc.stamp, doc.practicePage, doc.handle, app.docs.indexOf(doc), doc.idml && doc.idml.pkg && doc.idml.pkg.files];
+  const contentOf = (doc) => [doc.state, doc.historyIndex, doc.history.length, doc.history[doc.historyIndex], doc.savedId, doc.name, doc.path, doc.stamp, doc.practicePage, doc.handle, doc.idml && doc.idml.pkg && doc.idml.pkg.files];
   const viewOf = (doc) => `${doc.view.zoom}:${doc.view.x}:${doc.view.y}`;
-  const isKept = (doc) => {
-    const keep = kept.get(doc);
-    if (!keep || !keep.content) return false;
+  const unchanged = (doc, keep) => {
+    if (!keep?.content) return false;
     const now = contentOf(doc);
     return keep.content.every((item, index) => item === now[index]);
+  };
+
+  const isKept = (doc) => {
+    const keep = kept.get(doc);
+    return unchanged(doc, keep) && keep.index === app.docs.indexOf(doc);
+  };
+  // Only the order matters to native recovery. Closing an earlier tab
+  // can leave a gap between two saved positions. Preserve that gap until
+  // a reorder needs it. Mixed Electron sessions keep exact tab indices.
+  const tabOrder = () => {
+    const sparse = recovery && app.docs.every((doc) => !kept.get(doc)?.legacy);
+    const order = new Map();
+    let next = 0;
+    app.docs.forEach((doc, index) => {
+      const old = kept.get(doc)?.at;
+      const at = sparse && Number.isInteger(old) && old >= next && old <= 0xffffffff - app.docs.length ? old : next;
+      order.set(doc, { index, at });
+      next = at + 1;
+    });
+    return order;
   };
 
   // A long drawing can contain hundreds of thousands of [x, y] arrays.
@@ -127,15 +151,22 @@
     // The current state comes first. Most past paint lists are prefixes
     // of its list. Check the actual operations, also after undo and branching.
     const paintLists = new Map();
+    const sharedViews = recovery?.sharedViews && !keep.legacy;
     const pack = (value, field) => {
       if (typeof value === "function" || typeof value === "symbol") return undefined;
       if (value === null || typeof value !== "object") return value;
       if (seen.has(value)) return seen.get(value);
       let out = value;
-      if (value instanceof HTMLCanvasElement || (ArrayBuffer.isView(value) && value.byteLength > LARGE_ARRAY)) {
+      if (value instanceof HTMLCanvasElement || (!sharedViews && ArrayBuffer.isView(value) && value.byteLength > LARGE_ARRAY)) {
         if (!keep.ids.has(value)) keep.ids.set(value, keep.next++);
         used.set(keep.ids.get(value), value);
         out = { [TAG]: keep.ids.get(value) };
+      } else if (value instanceof Map || value instanceof Set) {
+        const map = value instanceof Map;
+        out = map ? new Map() : new Set();
+        seen.set(value, out);
+        if (map) value.forEach((v, k) => out.set(pack(k), pack(v)));
+        else value.forEach((v) => out.add(pack(v)));
       } else if (Array.isArray(value)) {
         if (field === "paint" && value.length >= 16) {
           const longer = paintLists.get(value[0]);
@@ -146,7 +177,7 @@
           }
           if (!longer || value.length > longer.length) paintLists.set(value[0], value);
         }
-        out = [];
+        out = new Array(value.length);
         seen.set(value, out);
         value.forEach((item, index) => { out[index] = pack(item); });
       } else if ([Object.prototype, null].includes(Object.getPrototypeOf(value))) {
@@ -155,7 +186,9 @@
         Object.keys(value).forEach((key) => {
           const item = key === "points" && value.t === "stroke" && Array.isArray(value.points) && value.points.length >= 16
             ? pack(packedPoints(value.points)) : pack(value[key], key);
-          if (item !== undefined) out[key] = item;
+          if (item === undefined && (!sharedViews || value[key] !== undefined)) return;
+          if (key === "__proto__") Object.defineProperty(out, key, { value: item, enumerable: true, writable: true, configurable: true });
+          else out[key] = item;
         });
       }
       seen.set(value, out);
@@ -294,13 +327,15 @@
     }
   };
 
-  const saveDoc = async (doc) => {
+  const saveDoc = async (doc, { index, at }, batch) => {
     let keep = kept.get(doc);
     if (!keep) {
       keep = newKeep(newUid());
-      keep.release = await takeLock(keep.uid);
+      // The desktop process holds the profile's exclusive lock. Only the
+      // web and imported sessions can compete with other browser tabs.
+      if (!recovery) keep.release = await takeLock(keep.uid);
       kept.set(doc, keep);
-      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => false);
+      if (!recovery && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => false);
     }
     const content = contentOf(doc);
     const view = viewOf(doc);
@@ -309,7 +344,7 @@
     const shared = pkg && pkg.files && typeof pkg.files === "object" ? packageKey(pkg) : null;
     const record = packer(keep, used)({
       uid: keep.uid,
-      at: app.docs.indexOf(doc),
+      at,
       nextId: PS.newId(),
       name: doc.name,
       path: doc.path,
@@ -332,6 +367,22 @@
     });
     record.next = keep.next;
     if (shared) record.package = shared;
+    if (recovery && !keep.legacy) {
+      // The desktop publishes a page and its immutable pixels in a single
+      // revision. Sessions imported from Electron keep their original store
+      // until closed, so a failed conversion cannot strand a document.
+      const committed = () => {
+        keep.content = content;
+        keep.index = index;
+        keep.at = at;
+        keep.view = view;
+        keep.package = shared;
+      };
+      const saved = await recovery.save(record, used, shared ? pkg.files : null, keep,
+        () => app.docs.includes(doc), batch && { batch, kept: committed });
+      if (saved) committed();
+      return;
+    }
     // The pixels first: a record never points at something that isn't there
     for (const [number, source] of used) {
       if (keep.written.has(number)) continue;
@@ -343,6 +394,8 @@
     if (!(await putRecord(record, shared ? pkg.files : null, keep.package, () => app.docs.includes(doc)))) return;
     keep.package = shared;
     keep.content = content;
+    keep.index = index;
+    keep.at = at;
     keep.view = view;
     const gone = Array.from(keep.written).filter((number) => !used.has(number));
     if (gone.length) {
@@ -409,15 +462,23 @@
   let timer = 0;
   let waitingSince = 0;
   let lastEstimate = 0;
-  let sweeping = false;
-  let again = false;
+  let pendingSweep = null;
   let failing = false;
 
   // Said once, while there's still room to do something about it
   let warnedLow = false;
   const warnWhenStorageIsLow = async () => {
-    if (warnedLow || !navigator.storage || !navigator.storage.estimate || Date.now() - lastEstimate < 60000) return;
+    if (warnedLow || Date.now() - lastEstimate < 60000) return;
     lastEstimate = Date.now();
+    if (recovery) {
+      const storage = await recovery.space().catch(() => null);
+      if (storage?.low) {
+        warnedLow = true;
+        PS.announce("storage-low");
+        return;
+      }
+    }
+    if (!navigator.storage?.estimate) return;
     const { usage, quota } = await navigator.storage.estimate().catch(() => ({}));
     if (usage && quota && usage / quota > 0.9) {
       warnedLow = true;
@@ -426,38 +487,66 @@
   };
 
   // `all`: the pages only passing by too (the tab is being left)
-  const sweep = async (all) => {
-    timer = 0;
-    if (sweeping) {
-      again = true;
-      return;
-    }
-    sweeping = true;
+  const saveOpen = async (all) => {
     waitingSince = 0;
     let later = 0;
     try {
-      for (const [doc, keep] of Array.from(kept)) {
-        if (app.docs.includes(doc)) continue;
+      let refused = null;
+      const closed = Array.from(kept).filter(([doc]) => !app.docs.includes(doc));
+      const release = ([doc, keep]) => {
         kept.delete(doc);
-        await forget(keep.uid);
         if (keep.release) keep.release();
+      };
+      // Close All can retire many pages with one directory sync. Retry
+      // any failed removal individually to keep the original diagnostics.
+      if (recovery?.forgetMany && closed.length > 1) {
+        const batch = closed.filter(([, keep]) => !keep.legacy && keep.revision);
+        for (let at = 0; at < batch.length; at += 64) {
+          const group = batch.slice(at, at + 64).filter(([doc]) => !app.docs.includes(doc));
+          if (group.length < 2) continue;
+          const done = await recovery.forgetMany(group.map(([, keep]) => keep)).catch(() => []);
+          done.forEach((ok, i) => { if (ok) release(group[i]); });
+        }
+      }
+      for (const pair of closed) {
+        const [doc, keep] = pair;
+        if (!kept.has(doc) || app.docs.includes(doc)) continue;
+        try {
+          if (recovery && !keep.legacy) await recovery.forget(keep);
+          else await forget(keep.uid);
+        } catch (error) {
+          if (!recovery) throw error;
+          refused = refused || error;
+          continue;
+        }
+        release(pair);
       }
       // The page on screen first, and a page that doesn't fit leaves its turn to the others
-      let refused = null;
+      const order = tabOrder();
+      const batch = app.docs.length > 2 ? recovery?.batch?.() : null;
       for (const doc of [app.doc, ...app.docs.filter((other) => other !== app.doc)]) {
-        if (!doc) continue;
+        if (!doc || !app.docs.includes(doc)) continue;
         const keep = kept.get(doc);
-        if (isKept(doc) && keep.view === viewOf(doc)) continue;
+        const tab = order.get(doc);
+        if (unchanged(doc, keep) && keep.at === tab.at && keep.view === viewOf(doc)) {
+          keep.index = tab.index;
+          continue;
+        }
         const wait = all === true ? 0 : passingBy(doc);
         if (wait) {
           later = Math.max(later, wait);
           continue;
         }
         try {
-          await saveDoc(doc);
+          await saveDoc(doc, tab, doc === app.doc ? null : batch);
         } catch (error) {
           refused = refused || error;
         }
+      }
+      try {
+        await batch?.finish();
+      } catch (error) {
+        refused = refused || error;
       }
       const active = app.doc && kept.get(app.doc);
       if (active) window.localStorage.setItem(ACTIVE, active.uid);
@@ -469,12 +558,21 @@
       if (!failing) PS.announce("documents-not-kept");
       failing = true;
     }
-    sweeping = false;
-    if (again) {
-      again = false;
-      schedule();
-    } else if (later && !timer) timer = setTimeout(sweep, later + 50);
+    if (later && !timer) timer = setTimeout(sweep, later + 50);
   };
+
+  // A desktop close can arrive while a different page is being written.
+  // Wait for that pass, then include edits and tabs closed in the meantime.
+  function sweep(all) {
+    timer = 0;
+    if (pendingSweep) {
+      if (all === true) return pendingSweep.then(() => flush());
+      schedule();
+      return pendingSweep;
+    }
+    pendingSweep = saveOpen(all).finally(() => { pendingSweep = null; });
+    return pendingSweep;
+  }
 
   // Each change starts the wait over, up to this: work without a pause still gets kept
   function schedule() {
@@ -484,7 +582,7 @@
   }
   const flush = () => {
     clearTimeout(timer);
-    sweep(true);
+    return sweep(true);
   };
 
   PS.on((type) => {
@@ -539,15 +637,22 @@
   };
 
   const unpacked = async (record, keep, shelf) => {
-    const rows = await inStore("pixels", "readonly", (store) => store.getAll(pixelsOf(record.uid)));
+    const rows = keep.pixels ? [] : await inStore("pixels", "readonly", (store) => store.getAll(pixelsOf(record.uid)));
     const byNumber = new Map(rows.map((row) => [row.key[1], row]));
     const spots = [];
     const strokes = [];
     const paintLists = new Map();
+    const containers = [];
     const seen = new Set();
     const visit = (value) => {
       if (value === null || typeof value !== "object" || ArrayBuffer.isView(value) || seen.has(value)) return;
       seen.add(value);
+      if (value instanceof Map || value instanceof Set) {
+        const entries = Array.from(value);
+        containers.push([value, entries]);
+        visit(entries);
+        return;
+      }
       if (value.t === "stroke" && value.points) strokes.push(value);
       Object.keys(value).forEach((key) => {
         const item = value[key];
@@ -566,17 +671,23 @@
     const numbers = Array.from(new Set(spots.map((spot) => spot.number)));
     const made = new Map();
     // A few at a time: decoding happens away from the page
-    for (let at = 0; at < numbers.length; at += 4) {
-      await Promise.all(numbers.slice(at, at + 4).map(async (number) => {
-        const row = byNumber.get(number);
-        if (!row) throw Object.assign(new Error("Some of its pixels are missing"), { missing: true });
-        const made_ = await decoded(row);
+    const batch = keep.pixels ? 2 : 4;
+    for (let at = 0; at < numbers.length; at += batch) {
+      await Promise.all(numbers.slice(at, at + batch).map(async (number) => {
+        const row = keep.pixels ? keep.pixels.get(number) : byNumber.get(number);
+        if (!row) throw Object.assign(new Error("Some of its pixels are missing"), { missing: !keep.pixels });
+        const made_ = keep.pixels ? await recovery.loadPixels(row) : await decoded(row);
         made.set(number, made_);
         keep.ids.set(made_, number);
         keep.written.add(number);
       }));
     }
     spots.forEach((spot) => { spot.parent[spot.key] = made.get(spot.number); });
+    for (const [container, entries] of containers) {
+      container.clear();
+      if (container instanceof Map) entries.forEach(([k, v]) => container.set(k, v));
+      else entries.forEach((v) => container.add(v));
+    }
     for (const stroke of strokes) {
       const data = stroke.points;
       if (!(data instanceof Float64Array)) continue; // Older sessions store pairs directly.
@@ -630,12 +741,30 @@
   // their tabs as they come.
   const restoreAll = async ({ progress, failed, elsewhere }) => {
     let records = [];
+    const snapshots = await recovery?.opened;
+    if (snapshots?.error) failed("TypeR Studio", snapshots.error);
+    for (const uid of snapshots?.lost || []) failed(uid, new Error("Unreadable recovery entry"));
     try {
-      records = await inStore("documents", "readonly", (store) => store.getAll());
+      if (window.TypeRDesktop?.preloadWorkspace) {
+        // An empty workspace often has no pixel or package data either.
+        // Check for orphans in the same snapshot, without enumerating every
+        // key on the UI thread or opening additional write transactions.
+        let pixels, packages;
+        records = await inStore(["documents", "pixels", "packages"], "readonly", (tx) => {
+          pixels = tx.objectStore("pixels").openKeyCursor();
+          packages = tx.objectStore("packages").openKeyCursor();
+          return tx.objectStore("documents").getAll();
+        });
+        if (!records.length && !pixels.result && !packages.result && !snapshots?.records.length) return;
+      } else {
+        records = await inStore("documents", "readonly", (store) => store.getAll());
+      }
     } catch (error) {
       console.warn("TypeR web: no kept documents", error);
-      return;
+      if (!snapshots?.records.length) return;
     }
+    const native = new Set(snapshots?.records || []);
+    if (native.size) records.push(...native);
     records.sort((a, b) => a.at - b.at);
     const place = new Map(records.map((record) => [record.uid, record.at]));
     let active = null;
@@ -651,7 +780,7 @@
     let first = null;
     let held = false;
     for (const record of order) {
-      const release = await claim(record.uid);
+      const release = native.has(record) ? () => {} : await claim(record.uid);
       if (!release) {
         held = true;
         continue;
@@ -663,25 +792,36 @@
       try {
         const keep = newKeep(record.uid);
         keep.release = release;
-        await unpacked(record, keep, shelf);
-        keep.package = record.package || null;
-        await window.TypeRFonts.ready(fontsOf(record));
-        const doc = ops.restoreDoc(record, record === first);
-        if (record.archiveId) doc.archiveId = record.archiveId;
+        keep.legacy = !native.has(record);
+        const snapshot = keep.legacy ? record : await recovery.load(record, keep, shelf);
+        await unpacked(snapshot, keep, shelf);
+        keep.package = snapshot.package || null;
+        await window.TypeRFonts.ready(fontsOf(snapshot), snapshot.state.layers);
+        const doc = ops.restoreDoc(snapshot, record === first);
+        if (snapshot.archiveId) doc.archiveId = snapshot.archiveId;
         rank.set(doc, place.get(record.uid));
         kept.set(doc, keep);
         app.docs.sort((a, b) => (rank.has(a) ? rank.get(a) : Infinity) - (rank.has(b) ? rank.get(b) : Infinity));
         keep.content = contentOf(doc);
+        keep.index = app.docs.indexOf(doc);
+        keep.at = record.at;
         keep.view = viewOf(doc);
       } catch (error) {
         console.error(error);
         failed(record.name, error);
         release();
-        if (error.missing) await forget(record.uid);
+        if (error.missing && !native.has(record)) await forget(record.uid);
       }
       if (record === first) progress(null);
     }
-    if (first) schedule();
+    if (first) {
+      // The active document may have been restored first and moved as
+      // earlier tabs arrived. Its saved rank still describes that order.
+      app.docs.forEach((doc, index) => {
+        if (rank.has(doc) && kept.has(doc)) kept.get(doc).index = index;
+      });
+      schedule();
+    }
     if (held) elsewhere();
     await cleanLeftovers().catch((error) => console.warn("TypeR web: could not clean the kept documents", error));
   };

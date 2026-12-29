@@ -43,7 +43,7 @@
         jobs.clear();
       };
       try {
-        candidate = new Worker("psd-worker.js");
+        candidate = window.TypeRDesktop?.createPsdWorker?.() || new Worker("psd-worker.js");
       } catch (error) {
         resolve(null);
         return;
@@ -102,7 +102,8 @@
     // From the worker an image comes as its pixels and its size (psd-worker.js): it is made an
     // image again around them, without a copy
     if (pixels.typerImage) pixels = new ImageData(pixels.data, pixels.width, pixels.height);
-    const canvas = PS().newCanvas(pixels.width, pixels.height);
+    const engine = PS();
+    const canvas = (read || !engine.pixelCanvas ? engine.newCanvas : engine.pixelCanvas)(pixels.width, pixels.height);
     const ctx = canvas.getContext("2d", read ? { willReadFrequently: true } : undefined);
     if (pixels instanceof ImageData) ctx.putImageData(pixels, 0, 0);
     else {
@@ -125,26 +126,46 @@
     }
     return canvas;
   };
-  const withCanvases = (node, file) => {
+  const withCanvases = (node, file, stage = window.TypeRDesktop?.layerUploads?.(node) || null) => {
+    let decoded, pending = false;
     [node, node.mask, node.realMask].forEach((holder) => {
       if (!holder || !holder.imageData) return;
       holder.canvas = canvasOfPixels(holder.imageData, holder === node && Boolean(node.text));
+      if (stage?.(holder)) pending = true;
+      if (holder.imageData.typerDecoded) decoded = holder.imageData.data.buffer;
       delete holder.imageData;
     });
+    // The Rust decoder may share one allocation across this layer and
+    // both masks. Wait for all three and any pending texture upload.
+    if (!pending && decoded && decoded.byteLength >= 32768) {
+      try { structuredClone(null, { transfer: [decoded] }); } catch { /* Collected normally. */ }
+    }
     if (node.typerSlices) {
       if (file) rawParts.set(node, channelParts(node.typerSlices, file, true));
       delete node.typerSlices;
     }
-    (node.children || []).forEach((child) => withCanvases(child, file));
+    (node.children || []).forEach((child) => withCanvases(child, file, stage));
   };
 
   const decode = async (buffer, file) => {
     const ready = await startWorker();
     if (ready) {
       try {
-        const psd = await askWorker("read", { buffer }, file ? [buffer] : []);
-        withCanvases(psd, file);
-        return psd;
+        const reader = workerFeatures.layerDecoder && file ? window.TypeRDesktop?.psdReader?.(file) : null;
+        try {
+          // File-backed reads already own their bytes. For a PSD also
+          // held by its caller, WebKit can transfer a private copy without
+          // serialising the entire buffer back and forth through the IPC.
+          const handOff = !file && workerFeatures.layerDecoder && buffer instanceof ArrayBuffer && buffer.byteLength >= 262144;
+          const input = handOff ? buffer.slice(0) : buffer;
+          const psd = reader
+            ? await askWorker("read", { buffer, decoder: reader.port }, [buffer, reader.port])
+            : await askWorker("read", { buffer: input }, file || handOff ? [input] : []);
+          withCanvases(psd, file);
+          return psd;
+        } finally {
+          reader?.close();
+        }
       } catch (error) {
         // A real problem with the file is said; a worker that couldn't finish is replaced below
         if (!error.unsent) throw error;
@@ -370,7 +391,9 @@
           const pair = said("11");
           const alternates = said("20");
           const spoken = said("38");
-          for (let i = 0, length = wordOf(dig(run, "1")) || 0; i < length; i++) {
+          const length = wordOf(dig(run, "1")) || 0;
+          if (!Number.isSafeInteger(length) || length < 0 || length > (1 << 24) - kerning.length) throw new Error("invalid text run");
+          for (let i = 0; i < length; i++) {
             kerning.push(pair);
             contextual.push(alternates);
             language.push(spoken);
@@ -765,6 +788,7 @@
   // One entry of the file's metadata, `typer:<key>`: a list, as base64 JSON
   const propertyPattern = (key) => new RegExp(`\\s*typer:${key}="[^"]*"|\\s*<typer:${key}>[^<]*<\\/typer:${key}>`, "g");
   const listOfXmp = (xmp, key) => {
+    if (xmp && typeof xmp === "object" && Array.isArray(xmp[key])) return xmp[key];
     const found = new RegExp(`typer:${key}(?:="([^"]*)"|>([^<]*)<)`).exec(xmp || "");
     if (!found) return [];
     try {
@@ -787,20 +811,26 @@
       return `<rdf:Description${attributes}${ns} typer:${key}="${value}"${closed}>`;
     });
   };
+  const xmpWithSettings = (xmp, settings) => {
+    const packet = window.TypeRDesktop?.psdPacket?.(xmp, settings);
+    if (packet !== undefined) return packet;
+    for (const [key, list] of Object.entries(settings)) xmp = xmpWithList(xmp, key, list);
+    return xmp;
+  };
   const sfxOfXmp = (xmp) => listOfXmp(xmp, "sfx");
   const xmpWithSfx = (xmp, list) => xmpWithList(xmp, "sfx", list);
   // Each saved SFX finds its folder again: by name, in order, else by the letters inside
   const attachSfx = (groups, layers, xmp) => {
-    const list = sfxOfXmp(xmp);
+    const list = sfxOfXmp(xmp).filter((entry) => entry && entry.recipe);
     if (!list.length) return;
+    const matched = window.TypeRDesktop?.psdAssignments?.(layers, list, "sfx", groups);
     const claimed = new Set();
     // The letters are stacked in any order: they are compared as a set
     const sorted = (text) => Array.from(String(text).replace(/\s/g, "")).sort().join("");
     const lettersOf = (group) => sorted(layers.filter((layer) => layer.group === group.id && layer.kind === "text").map((layer) => layer.params.layerText.textKey).join(""));
-    list.forEach((entry) => {
-      if (!entry || !entry.recipe) return;
-      let group = groups.find((item) => !claimed.has(item) && item.name === entry.name);
-      if (!group) group = groups.find((item) => !claimed.has(item) && entry.recipe.text && lettersOf(item) === sorted(entry.recipe.text));
+    list.forEach((entry, i) => {
+      let group = matched ? groups[matched[i] - 1] : groups.find((item) => !claimed.has(item) && item.name === entry.name);
+      if (!matched && !group) group = groups.find((item) => !claimed.has(item) && entry.recipe.text && lettersOf(item) === sorted(entry.recipe.text));
       if (!group) return;
       claimed.add(group);
       group.sfx = entry.recipe;
@@ -867,8 +897,10 @@
   };
   const attachOffSurface = (layers, xmp) => {
     const taken = new Set();
-    listOfXmp(xmp, "offsurface").forEach((entry) => {
-      const layer = entry && layers.find((item) => item.kind === "text" && !taken.has(item) && item.name === entry.name && item.params.layerText.textKey === entry.text);
+    const list = listOfXmp(xmp, "offsurface");
+    const matched = window.TypeRDesktop?.psdAssignments?.(layers, list, "offsurface");
+    list.forEach((entry, i) => {
+      const layer = matched ? layers[matched[i] - 1] : entry && layers.find((item) => item.kind === "text" && !taken.has(item) && item.name === entry.name && item.params.layerText.textKey === entry.text);
       if (!layer) return;
       layer.offSurface = true;
       taken.add(layer);
@@ -883,15 +915,20 @@
   });
   const attachAcross = (layers, xmp) => {
     const taken = new Set();
-    listOfXmp(xmp, "across").forEach((entry) => {
-      if (!entry || typeof entry.key !== "string" || (entry.part !== "top" && entry.part !== "bottom")) return;
+    const list = listOfXmp(xmp, "across").filter((entry) => entry && typeof entry.key === "string" && (entry.part === "top" || entry.part === "bottom"));
+    const matched = window.TypeRDesktop?.psdAssignments?.(layers, list, "across");
+    const closest = (entry) => {
       const alike = layers.filter((item) => item.kind === "text" && !taken.has(item) && item.name === entry.name && item.params.layerText.textKey === entry.text);
       if (!alike.length) return;
       const far = (item) => {
         const point = item.params.layerText.textClickPoint;
         return Array.isArray(entry.at) ? Math.hypot(point.horizontal - entry.at[0], point.vertical - entry.at[1]) : 0;
       };
-      const layer = alike.reduce((best, item) => (far(item) < far(best) ? item : best));
+      return alike.reduce((best, item) => (far(item) < far(best) ? item : best));
+    };
+    list.forEach((entry, i) => {
+      const layer = matched ? layers[matched[i] - 1] : closest(entry);
+      if (!layer) return;
       layer.across = { key: entry.key, part: entry.part, rev: entry.rev > 0 ? entry.rev : 0 };
       taken.add(layer);
     });
@@ -913,9 +950,10 @@
     }));
   const attachLetters = (layers, xmp) => {
     const taken = new Set();
-    listOfXmp(xmp, "letters").forEach((entry) => {
-      if (!entry || !Array.isArray(entry.runs) || typeof entry.text !== "string") return;
-      const layer = layers.find((item) => item.kind === "text" && !taken.has(item) && !saidByBlock.has(item.params.layerText.textStyleRange) && item.name === entry.name && item.params.layerText.textKey === entry.text);
+    const list = listOfXmp(xmp, "letters").filter((entry) => entry && Array.isArray(entry.runs) && typeof entry.text === "string");
+    const matched = window.TypeRDesktop?.psdAssignments?.(layers, list, "letters", saidByBlock);
+    list.forEach((entry, i) => {
+      const layer = matched ? layers[matched[i] - 1] : layers.find((item) => item.kind === "text" && !taken.has(item) && !saidByBlock.has(item.params.layerText.textStyleRange) && item.name === entry.name && item.params.layerText.textKey === entry.text);
       if (!layer) return;
       taken.add(layer);
       const runs = entry.runs.filter((run) => Array.isArray(run) && run[0] > 0).map((run) => ({ length: run[0], kerning: run[1] === 2 ? 2 : undefined, contextual: run[2] === 0 ? false : undefined, language: run[3] || undefined }));
@@ -936,9 +974,10 @@
   const attachStrokes = (layers, xmp) => {
     const taken = new Set();
     const sound = (color) => (color && [color.r, color.g, color.b].every((value) => value >= 0 && value <= 255) ? { r: color.r, g: color.g, b: color.b } : null);
-    listOfXmp(xmp, "strokes").forEach((entry) => {
-      if (!entry || !Array.isArray(entry.runs) || typeof entry.text !== "string") return;
-      const layer = layers.find((item) => item.kind === "text" && !taken.has(item) && item.name === entry.name && item.params.layerText.textKey === entry.text);
+    const list = listOfXmp(xmp, "strokes").filter((entry) => entry && Array.isArray(entry.runs) && typeof entry.text === "string");
+    const matched = window.TypeRDesktop?.psdAssignments?.(layers, list, "strokes");
+    list.forEach((entry, i) => {
+      const layer = matched ? layers[matched[i] - 1] : layers.find((item) => item.kind === "text" && !taken.has(item) && item.name === entry.name && item.params.layerText.textKey === entry.text);
       if (!layer) return;
       taken.add(layer);
       if (!layer.stroke) return;
@@ -962,13 +1001,14 @@
     });
   };
   const attachWarps = (layers, xmp) => {
-    const list = listOfXmp(xmp, "warps");
+    const isSurface = (entry) => Boolean(entry.warp && Array.isArray(entry.warp.corners) && entry.warp.source);
+    const list = listOfXmp(xmp, "warps").filter((entry) => entry && (isSurface(entry) || PS().meshOk(entry.mesh) || PS().outlineOk(entry.outline)));
     if (!list.length) return;
+    const matched = window.TypeRDesktop?.psdAssignments?.(layers, list, "warps");
     const gone = new Set();
-    list.forEach((entry) => {
-      const surface = Boolean(entry && entry.warp && Array.isArray(entry.warp.corners) && entry.warp.source);
-      if (!surface && !(entry && (PS().meshOk(entry.mesh) || PS().outlineOk(entry.outline)))) return;
-      const at = layers.findIndex((layer, index) => {
+    list.forEach((entry, i) => {
+      const surface = isSurface(entry);
+      const at = matched ? matched[i] - 1 : layers.findIndex((layer, index) => {
         const shown = layers[index + 1];
         return layer.kind === "text" && !gone.has(layer) && layer.visible === false && layer.name === `${entry.name} (text)` && layer.params.layerText.textKey === entry.text
           && shown && shown.kind !== "text" && shown.kind !== "group" && !gone.has(shown) && shown.name === entry.name && shown.group === layer.group;
@@ -990,7 +1030,9 @@
       gone.add(shown);
     });
     const shownLayers = new Set(Array.from(gone).filter((layer) => layer.kind !== "text"));
-    for (let i = layers.length - 1; i >= 0; i--) if (shownLayers.has(layers[i])) layers.splice(i, 1);
+    let remaining = 0;
+    for (const layer of layers) if (!shownLayers.has(layer)) layers[remaining++] = layer;
+    layers.length = remaining;
   };
 
   /* ----------------------------- smart objects ----------------------------- */
@@ -1082,7 +1124,9 @@
   // A row of bytes packed as PSD files pack them (PackBits)
   const packBits = (row) => {
     const n = row.length;
-    const out = new Uint8Array(n + Math.ceil(n / 128) + 2);
+    // A literal followed by a repeated pair costs four bytes for three
+    // pixels. There can be a new header for every single literal.
+    const out = new Uint8Array(n * 2);
     let o = 0;
     let i = 0;
     while (i < n) {
@@ -1114,6 +1158,8 @@
     const H = doc.height;
     const pw = picture.width;
     const data = picture.getContext("2d").getImageData(0, 0, pw, picture.height).data;
+    const packed = window.TypeRDesktop?.psdFilterData?.(data, pw, left, top, W, H, colorMode === 1);
+    if (packed) return { id, top: 0, left: 0, bottom: H, right: W, depth: 8, ...packed };
     const x0 = Math.max(0, left);
     const x1 = Math.min(W, left + pw);
     const y0 = Math.max(0, top);
@@ -1265,10 +1311,33 @@
     const item = listOfXmp(xmp,"studio").find(r => r?.kind === "reading" && Array.isArray(r.data?.notes));
     return item && readingData(item.data);
   };
-  const read = async (buffer, name, file, metadataOnly = false) => {
-    const psd = metadataOnly ? (await library()).readPsd(new Uint8Array(buffer), {
+  const readIndexed = async (file, name, thumb = 0) => {
+    if (!window.TypeRDesktop?.psdIndex || !file.metadataOnly) return;
+    if (!await startWorker() || !workerFeatures.indexedLayers) return;
+    const source = await window.TypeRDesktop.psdIndex(file).catch(() => null);
+    if (!source) return;
+    const { original, buffer } = source;
+    const reader = window.TypeRDesktop.psdReader(original);
+    try {
+      const psd = await askWorker("read", { buffer, indexed: true, decoder: reader.port, directComposite: !!reader.composite }, [buffer, reader.port]);
+      if (typeof psd.typerMergedAlpha === "boolean") {
+        psd.imageData = await reader.composite(psd.typerMergedAlpha, psd.width, psd.height, thumb);
+        delete psd.typerMergedAlpha;
+      }
+      withCanvases(psd, original);
+      reader.keepPreview?.(psd.canvas);
+      return await read(null, name, null, false, psd);
+    } catch {
+      source.abort();
+    } finally {
+      reader?.close();
+    }
+  };
+
+  const read = async (buffer, name, file, metadataOnly = false, decoded = null) => {
+    const psd = decoded || (metadataOnly ? (await library()).readPsd(new Uint8Array(buffer), {
       skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true, logMissingFeatures: false,
-    }) : await decode(buffer, file);
+    }) : await decode(buffer, file));
     const info = psd.imageResources && psd.imageResources.resolutionInfo;
     const resolution = (info && info.horizontalResolution) || 72;
     const doc = { width: psd.width, height: psd.height, resolution };
@@ -1276,7 +1345,7 @@
     const engine = PS();
     const layers = [];
     const fontNames = [];
-    const textBlock = textBlockOf(psd);
+    const textBlock = (await window.TypeRDesktop?.readPsdType?.(psd.engineData)) ?? textBlockOf(psd);
     const notes = { adjustments: 0, depth: psd.bitsPerChannel || 8, colorMode: psd.colorMode };
 
     const common = (node, parent) => ({
@@ -1421,11 +1490,13 @@
     walk(psd.children, null);
     // For the texts the document's text block doesn't speak for: those TypeR wrote without
     // an entry there (see blockModel)
-    attachLetters(layers, psd.imageResources && psd.imageResources.xmpMetadata);
-    attachStrokes(layers, psd.imageResources && psd.imageResources.xmpMetadata);
-    attachWarps(layers, psd.imageResources && psd.imageResources.xmpMetadata);
-    attachOffSurface(layers, psd.imageResources && psd.imageResources.xmpMetadata);
-    attachAcross(layers, psd.imageResources && psd.imageResources.xmpMetadata);
+    const packet = psd.imageResources?.xmpMetadata;
+    const settings = window.TypeRDesktop?.psdProperties?.(packet) || packet;
+    attachLetters(layers, settings);
+    attachStrokes(layers, settings);
+    attachWarps(layers, settings);
+    attachOffSurface(layers, settings);
+    attachAcross(layers, settings);
     // Photoshop's linked layers share a number; one shared by every layer is no link at all
     const shared = new Map();
     layers.forEach((layer) => {
@@ -1436,13 +1507,13 @@
       const link = layer.raw && layer.raw.linkGroup;
       if (link && shared.get(link) > 1 && shared.get(link) < layers.length) layer.link = link;
     });
-    attachSfx(groupsRead, layers, psd.imageResources && psd.imageResources.xmpMetadata);
+    attachSfx(groupsRead, layers, settings);
 
     if (!layers.length && psd.canvas) {
       layers.push(engine.newRaster("Background", { bitmap: psd.canvas, isBackground: true }));
     }
 
-    await Fonts.ready(fontNames);
+    await Fonts.ready(fontNames, layers);
     const missing = Array.from(new Set(fontNames)).filter((name) => name && Fonts.isMissing(name));
     // A font this computer has under another spelling of its name (Photoshop and the computer
     // don't spell every name alike): the text takes the font as it's known here, family and
@@ -1464,7 +1535,7 @@
     delete source.canvas;
     delete source.imageData;
     const resources = [];
-    for (const entry of listOfXmp(psd.imageResources?.xmpMetadata, "studio")) {
+    for (const entry of listOfXmp(settings, "studio")) {
       if (!entry || typeof entry.name !== "string" || !entry.data) continue;
       const { name, kind, data } = entry;
       if (kind === "grid" && Number.isInteger(data.step) && data.step >= 0 && data.step <= 10000) {
@@ -1507,7 +1578,7 @@
         })});
       }
     }
-    return { width: psd.width, height: psd.height, resolution, layers, resources, psd: { source }, missingFonts: missing, notes, surfaces: surfacesOfXmp(psd.imageResources && psd.imageResources.xmpMetadata), workPath: workPathOf(psd.imageResources) };
+    return { width: psd.width, height: psd.height, resolution, layers, resources, psd: { source }, missingFonts: missing, notes, surfaces: surfacesOfXmp(settings), workPath: workPathOf(psd.imageResources) };
   };
 
   // A chapter scan owns the buffer it just read. It can transfer it and
@@ -1525,12 +1596,12 @@
     await new Promise(resolve => setTimeout(resolve, 0));
     return lib.readPsd(new Uint8Array(buffer), { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true, logMissingFeatures: false });
   };
-  const readText = async (buffer, file) => {
-    const psd = await textSource(buffer, file);
+  const readText = async (buffer, file, scanned = null) => {
+    const psd = scanned || await textSource(buffer, file);
     const info = psd.imageResources && psd.imageResources.resolutionInfo;
     const doc = { width: psd.width, height: psd.height, resolution: (info && info.horizontalResolution) || 72 };
     const layers = [];
-    const textBlock = textBlockOf(psd);
+    const textBlock = scanned?.textBlock ?? (await window.TypeRDesktop?.readPsdType?.(psd.engineData)) ?? textBlockOf(psd);
     // Where each one sits, and whether it shows, groups included: TextShapeR's training needs both
     const walk = (children, parentPath, parentVisible) => (children || []).forEach((node) => {
       const name = node.name || "";
@@ -2464,7 +2535,7 @@
     }
   };
 
-  const pixelsForWorker = async (holder, transfer, readPixels) => {
+  const pixelsForWorker = async (holder, transfer, readPixels, codec, index) => {
     const { canvas } = holder;
     delete holder.canvas;
     if (!canvas || !canvas.width || !canvas.height) return;
@@ -2472,7 +2543,7 @@
     // for several frames. Transfer a snapshot and read its pixels off-thread.
     const ctx = canvas.getContext("2d");
     let image = readPixels?.get(canvas);
-    if (!image && workerFeatures.bitmaps && canvas.width * canvas.height >= 512 * 1024 &&
+    if (!image && !codec && workerFeatures.bitmaps && canvas.width * canvas.height >= 512 * 1024 &&
         !ctx.getContextAttributes?.().willReadFrequently && typeof createImageBitmap === "function") {
       try {
         const bitmap = await createImageBitmap(canvas);
@@ -2484,12 +2555,14 @@
       }
     }
     if (!image) image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const pending = codec?.afterRead?.(image);
+    if (pending) await pending;
     if (readPixels) readPixels.delete(canvas);
     holder.imageData = { typerImage: true, width: image.width, height: image.height, data: image.data };
-    transfer.push(image.data.buffer);
+    if (!codec || !(await codec.add(holder, transfer, index))) transfer.push(image.data.buffer);
   };
   // The same tree with transferable pixels instead of canvases, which cannot leave the page
-  const nodeForWorker = async (from, transfer, job) => {
+  const nodeForWorker = async (from, transfer, job, index) => {
     const { psb, colorMode, readPixels } = job;
     if (performance.now() >= job.until) {
       await yieldToEditor();
@@ -2500,22 +2573,24 @@
     delete node.typerRaw;
     if (node.mask) node.mask = Object.assign({}, node.mask);
     if (node.realMask) node.realMask = Object.assign({}, node.realMask);
-    const raw = parts && parts.bitsPerChannel === 8 && parts.colorMode === colorMode && parts.large === psb ? await rawChannels(parts) : null;
+    const raw = parts && parts.bitsPerChannel === 8 && parts.colorMode === colorMode && parts.large === psb
+      ? (await job.codec?.borrow?.(parts)) || await rawChannels(parts) : null;
     if (raw) {
-      raw.forEach(({ data }) => { if (data) transfer.push(data.buffer); });
+      raw.forEach(({ data }) => { if (data?.buffer) transfer.push(data.buffer); });
       node.rawData = { colorMode, bitsPerChannel: 8, large: psb, channels: raw };
+      if (parts.storedBounds) Object.assign(node, parts.storedBounds);
       delete node.canvas;
       delete node.imageData;
       if (node.mask) delete node.mask.canvas;
       if (node.realMask) delete node.realMask.canvas;
     } else {
-      await pixelsForWorker(node, transfer, readPixels);
+      await pixelsForWorker(node, transfer, readPixels, index !== undefined && job.codec, index);
       if (node.mask) await pixelsForWorker(node.mask, transfer, readPixels);
       if (node.realMask) await pixelsForWorker(node.realMask, transfer, readPixels);
     }
     if (node.children) {
       const children = [];
-      for (const child of node.children) children.push(await nodeForWorker(child, transfer, job));
+      for (const child of node.children) children.push(await nodeForWorker(child, transfer, job, child.children ? undefined : index === -1 ? children.length : 1));
       node.children = children;
     }
     return node;
@@ -2569,6 +2644,8 @@
       if (readPixels) readPixels.set(canvas, image);
     }
     const { data } = image;
+    const native = window.TypeRDesktop?.psdHasColour?.(data, COLOUR_LEVELS);
+    if (native !== undefined) return native;
     for (let i = 0; i < data.length; i += 4) {
       const a = data[i + 3];
       if (!a) continue;
@@ -2589,37 +2666,53 @@
     })) return true;
     const text = node.text;
     if (text && [text.style, ...(text.styleRuns || []).map((run) => run.style)].some((style) => style && (colourOf(style.fillColor) || colourOf(style.strokeColor)))) return true;
-    if (!node.typerRaw && canvasHasColour(node.canvas, readPixels)) return true;
+    const layer = scanLayers.get(node);
+    const saved = layer && lastScans.get(layer);
+    const gray = saved && saved.colorMode === PS().GRAYSCALE && saved.bitmap === node.canvas &&
+      saved.width === node.canvas.width && saved.height === node.canvas.height;
+    if (!node.typerRaw && !gray && canvasHasColour(node.canvas, readPixels)) return true;
     return Boolean(node.children) && nodesHaveColour(node.children, readPixels);
   });
 
   // A PSD's tree into its bytes, in the worker when there is one. `composite`: the picture its
   // thumbnail is made of (none for the PSD a smart object holds).
-  const encode = async (root, options, composite, readPixels) => {
+  const encode = async (root, options, composite, readPixels, sink) => {
     if (await startWorker()) {
       const transfer = [];
+      const writer = sink && workerFeatures.diskPlan === 1 && workerFeatures.nativeCodec &&
+        workerFeatures.channelBlocks === 1 && !options.compress && composite &&
+        root.width * root.height >= 262144 && (root.bitsPerChannel ?? 8) === 8 &&
+        [1, 3].includes(root.colorMode ?? 3) ? await sink.reserve() : null;
       try {
         const thumbnail = composite ? thumbnailOf(composite, root.width, root.height) : undefined;
         const scans = new Map();
         let refresh = false;
-        if (workerFeatures.scanChannels && composite && root.colorMode === PS().RGB) {
+        if (workerFeatures.scanChannels && composite && (root.colorMode === PS().RGB ||
+            (workerFeatures.nativeCodec && workerFeatures.channelBlocks === 1 && root.colorMode === PS().GRAYSCALE))) {
           root.children.forEach((node, index) => {
             const layer = scanLayers.get(node);
             if (!layer) return;
             scans.set(index, layer);
             const kept = lastScans.get(layer);
-            if (kept && kept.index === index && kept.bitmap === node.canvas && kept.width === node.canvas.width &&
+            if (kept && kept.colorMode === root.colorMode && kept.index === index && kept.x === node.left && kept.y === node.top &&
+                kept.bitmap === node.canvas && kept.width === node.canvas.width &&
                 kept.height === node.canvas.height && kept.background === !options.noBackground && kept.large === options.psb) {
               node.typerRaw = kept;
             } else refresh = true;
           });
         }
         const remember = refresh ? Array.from(scans.keys()) : [];
-        const psd = await nodeForWorker(root, transfer, { psb: Boolean(options.psb), colorMode: root.colorMode, readPixels, until: performance.now() + 8 });
-        const result = await askWorker("write", { psd, options, thumbnail, remember }, transfer);
-        if (!remember.length) return result;
-        // Hold at most one export's worth of compressed channels. Detached
-        // copies keep neither the rest of the PSD nor its original file alive.
+        const codec = workerFeatures.nativeCodec && workerFeatures.channelBlocks === 1 && window.TypeRDesktop?.preparePsd?.(root, options, workerFeatures, writer);
+        const psd = await nodeForWorker(root, transfer, { psb: Boolean(options.psb), colorMode: root.colorMode, readPixels, codec, until: performance.now() + 8 }, -1);
+        const pending = workerFeatures.channelStream && codec?.stream?.(transfer);
+        if (codec && !pending) await codec.finish();
+        const direct = !!(writer && codec?.direct);
+        const result = await askWorker("write", { psd, options, thumbnail, remember, pending, direct }, transfer);
+        const file = direct && result?.plan ? await sink.store(result.bytes) : null;
+        if (!remember.length) return file || result;
+        // A disk save pins its compressed scans in the native host.
+        // An export only keeps detached slices from the last document.
+        const source = file ? await sink.snapshot() : result.bytes;
         const next = new WeakMap();
         for (const [index, layer] of scans) {
           const raw = result.scans[index];
@@ -2628,14 +2721,19 @@
             next.set(layer, root.children[index].typerRaw);
             continue;
           }
+          if (!source) continue;
           const bitmap = root.children[index].canvas;
-          next.set(layer, { ...channelParts(raw, result.bytes, false), index, background: !options.noBackground,
-            bitmap, width: bitmap.width, height: bitmap.height });
+          next.set(layer, { ...channelParts(raw, source, !!file), index, background: !options.noBackground,
+            x: root.children[index].left, y: root.children[index].top, bitmap, width: bitmap.width, height: bitmap.height });
         }
         lastScans = next;
-        return result.bytes;
+        return file || result.bytes;
       } catch (error) {
         for (const item of transfer) item.close?.();
+        // Encoding can be retried from the held canvases. Once the file
+        // transaction starts, propagate I/O and conflict errors unchanged.
+        if (sink?.started) throw error;
+        if (writer) return encode(root, options, composite, readPixels);
         console.warn("TypeR web: saving without the worker", error);
       }
     }
@@ -2649,7 +2747,7 @@
   const yieldToEditor = () => window.scheduler?.yield ? window.scheduler.yield() : new Promise(resolve => setTimeout(resolve, 0));
 
   // A PSB when the file's name says so, or when the page is too large for a PSD
-  const write = async (doc, target = doc.name) => {
+  const write = async (doc, target = doc.name, sink) => {
     // The tab, its latest history step and its screen previews can change
     // between slices. Use the same committed state for the layers, XMP and
     // composite, and keep its canvases alive even if the tab closes.
@@ -2657,13 +2755,13 @@
     const release = engine.app.docs.includes(doc) ? engine.ops.holdForWrite(doc) : null;
     try {
       return await writeSnapshot({ ...doc, live: null, liveStroke: null, liveTransform: null, preview: null,
-        orderPreview: null, stylePreview: null, blendPreview: null, levels: null, maskView: null }, target);
+        orderPreview: null, stylePreview: null, blendPreview: null, levels: null, maskView: null }, target, sink);
     } finally {
       if (release) release();
     }
   };
 
-  const writeSnapshot = async (doc, target) => {
+  const writeSnapshot = async (doc, target, sink) => {
     startWorker();
     await PS().nextPaint();
     // Each font goes into the file under the name Photoshop knows it by, which its file says
@@ -2723,7 +2821,6 @@
     if (doc.state.workPath) imageResources.workPath = { paths: doc.state.workPath.paths };
     else delete imageResources.workPath;
     const sfx = window.TypeRSFX ? window.TypeRSFX.recipesForSave(doc) : [];
-    const baseXmp = xmpWithList(xmpWithList(xmpWithList(xmpWithList(xmpWithList(xmpWithList(xmpWithSfx(imageResources.xmpMetadata, sfx), "warps", warpsForSave(doc)), "surfaces", surfacesForSave(doc)), "offsurface", offSurfaceForSave(doc)), "across", acrossForSave(doc)), "letters", lettersForSave(doc)), "strokes", strokesForSave(doc));
     const positions = new Map(doc.state.layers.map((l,i) => [l.id, i]));
     const resources = (doc.state.resources || []).map((entry) => entry.kind !== "comps" ? entry : {
       ...entry, data: entry.data.filter((m) => positions.has(m.id)).map(({ id, ...m }) => {
@@ -2738,7 +2835,10 @@
       if (flow) resources.push({name:layer.name,kind:"areaText",data:{index,flow}});
       if (layer.kind === "text" && layer.scriptLine) resources.push({kind:"scriptLine",name:layer.name,data:{...layer.scriptLine,index}});
     });
-    const xmp = xmpWithList(baseXmp, "studio", resources);
+    const xmp = xmpWithSettings(imageResources.xmpMetadata, {
+      sfx, warps: warpsForSave(doc), surfaces: surfacesForSave(doc), offsurface: offSurfaceForSave(doc),
+      across: acrossForSave(doc), letters: lettersForSave(doc), strokes: strokesForSave(doc), studio: resources,
+    });
     if (xmp === undefined) delete imageResources.xmpMetadata;
     else imageResources.xmpMetadata = xmp;
     const colorMode = engine.colorModeOf(doc) || engine.RGB;
@@ -2830,15 +2930,17 @@
     const psb = /\.psb$/i.test(target) || doc.width > 30000 || doc.height > 30000;
     // The document's text block: kept, completed or made for the texts written here that
     // need it; else left out, as the PSD library does for a file whose texts changed
-    const block = textBlockOut(root, flags.written);
+    const nativeBlock = await window.TypeRDesktop?.writePsdType?.(root, flags.written, () => base64Of(blockBytes(blockFromSource(BLOCK_FRESH))));
+    const block = nativeBlock ?? textBlockOut(root, flags.written);
     const options = { psb, invalidateTextLayers: flags.editedText && !block, trimImageData: true, noBackground: !(bottom && bottom.isBackground), logMissingFeatures: false };
     try {
-      return await encode(root, options, composite, readPixels);
+      return await encode(root, options, composite, readPixels, sink);
     } finally {
       composite.width = 0;
       composite.height = 0;
     }
   };
 
-  window.TypeRPSD = { readingOfXmp, read, readText, write, library, sfxOfXmp, xmpWithSfx, effectsFromPsd, strokeFromEffects };
+  window.TypeRPSD = { readingOfXmp, read, readIndexed, readText, write, library, sfxOfXmp, xmpWithSfx, effectsFromPsd, strokeFromEffects,
+    prepareReader() { startWorker(); } };
 })();

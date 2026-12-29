@@ -377,7 +377,7 @@
     }
     const latest = versionOf(known.version);
     if (!latest || !newer(latest, mine)) return null;
-    const wanted = INSTALLERS[Desktop.platform] || [];
+    const wanted = Desktop.nativeInstaller ? [Desktop.nativeInstaller] : INSTALLERS[Desktop.platform] || [];
     if (wanted.length && !wanted.some((name) => known.files.includes(name))) return null;
     return { version: latest.join("."), files: known.files };
   };
@@ -408,6 +408,7 @@
   };
 
   const installerLink = async (files) => {
+    if (Desktop.nativeInstaller) return files.includes(Desktop.nativeInstaller) ? RELEASES + "/download/" + Desktop.nativeInstaller : RELEASES;
     let wanted = INSTALLERS[Desktop.platform] || [];
     if (Desktop.platform === "mac") {
       try {

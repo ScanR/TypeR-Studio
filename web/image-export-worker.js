@@ -225,7 +225,7 @@ const optimizePng = async (blob) => {
     const part = bytes.subarray(i + 8, i + 8 + length);
     if (name === "IDAT") data.push(part);
     else if (name === "IEND") break;
-    else if (["pHYs", "sRGB", "gAMA", "cHRM", "iCCP"].includes(name)) extra.push([name, part]);
+    else if (["pHYs", "sRGB", "gAMA", "cHRM", "iCCP", "eXIf"].includes(name)) extra.push([name, part]);
     else return null;
     i += 12 + length;
   }

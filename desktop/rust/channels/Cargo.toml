@@ -1,0 +1,11 @@
+[package]
+name = "typer-channels"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+parallel = ["dep:rayon"]
+
+[dependencies]
+rayon = { version = "1.12", optional = true }

@@ -227,6 +227,8 @@
     const v = percent(warp.vertical) / 100;
     const vertical = warp.rotate === "vertical";
     const k = (width || 1) / (height || 1);
+    const net = window.TypeRDesktop?.textWarp?.controls(STYLES.indexOf(style), bend, h, v, vertical, k);
+    if (net) return net;
     // Vertical: the horizontal shape of bounds lying on their side. Twist turns the same way
     // in both.
     const shape = vertical ? transposed(bent(style, style === "twist" ? -bend : bend, 1 / k)) : bent(style, bend, k);
@@ -260,7 +262,9 @@
 
   // Where the surface puts a point of the text: `box` ({ left, top, width, height }) is the
   // text's bounds, in the frame the point is given in
-  const mapOf = (warp, box) => {
+  const mapOf = (warp, box, spin) => {
+    const native = window.TypeRDesktop?.textWarp?.envelope(clean(warp) || warp, STYLES, box, spin);
+    if (native) return native;
     const points = controlPoints(warp, box.width, box.height);
     const xs = new Float64Array(16);
     const ys = new Float64Array(16);
@@ -287,6 +291,7 @@
         X += bv[j] * (bu0 * xs[n] + bu1 * xs[n + 1] + bu2 * xs[n + 2] + bu3 * xs[n + 3]);
         Y += bv[j] * (bu0 * ys[n] + bu1 * ys[n + 1] + bu2 * ys[n + 2] + bu3 * ys[n + 3]);
       }
+      if (spin) return [spin[0] * X + spin[2] * Y, spin[1] * X + spin[3] * Y];
       return [X, Y];
     };
   };

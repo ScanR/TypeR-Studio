@@ -214,8 +214,7 @@
           }
           if (slot.margins !== undefined || !slot.page || byKey.get(slot.key) !== slot) continue;
           try {
-            const file = await host.fileOf(slot.page);
-            slot.margins = (await ask("margins", file)).margins || null;
+            slot.margins = (await preview("margins", slot.page)).margins || null;
           } catch (error) {
             slot.margins = null;
           }
@@ -349,7 +348,7 @@
       // A page not read yet is taken to be as large as the others, until its file says
       const known = (app.doc && slots.find((slot) => slot.doc === app.doc)) || slots.find((slot) => slot.sized);
       slots.forEach((slot) => {
-        if (slot.sized) return;
+        if (slot.sized || slot.estimated) return;
         slot.w = known ? known.w : 1600;
         slot.h = known ? known.h : 2400;
         measure(slot);
@@ -388,6 +387,28 @@
     let noWorker = false;
     let asked = 0;
     const jobs = new Map();
+    const preview = async (what, page, longest, snapshot) => {
+      try {
+        const result = await window.TypeRDesktop?.pagePreview?.(what, page?.handle, snapshot, longest, what === "reading");
+        if (result) {
+          if (result.tiff) return await ask(what, result.tiff, longest);
+          if (!(result instanceof ArrayBuffer)) return result;
+          if (what === "reading") {
+            const image = window.TypeRDesktop?.readingImage?.(result, true);
+            if (image) return image;
+          }
+          return await ask("composite", result, longest);
+        }
+      } catch { /* use the same decoder as the web app, including layered-only PSDs */ }
+      const file = snapshot || (what === "size" && !page.file.metadataOnly ? page.file : await host.fileOf(page));
+      // Keep that very snapshot for the full layer decoder. A second
+      // read could already be a different revision of the chapter.
+      if (what === "reading" && !snapshot) {
+        const made = await ask(what, file, longest).catch(() => null);
+        return made?.bitmap ? made : { source: file };
+      }
+      return ask(what, file, longest);
+    };
     const ask = (what, file, longest) => new Promise((resolve, reject) => {
       if (noWorker) {
         reject(new Error("No worker"));
@@ -395,7 +416,7 @@
       }
       if (!worker) {
         try {
-          worker = new Worker("flow-worker.js");
+          worker = window.TypeRDesktop?.createFlowWorker?.() || new Worker("flow-worker.js");
         } catch (error) {
           noWorker = true;
           reject(error);
@@ -418,7 +439,7 @@
       const id = ++asked;
       jobs.set(id, { resolve, reject });
       try {
-        worker.postMessage({ id, ask: what, file, longest }, what === "tones" ? [file] : []);
+        worker.postMessage({ id, ask: what, file, longest }, what === "tones" || what === "composite" ? [file] : file instanceof ImageData ? [file.data.buffer] : []);
       } catch (error) {
         jobs.delete(id);
         reject(error);
@@ -429,11 +450,15 @@
     const measure = (slot) => {
       if (slot.measured || !slot.page) return;
       slot.measured = true;
-      ask("size", slot.page.file).then(({ size }) => {
-        if (!size || slot.sized || byKey.get(slot.key) !== slot) return;
-        slot.w = size[0];
-        slot.h = size[1];
-        slot.sized = true;
+      preview("size", slot.page).then(({ size, estimated }) => {
+        const extent = size || estimated;
+        if (!extent || slot.sized || byKey.get(slot.key) !== slot) return;
+        // A short archive header can place a placeholder. It cannot
+        // qualify a page for joining until its preview verifies the file.
+        slot.w = extent[0];
+        slot.h = extent[1];
+        slot.sized = Boolean(size);
+        slot.estimated = !size;
         stale = true;
         host.schedule();
       }).catch(() => {});
@@ -501,14 +526,13 @@
         shoot(slot, slot.doc, null, longest);
         return;
       }
-      const file = await host.fileOf(slot.page);
       let made = null;
       try {
-        made = await ask("picture", file, longest);
+        made = await preview("picture", slot.page, longest);
       } catch (error) {
         made = { whole: true };
       }
-      if (made.whole) made = await readWhole(file, longest);
+      if (made.whole) made = await readWhole(await host.fileOf(slot.page), longest);
       // Opened, closed or gone meanwhile
       if (byKey.get(slot.key) !== slot || slot.doc) {
         if (made.bitmap.close) made.bitmap.close();
@@ -1469,7 +1493,7 @@
         stale = true;
         host.schedule();
       },
-      readPage: file => ask("reading", file, 1500),
+      readPage: (file, page) => preview("reading", page, 1500, file),
       // For tests and the demos: what Flow holds
       state: () => ({ pending, centre, picked: Array.from(picked), pairs: pairsOn() ? { shift: shiftNow(), found: pairing.found, chosen: pairing.chosen, reading: pairing.reading } : null, pages: slots.map((slot) => ({ key: slot.key, name: slot.name, open: Boolean(slot.doc), front: slot.doc === app.doc, x: slot.x, y: slot.y, width: slot.w, height: slot.h, shown: slot.shown, placed: Boolean(slot.place), title: slot.title, picture: slot.picture ? [slot.picture.width, slot.picture.height] : null, margins: slot.margins || null })) }),
     };

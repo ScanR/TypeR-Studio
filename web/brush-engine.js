@@ -261,14 +261,16 @@
 
   const begin = (brush, options = {}) => {
     const s = brush.settings;
-    const ready = prepare(brush);
-    const mode = ready.mode;
     const scale = options.size > 0 ? options.size / s.size : 1;
     const baseSize = s.size * scale;
     const opacity = options.opacity === undefined ? s.opacity : options.opacity;
     const color = options.color || [0, 0, 0];
     const sub = options.sub || [255, 255, 255];
     const seed = options.seed === undefined ? (Math.random() * 4294967296) >>> 0 : options.seed;
+    const native = (globalThis.TypeRDesktop || globalThis.TypeRRaster)?.beginBrush?.({ brush, options, scale, seed, ink: color, sub, opacity });
+    if (native) return native;
+    const ready = prepare(brush);
+    const mode = ready.mode;
     const hard = s.antialias === 0;
     const perDabPaper = ready.texture && ready.texture.perDab;
     const lineTurned = Boolean(s.angleBy && s.angleBy.line);
@@ -380,6 +382,14 @@
     // What was read of a tip at a point: its alpha, and its share of the second colour (or its
     // red, with green and blue in g2 and g3)
     const sample = { a: 0, g: 0, g2: 0, g3: 0 };
+    // A colored tip stores RGB directly. A monochrome one stores the mix
+    // of the current colors, even when it follows a colored tip.
+    const tipInk = (tile, i, d, level) => {
+      if (tile.c && !level.rgb) {
+        const f = sample.g;
+        lay(tile, i, d, color[0] + (sub[0] - color[0]) * f, color[1] + (sub[1] - color[1]) * f, color[2] + (sub[2] - color[2]) * f);
+      } else lay(tile, i, d, sample.g, sample.g2, sample.g3);
+    };
     // A tip's level for a dab `across` pixels wide: the smallest one still as large. Without
     // anti-aliasing a pixel is one pixel of the tip, read from a level twice as fine: averaged
     // down, the small marks of a tip would all fall under the half that makes a pixel.
@@ -517,7 +527,7 @@
               if (texture) d = papered(texture, d, px + 0.5, py + 0.5, density);
               if (!(d > 0)) continue;
               if (!tile) tile = tileAt(tx, ty);
-              lay(tile, (py - ty * TILE) * TILE + (px - tx * TILE), d, sample.g, sample.g2, sample.g3);
+              tipInk(tile, (py - ty * TILE) * TILE + (px - tx * TILE), d, level);
             }
           }
         }
@@ -586,7 +596,7 @@
               if (texture) d = papered(texture, d, x, y, density);
               if (!(d > 0)) continue;
               if (!tile) tile = tileAt(tx, ty);
-              lay(tile, (py - ty * TILE) * TILE + (px - tx * TILE), d, sample.g, sample.g2, sample.g3);
+              tipInk(tile, (py - ty * TILE) * TILE + (px - tx * TILE), d, level);
             }
           }
         }
@@ -963,5 +973,167 @@
     };
   };
 
-  return { begin, prepare, curveTable, steadier, TILE };
+  // The desktop gives each brush stroke, including each library preview,
+  // its own instance. This adapter does not depend on the document, file
+  // grants or native session and can be used inside the import worker.
+  const modes=["normal","erase","replace","compare","multiply","screen","overlay","darken","lighten",
+    "color dodge","color burn","linear dodge","linear burn","subtract","hard light","difference","exclusion"];
+  // Page-space screen geometry. Both a pen and a full strip consume the
+  // same calibrated profile. The API only accepts the standard 72 samples.
+  const toneData = (api, tone, extra) => {
+    if (!api?.tone_input || tone?.u?.length !== 3 || tone?.v?.length !== 3 || !(tone.profile?.length >= 72)) return false;
+    const ptr = api.tone_input();
+    const out = new Float64Array(api.memory.buffer, ptr, 86);
+    out.set(tone.u);
+    out.set(tone.v, 3);
+    out[6] = tone.pitch;
+    if (extra) out.set(extra, 7);
+    else out.fill(0, 7, 14);
+    for (let i = 0; i < 72; i++) out[14 + i] = tone.profile[i];
+    return true;
+  };
+  // Setting indices are read by stylus/recipe.rs. Send the original tips
+  // once, before pressure curves, downsampling or a dab has been computed.
+  const beginNative = (raster, {brush, options, scale, seed, ink, sub, opacity}, preview, cache) => {
+    if (!raster || !options || ((brush.paperAt || brush.toneBackground) && !brush.tone)) return;
+    const s = brush.settings;
+    const edge = s.edge;
+    const rim = edge ? Math.max(1, Math.round(edge.width * scale)) : 0;
+    const tips = (brush.tips || []).filter(tip => tip?.alpha && tip.width > 0 && tip.height > 0);
+    const t = brush.texture?.alpha && brush.texture.width > 0 ? brush.texture : null;
+    const pictures = t ? [...tips, t] : tips;
+    if (pictures.length > 4096 || pictures.reduce((total, p) => total + p.width * p.height, 0) > 32 * 1024 * 1024) return;
+    const taper = s.taper;
+    const spray = s.spray;
+    const by = spray?.angleBy;
+    const style = t?.mode === "compare" ? 2 : t?.mode === "subtract" || t?.mode === "outline" ? 1 : 0;
+    const data = [
+      s.size, scale, s.flow ?? 1, s.thickness ?? 1, s.gap ?? 0.1, s.angle || 0,
+      Math.max(s.stabilize || 0, options.smoothing || 0), s.tipOrder || 0, s.flipH || 0, s.flipV || 0,
+      +!!s.angleBy?.line, s.angleBy?.random || 0, +!!s.ribbon, +!!s.thicknessAlong, +!!s.atLeast1,
+      seed >>> 0, rim, taper?.type || 0, (taper?.type === 1 ? taper.inRatio : taper?.in) || 0,
+      (taper?.type === 1 ? taper.outRatio : taper?.out) || 0, +!!spray, spray?.size || 0,
+      +!!spray?.linked, spray?.density || 0, spray?.bias || 0, spray?.angle || 0,
+      +!!(by?.line || by?.spray), +!!by?.center, by?.random || 0, +!!t, style, +!!t?.perDab,
+      t?.density || 0, t?.scale || 1, t?.rotate || 0, t?.brightness || 0, t?.contrast || 0,
+      +!!t?.emphasize, +!!t?.invert, ink[0], ink[1], ink[2], sub[0], sub[1], sub[2],
+    ];
+    for (const name of ["size", "flow", "opacity", "thickness", "texture", "spraySize", "sprayDensity", "gap"]) {
+      const fx = s.dyn?.[name];
+      const min = taper?.targets?.[name];
+      let flags = (fx?.random ? 8 : 0) | (min === undefined ? 0 : 16);
+      const at = data.length;
+      data.push(0, min ?? 0, fx?.random?.min ?? 0);
+      if (fx) for (const [index, control] of [fx.pressure, fx.tilt, fx.velocity].entries()) {
+        if (!control) continue;
+        flags |= 1 << index;
+        const knots = control.curve || [];
+        if (knots.length > 8192) return;
+        data.push(control.min, knots.length);
+        for (const point of knots) data.push(point[0], point[1]);
+      }
+      data[at] = flags;
+    }
+    let api = preview || cache?.take() || new WebAssembly.Instance(raster, {math:Math}).exports;
+    const params = api.stroke_settings?.(data.length);
+    if (!params || !Number.isFinite(s.hardness)) return;
+    new Float64Array(api.memory.buffer, params, data.length).set(data);
+    const channels = tips.some(tip => tip.rgb) ? 3 : tips.some(tip => tip.gray) ? 1 : 0;
+    api.brush_begin(channels, +(s.antialias === 0), +!!s.darken, s.hardness);
+    for (const {width, height, alpha, gray, rgb} of pictures) {
+      const n = width * height, c = gray ? 1 : rgb ? 3 : 0;
+      const out = api.brush_tip(width, height, c);
+      if (!out) return;
+      const pixels = new Uint8Array(api.memory.buffer, out, n * (1 + c));
+      pixels.set(alpha.subarray(0, n));
+      if (c) pixels.set((gray || rgb).subarray(0, n * c), n);
+    }
+    if (brush.tone && (!toneData(api, brush.tone) || !api.tone_brush(+!!brush.toneBackground))) return;
+    if (!api.stroke_start()) return;
+    let bounds = null;
+    const sample = (x, y, pressure, time, tilt, end) => {
+      const out = api.stroke_sample(x, y, pressure, time, tilt ?? NaN, end);
+      const r = new Int32Array(api.memory.buffer, out, 10);
+      const rect = i => r[i] ? {left:r[i+1], top:r[i+2], right:r[i+3], bottom:r[i+4]} : null;
+      bounds = rect(5);
+      return rect(0);
+    };
+    const paint=(x,y,w,h,plain)=>{
+      const ptr=api.brush_paint(x,y,w,h,ink[0],ink[1],ink[2],sub[0],sub[1],sub[2],plain?1:opacity,
+        plain?0:rim,edge?.darkness||0,edge?.opacity||0);
+      if(!ptr)throw Error("Brush area exceeds the document size");
+      return ptr;
+    };
+    function composite(pt,left,top,image,size,stride){
+      const {width:w,height:h}=image,{sel}=pt;
+      const under=api.brush_tile(w,h);
+      const mask=sel?api.brush_mask(w,h):0;
+      const data=new Uint8Array(api.memory.buffer,under,w*h*4);
+      // Original pixels are kept in the editor's undo tiles. Copy the
+      // intersection of each row only, including partial tiles on the edges.
+      for(let ty=Math.floor(top/size); ty*size<top+h; ty++){
+        const y0=Math.max(0,ty*size-top),y1=Math.min(h,(ty+1)*size-top);
+        for(let tx=Math.floor(left/size); tx*size<left+w; tx++){
+          const tile=pt.tiles.get(ty*stride+tx);
+          const x=Math.max(0,tx*size-left),bytes=(Math.min(w,(tx+1)*size-left)-x)*4;
+          let src=((top+y0-ty*size)*tile.width+left+x-tx*size)*4;
+          let dst=(y0*w+x)*4;
+          for(let y=y0; y<y1; y++){
+            data.set(tile.data.subarray(src,src+bytes),dst);
+            src+=tile.width*4;
+            dst+=w*4;
+          }
+        }
+      }
+      if(sel){
+        const coverage=new Uint8Array(api.memory.buffer,mask,w*h);
+        coverage.fill(0);
+        const first=sel.mask?sel.left:Math.floor(sel.left-.5)+1;
+        const last=sel.mask?sel.left+sel.mask.width:Math.ceil(sel.right-.5);
+        const lo=Math.max(left,first),hi=Math.min(left+w,last);
+        if(hi>lo)for(let y=0;y<h;y++){
+          const py=top+y,out=y*w+lo-left;
+          if(sel.mask){
+            if(py<sel.top||py>=sel.top+sel.mask.height)continue;
+            const source=(py-sel.top)*sel.mask.width+lo-sel.left;
+            coverage.set(sel.mask.data.subarray(source,source+hi-lo),out);
+          }else if(py+.5>sel.top&&py+.5<sel.bottom)coverage.fill(1,out,out+hi-lo);
+        }
+      }
+      const flat = !channels && !t && !rim && !brush.tone && !sel && !pt.lock && !pt.masked && pt.blend === "normal";
+      let result = flat && api.brush_solid?.(left,top,w,h,ink[0],ink[1],ink[2],opacity);
+      if (!result) {
+        paint(left,top,w,h,pt.blend==="replace");
+        result=api.brush_blend(Math.max(0,modes.indexOf(pt.blend)),+!!pt.lock,+!!pt.masked,pt.gray||0,pt.opacity,+!!sel);
+      }
+      if(!result)throw Error("Brush tile mismatch");
+      image.data.set(new Uint8Array(api.memory.buffer,result,w*h*4));
+      return image;
+    }
+    return {
+      brush,
+      get bounds() { return bounds; },
+      add(x, y, pressure = 1, time = 0, tilt = null) { return sample(x, y, pressure, time, tilt, false); },
+      end() { return sample(0, 0, 0, 0, null, true); },
+      dispose() {
+        if (api && cache) {
+          cache.put(api);
+          api = null;
+        }
+      },
+      composite,
+      preview: preview && api.brush_preview ? (w,h)=>{
+        paint(0,0,w,h,true);
+        const ptr=api.brush_preview(w,h);
+        if(ptr)return new Uint8Array(api.memory.buffer,ptr,api.brush_preview_size()).slice();
+      } : undefined,
+      read(x,y,w,h,out,plain){
+        const at=paint(x,y,w,h,plain);
+        out.set(new Float32Array(api.memory.buffer,at,w*h*4));
+        return out;
+      }
+    };
+  };
+
+  return { begin, beginNative, toneData, prepare, curveTable, steadier, TILE };
 });

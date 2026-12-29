@@ -49,10 +49,13 @@
     return true;
   };
   // The places inside a text where a line can break without a space: null when it has none
+  const punctuation = [NO_START, NO_END, PAIRED, ENDS_ANY, STARTS_ANY, SHARED_MARKS];
   const breaksOf = (text) => {
     // Only a text with an ideograph or a kana in it: full-width marks alone, in a Latin text,
     // break nothing
     if (!LETTER.test(text)) return null;
+    const native = window.TypeRDesktop?.layout?.asian?.(text, punctuation);
+    if (native !== undefined) return native;
     const breaks = new Set();
     const characters = Array.from(text);
     // The letter the marks before a place close, and the one the marks after it open: the
@@ -128,6 +131,8 @@
   const RUNS = /[0-9]+|[!?]+/g;
   const pairsOf = (text) => {
     if (!/[0-9!?]{2}/.test(text)) return null;
+    const native = window.TypeRDesktop?.layout?.asian?.(text);
+    if (native !== undefined) return native;
     const pairs = [];
     for (const match of text.matchAll(RUNS)) {
       if (match[0].length !== 2) continue;

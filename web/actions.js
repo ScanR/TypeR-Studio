@@ -193,6 +193,8 @@
   const slots = (d = doc()) => {
     const out = [];
     const layers = layersOf(d);
+    const tree = d && window.TypeRDesktop?.layerHierarchy?.(PS.layerIndex(d));
+    if (tree) return tree.actionSlots();
     const walk = (parent) => layers.forEach((layer) => {
       if ((layer.group || null) !== parent || layer.isBackground) return;
       if (layer.kind === "group") {
@@ -255,6 +257,8 @@
     const n = Number(v.value);
     if (v.type !== "UntF") return n;
     const resolution = (d && d.resolution) || 72;
+    const solved = window.TypeRDesktop?.actionLength?.(v, whole, resolution);
+    if (solved !== undefined) return solved;
     switch (v.unit) {
       case "#Pxl": return n;
       case "#Prc": return (n / 100) * (whole || 0);
@@ -265,9 +269,75 @@
     }
   };
 
+  const actionSize = (kind, d, page) => {
+    const planned = window.TypeRDesktop?.actionGeometry?.(kind, d, page, ATN);
+    if (planned) return planned;
+    if (kind === "image") {
+      const w0 = page.width;
+      const h0 = page.height;
+      const resolution = get(d, "Rslt") ? Number(get(d, "Rslt").value) : page.resolution;
+      // Without Constrain Proportions, only the side given changes
+      const keepRatio = Boolean(get(d, "CnsP") && get(d, "CnsP").value);
+      let w = get(d, "Wdth") ? pixels(get(d, "Wdth"), w0, page) : undefined;
+      let h = get(d, "Hght") ? pixels(get(d, "Hght"), h0, page) : undefined;
+      if (w === undefined && h === undefined) {
+        // A resolution alone: resampled, the page keeps its size in inches
+        const scale = get(d, "Intr") ? resolution / page.resolution : 1;
+        w = w0 * scale;
+        h = h0 * scale;
+      } else if (h === undefined) h = keepRatio ? (w * h0) / w0 : h0;
+      else if (w === undefined) w = keepRatio ? (h * w0) / h0 : w0;
+      w = Math.max(1, Math.round(w));
+      h = Math.max(1, Math.round(h));
+      return { width: w, height: h, resolution };
+    }
+    if (kind === "fit") {
+      const scale = Math.min(pixels(get(d, "Wdth"), page.width, page) / page.width, pixels(get(d, "Hght"), page.height, page) / page.height);
+      if (!(scale > 0) || (scale > 1 && get(d, "limit") && get(d, "limit").value)) return { skip: true };
+      const w = Math.max(1, Math.round(page.width * scale));
+      const h = Math.max(1, Math.round(page.height * scale));
+      return { width: w, height: h, resolution: page.resolution };
+    }
+    const relative = get(d, "Rltv") && get(d, "Rltv").value;
+    let w = get(d, "Wdth") ? pixels(get(d, "Wdth"), page.width, page) : relative ? 0 : page.width;
+    let h = get(d, "Hght") ? pixels(get(d, "Hght"), page.height, page) : relative ? 0 : page.height;
+    if (relative) {
+      w += page.width;
+      h += page.height;
+    }
+    w = Math.max(1, Math.round(w));
+    h = Math.max(1, Math.round(h));
+    return { width: w, height: h, resolution: page.resolution };
+  };
+  const actionTransform = (d, page, placing) => {
+    const planned = window.TypeRDesktop?.actionGeometry?.(placing ? "place" : "transform", d, page, ATN);
+    if (planned) return planned;
+    const offset = get(d, "Ofst");
+    const skew = get(d, "Skew");
+    const deg = (v) => (v ? Number(v.value) : 0);
+    return {
+      sx: get(d, "Wdth") ? Number(get(d, "Wdth").value) / 100 : placing ? undefined : 1,
+      sy: get(d, "Hght") ? Number(get(d, "Hght").value) / 100 : placing ? undefined : 1,
+      angle: deg(get(d, "Angl")),
+      kh: Math.tan((deg(skew && get(skew, "Hrzn")) * Math.PI) / 180),
+      kv: Math.tan((deg(skew && get(skew, "Vrtc")) * Math.PI) / 180),
+      dx: offset ? pixels(get(offset, "Hrzn"), page.width, page) || 0 : 0,
+      dy: offset ? pixels(get(offset, "Vrtc"), page.height, page) || 0 : 0,
+    };
+  };
+  const actionRect = (d, page, crop) => {
+    const planned = window.TypeRDesktop?.actionGeometry?.(crop ? "crop" : "select", d, page, ATN);
+    if (planned) return planned;
+    const side = (key, whole) => pixels(get(d, key), whole, page);
+    const box = [side("Left", page.width), side("Top ", page.height), side("Rght", page.width), side("Btom", page.height)];
+    return crop ? box.map(Math.round) : box;
+  };
+
   // A colour of a descriptor as { r, g, b }
   const colorOf = (v) => {
     if (!v || (v.type !== "Objc" && v.type !== "GlbO")) return null;
+    const solved = window.TypeRDesktop?.actionColour?.(v, ATN);
+    if (solved !== undefined) return solved;
     const n = (key) => Number(ATN.value(get(v, key)) || 0);
     // Photoshop writes some RGB colours as unit floats, which may go a little past 0 and 1
     if (same(v.classId, "RGBC") && get(v, "redFloat")) return { r: Math.max(0, Math.min(255, n("redFloat") * 255)), g: Math.max(0, Math.min(255, n("greenFloat") * 255)), b: Math.max(0, Math.min(255, n("blueFloat") * 255)) };
@@ -300,6 +370,8 @@
     const n = Number(v.value);
     if (v.type !== "UntF") return n;
     const resolution = (doc() && doc().resolution) || 72;
+    const solved = window.TypeRDesktop?.actionLength?.(v, 0, resolution, true);
+    if (solved !== undefined) return solved;
     if (v.unit === "#Pxl") return (n * 72) / resolution;
     if (v.unit === "#Mlm") return (n * 72) / 25.4;
     return n;
@@ -421,10 +493,15 @@
     const value = key => get(item.descriptor,key)?.value;
     const radius = pixels(get(item.descriptor,"Rds "));
     const strength = value("Amnt"), threshold = value("Thsh") ?? 0;
-    if (mode !== "noise" && !(mode === "sharp" ? radius >= 0.1 && radius <= 100 : Number.isInteger(radius) && radius >= 1 && radius <= 32)) return null;
-    if (mode === "noise" && value("Dstr") && !same(value("Dstr"),"Unfr")) return null;
-    if (["noise","sharp"].includes(mode) && !(strength >= 1 && strength <= (mode === "noise" ? 100 : 500))) return null;
-    if (!(threshold >= 0 && threshold <= 255)) return null;
+    const uniform = !value("Dstr") || same(value("Dstr"),"Unfr");
+    const allowed = window.TypeRDesktop?.actionFilter?.(mode, radius, strength, threshold, uniform);
+    if (allowed === false) return null;
+    if (allowed === undefined) {
+      if (mode !== "noise" && !(mode === "sharp" ? radius >= 0.1 && radius <= 100 : Number.isInteger(radius) && radius >= 1 && radius <= 32)) return null;
+      if (mode === "noise" && !uniform) return null;
+      if (["noise","sharp"].includes(mode) && !(strength >= 1 && strength <= (mode === "noise" ? 100 : 500))) return null;
+      if (!(threshold >= 0 && threshold <= 255)) return null;
+    }
     return async () => {
       needDoc();
       const ok = await host.studioFilter(mode,{radius,strength,threshold,gray:!!value("Mnch")},withDialog(item));
@@ -506,22 +583,7 @@
       return () => {
         needDoc();
         const page = doc();
-        const w0 = page.width;
-        const h0 = page.height;
-        const resolution = get(d, "Rslt") ? Number(get(d, "Rslt").value) : page.resolution;
-        // Without Constrain Proportions, only the side given changes
-        const keepRatio = Boolean(get(d, "CnsP") && get(d, "CnsP").value);
-        let w = get(d, "Wdth") ? pixels(get(d, "Wdth"), w0) : undefined;
-        let h = get(d, "Hght") ? pixels(get(d, "Hght"), h0) : undefined;
-        if (w === undefined && h === undefined) {
-          // A resolution alone: resampled, the page keeps its size in inches
-          const scale = get(d, "Intr") ? resolution / page.resolution : 1;
-          w = w0 * scale;
-          h = h0 * scale;
-        } else if (h === undefined) h = keepRatio ? (w * h0) / w0 : h0;
-        else if (w === undefined) w = keepRatio ? (h * w0) / h0 : w0;
-        w = Math.max(1, Math.round(w));
-        h = Math.max(1, Math.round(h));
+        const { width: w, height: h, resolution } = actionSize("image", d, page);
         need(host.pageFits(w, h));
         host.settleForResize();
         ops.resizeImage(w, h, resolution);
@@ -535,10 +597,8 @@
       return () => {
         needDoc();
         const page = doc();
-        const scale = Math.min(pixels(get(d, "Wdth"), page.width) / page.width, pixels(get(d, "Hght"), page.height) / page.height);
-        if (!(scale > 0) || (scale > 1 && get(d, "limit") && get(d, "limit").value)) return;
-        const w = Math.max(1, Math.round(page.width * scale));
-        const h = Math.max(1, Math.round(page.height * scale));
+        const { width: w, height: h, skip } = actionSize("fit", d, page);
+        if (skip) return;
         need(host.pageFits(w, h));
         host.settleForResize();
         ops.resizeImage(w, h, page.resolution);
@@ -550,15 +610,7 @@
       return () => {
         needDoc();
         const page = doc();
-        const relative = get(d, "Rltv") && get(d, "Rltv").value;
-        let w = get(d, "Wdth") ? pixels(get(d, "Wdth"), page.width) : relative ? 0 : page.width;
-        let h = get(d, "Hght") ? pixels(get(d, "Hght"), page.height) : relative ? 0 : page.height;
-        if (relative) {
-          w += page.width;
-          h += page.height;
-        }
-        w = Math.max(1, Math.round(w));
-        h = Math.max(1, Math.round(h));
+        const { width: w, height: h } = actionSize("canvas", d, page);
         const anchor = (v, low, high) => (!v ? 0.5 : same(v.value, low) ? 0 : same(v.value, high) ? 1 : 0.5);
         const color = get(d, "canvasExtensionColorType");
         const paint = !color ? hex(app.bg) : { FrgC: hex(app.fg), "Wht ": "#ffffff", Blck: "#000000", "Gry ": "#808080" }[ATN.charId(color.value) || color.value] || hex(app.bg);
@@ -583,9 +635,8 @@
       return () => {
         needDoc();
         const page = doc();
-        const side = (key, whole) => Math.round(pixels(get(box, key), whole));
         const kill = get(d, "Dlt ") ? get(d, "Dlt ").value !== false : true;
-        ops.crop(side("Left", page.width), side("Top ", page.height), side("Rght", page.width), side("Btom", page.height), undefined, kill);
+        ops.crop(...actionRect(box, page, true), undefined, kill);
       };
     },
     convertMode(item) {
@@ -749,8 +800,7 @@
           return () => {
             needDoc();
             const page = doc();
-            const side = (key, whole) => pixels(get(to, key), whole);
-            const box = [side("Left", page.width), side("Top ", page.height), side("Rght", page.width), side("Btom", page.height)];
+            const box = actionRect(to, page, false);
             if (same(to.classId, "Rctn")) ops.rectangle(...box, "new");
             else ops.ellipse(...box, "new");
           };
@@ -901,18 +951,7 @@
         needDoc();
         const page = doc();
         if (copy) ops.duplicateLayers();
-        const offset = get(d, "Ofst");
-        const skew = get(d, "Skew");
-        const deg = (v) => (v ? Number(v.value) : 0);
-        const done = host.applyTransform({
-          sx: get(d, "Wdth") ? Number(get(d, "Wdth").value) / 100 : 1,
-          sy: get(d, "Hght") ? Number(get(d, "Hght").value) / 100 : 1,
-          angle: deg(get(d, "Angl")),
-          kh: Math.tan((deg(skew && get(skew, "Hrzn")) * Math.PI) / 180),
-          kv: Math.tan((deg(skew && get(skew, "Vrtc")) * Math.PI) / 180),
-          dx: offset ? pixels(get(offset, "Hrzn"), page.width) || 0 : 0,
-          dy: offset ? pixels(get(offset, "Vrtc"), page.height) || 0 : 0,
-        });
+        const done = host.applyTransform(actionTransform(d, page, false));
         need(done, T("This layer has nothing to transform."));
       };
     },
@@ -927,18 +966,7 @@
       return async () => {
         needDoc();
         const page = doc();
-        const offset = get(d, "Ofst");
-        const skew = get(d, "Skew");
-        const deg = (v) => (v ? Number(v.value) : 0);
-        const done = await host.playPlaceFile(path, {
-          sx: get(d, "Wdth") ? Number(get(d, "Wdth").value) / 100 : undefined,
-          sy: get(d, "Hght") ? Number(get(d, "Hght").value) / 100 : undefined,
-          angle: deg(get(d, "Angl")),
-          kh: Math.tan((deg(skew && get(skew, "Hrzn")) * Math.PI) / 180),
-          kv: Math.tan((deg(skew && get(skew, "Vrtc")) * Math.PI) / 180),
-          dx: offset ? pixels(get(offset, "Hrzn"), page.width) || 0 : 0,
-          dy: offset ? pixels(get(offset, "Vrtc"), page.height) || 0 : 0,
-        });
+        const done = await host.playPlaceFile(path, actionTransform(d, page, true));
         const name = String(path).split(/[\\/]/).pop();
         need(done !== "no file", fill(T("The file “{name}” wasn't chosen."), { name }));
         // Said already, with the reason
@@ -1242,6 +1270,14 @@
   // left half done.
   const firstUnplayable = (action, from = 0, seen = new Set()) => {
     if (!action || seen.has(action)) return null;
+    if (!seen.size) {
+      const first = window.TypeRDesktop?.actionCheck?.(action, from, (item) => {
+        if (!item.enabled) return null;
+        if (!planOf(item)) return harmless(item) ? null : false;
+        return isStudio(item) ? null : calledBy(item)?.find();
+      });
+      if (first !== undefined) return first;
+    }
     seen.add(action);
     for (const item of action.items.slice(from)) {
       if (!item.enabled) continue;
@@ -1275,69 +1311,100 @@
 
   // Playback Options' pace: before each step but the first, a second, and the Pause's seconds.
   // Played on several pages, or by Batch Save, an action plays at once.
-  const pace = async (run) => {
-    if (run.many || playback.performance === "accelerated") return;
-    if (!run.pace.started) {
-      run.pace.started = true;
-      return;
+  const pace = async (run, delay) => {
+    if (delay === undefined) {
+      if (run.many || playback.performance === "accelerated") return;
+      if (!run.pace.started) {
+        run.pace.started = true;
+        return;
+      }
+      delay = 1000 + (playback.performance === "pause" ? playback.pause * 1000 : 0);
     }
-    const until = Date.now() + 1000 + (playback.performance === "pause" ? playback.pause * 1000 : 0);
+    const until = Date.now() + delay;
     while (Date.now() < until) {
       if (run.cancelled()) throw new Stopped();
       await new Promise((done) => setTimeout(done, Math.min(100, until - Date.now())));
     }
   };
 
-  // The steps of an action, one after the other, each a step of the page's history. Throws
-  // Stopped when the user stops it.
-  const playSteps = async (action, run) => {
-    for (const item of action.items) {
+  function* enabledSteps(items, run) {
+    for (const item of items) {
       if (run.cancelled()) throw new Stopped();
       if (!item.enabled) {
         run.summary.disabled++;
         continue;
       }
-      const label = stepTitle(item);
       const plan = planOf(item);
       if (!plan) {
         if (harmless(item)) continue;
         throw new Unplayable(item);
       }
-      await pace(run);
-      if (run.doc && app.doc !== run.doc) {
-        if (!app.docs.includes(run.doc)) throw new StepError(T("The page was closed."));
-        A.switchDoc(run.doc);
+      yield { item, plan };
+    }
+  }
+
+  // Commands can change the active document and the next step's units.
+  // Resolve each command only after its predecessor has finished.
+  const playSteps = async (action, run) => {
+    const player = window.TypeRDesktop?.actionSequence?.(action.items, run, playback, MAX_DEPTH, planOf, harmless, Stopped, Unplayable);
+    try {
+      for (const { item, plan, delay } of player || enabledSteps(action.items, run)) {
+        const label = stepTitle(item);
+        if (delay !== 0) await pace(run, delay);
+        if (run.doc && app.doc !== run.doc) {
+          if (!app.docs.includes(run.doc)) throw new StepError(T("The page was closed."));
+          A.switchDoc(run.doc);
+        }
+        try {
+          await plan(item, run);
+          run.summary.played++;
+        } catch (error) {
+          if (error instanceof Stopped || error instanceof Unplayable) throw error;
+          const why = (error && error.message) || "";
+          if (!(error instanceof StepError)) console.warn("TypeR web: an action's step failed", error);
+          const message = fill(T("The command “{step}” is not currently available."), { step: label }) + (why ? ` ${why}` : "");
+          if (run.many) throw new StepError(message);
+          // As in Photoshop: Continue goes on with the next step, Stop ends the action
+          const goOn = await ask(T("Actions"), message, T("Continue"), T("Stop"));
+          run.summary.errors.push(message);
+          if (!goOn) throw new Stopped();
+        }
+        if (!player || player.paint(item)) {
+          await host.nextPaint();
+          player?.shown();
+        }
       }
-      try {
-        await plan(item, run);
-        run.summary.played++;
-      } catch (error) {
-        if (error instanceof Stopped || error instanceof Unplayable) throw error;
-        const why = (error && error.message) || "";
-        if (!(error instanceof StepError)) console.warn("TypeR web: an action's step failed", error);
-        const message = fill(T("The command “{step}” is not currently available."), { step: label }) + (why ? ` ${why}` : "");
-        if (run.many) throw new StepError(message);
-        // As in Photoshop: Continue goes on with the next step, Stop ends the action
-        const goOn = await ask(T("Actions"), message, T("Continue"), T("Stop"));
-        run.summary.errors.push(message);
-        if (!goOn) throw new Stopped();
-      }
-      await host.nextPaint();
+      if (!run.depth && player?.dirty()) await host.nextPaint();
+    } finally {
+      player?.close();
     }
   };
 
   // Playback Options' single state of history: where each open page's history stood, and,
   // once played, what the action made on each as one state named after it (on a page it
   // opened, all but its first state)
-  const historyMarks = () => new Map(app.docs.map((d) => [d, d.history[d.historyIndex].id]));
+  // Keep the existing entries by reference, not a second copy of their pixels.
+  // An action may itself use Undo and Redo, so it needs normal history until it ends.
+  const historyMark = (doc) => {
+    if (!playback.single) return null;
+    if (doc === app.doc) ops.sealHistory(doc);
+    return doc.history.slice(0, doc.historyIndex + 1);
+  };
+  const historyMarks = (only) => playback.single &&
+    new Map(app.docs.map((doc) => [doc, only && only !== doc ? null : historyMark(doc)]));
   const groupHistory = (marks, action, only) => {
     if (!playback.single) return;
     const name = fill(T("Action: {name}"), { name: ATN.displayName(action.name) });
-    app.docs.forEach((d) => {
+    // A history event refreshes the front page. Group it first, before any
+    // other page can trigger a refresh with its intermediate steps.
+    const group = (d) => {
       if (only && d !== only && marks.has(d)) return;
-      const from = marks.has(d) ? marks.get(d) : d.history[0] && d.history[0].id;
-      if (from) ops.groupHistory(d, from, name);
-    });
+      const prefix = marks.get(d) || [d.openStep || d.history[0]];
+      const from = prefix[prefix.length - 1]?.id;
+      if (from && from !== d.history[d.historyIndex]?.id) ops.groupHistory(d, from, name, prefix);
+    };
+    if (app.doc) group(app.doc);
+    for (const d of app.docs) if (d !== app.doc) group(d);
   };
 
   const newSummary = () => ({ played: 0, disabled: 0, errors: [] });
@@ -1426,7 +1493,7 @@
         A.switchDoc(page);
         run.doc = page;
         await host.nextPaint();
-        const marks = historyMarks();
+        const marks = historyMarks(page);
         try {
           await playSteps(action, run);
           report.done++;
@@ -1460,14 +1527,14 @@
   const playForBatch = async (action, page) => {
     const run = { action, many: true, depth: 0, stop: false, doc: page, pace: { started: false }, summary: newSummary(), cancelled: () => false };
     if (app.doc !== page) A.switchDoc(page);
-    const from = page.history[page.historyIndex].id;
+    const prefix = historyMark(page);
     try {
       await playSteps(action, run);
       return { error: null, summary: run.summary };
     } catch (error) {
       return { error: error.message || String(error), summary: run.summary };
     } finally {
-      if (playback.single) ops.groupHistory(page, from, fill(T("Action: {name}"), { name: ATN.displayName(action.name) }));
+      if (prefix) ops.groupHistory(page, prefix[prefix.length - 1].id, fill(T("Action: {name}"), { name: ATN.displayName(action.name) }), prefix);
     }
   };
 
@@ -1898,8 +1965,8 @@
     });
     return added;
   };
-  const loadBytes = (bytes, name) => {
-    const file = ATN.parse(bytes);
+  const loadBytes = (bytes, name) => loadParsed(ATN.parse(bytes));
+  const loadParsed = (file) => {
     const added = addFile(file);
     if (added[0]) selection = { set: added[0], action: null, step: null };
     changed();
@@ -1907,7 +1974,8 @@
   };
   const loadFile = async (file) => {
     try {
-      const added = loadBytes(new Uint8Array(await file.arrayBuffer()), file.name);
+      const parsed = await window.TypeRDesktop?.readPreset?.("atn", file).catch(() => null);
+      const added = parsed ? loadParsed(parsed) : loadBytes(new Uint8Array(await file.arrayBuffer()), file.name);
       const count = added.reduce((total, set) => total + set.actions.length, 0);
       A.toast(fill(T("Loaded {name}: {count} actions."), { name: added.map((set) => ATN.displayName(set.name)).join(", "), count }));
       if (window.TypeRWorkspace && !window.TypeRWorkspace.isVisible("actions")) window.TypeRWorkspace.setVisible("actions", true);
@@ -1931,7 +1999,8 @@
   const saveSet = async (set) => {
     if (!set) return;
     const name = `${ATN.displayName(set.name).replace(/[\\/:*?"<>|]+/g, "-") || "Actions"}.atn`;
-    const blob = new Blob([atnBytes(set)], { type: "application/octet-stream" });
+    const encoded = await window.TypeRDesktop?.writePreset?.("atn", fileOfSet(set)).catch(() => null);
+    const blob = new Blob([encoded || atnBytes(set)], { type: "application/octet-stream" });
     try {
       if (window.showSaveFilePicker) {
         const handle = await window.showSaveFilePicker({ suggestedName: name, types: [{ description: T("Photoshop Actions"), accept: { "application/octet-stream": [".atn"] } }] });

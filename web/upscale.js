@@ -24,6 +24,7 @@ window.TypeRUpscale = (T, keys) => {
     return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(n => String(n).padStart(2, "0")).join(":");
   };
   const pages = [];
+  const source = (handle) => window.TypeRDesktop.openSource?.(handle) || handle.getFile();
   let info, output, worker, controller, installing, subfolder;
   const header = el(dlg, "header");
   el(header, "strong", "UpscaleR");
@@ -36,7 +37,7 @@ window.TypeRUpscale = (T, keys) => {
     const folder = await showDirectoryPicker({ id: "upscale-input", mode: "readwrite" });
     const files = [];
     for await (const entry of folder.values()) {
-      if (entry.kind === "file" && supported(entry)) files.push(await entry.getFile());
+      if (entry.kind === "file" && supported(entry)) files.push(await source(entry));
     }
     if (!output) { output = folder; subfolder = true; }
     await add(files);
@@ -45,7 +46,7 @@ window.TypeRUpscale = (T, keys) => {
     const picked = await showOpenFilePicker({ multiple: true, id: "upscale-pages", types: [{
       description: "PNG · JPEG · WebP", accept: { "image/png": [".png"], "image/jpeg": [".jpg", ".jpeg"], "image/webp": [".webp"] },
     }] });
-    await add(await Promise.all(picked.map(h => h.getFile())));
+    await add(await Promise.all(picked.map(source)));
   }));
   const clear = button(tools, "Clear", () => {
     pages.length = 0;
@@ -217,7 +218,7 @@ window.TypeRUpscale = (T, keys) => {
   message.setAttribute("role", "status");
   const stop = button(bottom, "Stop", () => {
     controller?.abort();
-    if (installing || useCuda || useTorch) api.cancel();
+    if (installing || useCuda || useTorch || api.saveCanvas) api.cancel();
     stop.disabled = true;
   });
   const start = button(bottom, "Upscale", () => work(run));
@@ -368,10 +369,20 @@ window.TypeRUpscale = (T, keys) => {
     }
     message.textContent = T("Downloaded");
   }
-  function call(data, onTile) {
+  async function call(data, onTile) {
     const { signal } = controller;
     signal.throwIfAborted();
-    worker ||= new Worker("upscale-worker.js");
+    if (data.file && api.encodeCanvas) {
+      // Defer reading each scan until needed. Use the same colour and
+      // alpha samples as the editor, including grayscale PNGs on macOS.
+      const desktop = window.TypeRDesktop;
+      const decoded = await desktop.readPicture?.(data.file);
+      signal.throwIfAborted();
+      if (decoded) data = { ...data, file: null, frame: { width: decoded.width, height: decoded.height, pixels: decoded.image.data } };
+      else if (data.file.metadataOnly) data = { ...data, file: await desktop.sourceBlob(data.file) };
+      signal.throwIfAborted();
+    }
+    worker ||= window.TypeRDesktop.createUpscaleWorker?.() || new Worker("upscale-worker.js");
     return new Promise((resolve, reject) => {
       const cancel = () => reject(signal.reason);
       signal.addEventListener("abort", cancel, { once: true });
@@ -392,7 +403,7 @@ window.TypeRUpscale = (T, keys) => {
         } else if (data.done) onTile(data);
         else finish(data.error, data.value);
       };
-      worker.postMessage(data, [data.model, data.runtime, data.wasm].filter(Boolean).map(bytes => bytes.buffer));
+      worker.postMessage(data, [data.model, data.runtime, data.wasm, data.frame?.pixels].filter(Boolean).map(bytes => bytes.buffer));
     });
   }
   async function add(files) {
@@ -450,6 +461,11 @@ window.TypeRUpscale = (T, keys) => {
   async function save(dir, file, blob) {
     const base = outputStem(file) + " ×" + outputFactor();
     let name = base + ".png";
+    if (blob.pixels && dir.id && api.saveCanvas) {
+      controller.signal.throwIfAborted();
+      return api.saveCanvas(dir.id, name, blob);
+    }
+    if (blob.pixels) blob = await api.encodeCanvas(blob, controller.signal);
     if (dir.id && api.savePng) {
       const bytes = new Uint8Array(await blob.arrayBuffer());
       controller.signal.throwIfAborted();
@@ -561,7 +577,8 @@ window.TypeRUpscale = (T, keys) => {
           loadingModel = page.label;
           await prepare(selected?.id || page.key);
           begin = performance.now();
-          return call({ file: page.file, target: outputFactor(), mono: !selected && page.key !== "color" }, onTile);
+          return call({ file: page.file, target: outputFactor(), mono: !selected && page.key !== "color",
+            rawOutput: Boolean(api.encodeCanvas) }, onTile);
         };
         let blob;
         for (;;) {
@@ -580,7 +597,7 @@ window.TypeRUpscale = (T, keys) => {
           }
         }
         try { localStorage.setItem(rateKey(page), String(rates[type])); } catch {}
-        blob = await window.TypeRPhotoshop.optimizeImage(blob, controller.signal);
+        if (!blob.pixels) blob = await window.TypeRPhotoshop.optimizeImage(blob, controller.signal);
         controller.signal.throwIfAborted();
         page.saved = await save(dir, page.file, blob);
         page.state.textContent = page.state.title = "✓ " + page.saved;

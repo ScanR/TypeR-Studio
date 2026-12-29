@@ -126,6 +126,8 @@
     const now = new Date();
     const time = (now.getHours() << 11) | (now.getMinutes() << 5) | Math.floor(now.getSeconds() / 2);
     const day = (Math.max(now.getFullYear() - 1980, 0) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+    const packed = await globalThis.TypeRDesktop?.writePackage?.(entries, comment, time, day);
+    if (packed) return packed;
     for (const entry of entries) {
       if (entry.raw) {
         const header = entry.central.slice();
@@ -180,6 +182,8 @@
   // { json: [{ name, text }], fonts: [{ name, buffer }] }
   const readArchive = async (file) => {
     if (/\.json$/i.test(file.name)) return { json: [{ name: file.name, text: await file.text() }], fonts: [] };
+    const native = await globalThis.TypeRDesktop?.readPackage?.(file, "kit");
+    if (native) return native;
     const zip = zipEntries(await file.arrayBuffer());
     const json = [];
     const fonts = [];

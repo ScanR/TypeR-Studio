@@ -477,16 +477,19 @@
     if (!take) return [];
     const doc = app.doc;
     const edges = [0].concat(gaps, [model.chars.length]);
+    const measure = window.TypeRDesktop?.layout && PS.lineMeter?.(model.chars, doc);
     const widthOf = (a, b) => {
       let end = edges[b];
       if (model.chars[end - 1] && model.chars[end - 1].ch === " ") end--;
-      return PS.lineWidth(model.chars.slice(edges[a], end), doc);
+      return measure ? measure(edges[a], end) : PS.lineWidth(model.chars.slice(edges[a], end), doc);
     };
     const whole = widthOf(0, edges.length - 1);
     const count_ = take + 1;
     const profile = Array.from({ length: count_ }, (_, i) => 0.85 + 0.3 * Math.sin((Math.PI * (i + 0.5)) / count_));
     const sum = profile.reduce((a, b) => a + b, 0);
     const targets = profile.map((value) => (whole * value) / sum);
+    const native = window.TypeRDesktop?.layout?.balance(edges, targets, widthOf);
+    if (native) return native;
     const memo = new Map();
     const solve = (line, from) => {
       const key = line * 10000 + from;
@@ -807,7 +810,12 @@
   root.addEventListener("pointerleave", () => {
     if (!drag) fitLines();
   });
-  new ResizeObserver(fitLines).observe(lines);
+  // Fitting the text can resize the row itself (when the panel reopens,
+  // for example). Apply the new size outside the observer's layout pass.
+  let fitFrame = 0;
+  new ResizeObserver(() => {
+    if (!fitFrame) fitFrame = requestAnimationFrame(() => { fitFrame = 0; fitLines(); });
+  }).observe(lines);
 
   const languageSelect = $("breaks-language");
   ["auto"].concat(Hyphenation.LANGUAGES).forEach((code) => {

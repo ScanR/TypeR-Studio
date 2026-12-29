@@ -299,11 +299,14 @@
   const panelScript = (script, callback) => {
     if (!/^(openFile|scanPsdFonts)\(/.test(script)) return photoshop.evalScript(script, callback, true);
     const generation = pageGeneration;
-    // On restore the panel asks for page one before it has parsed the saved line.
-    // Only the last page requested while the folder loads should move the script.
     const open = script.startsWith("openFile(") ? ++latestOpen : 0;
+    // On restore the panel asks for the first image until it has parsed the
+    // saved line. Remember that at request time. By the time the folder is
+    // ready the lines can already exist but their effect has not run yet.
+    const state = open && scriptStore?.getState();
+    const placeholder = state && state.text && state.currentLineIndex > 0 && !state.lines?.length;
     const run = () => {
-      if (generation !== pageGeneration || (open && open !== latestOpen)) {
+      if (placeholder || generation !== pageGeneration || (open && open !== latestOpen)) {
         callback(JSON.stringify({ ok: false, superseded: true }));
         return;
       }

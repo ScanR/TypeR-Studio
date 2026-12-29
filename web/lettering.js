@@ -67,8 +67,11 @@ window.TypeRLettering = function (host) {
     if (line?.rawText === ref.raw) return ref.at;
     let lookup = indexes.get(state.lines);
     if (!lookup) {
-      lookup = new Map();
-      state.lines.forEach((v,i) => { if (usable(v)) lookup.set(v.rawText,lookup.has(v.rawText) ? -1 : i); });
+      lookup = window.TypeRDesktop?.exactRows?.(state.lines);
+      if (!lookup) {
+        lookup = new Map();
+        state.lines.forEach((v,i) => { if (usable(v)) lookup.set(v.rawText,lookup.has(v.rawText) ? -1 : i); });
+      }
       indexes.set(state.lines,lookup);
     }
     return lookup.get(ref.raw) ?? -1;
@@ -77,6 +80,15 @@ window.TypeRLettering = function (host) {
     const state = script();
     if (!state) return;
     let at = state.currentLineIndex, lookup;
+    // A single, correctly placed paste is a direct comparison. On a
+    // batch share the same index, keeping explicit row numbers binding.
+    if (layers.length > 1 && window.TypeRDesktop?.linkPastes) {
+      const bound = window.TypeRDesktop.linkPastes(state.lines,at,layers.map(l=>l.source || textOf(l)),indexes);
+      if (bound) {
+        layers.forEach((l,i)=>{ if (bound[i]>=0) l.scriptLine = link(state,bound[i],l); });
+        return;
+      }
+    }
     layers.forEach((l,i)=>{
       const stored = indexes?.[i];
       if (Number.isInteger(stored)) at = stored;
@@ -84,15 +96,19 @@ window.TypeRLettering = function (host) {
       const words = clean(l.source || textOf(l)), line = lineOf(state,at);
       let match = words && usable(line) && clean(line.text)===words ? at : -1;
       if (match<0 && words && !Number.isInteger(stored)) {
-        if (!lookup) {
-          lookup = new Map();
-          state.lines?.forEach((v,j)=>{
-            if (!usable(v)) return;
-            const key = clean(v.text);
-            lookup.set(key,lookup.has(key) ? -1 : j);
-          });
+        const native = window.TypeRDesktop?.scriptMatch?.(state.lines,words,1);
+        if (native !== undefined) match = native;
+        else {
+          if (!lookup) {
+            lookup = new Map();
+            state.lines?.forEach((v,j)=>{
+              if (!usable(v)) return;
+              const key = clean(v.text);
+              lookup.set(key,lookup.has(key) ? -1 : j);
+            });
+          }
+          match = lookup.get(words) ?? -1;
         }
-        match = lookup.get(words) ?? -1;
       }
       if (match>=0) l.scriptLine = link(state,match,l);
       at++;
@@ -120,8 +136,13 @@ window.TypeRLettering = function (host) {
     if (!lines.length && !layer.scriptLine) return toast(T("Script")+" · "+T("Nothing found."));
     let selected = indexOf(state,layer.scriptLine);
     if (selected < 0 && lines.length) {
-      const match = lines.filter(([i])=>clean(lineOf(state,+i).text) === clean(textOf(layer)));
-      if (match.length===1) selected = +match[0][0];
+      const words = clean(textOf(layer));
+      const native = window.TypeRDesktop?.scriptMatch?.(state.lines,words,1);
+      if (native !== undefined) selected = native;
+      else {
+        const match = lines.filter(([i])=>clean(lineOf(state,+i).text) === words);
+        if (match.length===1) selected = +match[0][0];
+      }
     }
     const fields = lines.length ? [choice("line","Script",lines,selected >= 0 ? String(selected) : usable(lineOf(state,state.currentLineIndex)) ? String(state.currentLineIndex) : lines[0][0])] : [];
     if (layer.scriptLine) fields.push(check("unlink","Unlink",!lines.length));
@@ -134,7 +155,8 @@ window.TypeRLettering = function (host) {
   function candidate(l,state,doc) {
     if (!l.scriptLine || !writable(l) || ops.splitTextRefusal(l,doc)) return;
     const ref = l.scriptLine;
-    if (ref.tab !== tabOf(state) || indexOf(state,ref) >= 0 || indexes.get(state.lines)?.has(ref.raw)) return;
+    // A repeated row is ambiguous (-2 in the native index), never missing.
+    if (ref.tab !== tabOf(state) || indexOf(state,ref) !== -1 || indexes.get(state.lines)?.has(ref.raw)) return;
     const at = ref.at, line = lineOf(state,at);
     if (!usable(line) || line.rawText === l.scriptLine.raw) return;
     const after = line.text.replace(/\r?\n/g,"\r");
@@ -144,19 +166,25 @@ window.TypeRLettering = function (host) {
   // words so an unchanged italic or bold run keeps its range.
   function revised(layer,doc,value,box) {
     const before = textOf(layer), lt = layer.params.layerText;
+    const wrap = text=>{
+      const vertical = lt.orientation === "vertical";
+      return PS.wrapWords(text,lt.textStyleRange[0].textStyle,Math.max(1,vertical ? box.height : box.width),doc.resolution,null,vertical).join("\r");
+    };
+    const native = window.TypeRDesktop?.reviseText?.(lt,value,wrap);
+    if (native !== undefined) return native ? host.withText(layer,native) : {...layer};
     const old = [...before.matchAll(/\S+/gu)], words = value.match(/\S+/gu) || [];
     if (!value.includes("\r") && old.length <= 256 && old.length === words.length && !/-\r/.test(before)) {
-      let next = layer;
-      for (let i=words.length-1;i>=0;i--) {
+      const hits = [], changes = [];
+      for (let i=0;i<words.length;i++) {
         if (words[i] === old[i][0]) continue;
         const start = old[i].index;
-        next = host.replaced(next,[{start,end:start+old[i][0].length}],words[i]);
+        hits.push({start,end:start+old[i][0].length});
+        changes.push(words[i]);
       }
-      return {...next};
+      return hits.length ? host.replaced(layer,hits,changes) : {...layer};
     }
     if (before.includes("\r") && !value.includes("\r") && !lt.textShape?.[0]?.box) {
-      const vertical = lt.orientation === "vertical";
-      value = PS.wrapWords(value,lt.textStyleRange[0].textStyle,Math.max(1,vertical ? box.height : box.width),doc.resolution,null,vertical).join("\r");
+      value = wrap(value);
     }
     let start=0, tail=0;
     const n = Math.min(before.length,value.length);
@@ -227,8 +255,9 @@ window.TypeRLettering = function (host) {
       // An existing PSD may have no links yet. Only offer the selected
       // text, and only if its wording identifies a single script line.
       const original = wording(line.text);
-      if (doc.state.activeIds.length!==1 || layer.scriptLine || wording(textOf(layer))!==original ||
-          state.lines.some((l,i)=>i!==at && usable(l) && wording(l.text)===original)) return;
+      if (doc.state.activeIds.length!==1 || layer.scriptLine || wording(textOf(layer))!==original) return;
+      const native = window.TypeRDesktop?.scriptMatch?.(state.lines,line.text,2);
+      if (native !== undefined ? native !== at : state.lines.some((l,i)=>i!==at && usable(l) && wording(l.text)===original)) return;
     }
     return {doc,layer,field,at,start,suffix:value.slice(end),tab:tabOf(state),original:line.text};
   }
@@ -495,17 +524,32 @@ window.TypeRLettering = function (host) {
     try {
       if (!doc) {
         host.working(item.name);
-        const file = await host.chapterFile(item.page);
-        if (/\.ps[db]$/i.test(item.name)) {
-          try { made = await host.readPage(file); } catch { /* decode without Flow */ }
+        const psd = /\.ps[db]$/i.test(item.name);
+        // Flow can ask the desktop for just the composite and notes.
+        // Other readers still receive a real File for the worker.
+        const direct = psd && item.page?.handle && window.TypeRDesktop?.pagePreview;
+        const file = direct ? null : await host.chapterFile(item.page);
+        if (psd) {
+          try { made = await host.readPage(file,item.page); } catch { /* decode without Flow */ }
         }
-        if (!made?.bitmap) doc = await ops.readDetached(file,item.name);
+        if (made?.bitmap || made?.paint) {
+          if (direct) item.page.missing = false;
+        } else {
+          const source = file || made?.source || await host.chapterFile(item.page,true);
+          doc = await ops.readDetached(source,item.name);
+        }
       }
       const {width,height} = doc || made;
       const scale = Math.min(1,1500/width,12000/height);
       image = PS.newCanvas(Math.max(1,Math.round(width*scale)),Math.max(1,Math.round(height*scale)));
-      const ctx = image.getContext("2d");
+      const ctx = image.getContext("2d",made?.paint && scale===1 ? {willReadFrequently:true} : undefined);
       let source = made?.bitmap;
+      if (made?.paint) {
+        const w = made.paintWidth || width, h = made.paintHeight || height;
+        full = image.width === w && image.height === h ? image : PS.newCanvas(w,h);
+        made.paint(full.getContext("2d"));
+        source = full;
+      }
       if (!source && doc===app.doc && host.composed(doc)) source = host.canvas();
       if (!source) {
         full = scale === 1 ? image : PS.newCanvas(width,height);
@@ -627,7 +671,7 @@ window.TypeRLettering = function (host) {
             if (!item.page || !/\.ps[db]$/i.test(item.name)) {
               loading=false; noteAt(x,y); return;
             }
-            file = await host.chapterFile(item.page);
+            file = await host.chapterFile(item.page,true);
             doc = temp = await ops.readDetached(file,item.name);
           }
           if (!paper.isConnected) return;

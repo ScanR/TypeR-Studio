@@ -443,9 +443,15 @@
       groups: groups.filter((group) => kept.has(group.id)).map(({ id, name, parent }) => ({ id, name, parent: kept.has(parent) ? parent : undefined })),
     }, null, 1);
   };
-  const aslOf = (list) => {
+  const aslParts = (list) => {
     const { order, hierarchy } = fileOrder(list);
-    return ASL.write(order.map((style) => ({ name: style.name, id: ASL.newId(), style: ASL.toStyle(style) })), hierarchy);
+    return [order.map((style) => ({ name: style.name, id: ASL.newId(), style: ASL.toStyle(style) })), hierarchy];
+  };
+  const aslOf = (list) => ASL.write(...aslParts(list));
+  const saveAsl = async (list) => {
+    const parts = aslParts(list);
+    const data = await window.TypeRDesktop?.writePreset?.("asl", ASL.descriptors(...parts)).catch(() => null);
+    return data || ASL.write(...parts);
   };
   // Photoshop's list of groups as groups of TypeR's, ids of this file only, and which group
   // each style of the file (by its place) is in
@@ -466,9 +472,9 @@
   };
 
   // An .asl's styles as TypeR's, and what was left out: { label: count }
-  const fromAsl = (bytes) => {
+  const fromAsl = (bytes) => importAsl(ASL.parse(bytes));
+  const importAsl = ({ styles: read, hierarchy }) => {
     const PSD = window.TypeRPSD;
-    const { styles: read, hierarchy } = ASL.parse(bytes);
     const { groups: fileGroups, groupAt } = groupsOfHierarchy(hierarchy);
     const leftOut = {};
     const out = [];
@@ -537,9 +543,14 @@
   // Reads a file of styles (.json or .asl) into the panel, and says what came in
   const loadFile = async (file) => {
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const isAsl = /\.asl$/i.test(file.name) || String.fromCharCode(...bytes.subarray(2, 6)) === "8BSL";
-      const read = isAsl ? fromAsl(bytes) : fromJson(new TextDecoder().decode(bytes));
+      let read;
+      const native = /\.asl$/i.test(file.name) && await window.TypeRDesktop?.readPreset?.("asl", file).catch(() => null);
+      if (native) read = importAsl(ASL.fromDescriptors(native));
+      else {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const isAsl = /\.asl$/i.test(file.name) || String.fromCharCode(...bytes.subarray(2, 6)) === "8BSL";
+        read = isAsl ? fromAsl(bytes) : fromJson(new TextDecoder().decode(bytes));
+      }
       // A file without groups comes in as one, of its name, as Photoshop loads one
       let fileGroups = read.groups;
       if (!fileGroups.length && read.styles.length) {
@@ -611,7 +622,7 @@
     if (!values) return;
     const list = values.which === "chosen" && chosen ? [chosen] : values.which === "group" && ofGroup.length ? ofGroup : styles.slice();
     const base = (list.length === 1 ? list[0].name : values.which === "group" && group ? group.name : T("TypeR Styles")).replace(/[\\/:*?"<>|]+/g, "-") || "Styles";
-    if (values.format === "asl") await saveBlob(new Blob([aslOf(list)], { type: "application/octet-stream" }), `${base}.asl`, T("Photoshop Styles"), { "application/octet-stream": [".asl"] });
+    if (values.format === "asl") await saveBlob(new Blob([await saveAsl(list)], { type: "application/octet-stream" }), `${base}.asl`, T("Photoshop Styles"), { "application/octet-stream": [".asl"] });
     else await saveBlob(new Blob([jsonOf(list)], { type: "application/json" }), `${base}.styles.json`, T("TypeR Styles"), { "application/json": [".json"] });
   };
 

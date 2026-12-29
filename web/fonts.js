@@ -168,8 +168,10 @@
     const load = async () => {
       const windowsFile = installedData.get(ps)?.windowsFile;
       let descriptors = instanceSettings(ps, known?.style || style, windowsFile);
-      let src = windowsFile || local;
+      const instance = (bytes, settings) => window.TypeRDesktop?.instanceFont?.(bytes, settings?.variationSettings);
+      let src = (windowsFile && await instance(windowsFile, descriptors)) || windowsFile || local;
       let face;
+      let inkBytes;
       try {
         face = await new FontFace(css, src, descriptors).load();
       } catch (error) {
@@ -180,6 +182,7 @@
         src = await bytesOf({ source: "local", postScriptName: ps });
         if (!src) throw error;
         descriptors = instanceSettings(ps, known?.style || style, src);
+        src = await instance(src, descriptors) || src;
         face = await new FontFace(css, src, descriptors).load();
         // Registration can change while the file itself stays untouched.
         const entry = installedData.get(ps);
@@ -189,19 +192,37 @@
       // A face available only by local() may also have a readable file
       // once the user has granted font access. A cached list alone is
       // insufficient and must not delay the first paint.
-      if (src === local && installedData.get(ps)?.blob) {
+      if (src === local && window.TypeRDesktop?.preferFontFile && !installedData.get(ps)?.blob && pendingList) await pendingList;
+      if (src === local && installedData.get(ps)?.blob && window.TypeRDesktop?.systemFont) {
+        const program = window.TypeRDesktop.systemFont(installedData.get(ps));
+        if (program) inkBytes = await program;
+      }
+      if (!inkBytes && src === local && installedData.get(ps)?.blob) {
         const bytes = await bytesOf({ source: "local", postScriptName: ps }).catch(() => null);
         const exact = instanceSettings(ps, known?.style || style, bytes);
-        if (exact.variationSettings && exact.variationSettings !== descriptors.variationSettings) {
+        const pinned = await instance(bytes, exact);
+        inkBytes = pinned || bytes;
+        if (!pinned && window.TypeRDesktop?.preferFontFile?.(bytes, installedData.get(ps))) {
+          try {
+            face = await new FontFace(css, bytes, descriptors).load();
+            src = bytes;
+          } catch { /* The locally registered face remains a valid fallback. */ }
+        }
+        if (pinned) {
+          descriptors = exact;
+          src = pinned;
+          face = await new FontFace(css, src, descriptors).load();
+        } else if (exact.variationSettings && exact.variationSettings !== descriptors.variationSettings) {
           face.variationSettings = exact.variationSettings;
           descriptors = exact;
         }
       }
+      const ink = window.TypeRDesktop?.fontInk?.(inkBytes || src);
       const listed = fonts.get(ps);
       if (listed?.ready) return true;
       document.fonts.add(face);
       const named = realName(family, ps);
-      put(ps, Object.assign({ name: fullName || ps, postScriptName: ps, family: named ? family : ps, style: (named && style) || "Regular", guessed: !named && !listed, source: "local", weight: 400, italic: false }, listed, { css, src, descriptors, ready: true }));
+      put(ps, Object.assign({ name: fullName || ps, postScriptName: ps, family: named ? family : ps, style: (named && style) || "Regular", guessed: !named && !listed, source: "local", weight: 400, italic: false }, listed, { css, src, descriptors, ink, ready: true }));
       missing.delete(ps);
       localFailures.delete(ps);
       return true;
@@ -393,13 +414,17 @@
   //   fonts that ship with the page (none has the feature) go without.
   // Until a twin is there, the font itself is used, and the page is drawn again after.
   const twins = new Map(); // a twin's CSS name -> true once it is there, null while it loads, false if it can't
+  const pendingTwins = new Map();
+  const twinName = (font, suffix) => (font.source === "builtin" ? font.file : font.css) + "--" + suffix;
   const sourceOf = (font) => {
     if (font.source === "builtin") return `url("../assets/fonts/${font.file}.woff2")`;
     if (font.source === "file") return font.url ? `url(${quote(font.url)})` : null;
     return font.src || null;
   };
   const twinOf = (font, suffix, source, features) => {
-    const css = `${font.css}--${suffix}`;
+    // Built-in faces share a CSS family, but each features variant only
+    // loads one file. Keep its weight and slant tied to that face.
+    const css = twinName(font, suffix);
     if (twins.has(css)) return twins.get(css) ? css : null;
     if (typeof source === "function") source = source();
     if (!source) {
@@ -413,7 +438,7 @@
     const face = new FontFace(css, source, descriptors);
     const entry = installedData.get(font.postScriptName);
     if (entry?.recovered && font.source === "local") (entry.variants ||= new Map()).set(css, face);
-    face.load().then(() => {
+    const loading = face.load().then(() => {
       if (entry?.revoked) return;
       document.fonts.add(face);
       twins.set(css, true);
@@ -423,6 +448,9 @@
       console.warn("TypeR web: could not make a font's twin", css, error);
       twins.set(css, false);
     });
+    pendingTwins.set(css, loading);
+    const settled = () => { if (pendingTwins.get(css) === loading) pendingTwins.delete(css); };
+    loading.then(settled, settled);
     return null;
   };
 
@@ -483,6 +511,8 @@
   // in calt. Tracking suppresses both in the browser. Retag only the
   // features enabled on this run, keeping their lookup order intact.
   const readAlternates = (buffer) => {
+    const features = window.TypeRDesktop?.fontFeatures?.(buffer);
+    if (features) return features;
     const data = new DataView(buffer);
     const tag = (at) => String.fromCharCode(data.getUint8(at), data.getUint8(at + 1), data.getUint8(at + 2), data.getUint8(at + 3));
     const count = data.getUint16(4);
@@ -528,11 +558,14 @@
   const NO_ALTERNATES = { calt: false, kept: null };
   const alternates = new Map(); // PostScript name -> what readAlternates found, null while the file is read
   // undefined when the font's file can't be read here
+  // System-only outlines can still provide their OpenType tables to
+  // the editor. Keep bytesOf for operations that need the original file.
+  const tableBytesOf = (font) => window.TypeRDesktop?.systemTables?.(font) || bytesOf(font);
   const alternatesOf = (font) => {
     if (font.source === "builtin") return NO_ALTERNATES;
     const ps = font.postScriptName;
     if (alternates.has(ps)) return alternates.get(ps);
-    const bytes = bytesOf(font);
+    const bytes = tableBytesOf(font);
     if (!bytes) return undefined;
     alternates.set(ps, null);
     bytes.then(readAlternates).catch((error) => {
@@ -572,9 +605,23 @@
 
   const isMissing = (ps) => Boolean(ps) && missing.has(ps) && !(fonts.get(ps) && fonts.get(ps).ready) && !sameFont(ps);
 
-  const ready = (names) => Promise.all(Array.from(new Set(names)).filter(Boolean).map((ps) => ensure(ps)));
+  const ready = (names, layers) => {
+    const loading = Promise.all(Array.from(new Set(names)).filter(Boolean).map((ps) => ensure(ps)));
+    if (!layers || !window.TypeRDesktop?.prepareType) return loading;
+    return loading.then(async (result) => {
+      await window.TypeRDesktop.prepareType(layers, (font) => {
+        verticalOf(font);
+        return pendingTwins.get(twinName(font, "vert"));
+      });
+      return result;
+    });
+  };
 
-  const builtinsLoaded = () => Promise.all(BUILTIN.map((font) => document.fonts.load(`${font.italic ? "italic " : ""}${font.weight} 32px "${font.family}"`))).catch(() => []);
+  const builtinsLoaded = async () => {
+    const faces = Promise.all(BUILTIN.map((font) => document.fonts.load(`${font.italic ? "italic " : ""}${font.weight} 32px "${font.family}"`))).catch(() => []);
+    if (window.TypeRDesktop?.glyphReady) await window.TypeRDesktop.glyphReady;
+    return faces;
+  };
 
   const compareNames = new Intl.Collator().compare;
   // Sorted once per change of the fonts: the menus ask for it often
@@ -622,6 +669,8 @@
   // `spaceKerns` is the `kern` table's pairs with a space, by letter (null without that table:
   // the browser's own kerning says).
   const readMeasures = (buffer) => {
+    const measures = window.TypeRDesktop?.fontMeasures?.(buffer);
+    if (measures) return measures;
     const data = new DataView(buffer);
     const tables = {};
     const count = data.getUint16(4);
@@ -759,7 +808,7 @@
     const ps = font && font.postScriptName;
     if (!ps) return null;
     if (measures.has(ps)) return measures.get(ps);
-    const bytes = font.source === "local" ? bytesOf(font) : null;
+    const bytes = font.source === "local" ? tableBytesOf(font) : null;
     if (!bytes) return null;
     measures.set(ps, null);
     bytes.then((buffer) => {
@@ -786,7 +835,7 @@
   const namesRead = new Map(); // PostScript name -> its file's names are read, or being read
   const readFileNames = (ps) => {
     if (namesRead.has(ps)) return namesRead.get(ps);
-    const bytes = bytesOf({ source: "local", postScriptName: ps });
+    const bytes = window.TypeRDesktop?.systemTables?.(fonts.get(ps)) || bytesOf({ source: "local", postScriptName: ps });
     if (!bytes) return Promise.resolve();
     const reading = bytes.then((buffer) => {
       if (buffer) fileNamed(ps, readNames(buffer));
@@ -947,7 +996,7 @@
       if (entry?.windowsFile) return entry.windowsFile;
       if (!entry?.blob) throw new Error("No installed font data for " + ps);
     }
-    const buffer = await (await entry.blob()).arrayBuffer();
+    const buffer = await (window.TypeRDesktop?.installedFontBytes?.(entry) || (await entry.blob()).arrayBuffer());
     if (fingerprint) rememberBytes(ps, buffer).catch(() => {});
     return buffer;
   };
@@ -1077,6 +1126,7 @@
     if (!ps || (known && known.ready)) return false;
     const css = cssNameOf(ps);
     const descriptors = instanceSettings(ps, names.style, buffer);
+    buffer = await window.TypeRDesktop?.instanceFont?.(buffer, descriptors.variationSettings) || buffer;
     const face = new FontFace(css, buffer, descriptors);
     try {
       await face.load();
@@ -1089,15 +1139,16 @@
     } catch (error) {
       measures.set(ps, null);
     }
-    put(ps, Object.assign({}, known, { name: names.full || ps, postScriptName: ps, family: names.family || ps, style: names.style || "Regular", source: "local", css, src: buffer, descriptors, weight: 400, italic: false, ready: true, guessed: false, url: URL.createObjectURL(new Blob([buffer])) }));
+    const ink = window.TypeRDesktop?.fontInk?.(buffer);
+    put(ps, Object.assign({}, known, { ink, name: names.full || ps, postScriptName: ps, family: names.family || ps, style: names.style || "Regular", source: "local", css, src: buffer, descriptors, weight: 400, italic: false, ready: true, guessed: false, url: URL.createObjectURL(new Blob([buffer])) }));
     fileNamed(ps, names);
     missing.delete(ps);
     return true;
   };
-  const readDiskFonts = async () => {
+  const readDiskFonts = async (byName) => {
     const desktop = window.TypeRDesktop;
     if (!desktop || typeof desktop.newFonts !== "function") return 0;
-    const files = await desktop.newFonts().catch(() => []);
+    const files = await desktop.newFonts(!!byName).catch(() => []);
     let added = 0;
     for (const { file, key } of files || []) {
       if (diskSeen.get(file) === key) continue;
@@ -1142,7 +1193,7 @@
     }
     refreshing = (async () => {
       const wanted = Array.from(missing);
-      const added = await readDiskFonts();
+      const added = await readDiskFonts(byName);
       if (installedListed) await useInstalled().catch(() => 0);
       // Still missing until found: the text keeps being drawn with another font meanwhile
       const back = byName ? (await Promise.all(wanted.filter((ps) => missing.has(ps)).map(lookAgain))).filter(Boolean).length : 0;
@@ -1280,7 +1331,8 @@
     } catch (error) {
       measures.set(ps, null);
     }
-    const font = { name: names.full || base, postScriptName: ps, family: names.family || base, style: names.style || "Regular", source: "file", css, weight: 400, italic: false, ready: true, size: buffer.byteLength, url: URL.createObjectURL(new Blob([buffer])) };
+    const ink = window.TypeRDesktop?.fontInk?.(buffer);
+    const font = { ink, name: names.full || base, postScriptName: ps, family: names.family || base, style: names.style || "Regular", source: "file", css, weight: 400, italic: false, ready: true, size: buffer.byteLength, url: URL.createObjectURL(new Blob([buffer])) };
     if (fixed) {
       const previous = fonts.get(ps);
       if (previous?.fixedFace) document.fonts.delete(previous.fixedFace);
@@ -1402,6 +1454,15 @@
     put(info.ps, { name: info.name, postScriptName: info.ps, family: info.family, style: info.style, source: "file", css: cssNameOf(info.ps), weight: 400, italic: false, ready: false, size: info.size, file: info.file });
   };
 
+  // The desktop host reads the installed fonts itself, even before its
+  // window becomes visible. Overlap the first store opens and font fetches
+  // with parsing the editor. Restore still waits for the same resources.
+  if (window.TypeRDesktop?.preloadWorkspace) {
+    builtinsLoaded();
+    openStore().catch(() => {});
+    openInfo().catch(() => {});
+  }
+
   // Font files loaded in an earlier session, and the installed fonts if already allowed
   const restore = async () => {
     const db = await openStore().catch(() => null);
@@ -1438,7 +1499,7 @@
     }
     if (canListInstalled() && navigator.permissions) {
       const status = await navigator.permissions.query({ name: "local-fonts" }).catch(() => null);
-      if (status && status.state === "granted" && document.visibilityState !== "hidden") {
+      if (status && status.state === "granted" && (window.TypeRDesktop?.preloadWorkspace || document.visibilityState !== "hidden")) {
         await restoreInstalled().catch((error) => console.warn("TypeR: could not list installed fonts at startup", error));
       }
     }

@@ -121,7 +121,7 @@
   let calls = 0;
   const ask = (message, transfer, each) => new Promise((resolve, reject) => {
     if (!worker) {
-      worker = new Worker("csp-worker.js");
+      worker = window.TypeRDesktop?.createMaterialWorker?.() || new Worker("csp-worker.js");
       worker.onmessage = (event) => {
         const call = waiting.get(event.data.id);
         if (call) call(event.data);
@@ -385,6 +385,7 @@
   const drawTone = (tone, canvas, left, top, color, gradient) => {
     const { width, height } = canvas;
     const ctx = canvas.getContext("2d");
+    if ((window.TypeRDesktop || window.TypeRRaster)?.drawTone?.(tone, ctx, width, height, left, top, color, gradient)) return;
     const { toneAt } = window.TypeRInpaint;
     let dx, dy, start;
     if (gradient) {
@@ -411,7 +412,8 @@
       ctx.putImageData(strip, 0, row);
     }
   };
-  const analyse = (payload) => new Promise((resolve, reject) => {
+  const analyse = (payload) => window.TypeRDesktop?.copyScreentone?.(payload) || analyseInWorker(payload);
+  const analyseInWorker = (payload) => new Promise((resolve, reject) => {
     const worker = new Worker("inpaint.js");
     worker.onmessage = ({ data }) => {
       if (data.ready) return;
@@ -482,6 +484,7 @@
   const toneBrush = (record) => ({
     settings: { blend: record.toneBackground === false ? "compare" : "normal", size: 40, hardness: 1, opacity: 1, flow: 1, thickness: 1, gap: 0.1, angle: 0, angleBy: {}, antialias: 1 },
     toneBackground: record.toneBackground !== false,
+    tone: record.tone,
     paperAt: (x, y) => window.TypeRInpaint.toneAt(record.tone, x, y),
   });
 
@@ -595,7 +598,10 @@
       };
       for (const file of files) {
         if (PICTURE.test(file.name)) await picture(file);
-        else payload.push({ name: file.name, bytes: await file.arrayBuffer() });
+        else {
+          const pack = /\.(zip|7z)$/i.test(file.name) && await window.TypeRDesktop?.readPackage?.(file, "materials");
+          payload.push(pack ? { name: file.name, ...pack } : { name: file.name, bytes: await file.arrayBuffer() });
+        }
       }
       if (payload.length) await ask({ op: "import", files: payload }, payload.map((item) => item.bytes), (data) => {
         if (data.type === "progress") task.say(fill(T("Importing {name}…"), { name: data.name }));

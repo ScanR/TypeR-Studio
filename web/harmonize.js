@@ -31,6 +31,8 @@
   // `lent`: how far past halfway to the others a text's part goes. Another text isn't a wall:
   // two texts may be nearer to each other than either is to the bubble's line.
   const roomAt = (bubble, cx, cy, own, others, lent) => {
+    const native = globalThis.TypeRDesktop?.lettering?.shared(bubble, cx, cy, own, others, lent);
+    if (native !== undefined) return native;
     const half = new Float32Array(bubble.height);
     const shared = Boolean(own && others && others.length);
     const mine = (x, y) => {
@@ -116,6 +118,8 @@
   let goesReachB = new Uint8Array(64);
   let goesBefore = new Int32Array(65);
   const goesIn = (text, k, caps) => {
+    const native = globalThis.TypeRDesktop?.lettering?.fit(4, text, null, k, caps.length, 0, caps);
+    if (native !== undefined) return native;
     const words = text.words;
     const m = words.length;
     const n = caps.length;
@@ -165,6 +169,8 @@
   // The most room a text can have around it on n lines at this scale: how far its ink stays
   // from the wall, every way, with the best breaks. -1 when it doesn't go in at all.
   const clearOn = (text, room, k, n) => {
+    const native = globalThis.TypeRDesktop?.lettering?.fit(3, text, room, k, n);
+    if (native !== undefined) return native;
     const bands = bandsOf(text, room, k, n);
     if (!goesIn(text, k, capsOf(room, bands, 0))) return -1;
     let low = 0;
@@ -182,6 +188,8 @@
   // its row beside full ones is what looks wrong; a cut word costs as much as that.
   const HYPHEN_COST = 6;
   const breaksFor = (text, room, k, n, clear) => {
+    const native = globalThis.TypeRDesktop?.lettering?.fit(1, text, room, k, n, clear);
+    if (native !== undefined) return native;
     const m = text.words.length;
     const bands = bandsOf(text, room, k, n);
     const caps = capsOf(room, bands, clear);
@@ -226,6 +234,8 @@
   // the fewest: a column of single words is clear of the wall, and reads badly.
   const SAME_ROOM = 0.9;
   const bestAt = (text, room, k) => {
+    const native = globalThis.TypeRDesktop?.lettering?.fit(0, text, room, k);
+    if (native !== undefined) return native;
     const most = Math.min(text.words.length, 14);
     const found = [];
     let best = -1;
@@ -260,6 +270,8 @@
   // How clear of the wall a text stays with the lines it has, at this scale: `ends` says where
   // each line ends, in words
   const clearWith = (text, room, k, ends) => {
+    const native = globalThis.TypeRDesktop?.lettering?.fit(2, text, room, k, ends.length, 0, ends);
+    if (native !== undefined) return native;
     const bands = bandsOf(text, room, k, ends.length);
     const widths = ends.map((end, i) => widthOf(text, i ? ends[i - 1] : 0, end) * k);
     const fits = (clear) => capsOf(room, bands, clear).every((cap, i) => widths[i] <= cap);

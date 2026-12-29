@@ -275,9 +275,12 @@ const psdPicture = async (file, parts, longest) => {
     }
     pixels[p + 3] = 255;
   }
+  return finishComposite(pixels, outW, outH, Math.max(1, Math.floor(long / longest / step)));
+};
+
+// Both decoders use the same sampling, antialiasing and edge handling.
+const finishComposite = async (pixels, outW, outH, by) => {
   const image = new ImageData(pixels, outW, outH);
-  // Then as small as asked
-  const by = Math.max(1, Math.floor(long / longest / step));
   // Through a canvas, the picture is held by the graphics card, as a PNG's or a JPEG's is:
   // made from the pixels alone it stays in memory, and several large ones drawn at every
   // frame of a zoom are sent to the card again and again, which holds the zoom up
@@ -475,9 +478,23 @@ const marginsOf = async (file) => {
 };
 
 self.onmessage = async ({ data }) => {
+  if (data.type === "raster") {
+    try {
+      const module = data.payload instanceof WebAssembly.Module ? data.payload : new WebAssembly.Module(data.payload);
+      self.TypeRScreenRaster = new WebAssembly.Instance(module, { math: Math }).exports;
+    } catch { /* Stay with the browser's detector. */ }
+    return;
+  }
   const { id, ask, file, longest } = data;
   try {
-    if (ask === "tones") {
+    if (ask === "composite") {
+      const header = new DataView(file);
+      const [width, height, w, h, by, size] = [0, 4, 8, 12, 16, 20].map(i => header.getUint32(i, true));
+      const pixels = new Uint8ClampedArray(file, 24, w * h * 4);
+      const made = await finishComposite(pixels, w, h, by);
+      if (size) made.xmp = new TextDecoder().decode(new Uint8Array(file, 24 + pixels.length, size));
+      self.postMessage({ id, width, height, ...made }, [made.bitmap]);
+    } else if (ask === "tones") {
       try {
         self.postMessage({ id, tones: typeof OffscreenCanvas === "function" ? toned(file) : null });
       } finally {

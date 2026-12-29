@@ -21,6 +21,8 @@
   // The edges of what is opaque in `alpha` (w × h, one value per pixel, 0 to 255), at half,
   // between pixels: closed polylines as [x0, y0, x1, y1…], in pixels from the picture's top left
   const traceEdges = (alpha, w, h, iso = 128) => {
+    const native = iso > 0 && window.TypeRDesktop?.outline?.trace(alpha, w, h, { iso }, true);
+    if (native) return native;
     const W = w + 2;
     const H = h + 2;
     // One pixel of nothing all round, so that every edge closes
@@ -324,6 +326,8 @@
   const fitLoop = (points, { tolerance = 0.6, reach = 4, angle = 0.8, forced = null } = {}) => {
     const n = points.length;
     if (n < 3) return null;
+    const native = window.TypeRDesktop?.outline?.fit(points, tolerance, angle, reach, forced);
+    if (native) return native;
     let corners = cornersOf(points, reach, angle);
     if (forced && forced.length) corners = Array.from(new Set(corners.concat(forced))).sort((a, b) => a - b);
     const error = tolerance * tolerance;
@@ -398,6 +402,8 @@
 
   // A picture's alpha traced and fitted: contours in pixels of the picture
   const trace = (alpha, w, h, options = {}) => {
+    const native = window.TypeRDesktop?.outline?.trace(alpha, w, h, options);
+    if (native) return native;
     const loops = traceEdges(alpha, w, h, options.iso || 128).filter((loop) => Math.abs(areaOf(loop)) >= (options.speck || 3));
     // Outer edges one way round, holes the other: so many loops around it, a hole
     const depth = loops.map((loop, k) => loops.reduce((count, other, j) => count + (j !== k && insideLoop(other, loop[0], loop[1]) ? 1 : 0), 0));
@@ -462,6 +468,8 @@
   };
   // The point of the contours nearest to (x, y): which curve, how far along, how far away
   const nearest = (contours, x, y) => {
+    const native = window.TypeRDesktop?.outline?.nearest(contours, x, y);
+    if (native) return native;
     let best = null;
     contours.forEach((contour, c) => {
       contour.forEach((point, i) => {
