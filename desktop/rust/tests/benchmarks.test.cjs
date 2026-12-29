@@ -235,12 +235,12 @@ test("The portable chart uses the verdict, separates sizes and includes all samp
   assert.ok(incomplete.errors.length);
 });
 
-test("The panel run plan requires both apps in all three containers",t=>{
+for(const job of ["panel","reading"])test("The "+job+" run plan requires both apps in all three containers",t=>{
   const folder=dir(t);
-  const simulate=skip=>runSuite(["1",folder,"panel"],(exe,args)=>{
+  const simulate=skip=>runSuite(["1",folder,job],(exe,args)=>{
     const [script,count,file]=args;
     if(path.basename(script)==="verdict.cjs")return {status:evaluate(folder).status};
-    assert.equal(path.basename(script),"panel.cjs");
+    assert.equal(path.basename(script),job+".cjs");
     assert.equal(count,"1");
     const samples=["folder","zip","rar"].filter(type=>type!==skip)
       .flatMap(type=>["electron","rust"].map(name=>({name,index:0,type,scanMs:7,openMs:11,totalMs:22})));
@@ -250,5 +250,5 @@ test("The panel run plan requires both apps in all three containers",t=>{
   assert.equal(simulate(),0);
   assert.equal(collect([folder]).table.size,9);
   assert.equal(simulate("rar"),2);
-  assert.deepEqual(collect([folder]).failures,[["panel","both","Expected 6 runs, got 4"]]);
+  assert.deepEqual(collect([folder]).failures,[[job,"both","Expected 6 runs, got 4"]]);
 });

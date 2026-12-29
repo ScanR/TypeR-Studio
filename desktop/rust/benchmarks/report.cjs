@@ -94,7 +94,8 @@ const tasks={
   "launch/reopen":"Réouverture", "open":"Ouverture des fichiers", "pictures":"Import d’images",
   "rar":"Chapitre RAR", "save/color":"PSD en couleur", "save/mono":"PSD monochrome",
   "save/gray":"PSD en niveaux de gris", "scan":"Analyse des pages fermées", "session":"Récupération de session",
-  "panel/folder":"Panneau sur un dossier", "panel/zip":"Panneau sur un ZIP", "panel/rar":"Panneau sur un RAR"
+  "panel/folder":"Panneau sur un dossier", "panel/zip":"Panneau sur un ZIP", "panel/rar":"Panneau sur un RAR",
+  "reading/folder":"Lecture depuis un dossier", "reading/zip":"Lecture dans un ZIP", "reading/rar":"Lecture dans un RAR"
 };
 const labels={
   "add":"ajout", "afterMiB":"mémoire après l’essai", "again":"deuxième essai", "againMs":"deuxième essai",
@@ -128,6 +129,7 @@ const labels={
   "slow":"images dépassant 25 ms", "startupCpuMs":"processeur au démarrage", "strokeMs":"tracé",
   "submitMs":"envoi du calcul", "subtract":"soustraction", "svgMs":"SVG", "total":"total",
   "totalMs":"total", "traceMs":"tracé", "turnPeakMiB":"pic mémoire au changement de page",
+  "turnMs":"affichage des six pages",
   "undoMs":"annulation", "unwrap":"déroulement", "updateMs":"mise à jour", "warpMs":"déformation",
   "workerMs":"travail en arrière-plan", "wrapMs":"retours à la ligne", "write":"écriture",
   "writeMs":"écriture", "normal":"Normal", "multiply":"Produit", "dodge":"Densité couleur –",
