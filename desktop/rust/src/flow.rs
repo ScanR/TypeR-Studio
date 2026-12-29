@@ -212,6 +212,103 @@ impl Preview {
     }
 }
 
+// Channels are read in reverse. For full resolution CMYK, keep K in the
+// otherwise unused alpha byte until the last color arrives. The product
+// divided by 255 cannot be exactly halfway between two integers.
+fn store_row<const STRIDE: usize>(out: &mut [[u8; 4]], row: &[u8], used: usize, c: usize) {
+    let pixels = out.iter_mut().zip(row.as_chunks::<STRIDE>().0);
+    match (used, c) {
+        (1, _) => {
+            for (pixel, v) in pixels {
+                *pixel = [v[0], v[0], v[0], 255];
+            }
+        }
+        (3, 0) => {
+            for (pixel, v) in pixels {
+                pixel[0] = v[0];
+            }
+        }
+        (3, 1) => {
+            for (pixel, v) in pixels {
+                pixel[1] = v[0];
+            }
+        }
+        (3, 2) => {
+            for (pixel, v) in pixels {
+                pixel[2] = v[0];
+            }
+        }
+        (4, 3) => {
+            for (pixel, v) in pixels {
+                pixel[3] = v[0];
+            }
+        }
+        (4, _) => {
+            for (pixel, v) in pixels {
+                let value = (u16::from(pixel[3]) * u16::from(v[0]) + 127) / 255;
+                pixel[c] = value as u8;
+                if c == 0 {
+                    pixel[3] = 255;
+                }
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+// A 16-bit channel uses the high byte, also when a row is reduced.
+#[inline(always)]
+fn add_row<const STRIDE: usize>(sums: &mut [u32], row: &[u8], step: usize) {
+    for (sum, group) in sums.iter_mut().zip(row.chunks_exact(step * STRIDE)) {
+        *sum += group
+            .iter()
+            .step_by(STRIDE)
+            .map(|&v| u32::from(v))
+            .sum::<u32>();
+    }
+}
+fn sum_row<const STRIDE: usize>(sums: &mut [u32], row: &[u8], step: usize) {
+    // A fixed group size lets the compiler vectorize the common reductions.
+    match step {
+        2 => add_row::<STRIDE>(sums, row, 2),
+        3 => add_row::<STRIDE>(sums, row, 3),
+        4 => add_row::<STRIDE>(sums, row, 4),
+        5 => add_row::<STRIDE>(sums, row, 5),
+        6 => add_row::<STRIDE>(sums, row, 6),
+        7 => add_row::<STRIDE>(sums, row, 7),
+        8 => add_row::<STRIDE>(sums, row, 8),
+        _ => add_row::<STRIDE>(sums, row, step),
+    }
+}
+// As with a Uint8ClampedArray, ties go to the even integer. Keep the
+// original floating-point order for CMYK, where K must stay unrounded.
+fn average(row: &mut [u8], sums: &[u32], black: &[u32], area: usize) {
+    let target = row.iter_mut().zip(sums);
+    if !black.is_empty() {
+        let area = area as f64;
+        for ((value, &sum), &k) in target.zip(black) {
+            let black = f64::from(k) / area / 255.;
+            *value = (f64::from(sum) / area * black).round_ties_even() as u8;
+        }
+    } else if area == 9 {
+        for (value, &sum) in target {
+            *value = ((sum + 4) / 9) as u8;
+        }
+    } else if area == 16 {
+        for (value, &sum) in target {
+            *value = ((sum + 7 + ((sum >> 4) & 1)) >> 4) as u8;
+        }
+    } else if area == 4 {
+        for (value, &sum) in target {
+            *value = ((sum + 1 + ((sum >> 2) & 1)) >> 2) as u8;
+        }
+    } else {
+        for (value, &sum) in target {
+            *value = (f64::from(sum) / area as f64).round_ties_even() as u8;
+        }
+    }
+}
+
 fn composite(r: &mut (impl Read + Seek), info: &Header, longest: usize) -> Result<Preview> {
     let Header {
         w,
@@ -252,15 +349,18 @@ fn composite(r: &mut (impl Read + Seek), info: &Header, longest: usize) -> Resul
         data.extend_from_slice(&(v as u32).to_le_bytes());
     }
     data.resize(HEADER + width * height * 4, 255);
-    let mut black = if used == 4 {
+    let mut black = if used == 4 && step > 1 {
         vec![0u32; width * height]
     } else {
         vec![]
     };
-    let mut sums = vec![0u32; width];
+    let mut sums = if step > 1 {
+        vec![0u32; width]
+    } else {
+        Vec::new()
+    };
     let mut encoded = Vec::new();
     let mut row = vec![0u8; row_bytes];
-    let area = (step * step) as f64;
     let start = r.stream_position()?;
     // CMYK must multiply the *unrounded* samples by K. Decode K first.
     let mut offsets = [start; 4];
@@ -295,41 +395,35 @@ fn composite(r: &mut (impl Read + Seek), info: &Header, longest: usize) -> Resul
                 } else {
                     r.read_exact(&mut row)?;
                 }
-                match (step, sample) {
-                    (1, 1) => {
-                        for (sum, &v) in sums.iter_mut().zip(&row) {
-                            *sum = u32::from(v);
-                        }
-                    }
-                    _ => {
-                        for (sum, group) in sums.iter_mut().zip(row.chunks_exact(step * sample)) {
-                            *sum += group
-                                .iter()
-                                .step_by(sample)
-                                .map(|&v| u32::from(v))
-                                .sum::<u32>();
-                        }
+                if step > 1 {
+                    if sample == 1 {
+                        sum_row::<1>(&mut sums, &row, step);
+                    } else {
+                        sum_row::<2>(&mut sums, &row, step);
                     }
                 }
             }
-            for (x, &sum) in sums.iter().enumerate() {
-                let i = y * width + x;
-                if c == 3 {
-                    black[i] = sum;
-                    continue;
-                }
-                let k = if used == 4 {
-                    f64::from(black[i]) / area / 255.
+            let at = y * width;
+            let out = data[HEADER + at * 4..HEADER + (at + width) * 4]
+                .as_chunks_mut::<4>()
+                .0;
+            if step == 1 {
+                if sample == 1 {
+                    store_row::<1>(out, &row, used, c);
                 } else {
-                    1.
+                    store_row::<2>(out, &row, used, c);
+                }
+            } else if c == 3 {
+                black[at..at + width].copy_from_slice(&sums);
+            } else {
+                let k: &[u32] = if used == 4 {
+                    &black[at..at + width]
+                } else {
+                    &[]
                 };
-                let value = (f64::from(sum) / area * k).round_ties_even() as u8;
-                let at = HEADER + i * 4;
-                if used == 1 {
-                    data[at..at + 3].fill(value);
-                } else {
-                    data[at + c] = value;
-                }
+                // The input row is dead. Reuse it for the averaged channel.
+                average(&mut row[..width], &sums, k, step * step);
+                store_row::<1>(out, &row[..width], used.min(3), c);
             }
         }
     }
@@ -375,4 +469,54 @@ pub fn inspect(files: &Files, args: &Value) -> Result<Output> {
     files.inspect(&key, args["stamp"].as_str(), |file, len| {
         preview(BufReader::with_capacity(64 * 1024, file), len, args)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cmyk_matches_the_clamped_array_for_every_pair_of_inks() {
+        let gray: Vec<u8> = (0..=255).collect();
+        let mut pixels = vec![[255; 4]; 256];
+        for k in 0..=255u8 {
+            store_row::<1>(&mut pixels, &[k; 256], 4, 3);
+            for c in (0..3).rev() {
+                store_row::<1>(&mut pixels, &gray, 4, c);
+            }
+            for (p, &v) in pixels.iter().zip(&gray) {
+                let expected = (f64::from(v) * (f64::from(k) / 255.)).round_ties_even() as u8;
+                assert_eq!(*p, [expected, expected, expected, 255]);
+            }
+        }
+    }
+
+    #[test]
+    fn reduced_rows_ignore_low_bytes_and_partial_groups() {
+        for step in 2..=MAX_SIDE / 2048 {
+            let width = step * 19 + step - 1;
+            let source: Vec<u8> = (0..width).map(|i| (i * 31 + i / 5) as u8).collect();
+            let wide: Vec<u8> = source.iter().flat_map(|&v| [v, v ^ 0xff]).collect();
+            let mut first = [987; 19];
+            let mut second = first;
+            sum_row::<1>(&mut first, &source, step);
+            sum_row::<2>(&mut second, &wide, step);
+            for (x, chunk) in source.chunks_exact(step).enumerate() {
+                let sum = 987 + chunk.iter().map(|&v| u32::from(v)).sum::<u32>();
+                assert_eq!(first[x], sum);
+                assert_eq!(second[x], sum);
+            }
+        }
+        for area in [4, 9, 16, 25, 36, 49, 64] {
+            let sums: Vec<u32> = (0..=255 * area as u32).collect();
+            let mut row = vec![0; sums.len()];
+            average(&mut row, &sums, &[], area);
+            for (value, sum) in row.into_iter().zip(sums) {
+                assert_eq!(
+                    value,
+                    (f64::from(sum) / area as f64).round_ties_even() as u8
+                );
+            }
+        }
+    }
 }

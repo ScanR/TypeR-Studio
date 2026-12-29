@@ -23,6 +23,8 @@ test("Direct chapter previews read only the PSD composite",async t=>{
     {w:475,h:381,depth:16,pack:true,big:true},{w:421,h:523,mode:4,depth:16},
     {w:461,h:981,mode:4,pack:true,big:true},{w:501,h:4113,mode:1,pack:true,big:true},
     {w:4119,h:133,mode:4,pack:true},{w:201,h:6177,mode:3,depth:16,pack:true},
+    {w:173,h:6231,depth:8,pack:true},{w:267,h:9131,mode:4,depth:16,big:true},
+    {w:169,h:11436,mode:1,depth:16,pack:true,big:true},
   ];
   for (const [i,meta] of fixtures.entries()) await t.test(JSON.stringify(meta),async()=>{
     const file=path.join(work.profile,"test"+i+(meta.big?".psb":".psd"));
