@@ -4325,6 +4325,19 @@
     }
     keepRasterInBudget();
   };
+  // A few strokes at opposite corners need only their occupied tiles.
+  // Pack them into one small image and keep their original coordinates
+  // separately. An export still gets a conventional rectangular picture.
+  const copyPaintTiles = (ctx, picture, tiles, columns, restore) => {
+    const { width, height } = restore ? ctx.canvas : picture;
+    for (let i = 0; i < tiles.length; i++) {
+      const x = (tiles[i] % 65536) * UNDO_TILE, y = Math.floor(tiles[i] / 65536) * UNDO_TILE;
+      const w = Math.min(UNDO_TILE, width - x), h = Math.min(UNDO_TILE, height - y);
+      const u = (i % columns) * UNDO_TILE, v = Math.floor(i / columns) * UNDO_TILE;
+      if (restore) ctx.drawImage(picture, u, v, w, h, x, y, w, h);
+      else ctx.drawImage(picture, x, y, w, h, u, v, w, h);
+    }
+  };
   const paintSnapshot = (entry, forFile = false) => {
     // Blank layers know exactly which tiles could contain ink. A base image
     // or an operation without tile tracking still needs the entire checkpoint.
@@ -4341,6 +4354,16 @@
         top = Math.min(top, y);
         right = Math.max(right, Math.min(width, x + UNDO_TILE));
         bottom = Math.max(bottom, Math.min(height, y + UNDO_TILE));
+      }
+    }
+    const count = entry.paintedTiles?.size;
+    if (!forFile && count && count <= 256) {
+      const columns = Math.ceil(Math.sqrt(count)), rows = Math.ceil(count / columns);
+      if (2 * columns * rows * UNDO_TILE ** 2 <= (right - left) * (bottom - top)) {
+        const tiles = Array.from(entry.paintedTiles);
+        const canvas = canvasLike(entry.canvas, columns * UNDO_TILE, rows * UNDO_TILE);
+        copyPaintTiles(canvas.getContext("2d"), entry.canvas, tiles, columns, false);
+        return { canvas, tiles, columns };
       }
     }
     const canvas = newCanvas(right - left, bottom - top);
@@ -4437,6 +4460,7 @@
       const reusableMarks = entry ? entry.marks.filter((item) => item.bitmap === layer.bitmap && item.count <= paint.length && item.ops.every((op, i) => op === paint[i])) : [];
       const mark = reusableMarks.filter((item) => item.cx0 === cx0 && item.cy0 === cy0 && item.width === canvas.width && item.height === canvas.height).pop();
       if (mark?.pixels) mark.pixels.draw(ctx);
+      else if (mark?.tiles) copyPaintTiles(ctx, mark.canvas, mark.tiles, mark.columns, true);
       else if (mark) ctx.drawImage(mark.canvas, mark.left, mark.top);
       ctx.translate(-cx0, -cy0);
       if (layer.bitmap && !mark) ctx.drawImage(asCanvas(layer.bitmap), left, top);
@@ -4454,7 +4478,8 @@
         }
       }
       const markBytes = reusableMarks.reduce((sum, item) => sum + item.bytes, 0);
-      const paintedTiles = mark?.pixels?.keys ? new Set(mark.pixels.keys) : !layer.bitmap && !mark ? new Set() : null;
+      const keys = mark?.pixels?.keys || mark?.tiles;
+      const paintedTiles = keys ? new Set(keys) : !layer.bitmap && !mark ? new Set() : null;
       entry = { canvas, ctx, cx0, cy0, cx1, cy1, bitmap: layer.bitmap, paint: mark ? paint.slice(0, mark.count) : NONE, version: 0, docId: doc.id, marks: reusableMarks, undos: [], paintedTiles, bytes: canvas.width * canvas.height * 4 + markBytes };
       rasterCache.set(layer.id, entry);
       rasterBytes += entry.bytes;
