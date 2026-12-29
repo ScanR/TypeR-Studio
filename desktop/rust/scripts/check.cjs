@@ -28,7 +28,13 @@ if (!flags.includes("--kernels")) {
     process.env.TYPER_RUST_BIN = path.resolve(cwd, process.env.CARGO_TARGET_DIR, "debug",
       process.platform === "win32" ? "typer-studio.exe" : "typer-studio");
   }
-  const tests = fs.readdirSync(path.join(cwd,"tests")).filter(file => file.endsWith(".test.cjs")).sort();
+  // Copying a checkout from macOS can leave AppleDouble sidecars next to
+  // the source. Check the header so a test named ._something still runs.
+  const tests = fs.readdirSync(path.join(cwd,"tests")).filter(file => {
+    if (!file.endsWith(".test.cjs")) return false;
+    return !file.startsWith("._") ||
+      fs.readFileSync(path.join(cwd,"tests",file)).subarray(0,8).toString("hex") !== "0005160700020000";
+  }).sort();
   if (!tests.length) throw Error("No application tests found");
   node("--test", "--test-concurrency=1", ...tests.map(file => path.join("tests", file)));
   node("--test", "--test-concurrency=1", ...[
