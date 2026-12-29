@@ -7,7 +7,7 @@ const root=path.resolve(__dirname,"..");
 function runSuite([count="3",directory="reports/suite",...names],run=spawnSync){
   const runs=Number(count),out=path.resolve(directory);
   if(!Number.isSafeInteger(runs)||runs<1)throw Error("Use a positive run count");
-  const jobs=["launch","cadence","chapter","open","pictures","scan","save","batch","archive","rar","session","editor"];
+  const jobs=["launch","cadence","chapter","open","pictures","scan","panel","save","batch","archive","rar","session","editor"];
   const wanted=names.length?[...new Set(names)]:jobs;
   const workloads=Object.keys(require("./workloads.cjs"));
   for(const name of wanted)if(!jobs.includes(name)&&!workloads.includes(name))throw Error("Unknown benchmark "+name);
@@ -43,7 +43,8 @@ function runSuite([count="3",directory="reports/suite",...names],run=spawnSync){
     failed ||= !ok;
     if(!fs.existsSync(file))continue;
     const data=JSON.parse(fs.readFileSync(file,"utf8"));
-    const cases=single?[name]:name==="editor"?workloads:name==="save"?["color","mono","gray"]:[""];
+    const cases=single?[name]:name==="editor"?workloads:name==="panel"?require("./panel.cjs").containers:
+      name==="save"?["color","mono","gray"]:[""];
     data.suite={run:id,iterations,cases,status};
     if(process.platform==="linux")data.suite.memory="cgroup-v2-anon+shmem";
     fs.writeFileSync(file,JSON.stringify(data,null,2)+"\n");

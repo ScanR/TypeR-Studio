@@ -93,7 +93,8 @@ const tasks={
   "resizeFile":"Redimensionnement du fichier", "launch/fresh":"Premier lancement",
   "launch/reopen":"Réouverture", "open":"Ouverture des fichiers", "pictures":"Import d’images",
   "rar":"Chapitre RAR", "save/color":"PSD en couleur", "save/mono":"PSD monochrome",
-  "save/gray":"PSD en niveaux de gris", "scan":"Numérisation", "session":"Récupération de session"
+  "save/gray":"PSD en niveaux de gris", "scan":"Analyse des pages fermées", "session":"Récupération de session",
+  "panel/folder":"Panneau sur un dossier", "panel/zip":"Panneau sur un ZIP", "panel/rar":"Panneau sur un RAR"
 };
 const labels={
   "add":"ajout", "afterMiB":"mémoire après l’essai", "again":"deuxième essai", "againMs":"deuxième essai",
@@ -123,7 +124,7 @@ const labels={
   "redoMs":"rétablissement", "renderMs":"rendu", "reopen":"réouverture", "repeatMs":"répétition",
   "replacing":"remplacement", "resizeMs":"redimensionnement", "rgbMs":"RVB", "save":"enregistrement",
   "saveMs":"enregistrement", "savePeakMiB":"pic mémoire à l’enregistrement", "scale":"taille",
-  "secondMs":"deuxième passage", "selection":"sélection", "setMs":"réglage", "shapeMs":"forme",
+  "secondMs":"deuxième passage", "selection":"sélection", "setMs":"réglage", "shapeMs":"forme", "scanMs":"analyse des polices et des textes",
   "slow":"images dépassant 25 ms", "startupCpuMs":"processeur au démarrage", "strokeMs":"tracé",
   "submitMs":"envoi du calcul", "subtract":"soustraction", "svgMs":"SVG", "total":"total",
   "totalMs":"total", "traceMs":"tracé", "turnPeakMiB":"pic mémoire au changement de page",
