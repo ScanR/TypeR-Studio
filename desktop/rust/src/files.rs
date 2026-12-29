@@ -18,6 +18,9 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+#[cfg(windows)]
+mod windows;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Grant {
     path: PathBuf,
@@ -114,7 +117,7 @@ fn info(key: &Key, path: &Path, folder: bool) -> Value {
     json!({"key":key, "name":name(path),"kind":if folder{"directory"}else{"file"}})
 }
 
-pub(crate) fn stamp(meta: &Metadata) -> String {
+fn stamp(meta: &Metadata) -> String {
     let ticks = meta
         .modified()
         .ok()
@@ -144,14 +147,49 @@ pub(crate) fn stamp(meta: &Metadata) -> String {
     format!("{len}:{ticks}")
 }
 
-fn file_info(path: &Path, meta: &Metadata) -> Value {
+pub(crate) fn file_stamp(_file: &File, meta: &Metadata) -> String {
+    #[cfg(windows)]
+    {
+        let mut revision = stamp(meta);
+        windows::extend(&mut revision, _file);
+        revision
+    }
+    #[cfg(not(windows))]
+    stamp(meta)
+}
+
+pub(crate) fn saved_version(_path: &Path, file: File) -> io::Result<(Metadata, String)> {
+    #[cfg(windows)]
+    let file = windows::receipt(_path, file);
+    let meta = file.metadata()?;
+    let revision = file_stamp(&file, &meta);
+    Ok((meta, revision))
+}
+
+pub(crate) fn path_version(path: &Path) -> io::Result<(Metadata, String)> {
+    #[cfg(windows)]
+    {
+        let file = windows::attributes(path)?;
+        let meta = file.metadata()?;
+        let revision = file_stamp(&file, &meta);
+        Ok((meta, revision))
+    }
+    #[cfg(not(windows))]
+    {
+        let meta = path.symlink_metadata()?;
+        let revision = stamp(&meta);
+        Ok((meta, revision))
+    }
+}
+
+fn file_info(path: &Path, meta: &Metadata, revision: Option<&str>) -> Value {
     let modified = meta
         .modified()
         .ok()
         .and_then(|v| v.duration_since(UNIX_EPOCH).ok())
         .unwrap_or_default()
         .as_millis() as u64;
-    json!({"size":meta.len(),"modified":modified,"stamp":stamp(meta),"name":name(path),"type":mime(path)})
+    json!({"size":meta.len(),"modified":modified,"stamp":revision,"name":name(path),"type":mime(path)})
 }
 
 pub fn openable(path: &Path) -> bool {
@@ -380,18 +418,21 @@ impl Files {
         let file = File::open(self.path(key, false, false)?)?;
         let meta = file.metadata()?;
         ensure!(meta.is_file(), "TypeMismatchError");
-        let before = stamp(&meta);
+        let before = file_stamp(&file, &meta);
         ensure!(expected.is_none_or(|s| s == before), "NotReadableError");
         let value = read(&file, meta.len())?;
-        ensure!(stamp(&file.metadata()?) == before, "NotReadableError");
+        ensure!(
+            file_stamp(&file, &file.metadata()?) == before,
+            "NotReadableError"
+        );
         Ok(value)
     }
 
     pub fn stat(&self, key: &Key) -> Result<Value> {
         let path = self.path(key, false, false)?;
-        let meta = path.metadata()?;
+        let (meta, revision) = path_version(&path)?;
         ensure!(meta.is_file(), "TypeMismatchError");
-        Ok(file_info(&path, &meta))
+        Ok(file_info(&path, &meta, Some(&revision)))
     }
     pub fn access(&self, key: &Key, write: bool) -> bool {
         self.path(key, write, false).is_ok()
@@ -403,7 +444,7 @@ impl Files {
         let meta = file.metadata()?;
         ensure!(
             meta.is_file()
-                && stamp(&meta) == expected
+                && file_stamp(&file, &meta) == expected
                 && offset <= meta.len()
                 && length <= 64 * 1024 * 1024,
             "NotReadableError"
@@ -412,7 +453,10 @@ impl Files {
             file.seek(SeekFrom::Start(offset))?;
         }
         let bytes = read_bytes(&file, length.min((meta.len() - offset) as usize))?;
-        ensure!(stamp(&file.metadata()?) == expected, "NotReadableError");
+        ensure!(
+            file_stamp(&file, &file.metadata()?) == expected,
+            "NotReadableError"
+        );
         Ok(bytes)
     }
 
@@ -423,8 +467,8 @@ impl Files {
         let file = File::open(&path)?;
         let meta = file.metadata()?;
         ensure!(meta.is_file(), "TypeMismatchError");
-        let info = file_info(&path, &meta);
-        let version = stamp(&meta);
+        let version = file_stamp(&file, &meta);
+        let info = file_info(&path, &meta, Some(&version));
         // WebKitGTK assembles large responses much more slowly than a
         // bounded pair of smaller reads. Each range checks this stamp.
         let inline = if cfg!(target_os = "linux") { 4 } else { 64 };
@@ -432,7 +476,10 @@ impl Files {
             return Ok((info, Vec::new()));
         }
         let bytes = read_bytes(&file, meta.len() as usize)?;
-        ensure!(stamp(&file.metadata()?) == version, "NotReadableError");
+        ensure!(
+            file_stamp(&file, &file.metadata()?) == version,
+            "NotReadableError"
+        );
         Ok((info, bytes))
     }
 
@@ -457,7 +504,9 @@ impl Files {
                 && openable(&entry.path())
                 && let Ok(meta) = entry.metadata()
             {
-                item["stat"] = file_info(&entry.path(), &meta);
+                // The listing only supplies names, dates and sizes. Never
+                // open every page to compute a revision for a later edit.
+                item["stat"] = file_info(&entry.path(), &meta, None);
             }
             entries.push(item);
         }
@@ -640,20 +689,19 @@ impl Files {
             key.parts.is_empty() || writable_child(&path),
             "NotAllowedError"
         );
-        let meta = match fs::metadata(&path) {
-            Ok(meta) => {
+        let (meta, original) = match path_version(&path) {
+            Ok((meta, revision)) => {
                 ensure!(
                     meta.is_file() && !meta.permissions().readonly(),
                     "NotAllowedError"
                 );
-                Some(meta)
+                (Some(meta), Some(revision))
             }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (None, None),
             Err(err) => return Err(err.into()),
         };
         // A small PSD may be encoded before the stream is opened. Do not
         // accept a different file as the original during that interval.
-        let original = meta.as_ref().map(stamp);
         if let Some(expected) = revision {
             ensure!(
                 original.as_deref() == Some(expected),
@@ -680,12 +728,13 @@ impl Files {
         if keep && let Some(expected) = &original {
             let mut input = File::open(&path)?;
             ensure!(
-                stamp(&input.metadata()?) == *expected,
+                file_stamp(&input, &input.metadata()?) == *expected,
                 "InvalidModificationError"
             );
             size = io::copy(&mut input, temporary.as_file_mut())?;
             ensure!(
-                size == meta.as_ref().unwrap().len() && stamp(&input.metadata()?) == *expected,
+                size == meta.as_ref().unwrap().len()
+                    && file_stamp(&input, &input.metadata()?) == *expected,
                 "InvalidModificationError"
             );
             temporary.as_file_mut().rewind()?;
@@ -793,19 +842,19 @@ impl Files {
             "InvalidStateError"
         );
         write.temporary.as_file().sync_data()?;
-        if let Some(original) = write.original {
-            let current = path.metadata()?;
-            ensure!(stamp(&current) == original, "InvalidModificationError");
+        let saved = if let Some(original) = write.original {
+            let (current, revision) = path_version(&path)?;
+            ensure!(revision == original, "InvalidModificationError");
             write
                 .temporary
                 .as_file()
                 .set_permissions(current.permissions())?;
-            let saved = write.temporary.persist(&path)?;
-            Ok(file_info(&path, &saved.metadata()?))
+            write.temporary.persist(&path)?
         } else {
-            let saved = write.temporary.persist_noclobber(&path)?;
-            Ok(file_info(&path, &saved.metadata()?))
-        }
+            write.temporary.persist_noclobber(&path)?
+        };
+        let (meta, revision) = saved_version(&path, saved)?;
+        Ok(file_info(&path, &meta, Some(&revision)))
     }
 
     pub fn request(&self, action: &str, args: &Value, body: &[u8]) -> Result<Value> {
@@ -953,6 +1002,56 @@ mod tests {
         assert!(files.commit(&next, 0).is_err());
         assert_eq!(fs::read(&target)?, b"Photoshop");
         assert_eq!(fs::read_dir(home.path())?.count(), 2);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copied_windows_timestamps_do_not_authorize_another_file() -> Result<()> {
+        use std::{fs::FileTimes, os::windows::fs::FileTimesExt, time::Duration};
+        let home = tempfile::tempdir()?;
+        let root = home.path();
+        let files = Files::new(&root.join("settings"));
+        let target = root.join("page.psd");
+        let replacement = root.join("other.psd");
+        let at = UNIX_EPOCH + Duration::from_secs(1700000000);
+        let write = |path: &Path, data: &[u8]| -> Result<()> {
+            let mut file = File::create(path)?;
+            file.write_all(data)?;
+            file.sync_all()?;
+            file.set_times(FileTimes::new().set_modified(at).set_created(at))?;
+            Ok(())
+        };
+        write(&target, b"start")?;
+        write(&replacement, b"other")?;
+        let page = key(&files.grant(std::slice::from_ref(&target), true, false)?[0]);
+        let before = files.stat(&page)?["stamp"].as_str().unwrap().to_owned();
+        let pending = files.begin(&page, true)?;
+        files.append(&pending, 0, b"edit!")?;
+        fs::rename(&target, root.join("old.psd"))?;
+        fs::rename(&replacement, &target)?;
+        let after = files.stat(&page)?["stamp"].as_str().unwrap().to_owned();
+        assert_ne!(before, after);
+        assert!(files.read(&page, &before, 0, 5).is_err());
+        assert_eq!(
+            files.commit(&pending, 5).unwrap_err().to_string(),
+            "InvalidModificationError"
+        );
+        assert_eq!(fs::read(&target)?, b"other");
+        assert!(
+            files
+                .start_write(&page, true, false, Some(&before))
+                .is_err()
+        );
+        assert_eq!(files.read(&page, &after, 0, 5)?, b"other");
+        let id = files.begin(&page, true)?;
+        files.append(&id, 0, b"final")?;
+        let receipt = files.commit(&id, 5)?;
+        assert_eq!(receipt, files.stat(&page)?);
+        assert_eq!(
+            files.read(&page, receipt["stamp"].as_str().unwrap(), 0, 5)?,
+            b"final"
+        );
         Ok(())
     }
 

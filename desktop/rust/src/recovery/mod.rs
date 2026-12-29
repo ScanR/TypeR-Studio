@@ -4,7 +4,7 @@
 //! cannot invalidate the previous page. The next open reclaims orphans.
 mod codec;
 use crate::{
-    files::stamp,
+    files::{file_stamp, path_version, saved_version},
     protocol::Output,
     util::{read_bytes, token},
 };
@@ -73,7 +73,7 @@ fn valid_hash(id: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
-fn load_file(path: &Path, limit: usize) -> Result<(Vec<u8>, fs::Metadata)> {
+fn load_file(path: &Path, limit: usize) -> Result<(Vec<u8>, fs::File, fs::Metadata)> {
     let mut options = fs::File::options();
     options.read(true);
     #[cfg(unix)]
@@ -81,7 +81,13 @@ fn load_file(path: &Path, limit: usize) -> Result<(Vec<u8>, fs::Metadata)> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    #[cfg(not(any(windows, unix)))]
     ensure!(path.symlink_metadata()?.is_file(), "Invalid recovery file");
     let file = options.open(path)?;
     let meta = file.metadata()?;
@@ -91,14 +97,14 @@ fn load_file(path: &Path, limit: usize) -> Result<(Vec<u8>, fs::Metadata)> {
     );
     // Bound the read and bind the cached revision to this handle even if
     // the path is replaced while a recovery page is being loaded.
-    Ok((read_bytes(&file, meta.len() as usize)?, meta))
+    Ok((read_bytes(&file, meta.len() as usize)?, file, meta))
 }
 fn load(path: &Path, limit: usize) -> Result<Vec<u8>> {
-    load_file(path, limit).map(|(bytes, _)| bytes)
+    load_file(path, limit).map(|(bytes, _, _)| bytes)
 }
 fn decode_block(path: &Path) -> Result<(Vec<u8>, String)> {
-    let (bytes, meta) = load_file(path, CHUNK + 5)?;
-    Ok((unpack(&bytes, CHUNK)?, stamp(&meta)))
+    let (bytes, file, meta) = load_file(path, CHUNK + 5)?;
+    Ok((unpack(&bytes, CHUNK)?, file_stamp(&file, &meta)))
 }
 fn wrap(head: &Head, bytes: &[u8]) -> Result<Vec<u8>> {
     let json = serde_json::to_vec(head)?;
@@ -248,7 +254,7 @@ impl Store {
         let mut s = self.state.lock().unwrap();
         s.check(epoch)?;
         let version = if let Some(encoded) = encoded {
-            stamp(&stage(&file, &encoded)?.metadata()?)
+            saved_version(&file, stage(&file, &encoded)?)?.1
         } else {
             hit.context("Missing block revision")?
         };
@@ -275,8 +281,8 @@ impl Store {
     // launch. Normal autosaves keep their single metadata lookup.
     fn check_block(&self, s: &mut State, key: &str) -> Result<()> {
         if let Some(expected) = s.verified.get(key) {
-            let meta = self.block(key).symlink_metadata()?;
-            if meta.is_file() && stamp(&meta) == *expected {
+            let (meta, current) = path_version(&self.block(key))?;
+            if meta.is_file() && current == *expected {
                 return Ok(());
             }
         }

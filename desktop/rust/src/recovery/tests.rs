@@ -159,16 +159,24 @@ fn a_damaged_block_never_supersedes_a_readable_page() {
     let mut broken = good.clone();
     *broken.last_mut().unwrap() ^= 0x40;
     assert_ne!(unpack(&broken, CHUNK).unwrap(), pixels);
-    let before = fs::metadata(&file).unwrap().modified().unwrap();
+    let previous = fs::metadata(&file).unwrap();
+    let before = previous.modified().unwrap();
     fs::rename(&file, temp.path().join("old-block")).unwrap();
     fs::write(&file, broken).unwrap();
     let output = fs::File::options().write(true).open(&file).unwrap();
-    #[cfg(unix)]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTimesExt;
+        output
+            .set_times(
+                fs::FileTimes::new()
+                    .set_modified(before)
+                    .set_created(previous.created().unwrap()),
+            )
+            .unwrap();
+    }
+    #[cfg(not(windows))]
     output.set_modified(before).unwrap();
-    #[cfg(not(unix))]
-    output
-        .set_modified(before - std::time::Duration::from_secs(8))
-        .unwrap();
     drop(output);
     assert!(commit(&store, &epoch, uid, Some(&rev), &[&key], b"bad").is_err());
     assert_eq!(fs::read(store.page(uid)).unwrap(), original);
