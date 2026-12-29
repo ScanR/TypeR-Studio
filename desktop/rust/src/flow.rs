@@ -309,7 +309,12 @@ fn average(row: &mut [u8], sums: &[u32], black: &[u32], area: usize) {
     }
 }
 
-fn composite(r: &mut (impl Read + Seek), info: &Header, longest: usize) -> Result<Preview> {
+fn composite(
+    r: &mut (impl Read + Seek),
+    info: &Header,
+    longest: usize,
+    display: bool,
+) -> Result<Preview> {
     let Header {
         w,
         h,
@@ -343,6 +348,15 @@ fn composite(r: &mut (impl Read + Seek), info: &Header, longest: usize) -> Resul
         lengths
     } else {
         vec![]
+    };
+    // For ordinary RGB/gray images, the worker's second average can
+    // instead be taken while reading the original rows. Black ink is
+    // applied before averaging and cannot be moved across that step.
+    let reduced = display && used != 4 && step == 1 && by == 2;
+    let (width, height, step, by) = if reduced {
+        (width / 2, height / 2, 2, 1)
+    } else {
+        (width, height, step, by)
     };
     let mut data = Vec::with_capacity(HEADER + width * height * 4 + xmp.len());
     for v in [w, h, width, height, by, xmp.len()] {
@@ -379,22 +393,25 @@ fn composite(r: &mut (impl Read + Seek), info: &Header, longest: usize) -> Resul
     }
     for c in (0..used).rev() {
         seek(r, offsets[c])?;
+        let mut read_row = |y: usize, row: &mut [u8]| -> Result<()> {
+            if packed {
+                let n = length(c * h + y);
+                ensure!(
+                    (1..=row_bytes * 2 + 128).contains(&n),
+                    "Invalid packed row length"
+                );
+                encoded.resize(n, 0);
+                r.read_exact(&mut encoded)?;
+                typer_engine::packbits::unpack(&encoded, row).context("Invalid packed row")?;
+            } else {
+                r.read_exact(row)?;
+            }
+            Ok(())
+        };
         for y in 0..height {
             sums.fill(0);
             for j in 0..step {
-                if packed {
-                    let n = length(c * h + y * step + j);
-                    ensure!(
-                        (1..=row_bytes * 2 + 128).contains(&n),
-                        "Invalid packed row length"
-                    );
-                    encoded.resize(n, 0);
-                    r.read_exact(&mut encoded)?;
-                    typer_engine::packbits::unpack(&encoded, &mut row)
-                        .context("Invalid packed row")?;
-                } else {
-                    r.read_exact(&mut row)?;
-                }
+                read_row(y * step + j, &mut row)?;
                 if step > 1 {
                     if sample == 1 {
                         sum_row::<1>(&mut sums, &row, step);
@@ -426,6 +443,11 @@ fn composite(r: &mut (impl Read + Seek), info: &Header, longest: usize) -> Resul
                 store_row::<1>(out, &row[..width], used.min(3), c);
             }
         }
+        // A trailing odd row does not contribute to the displayed pixels.
+        // Validate it just as the unreduced decoder did.
+        if reduced && h % 2 == 1 {
+            read_row(h - 1, &mut row)?;
+        }
     }
     data.extend_from_slice(xmp);
     Ok(Preview {
@@ -450,7 +472,8 @@ fn preview(mut r: impl Read + Seek, len: u64, args: &Value) -> Result<Output> {
         "picture" => (args["longest"].as_u64().unwrap_or(0) as usize).clamp(1, 12000),
         _ => bail!("DataError"),
     };
-    let result = composite(&mut r, &info, longest)?;
+    let display = task == "reading" && args["display"] == true;
+    let result = composite(&mut r, &info, longest, display)?;
     Ok(if task == "margins" {
         Output::Json(result.margins())
     } else {

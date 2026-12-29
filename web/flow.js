@@ -389,12 +389,12 @@
     const jobs = new Map();
     const preview = async (what, page, longest, snapshot) => {
       try {
-        const result = await window.TypeRDesktop?.pagePreview?.(what, page?.handle, snapshot, longest);
+        const result = await window.TypeRDesktop?.pagePreview?.(what, page?.handle, snapshot, longest, what === "reading");
         if (result) {
           if (result.tiff) return await ask(what, result.tiff, longest);
           if (!(result instanceof ArrayBuffer)) return result;
           if (what === "reading") {
-            const image = window.TypeRDesktop?.readingImage?.(result);
+            const image = window.TypeRDesktop?.readingImage?.(result, true);
             if (image) return image;
           }
           return await ask("composite", result, longest);

@@ -545,7 +545,8 @@ window.TypeRLettering = function (host) {
       const ctx = image.getContext("2d",made?.paint && scale===1 ? {willReadFrequently:true} : undefined);
       let source = made?.bitmap;
       if (made?.paint) {
-        full = scale === 1 ? image : PS.newCanvas(width,height);
+        const w = made.paintWidth || width, h = made.paintHeight || height;
+        full = image.width === w && image.height === h ? image : PS.newCanvas(w,h);
         made.paint(full.getContext("2d"));
         source = full;
       }

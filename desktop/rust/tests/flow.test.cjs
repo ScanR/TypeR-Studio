@@ -92,3 +92,71 @@ test("Direct chapter previews read only the PSD composite",async t=>{
     }),true);
   });
 });
+
+test("Reading View reduces large composites without changing pixels, dimensions or XMP",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  await app.evaluate(async()=>{
+    const worker=new Worker("flow-worker.js");
+    await new Promise((ok,no)=>{worker.onmessage=({data})=>data.ready&&ok();worker.onerror=e=>no(Error(e.message));});
+    let id=0;
+    window.askFlow=(ask,file,longest)=>new Promise((resolve,reject)=>{
+      worker.onmessage=({data})=>data.error?reject(Error(data.error)):resolve(data);
+      worker.postMessage({id:++id,ask,file,longest},ask==="composite"?[file]:[]);
+    });
+  });
+  for(const [index,meta] of [
+    {w:3000,h:171},
+    {w:3001,h:271,pack:true,mode:1,depth:16,big:true},
+    {w:3002,h:173,pack:true,depth:16},
+    {w:3999,h:289,mode:4},
+    {w:4096,h:311,mode:4,pack:true},
+    {w:6000,h:373,pack:true,big:true}
+  ].entries()){
+    const src=path.join(work.dir,"large"+index+(meta.big?".psb":".psd"));
+    sample(src,meta);
+    await app.pick(src);
+    const result=await app.evaluate(async()=>{
+      const [handle]=await showOpenFilePicker();
+      const worker=await askFlow("reading",await handle.getFile(),1500);
+      const old=await TypeRDesktop.pagePreview("reading",handle,null,1500);
+      const packet=await TypeRDesktop.pagePreview("reading",handle,null,1500,true);
+      const direct=TypeRDesktop.readingImage(packet,true);
+      const reduced=packet.byteLength<old.byteLength;
+      const fallback=direct?null:await askFlow("composite",packet);
+      const w=worker.bitmap.width,h=worker.bitmap.height;
+      const canvas=document.createElement("canvas");
+      canvas.width=w;canvas.height=h;
+      const ctx=canvas.getContext("2d",{willReadFrequently:true});
+      const rgba=made=>{
+        ctx.clearRect(0,0,w,h);
+        if(made.paint)made.paint(ctx);
+        else{ctx.drawImage(made.bitmap,0,0);made.bitmap.close();}
+        return ctx.getImageData(0,0,w,h).data;
+      };
+      const made=direct||fallback;
+      const size=[made.width,made.height,direct?made.paintWidth:made.bitmap.width,direct?made.paintHeight:made.bitmap.height];
+      const a=rgba(worker),b=rgba(made);
+      return {same:a.every((v,i)=>b[i]===v),size,
+        xmp:made.xmp,expected:[worker.width,worker.height,w,h],reduced,direct:!!direct};
+    },null,25000);
+    assert.deepEqual(result.size,result.expected);
+    assert.equal(result.xmp,xmp.toString());
+    assert.equal(result.same,true,JSON.stringify(meta));
+    assert.equal(result.direct,meta.w!==3999&&meta.w!==6000);
+    assert.equal(result.reduced,index<3);
+  }
+  // Cropping an odd row cannot hide a truncated last channel.
+  const truncated=path.join(work.dir,"truncated.psd");
+  sample(truncated,{w:3001,h:115});
+  const data=fs.readFileSync(truncated);
+  const bytes=3001*115;
+  fs.truncateSync(truncated,data.length-bytes-1);
+  await app.pick(truncated);
+  assert.equal(await app.evaluate(async()=>{
+    const [handle]=await showOpenFilePicker();
+    try{await TypeRDesktop.pagePreview("reading",handle,null,1500,true);return false;}
+    catch{return true;}
+  }),true);
+  assert.deepEqual(app.problems,[]);
+});

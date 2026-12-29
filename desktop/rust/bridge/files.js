@@ -273,7 +273,7 @@ desktop.chapterZip=async(file,handle,rar=false)=>{
   return {
     entries,read,
     readMetadata:(entry,typed)=>call("decode/psd-text",{...grant,member:entry.name,typed}),
-    readPreview:(entry,ask,longest)=>ask==="size"?layout(entry):flowPreview({...grant,member:entry.name},ask,longest),
+    readPreview:(entry,ask,longest,display)=>ask==="size"?layout(entry):flowPreview({...grant,member:entry.name},ask,longest,display),
     async memberRevision(entry){
       const version=memberVersions.get(entry);
       if(!version)return;
@@ -468,26 +468,27 @@ desktop.readTiff=async file=>{
 // Flow reads just the composite. Keep the opaque file reference on this
 // side of the worker boundary. A modified snapshot falls back to its Blob.
 // Reading View displays one opaque composite. It never uses Flow's
-// screentone classification or its separate GPU image. Leave reductions
-// that still need the worker's averaging pass on their original path.
-desktop.readingImage=packet=>{
+// screentone classification or its separate GPU image. The displayed
+// pixels can be smaller than the original annotation coordinate system.
+desktop.readingImage=(packet,reduced=false)=>{
   if(packet.byteLength<24)return;
   const header=new DataView(packet);
   const [width,height,w,h,by,size]=[0,4,8,12,16,20].map(i=>header.getUint32(i,true));
   const end=24+w*h*4;
-  if(!w||!h||w!==width||h!==height||by!==1||end+size!==packet.byteLength)return;
+  if(!w||!h||w>width||h>height||by!==1||end+size!==packet.byteLength)return;
+  if(!reduced&&(w!==width||h!==height))return;
   const xmp=size?new TextDecoder().decode(new Uint8Array(packet,end,size)):"";
   const pixels=new Uint8ClampedArray(packet,24,w*h*4);
   const image=new ImageData(pixels,w,h);
-  return {width,height,xmp,paint(ctx){
+  return {width,height,paintWidth:w,paintHeight:h,xmp,paint(ctx){
     try{ctx.putImageData(image,0,0);}finally{retirePixels(pixels);}
   }};
 };
-const flowPreview=(grant,ask,longest)=>call("flow",{ask,...grant,longest})
+const flowPreview=(grant,ask,longest,display)=>call("flow",{ask,...grant,longest,display})
   .then(result=>result instanceof Uint8Array?result.buffer:result);
-desktop.pagePreview = (ask, handle, file, longest) => {
+desktop.pagePreview = (ask, handle, file, longest, display) => {
   if(!file && handle?.kind==="archive" && (ask==="size" || /\.ps[db]$/i.test(handle.name))){
-    return handle.readPreview?.(ask,longest);
+    return handle.readPreview?.(ask,longest,display);
   }
   const grant = fileKeys.get(file) || (handle?.typerRustHandle === 1 && { key:handle.key });
   if (grant && ask!=="size" && /\.tiff?$/i.test(file?.name || handle?.name)) {
@@ -495,7 +496,7 @@ desktop.pagePreview = (ask, handle, file, longest) => {
     return Promise.resolve(source).then(desktop.readTiff).then(out=>out && {tiff:out.image});
   }
   if (!grant || (ask !== "size" && !/\.ps[db]$/i.test(file?.name || handle?.name))) return null;
-  return flowPreview(grant,ask,longest);
+  return flowPreview(grant,ask,longest,display);
 };
 let locating;
 const locateStart = (name, directory) => {

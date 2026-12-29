@@ -254,9 +254,9 @@
       ...(source.readFile ? { openSource: () => readPage(entry, name, true) } : {}),
       // A save can replace the member or turn the archive into a download.
       // Resolve both against the current source, just like readPage.
-      ...(source.readPreview ? { readPreview: (ask, longest) => {
+      ...(source.readPreview ? { readPreview: (ask, longest, display) => {
         const current = members.get(key(entry.name)) || entry;
-        if (!current.blob) return source.readPreview?.(current, ask, longest);
+        if (!current.blob) return source.readPreview?.(current, ask, longest, display);
       } } : {}),
       ...(source.memberRevision ? { memberRevision: () => {
         const current = members.get(key(entry.name)) || entry;
