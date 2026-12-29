@@ -1,17 +1,14 @@
-//! Blank margins and short lines need not occupy a full RGBA surface in
-//! the lettering cache. Copy visible horizontal strips from the finished
-//! pixels, without changing their colour or resolution.
+//! Store just the ink of large captions. Give each band its own surface:
+//! drawing many crops of one RGBA canvas may upload that whole canvas
+//! for every crop on WebKitGTK, even with software rendering.
 use crate::GLYPHS;
-use std::cmp::Reverse;
-
-const BAND: usize = 16;
 
 #[derive(Default)]
 pub(super) struct Atlas {
-    // Document-local x, y, width, height followed by packed x and y.
-    strips: Vec<[u32; 6]>,
-    rows: Vec<usize>,
-    view: [u32; 5],
+    // Layer-local x, y, width and height in source order. The bands are
+    // disjoint and their pixels are packed consecutively without padding.
+    strips: Vec<[u32; 4]>,
+    view: [u32; 3],
 }
 
 impl Atlas {
@@ -24,76 +21,58 @@ impl Atlas {
             return false;
         }
         self.strips.clear();
-        for top in (0..h).step_by(BAND) {
-            let bottom = (top + BAND).min(h);
-            let mut left = w;
-            let mut right = 0;
-            for row in src[top * w * 4..bottom * w * 4].chunks_exact(w * 4) {
-                let pixels = row.as_chunks::<4>().0;
-                // Only search outside the columns already covered.
-                if let Some(i) = pixels[..left].iter().position(|p| p[3] != 0) {
-                    left = i;
-                }
-                if let Some(i) = pixels[right..].iter().rposition(|p| p[3] != 0) {
-                    right += i + 1;
-                }
-                if left == 0 && right == w {
-                    break;
-                }
-            }
-            if right > left {
-                self.strips.push([
-                    left as u32,
-                    top as u32,
-                    (right - left) as u32,
-                    (bottom - top) as u32,
-                    0,
-                    0,
-                ]);
-            }
-        }
-        // First fit, widest first. There are at most 256 strips.
-        self.strips.sort_unstable_by_key(|r| Reverse(r[2]));
-        let Some(first) = self.strips.first() else {
-            return false;
+        // Keep accents and small gaps together. Only read the alpha
+        // channel, once the final coverage has been applied.
+        let mut left = w;
+        let mut right = 0;
+        let mut top = 0;
+        let mut bottom = 0;
+        let mut push = |x: usize, y: usize, r: usize, b: usize| {
+            self.strips
+                .push([x as u32, y as u32, (r - x) as u32, (b - y) as u32]);
+            self.strips.len() <= 64
         };
-        let width = first[2] as usize;
-        self.rows.clear();
-        for b in &mut self.strips {
-            let n = b[2] as usize;
-            let row = self
-                .rows
-                .iter()
-                .position(|x| *x + n <= width)
-                .unwrap_or_else(|| {
-                    self.rows.push(0);
-                    self.rows.len() - 1
-                });
-            b[4] = self.rows[row] as u32;
-            b[5] = (row * BAND) as u32;
-            self.rows[row] += n;
+        for (y, row) in src.chunks_exact(w * 4).enumerate() {
+            let pixels = row.as_chunks::<4>().0;
+            let Some(first) = pixels.iter().position(|p| p[3] != 0) else {
+                continue;
+            };
+            if right > left && y >= bottom + 5 {
+                if !push(left, top, right, bottom) {
+                    return false;
+                }
+                left = w;
+                right = 0;
+            }
+            if left == w {
+                top = y;
+            }
+            left = left.min(first);
+            if let Some(i) = pixels[right..].iter().rposition(|p| p[3] != 0) {
+                right += i + 1;
+            }
+            bottom = y + 1;
         }
-        let height = self.rows.len() * BAND;
-        // A modest saving is not worth multiple calls to drawImage.
-        if width * height * 5 > w * h * 4 {
+        if right > left && !push(left, top, right, bottom) {
+            return false;
+        }
+        let area = self.strips.iter().map(|b| b[2] * b[3]).sum::<u32>() as usize;
+        if area == 0 || area * 5 > w * h * 4 {
             return false;
         }
         dst.clear();
-        dst.resize(width * height * 4, 0);
-        for strip in &self.strips {
-            let [left, top, n, lines, x, y] = strip.map(|n| n as usize);
-            for j in 0..lines {
-                let a = ((top + j) * w + left) * 4;
-                let b = ((y + j) * width + x) * 4;
-                dst[b..b + n * 4].copy_from_slice(&src[a..a + n * 4]);
+        dst.reserve(area * 4);
+        for b in &self.strips {
+            let [x, y, width, height] = b.map(|n| n as usize);
+            for j in y..y + height {
+                let start = (j * w + x) * 4;
+                dst.extend_from_slice(&src[start..start + width * 4]);
             }
         }
         self.view = [
-            width as u32,
-            height as u32,
-            dst.as_ptr() as u32,
             self.strips.as_ptr() as u32,
             self.strips.len() as u32,
+            dst.as_ptr() as u32,
         ];
         true
     }
@@ -122,12 +101,12 @@ mod tests {
         for (w, h) in [(47, 127), (512, 311), (795, 516), (4095, 433), (357, 4096)] {
             let mut original = vec![0u8; w * h * 4];
             for y in 0..h {
-                let row = y / BAND;
-                if row % 5 == 1 {
+                let row = y / 64;
+                if y % 64 >= 48 || row % 5 == 1 {
                     continue;
                 }
                 let span = match row % 4 {
-                    0 => w,
+                    0 => w * 3 / 4,
                     1 => w / 4,
                     2 => 1,
                     _ => w / 3,
@@ -144,20 +123,25 @@ mod tests {
                 }
             }
             assert!(atlas.pack(w, h, &original, &mut packed));
-            let [width, height, ..] = atlas.view;
-            assert_eq!(packed.len(), (width * height * 4) as usize);
+            assert_eq!(atlas.view[1] as usize, atlas.strips.len());
+            assert!(atlas.strips.len() <= 64);
+            let mut source = packed.as_slice();
+            let mut previous = 0;
             assert!(packed.len() * 5 <= original.len() * 4);
             let mut result = vec![0u8; original.len()];
             for strip in &atlas.strips {
-                let [left, top, n, lines, x, y] = strip.map(|v| v as usize);
-                assert!(x + n <= width as usize && y + lines <= height as usize);
+                let [left, top, n, lines] = strip.map(|v| v as usize);
+                assert!(top >= previous && lines > 0);
+                previous = top + lines;
                 assert!(left + n <= w && top + lines <= h);
                 for j in 0..lines {
                     let a = ((top + j) * w + left) * 4;
-                    let b = ((y + j) * width as usize + x) * 4;
-                    result[a..a + n * 4].copy_from_slice(&packed[b..b + n * 4]);
+                    let (next, rest) = source.split_at(n * 4);
+                    result[a..a + n * 4].copy_from_slice(next);
+                    source = rest;
                 }
             }
+            assert!(source.is_empty());
             assert!(original == result, "{w} × {h}");
         }
     }
@@ -177,6 +161,11 @@ mod tests {
         for alpha in [0, 1, 255] {
             assert!(!atlas.pack(128, 50, &vec![alpha; 128 * 50 * 4], &mut packed));
         }
+        let mut many = vec![0; 320 * 400 * 4];
+        for i in 0..65 {
+            many[i * 6 * 320 * 4 + 3] = 1;
+        }
+        assert!(!atlas.pack(320, 400, &many, &mut packed));
         assert_eq!(packed, [7]);
     }
 }

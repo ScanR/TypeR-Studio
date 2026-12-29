@@ -1001,19 +1001,27 @@ if(platform==="mac"||platform==="linux"){
     tables.set(colour,palette);
     return palette;
   }
-  // The host may reclaim WebAssembly memory as soon as the draw ends.
-  // Keep the smaller sheet and copy its strip coordinates into JS.
+  // One canvas per band. Repeated crops from a shared sheet may upload
+  // the entire sheet on each draw. Copy pixels before the next Wasm call.
   function glyphAtlas(w,h){
     const ptr=api.text_atlas(w,h);
     if(!ptr)return;
     const {buffer}=api.memory;
-    const [width,height,pixels,boxes,count]=new Uint32Array(buffer,ptr,5);
-    const strips=new Uint32Array(buffer,boxes,count*6).slice();
-    const sheet=document.createElement("canvas");
-    sheet.width=width;sheet.height=height;
-    const ctx=sheet.getContext("2d",{willReadFrequently:true});
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(buffer,pixels,width*height*4),width,height),0,0);
-    return {width:w,height:h,sheet,strips};
+    const [bounds,count,ink]=new Uint32Array(buffer,ptr,3);
+    const boxes=new Uint32Array(buffer,bounds,count*4);
+    const parts=[];
+    let area=0;
+    for(let i=0;i<boxes.length;i+=4){
+      const x=boxes[i],y=boxes[i+1],width=boxes[i+2],height=boxes[i+3];
+      const canvas=document.createElement("canvas");
+      canvas.width=width;canvas.height=height;
+      const ctx=canvas.getContext("2d",{willReadFrequently:true});
+      const data=new Uint8ClampedArray(buffer,ink+area*4,width*height*4);
+      ctx.putImageData(new ImageData(data,width,height),0,0);
+      parts.push({x,y,canvas});
+      area+=width*height;
+    }
+    return {width:w,height:h,parts,area};
   }
   desktop.drawGlyphs=(ctx,lines,x0,y0,zoom,antiAlias,ink,stroke,resolve,weightOf,spacingOf,vertical=false,languageOf,stemWidthOf,rtl=false,overlayKey,gamma,entry)=>{
     if(!module||(ink&&!supported(ink))||(stroke&&!supported(stroke.color)))return false;
@@ -1132,7 +1140,7 @@ if(platform==="mac"||platform==="linux"){
       if(overlayKey)retainOverlay(lines,overlayKey,w,h);
       const atlas=table&&entry&&w*h>256*1024&&glyphAtlas(w,h);
       if(atlas){
-        entry.canvas=atlas.sheet;
+        entry.canvas=atlas.parts[0].canvas;
         entry.atlas=atlas;
       }else{
         ctx.putImageData(new ImageData(new Uint8ClampedArray(api.memory.buffer,ptr,w*h*4),w,h),0,0);

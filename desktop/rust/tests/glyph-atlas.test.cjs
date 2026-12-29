@@ -37,7 +37,11 @@ async function page(font){
         const done=draw(...args);
         const atlas=args[17]?.atlas;
         if(atlas){
-          if(atlas.sheet.width*atlas.sheet.height>atlas.width*atlas.height*.8)throw Error("Oversized lettering cache");
+          if(!atlas.parts)throw Error("Repeated uploads of one large sheet");
+          const surfaces=new Set(atlas.parts.map(part=>part.canvas));
+          const area=Array.from(surfaces).reduce((n,c)=>n+c.width*c.height,0);
+          if(!area||area!==atlas.area||area>atlas.width*atlas.height*.8)throw Error("Oversized lettering cache");
+          if(surfaces.size!==atlas.parts.length||surfaces.size>64)throw Error("Unbounded source uploads");
           packed++;
         }
         return done;

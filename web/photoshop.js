@@ -6429,7 +6429,9 @@
     }
     if (forLayout.get(key) === entry) forLayout.delete(key);
     // A PSD being written may still be reading its unblended letters.
-    if (!item.unblended && !isDrawnCanvas(entry.canvas)) releaseCanvas(entry.canvas);
+    if (entry.atlas) {
+      for (const { canvas } of entry.atlas.parts) releaseCanvas(canvas);
+    } else if (!item.unblended && !isDrawnCanvas(entry.canvas)) releaseCanvas(entry.canvas);
   };
   const releaseAllTexts = () => textKept.forEach(dropText);
   const trimTexts = (latest) => {
@@ -6462,7 +6464,7 @@
   };
   const keepText = (forLayout, key, entry, layer) => {
     forLayout.set(key, entry);
-    const bytes = entry.canvas.width * entry.canvas.height * 4;
+    const bytes = (entry.atlas?.area ?? entry.canvas.width * entry.canvas.height) * 4;
     const owner = layer.id;
     const item = { forLayout, key, entry, bytes, owner, text: objectKey(layer.params.layerText), unblended: layer.unblended, generation: Fonts.generation };
     textKept.add(item);
@@ -6560,21 +6562,18 @@
   };
   // Draw only at 1:1, on integer pixels. A transform, mask or effect
   // needs the original surface so its sampler can see across strips.
-  const drawTextAtlas = (ctx, { sheet, strips }, x, y, rect) => {
-    for (let i = 0; i < strips.length; i += 6) {
-      const dx = x + strips[i], dy = y + strips[i + 1];
-      const width = strips[i + 2], height = strips[i + 3];
-      const u = strips[i + 4], v = strips[i + 5];
-      if (!rect) {
-        ctx.drawImage(sheet, u, v, width, height, dx, dy, width, height);
-      } else {
+  const drawTextAtlas = (ctx, { parts }, x, y, rect) => {
+    for (const part of parts) {
+      const dx = x + part.x, dy = y + part.y;
+      const { canvas } = part;
+      if (!rect) ctx.drawImage(canvas, dx, dy);
+      else {
         const left = Math.max(dx, rect.left), top = Math.max(dy, rect.top);
-        const w = Math.min(dx + width, rect.right) - left, h = Math.min(dy + height, rect.bottom) - top;
-        if (w > 0 && h > 0) ctx.drawImage(sheet, u + left - dx, v + top - dy, w, h, left, top, w, h);
+        const w = Math.min(dx + canvas.width, rect.right) - left, h = Math.min(dy + canvas.height, rect.bottom) - top;
+        if (w > 0 && h > 0) ctx.drawImage(canvas, left - dx, top - dy, w, h, left, top, w, h);
       }
     }
-  };
-  const mixedTexts = new WeakMap();
+  };  const mixedTexts = new WeakMap();
   const fadedTexts = new WeakMap();
   // `opacity`: the layer's own, for a text drawn alone, which is blended with it (see textGamma)
   const textVisual = (layer, doc, opacity = 1, strips = false) => {
