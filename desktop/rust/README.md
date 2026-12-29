@@ -45,6 +45,8 @@ L’application conserve les pages ouvertes dans le dossier `Recovery-v1` du pro
 
 ## Reprendre un espace Electron
 
+La [mise à jour de transition](../README.md#préparer-la-transition-vers-rust-hors-ligne) importe automatiquement l’espace au redémarrage depuis Electron et conserve l’ancien raccourci. Si une installation ou un profil Rust existe déjà, elle rouvre Electron pour éviter tout écrasement. Le DMG Rust seul ne déclenche aucun import.
+
 Les profils « TypeR Studio » et « TypeR Studio Rust » sont séparés. Pour tester l’édition Rust sans modifier le profil Electron, ouvrir l’application Rust normalement. Pour importer les données Electron, fermer les deux éditions et lancer la commande suivante **avant le premier lancement de Rust**. Une destination déjà remplie est refusée.
 
 ```sh
