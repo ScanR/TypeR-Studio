@@ -7,7 +7,7 @@ const root=path.resolve(__dirname,"..");
 function runSuite([count="3",directory="reports/suite",...names],run=spawnSync){
   const runs=Number(count),out=path.resolve(directory);
   if(!Number.isSafeInteger(runs)||runs<1)throw Error("Use a positive run count");
-  const jobs=["launch","cadence","chapter","open","pictures","scan","panel","reading","save","batch","archive","rar","session","editor"];
+  const jobs=["launch","cadence","chapter","open","pictures","scan","panel","reading","save","batch","archive","rar","session","tabs","editor"];
   const wanted=names.length?[...new Set(names)]:jobs;
   const workloads=Object.keys(require("./workloads.cjs"));
   for(const name of wanted)if(!jobs.includes(name)&&!workloads.includes(name))throw Error("Unknown benchmark "+name);

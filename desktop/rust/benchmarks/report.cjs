@@ -94,10 +94,14 @@ const tasks={
   "launch/reopen":"Réouverture", "open":"Ouverture des fichiers", "pictures":"Import d’images",
   "rar":"Chapitre RAR", "save/color":"PSD en couleur", "save/mono":"PSD monochrome",
   "save/gray":"PSD en niveaux de gris", "scan":"Analyse des pages fermées", "session":"Récupération de session",
+  "tabs":"Session de 48 onglets",
   "panel/folder":"Panneau sur un dossier", "panel/zip":"Panneau sur un ZIP", "panel/rar":"Panneau sur un RAR",
   "reading/folder":"Lecture depuis un dossier", "reading/zip":"Lecture dans un ZIP", "reading/rar":"Lecture dans un RAR"
 };
 const labels={
+  "initialKeepMs":"première sauvegarde des 48 onglets",
+  "closeHalfMs":"fermeture d’un onglet sur deux et modification", "closeHalfFlushMs":"sauvegarde des 24 onglets restants",
+  "closeOthersMs":"fermeture des 23 autres onglets et modification", "closeOthersFlushMs":"sauvegarde du dernier onglet",
   "add":"ajout", "afterMiB":"mémoire après l’essai", "again":"deuxième essai", "againMs":"deuxième essai",
   "alive":"fenêtre active", "analyseMs":"analyse", "analyzeMs":"analyse", "applied":"application",
   "areasMs":"zones", "balanceMs":"équilibrage", "baselineMiB":"mémoire avant l’essai", "bindMs":"liaison",
