@@ -12439,10 +12439,10 @@
     }
     return null;
   };
-  // Adding a bubble, deleting it and undoing either can leave the rest of
-  // the stack untouched. Only a contiguous run of independent texts qualifies.
-  // Never split a clipping chain, or guess the extent of a styled folder.
-  const textSpliceRect = (doc, smaller, larger) => {
+  // Independent texts and blank layers can be added, removed and
+  // restored without repainting the rest of the page. Never split a
+  // clipping chain or guess the extent of a styled folder.
+  const spliceRect = (doc, smaller, larger) => {
     let at = 0;
     while (at < smaller.length && smaller[at] === larger[at]) at++;
     const end = at + larger.length - smaller.length;
@@ -12451,7 +12451,10 @@
     let box = null;
     for (let i = at; i < end; i++) {
       const layer = larger[i];
-      if (layer.kind !== "text" || layer.clipping || layer.adjustment || layer.group) return;
+      if (layer.clipping || layer.adjustment || layer.group) return;
+      if (layer.kind === "raster" && !layer.bitmap && !layer.paint?.length && !layer.smart && !layer.filters &&
+          !layer.mask && !layer.vectorMask && !layer.effects && !layer.stroke) continue;
+      if (layer.kind !== "text") return;
       if (layer.visible === false) continue;
       const visual = pageVisualOf(layer, doc);
       if (visual?.canvas?.width) box = unionOf(box, visualRect(visual));
@@ -12465,7 +12468,7 @@
     const was = before.layers;
     const now = after.layers;
     if (was === now) return NO_RECT;
-    if (was.length !== now.length) return was.length < now.length ? textSpliceRect(doc, was, now) : textSpliceRect(doc, now, was);
+    if (was.length !== now.length) return was.length < now.length ? spliceRect(doc, was, now) : spliceRect(doc, now, was);
     let box = null;
     let byId = null;
     for (let i = 0; i < now.length; i++) {
