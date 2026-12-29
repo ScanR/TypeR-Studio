@@ -4135,6 +4135,19 @@
     rasterBytes += change;
     keepRasterInBudget();
   };
+  // A preset or a retouch tool may take over a layer drawn with a
+  // round brush. Move its pixels to CPU memory once. A drawImage here
+  // can keep the GPU backing alive and force a readback for every dab.
+  const forPixelTools = (entry) => {
+    if (!offCard(entry.canvas)) {
+      const copy = offCardCopy(entry.canvas);
+      entry.canvas = copy;
+      entry.ctx = copy.getContext("2d");
+      entry.ctx.translate(-entry.cx0, -entry.cy0);
+    }
+    readOften.add(entry.canvas);
+    return entry;
+  };
   const rasterEntry = (layer, doc, forPreset = false) => {
     const paint = layer.paint || NONE;
     const dx = layer.dx || 0;
@@ -4195,7 +4208,9 @@
       const cy1 = Math.max(doc.height, doc.height - dy, top + h);
       const canvas = newCanvas(cx1 - cx0, cy1 - cy0);
       const cpu = forPreset || (entry && readOften.has(entry.canvas));
-      const ctx = canvas.getContext("2d", cpu ? { willReadFrequently: true } : undefined);
+      // Chromium can change the antialiasing of the very next stroke
+      // after two readbacks if the preference is left unspecified.
+      const ctx = canvas.getContext("2d", { willReadFrequently: Boolean(cpu) });
       if (cpu) readOften.add(canvas);
       // Undo starts from the nearest picture saved along the way, not from the first stroke
       const reusableMarks = entry ? entry.marks.filter((item) => item.bitmap === layer.bitmap &&
@@ -4767,7 +4782,7 @@
       }
       Object.assign(rt, { layerId: layer.id, ox: layer.dx || 0, oy: layer.dy || 0, all: Boolean(sampleAll || !layerId), lock: lockOf(layer, "transparency") });
       Object.assign(live, { layerId: layer.id, dx: rt.ox, dy: rt.oy });
-      rt.entry = rasterEntry(layer, doc);
+      rt.entry = forPixelTools(rasterEntry(layer, doc, true));
       rt.entry.paintedTiles = null;
       visualBoxes.delete(layer);
     }
@@ -4948,9 +4963,7 @@
       }
       Object.assign(pt, { ox: layer.dx || 0, oy: layer.dy || 0, lock: lockOf(layer, "transparency") });
       Object.assign(live, { layerId: layer.id, dx: pt.ox, dy: pt.oy });
-      pt.entry = rasterEntry(layer, doc, true);
-      // An existing layer may have been started with the round brush.
-      readOften.add(pt.entry.canvas);
+      pt.entry = forPixelTools(rasterEntry(layer, doc, true));
       visualBoxes.delete(layer);
     }
     const selection = doc.state.selection;
