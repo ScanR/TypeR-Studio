@@ -4001,6 +4001,12 @@
     live.savedTiles = null;
     live.savedBytes = 0;
   };
+  const notePainted = (entry, rect) => {
+    if (!entry.paintedTiles || emptyRect(rect)) return;
+    for (let y = Math.floor(rect.top / UNDO_TILE); y * UNDO_TILE < rect.bottom; y++) {
+      for (let x = Math.floor(rect.left / UNDO_TILE); x * UNDO_TILE < rect.right; x++) entry.paintedTiles.add(y * 65536 + x);
+    }
+  };
   const captureBeforeStroke = (entry, live, rect) => {
     if (!live || !live.savedTiles || emptyRect(rect)) return;
     const tx0 = Math.floor(rect.left / UNDO_TILE);
@@ -4053,6 +4059,19 @@
     }
     keepRasterInBudget();
   };
+  // A few strokes at opposite corners need only their occupied tiles.
+  // Pack them into one small image and keep their original coordinates
+  // separately. An export still gets a conventional rectangular picture.
+  const copyPaintTiles = (ctx, picture, tiles, columns, restore) => {
+    const { width, height } = restore ? ctx.canvas : picture;
+    for (let i = 0; i < tiles.length; i++) {
+      const x = (tiles[i] % 65536) * UNDO_TILE, y = Math.floor(tiles[i] / 65536) * UNDO_TILE;
+      const w = Math.min(UNDO_TILE, width - x), h = Math.min(UNDO_TILE, height - y);
+      const u = (i % columns) * UNDO_TILE, v = Math.floor(i / columns) * UNDO_TILE;
+      if (restore) ctx.drawImage(picture, u, v, w, h, x, y, w, h);
+      else ctx.drawImage(picture, x, y, w, h, u, v, w, h);
+    }
+  };
   const paintSnapshot = (entry, forFile = false) => {
     // Blank layers know exactly which tiles could contain ink. A base image
     // or an operation without tile tracking still needs the entire checkpoint.
@@ -4071,6 +4090,16 @@
         bottom = Math.max(bottom, Math.min(height, y + UNDO_TILE));
       }
     }
+    const count = entry.paintedTiles?.size;
+    if (!forFile && count && count <= 256) {
+      const columns = Math.ceil(Math.sqrt(count)), rows = Math.ceil(count / columns);
+      if (2 * columns * rows * UNDO_TILE ** 2 <= (right - left) * (bottom - top)) {
+        const tiles = Array.from(entry.paintedTiles);
+        const canvas = canvasLike(entry.canvas, columns * UNDO_TILE, rows * UNDO_TILE);
+        copyPaintTiles(canvas.getContext("2d"), entry.canvas, tiles, columns, false);
+        return { canvas, tiles, columns };
+      }
+    }
     const canvas = newCanvas(right - left, bottom - top);
     const readHere = readOften.has(entry.canvas) || (forFile && canvas.width * canvas.height < 512 * 1024);
     canvas.getContext("2d", readHere ? { willReadFrequently: true } : undefined).drawImage(entry.canvas, left, top, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
@@ -4079,9 +4108,9 @@
   const markRaster = (entry, ops) => {
     if (entry.marks.some((item) => item.count === ops.length)) return;
     const { width, height } = entry.canvas;
-    const { canvas, left, top } = paintSnapshot(entry);
-    entry.marks.push({ canvas, left, top, width, height, ops, count: ops.length, bitmap: entry.bitmap, cx0: entry.cx0, cy0: entry.cy0 });
-    let change = canvas.width * canvas.height * 4;
+    const snapshot = paintSnapshot(entry);
+    entry.marks.push({ ...snapshot, width, height, ops, count: ops.length, bitmap: entry.bitmap, cx0: entry.cx0, cy0: entry.cy0 });
+    let change = snapshot.canvas.width * snapshot.canvas.height * 4;
     if (entry.marks.length > 2) {
       const gone = entry.marks.shift();
       change -= gone.canvas.width * gone.canvas.height * 4;
@@ -4151,7 +4180,8 @@
       // Undo starts from the nearest picture saved along the way, not from the first stroke
       const reusableMarks = entry ? entry.marks.filter((item) => item.bitmap === layer.bitmap && item.count <= paint.length && item.ops.every((op, i) => op === paint[i])) : [];
       const mark = reusableMarks.filter((item) => item.cx0 === cx0 && item.cy0 === cy0 && item.width === canvas.width && item.height === canvas.height).pop();
-      if (mark) ctx.drawImage(mark.canvas, mark.left, mark.top);
+      if (mark?.tiles) copyPaintTiles(ctx, mark.canvas, mark.tiles, mark.columns, true);
+      else if (mark) ctx.drawImage(mark.canvas, mark.left, mark.top);
       ctx.translate(-cx0, -cy0);
       if (layer.bitmap && !mark) ctx.drawImage(asCanvas(layer.bitmap), left, top);
       const previous = rasterCache.get(layer.id);
@@ -4168,7 +4198,7 @@
         }
       }
       const markBytes = reusableMarks.reduce((sum, item) => sum + item.canvas.width * item.canvas.height * 4, 0);
-      entry = { canvas, ctx, cx0, cy0, cx1, cy1, bitmap: layer.bitmap, paint: mark ? paint.slice(0, mark.count) : NONE, version: 0, docId: doc.id, marks: reusableMarks, undos: [], paintedTiles: !layer.bitmap && !mark ? new Set() : null, bytes: canvas.width * canvas.height * 4 + markBytes };
+      entry = { canvas, ctx, cx0, cy0, cx1, cy1, bitmap: layer.bitmap, paint: mark ? paint.slice(0, mark.count) : NONE, version: 0, docId: doc.id, marks: reusableMarks, undos: [], paintedTiles: mark?.tiles ? new Set(mark.tiles) : !layer.bitmap && !mark ? new Set() : null, bytes: canvas.width * canvas.height * 4 + markBytes };
       rasterCache.set(layer.id, entry);
       rasterBytes += entry.bytes;
       keepRasterInBudget();
@@ -4176,26 +4206,36 @@
     if (entry.paint.length < paint.length) {
       let dirty = null;
       const trackUndo = paint.length - entry.paint.length <= 4;
+      // Only two checkpoints survive. Replaying a restored chapter must not
+      // allocate dozens of full-page canvases or a prefix for every stroke.
+      const oldestMark = (Math.floor(paint.length / MARK_EVERY) - 1) * MARK_EVERY;
+      let bounded = true;
       for (let i = entry.paint.length; i < paint.length; i++) {
         const op = paint[i];
         const opRect = paintOpRect(op);
-        let tempLive = null;
-        if (trackUndo && opRect) {
-          tempLive = { savedTiles: new Map(), savedBytes: 0 };
-          const onC = withinCanvas({ left: opRect.left - entry.cx0, top: opRect.top - entry.cy0, right: opRect.right - entry.cx0, bottom: opRect.bottom - entry.cy0 }, entry.canvas);
-          captureBeforeStroke(entry, tempLive, onC);
-          dirty = unionOf(dirty, onC);
+        let tempLive = null, onC;
+        if (opRect) {
+          onC = withinCanvas({ left: opRect.left - entry.cx0, top: opRect.top - entry.cy0, right: opRect.right - entry.cx0, bottom: opRect.bottom - entry.cy0 }, entry.canvas);
+          if (trackUndo) {
+            tempLive = { savedTiles: new Map(), savedBytes: 0 };
+            captureBeforeStroke(entry, tempLive, onC);
+          } else notePainted(entry, onC);
+          if (bounded) dirty = unionOf(dirty, onC);
         } else {
-          // Non-tracked op may paint anywhere on the layer: stop assuming untouched tiles are blank
+          // A fill can change any pixel. A later stroke must not narrow it.
           entry.paintedTiles = null;
+          bounded = false;
           dirty = null;
         }
+        const checkpoint = i + 1 >= oldestMark && (i + 1) % MARK_EVERY === 0;
         drawOp(entry.ctx, op);
-        const nextSlice = i === paint.length - 1 ? paint : paint.slice(0, i + 1);
-        if (tempLive && tempLive.savedTiles && tempLive.savedTiles.size) {
-          pushUndoPatch(entry, nextSlice, i === entry.paint.length ? entry.paint : paint.slice(0, i), Array.from(tempLive.savedTiles.values()), tempLive.savedBytes);
+        if (checkpoint || tempLive?.savedTiles?.size) {
+          const nextSlice = i === paint.length - 1 ? paint : paint.slice(0, i + 1);
+          if (tempLive?.savedTiles?.size) {
+            pushUndoPatch(entry, nextSlice, i === entry.paint.length ? entry.paint : paint.slice(0, i), Array.from(tempLive.savedTiles.values()), tempLive.savedBytes);
+          }
+          if (checkpoint) markRaster(entry, nextSlice);
         }
-        if ((i + 1) % MARK_EVERY === 0) markRaster(entry, nextSlice);
       }
       entry.paint = paint;
       entry.version++;
