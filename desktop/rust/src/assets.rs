@@ -33,6 +33,11 @@ pub struct Asset {
     stored: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     skip: Option<usize>,
+    // Embedded translations share a table of literal keys. The first
+    // three fields describe its pack offset, stored and decoded bytes.
+    // The fourth is the length of this file without those keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    splice: Option<[usize; 4]>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,10 +172,23 @@ impl Assets {
                 std::io::copy(&mut stream.by_ref().take(skip as u64), &mut std::io::sink())?;
             ensure!(count == skip as u64, "Truncated block");
         }
-        let mut out = Vec::with_capacity(meta.size);
-        stream.take(meta.size as u64).read_to_end(&mut out)?;
-        ensure!(out.len() == meta.size, "Truncated pack");
-        Ok(Cow::Owned(out))
+        let Some([at, stored, size, len]) = meta.splice else {
+            return Ok(Cow::Owned(crate::util::read_bytes(stream, meta.size)?));
+        };
+        ensure!(
+            len <= meta.size && size <= meta.size,
+            "Invalid locale length"
+        );
+        let bytes = PACK
+            .get(at..)
+            .and_then(|b| b.get(..stored))
+            .context("Invalid locale table")?;
+        let keys = crate::util::read_bytes(
+            brotli_decompressor::Decompressor::new(bytes, 32 * 1024),
+            size,
+        )?;
+        let values = crate::util::read_bytes(stream, len)?;
+        Ok(Cow::Owned(weave_locale(&keys, &values, meta.size)?))
     }
 
     fn startup_files(&self) -> Result<BTreeMap<String, Vec<u8>>> {
@@ -303,6 +321,29 @@ impl Assets {
     }
 }
 
+// The text before the first key can include a BOM or any file header.
+// Each remaining segment starts immediately after a shared literal.
+fn weave_locale(keys: &[u8], values: &[u8], size: usize) -> Result<Vec<u8>> {
+    ensure!(values.len() <= size, "Invalid locale length");
+    let mut parts = values.split(|&v| v == 0);
+    let mut out = Vec::with_capacity(size);
+    out.extend_from_slice(parts.next().unwrap_or_default());
+    for key in keys.split(|&v| v == 0) {
+        let text = parts.next().context("Missing locale value")?;
+        ensure!(
+            !key.is_empty() && key.len() + text.len() <= size - out.len(),
+            "Invalid locale length"
+        );
+        out.extend_from_slice(key);
+        out.extend_from_slice(text);
+    }
+    ensure!(
+        parts.next().is_none() && out.len() == size,
+        "Invalid locale data"
+    );
+    Ok(out)
+}
+
 fn byte_range(request: &str, len: usize) -> Option<(usize, usize)> {
     let (a, b) = request.trim().strip_prefix("bytes=")?.split_once('-')?;
     let last = len.checked_sub(1)?;
@@ -404,6 +445,36 @@ mod tests {
             assert!(valid_path(file), "{file}");
             check_bytes(meta, &assets.read(file).unwrap()).unwrap();
         }
+    }
+    #[test]
+    fn packed_locales_keep_their_bytes_and_can_be_reused_by_a_cached_update() {
+        let mut update = Assets::embedded();
+        let root = tempfile::tempdir().unwrap();
+        update.folder = Some(root.path().canonicalize().unwrap());
+        for file in [
+            "web/strings/fr.js",
+            "web/strings/ja.js",
+            "web/panel/locale/messages.properties",
+        ] {
+            let meta = update.info.files.get_mut(file).unwrap();
+            assert!(meta.splice.take().is_some(), "{file}");
+            meta.offset = 0;
+            meta.stored = 0;
+            meta.skip = None;
+            check_bytes(&update.info.files[file], &update.read(file).unwrap()).unwrap();
+        }
+        let path = "web/strings/fr.js";
+        let changed = b"updated translation";
+        let file = root.path().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, changed).unwrap();
+        let meta = update.info.files.get_mut(path).unwrap();
+        meta.size = changed.len();
+        meta.sha256 = format!("{:x}", Sha256::digest(changed));
+        assert_eq!(&*update.read(path).unwrap(), changed);
+        assert!(weave_locale(b"a\0b", b"\0a", 3).is_err());
+        assert!(weave_locale(b"a", b"\0\0", 1).is_err());
+        assert!(weave_locale(b"a", b"\0extra", 1).is_err());
     }
     #[test]
     fn startup_serves_each_original_once_and_skips_changed_or_deleted_files() {

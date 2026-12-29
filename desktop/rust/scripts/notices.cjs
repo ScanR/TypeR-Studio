@@ -57,7 +57,7 @@ function notices(triple){
 }
 if(require.main===module){
   const text=notices(process.env.TARGET||process.argv[3]);
-  const data=z.brotliCompressSync(text,{params:{[z.constants.BROTLI_PARAM_QUALITY]:9}});
+  const data=z.brotliCompressSync(text,{params:{[z.constants.BROTLI_PARAM_QUALITY]:process.env.PROFILE==="release"?11:9}});
   fs.writeFileSync(path.join(process.argv[2],"licenses.br"),data);
 }
 module.exports={notices};

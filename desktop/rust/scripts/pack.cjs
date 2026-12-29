@@ -44,7 +44,18 @@ function languageOrder(name){
 }
 
 async function bundleAssets() {
-  const groups = new Map(), jobs = [], startup=startupFiles();
+  const groups = new Map(), jobs = [], startup=startupFiles(), locales = new Map();
+  function append(folder,info,bytes,compress,keys) {
+    let job = folder && groups.get(folder);
+    const limit=folder==="startup"?6*1024*1024:1024*1024;
+    // Keep random reads cheap even near the end of a translation group.
+    if (!job || job.size + bytes.length > limit || (keys && job.entries.length===6)) {
+      jobs.push(job = { entries: [], size: 0, compress, keys });
+      if (folder) groups.set(folder, job);
+    }
+    job.entries.push({info, bytes, skip:job.size});
+    job.size+=bytes.length;
+  }
   const remaining=Object.keys(files).filter(name=>!startup.has(name));
   remaining.sort((a,b)=>languageOrder(a)-languageOrder(b));
   for (const file of [...startup,...remaining]) {
@@ -62,14 +73,21 @@ async function bundleAssets() {
     const compress = info.size >= 640 && (picture || /\.(js|mjs|css|html|json|svg|wasm|txt|properties)$/i.test(file));
     const initial=compress&&startup.has(file);
     const folder = initial?"startup":compress && file.match(/^web\/(?:strings\/(?:(?:guide|sfx)\/)?|panel\/locale\/)/)?.[0];
-    let job = folder && groups.get(folder);
-    const limit=initial?6*1024*1024:1024*1024;
-    if (!job || job.size + bytes.length > limit) {
-      jobs.push(job = { entries: [], size: 0, compress });
-      if (folder) groups.set(folder, job);
+    if (!folder || initial) append(folder,info,bytes,compress);
+    else {
+      if (!locales.has(folder)) locales.set(folder,[]);
+      locales.get(folder).push({info,bytes});
     }
-    job.entries.push({info, bytes, skip:job.size});
-    job.size+=bytes.length;
+  }
+  for(const [folder,entries] of locales){
+    const split=require("./pack-locales.cjs")(entries,folder==="web/panel/locale/");
+    let keys;
+    if (split) {
+      // The dictionary must precede the entries that refer to its range.
+      keys={size:split.shared.length};
+      jobs.push({entries:[{info:keys,bytes:split.shared,skip:0}],compress:true,dictionary:true});
+    }
+    entries.forEach(({info,bytes},i)=>append(folder,info,split?split.parts[i]:bytes,true,keys));
   }
   const brotli = require("node:util").promisify(z.brotliCompress);
   const quality = process.env.PROFILE === "release" ? 11 : 9;
@@ -78,7 +96,7 @@ async function bundleAssets() {
     const raw = Buffer.concat(job.entries.map(e => e.bytes));
     if (!job.compress) return raw;
     const packed = cache.lookup(raw) || await brotli(raw, {params:{[z.constants.BROTLI_PARAM_QUALITY]:quality}});
-    if (packed.length >= raw.length * 0.96) return raw;
+    if (!job.keys && !job.dictionary && packed.length >= raw.length * 0.96) return raw;
     job.compressed = true;
     job.raw = raw;
     return packed;
@@ -87,7 +105,11 @@ async function bundleAssets() {
   jobs.forEach((job,i)=>{
     const stored = pieces[i].length;
     if (job.compressed) cache.record(job.raw, pieces[i], offset);
-    for (const {info,skip} of job.entries) {
+    for (const {info,skip,bytes} of job.entries) {
+      if (job.keys) {
+        const {offset:start,stored:length,size}=job.keys;
+        info.splice=[start,length,size,bytes.length];
+      }
       if (job.compressed) Object.assign(info,{offset,stored,skip});
       else Object.assign(info,{offset:offset+skip,stored:info.size});
     }

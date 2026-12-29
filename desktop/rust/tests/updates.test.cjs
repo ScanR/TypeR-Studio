@@ -129,6 +129,25 @@ test("signed, incremental offline releases",async t=>{
     assert.equal(await hasMark(),true);
     assert.ok(await page.evaluate(async()=>(await (await fetch("session.js")).text()).includes("/* compatible */")));
   });
+  const language="web/strings/fr.js";
+  const localized=()=>page.evaluate(async()=>Promise.all(["fr","ja"].map(async code=>{
+    const bytes=await(await fetch("strings/"+code+".js",{cache:"no-store"})).arrayBuffer();
+    const digest=await crypto.subtle.digest("SHA-256",bytes);
+    return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,"0")).join("");
+  })));
+  await t.test("A signed update replaces one locale and keeps the neighbouring translation",async()=>{
+    const original=[files[language].sha256,files["web/strings/ja.js"].sha256];
+    assert.deepEqual(await localized(),original);
+    changed.set(language,Buffer.concat([fs.readFileSync(path.join(REPO,language)),Buffer.from("\n/* édition locale */\n")]));
+    manifest=publish();
+    requests.length=0;
+    assert.equal(await check(page),"ready");
+    assert.deepEqual(requests,["web/desktop-update.json",language]);
+    assert.deepEqual(await localized(),original);
+    await page.close();
+    page=await boot();
+    assert.deepEqual(await localized(),[hash(changed.get(language)),original[1]]);
+  });
   await t.test("failed boot rolls back to confirmed revision and refuses repeat",async()=>{
     changed.set(html,Buffer.from("<!doctype html><title>broken boot</title>"));
     manifest=publish();
@@ -143,6 +162,7 @@ test("signed, incremental offline releases",async t=>{
     page=await boot();
     assert.equal(await hasMark(),true);
     assert.equal(await check(page),"none");
+    assert.deepEqual(await localized(),[hash(changed.get(language)),files["web/strings/ja.js"].sha256]);
     assert.deepEqual(page.problems,[]);
   });
 });

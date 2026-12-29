@@ -40,6 +40,7 @@ fn main() {
         "resources/licenses",
         "scripts/pack.cjs",
         "scripts/pack-cache.cjs",
+        "scripts/pack-locales.cjs",
         "scripts/editor.cjs",
         "../src/upscale-cuda.json",
         "../src/upscale-trt.json",
