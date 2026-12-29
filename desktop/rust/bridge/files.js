@@ -236,10 +236,24 @@ desktop.chapterZip=async(file,handle,rar=false)=>{
     if(data.byteLength!==entry.size)throw new DOMException(entry.name,"NotReadableError");
     return data;
   };
+  // Flow measures every unseen page in the same round. Share only the
+  // in-flight directory scan. A subsequent request rechecks the file stamp.
+  let pendingLayout;
+  const layout=async entry=>{
+    const stamp=grant.stamp;
+    if(pendingLayout?.stamp!==stamp){
+      const table=call("zip/layout",grant).then(rows=>new Map(rows)).finally(()=>{
+        if(pendingLayout?.table===table)pendingLayout=null;
+      });
+      pendingLayout={stamp,table};
+    }
+    const hints=await pendingLayout.table;
+    return {estimated:grant.stamp===stamp?hints.get(entry.name):undefined};
+  };
   return {
     entries,read,
     readMetadata:(entry,typed)=>call("decode/psd-text",{...grant,member:entry.name,typed}),
-    readPreview:(entry,ask,longest)=>flowPreview({...grant,member:entry.name},ask,longest),
+    readPreview:(entry,ask,longest)=>ask==="size"?layout(entry):flowPreview({...grant,member:entry.name},ask,longest),
     async readFile(entry,name,options,edit){
       if(edit&&entry.size>=1048576&&/\.ps[db]$/i.test(name)){
         const page=await desktop.archivePsd?.({...grant,member:entry.name},entry.size,name,options);
@@ -437,9 +451,7 @@ desktop.readingImage=packet=>{
 const flowPreview=(grant,ask,longest)=>call("flow",{ask,...grant,longest})
   .then(result=>result instanceof Uint8Array?result.buffer:result);
 desktop.pagePreview = (ask, handle, file, longest) => {
-  // Flow asks for all sizes at once. Do not inflate an entire archive
-  // just to lay out its placeholders.
-  if(!file && handle?.kind==="archive" && ask!=="size" && /\.ps[db]$/i.test(handle.name)){
+  if(!file && handle?.kind==="archive" && (ask==="size" || /\.ps[db]$/i.test(handle.name))){
     return handle.readPreview?.(ask,longest);
   }
   const grant = fileKeys.get(file) || (handle?.typerRustHandle === 1 && { key:handle.key });

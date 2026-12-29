@@ -348,7 +348,7 @@
       // A page not read yet is taken to be as large as the others, until its file says
       const known = (app.doc && slots.find((slot) => slot.doc === app.doc)) || slots.find((slot) => slot.sized);
       slots.forEach((slot) => {
-        if (slot.sized) return;
+        if (slot.sized || slot.estimated) return;
         slot.w = known ? known.w : 1600;
         slot.h = known ? known.h : 2400;
         measure(slot);
@@ -450,11 +450,15 @@
     const measure = (slot) => {
       if (slot.measured || !slot.page) return;
       slot.measured = true;
-      preview("size", slot.page).then(({ size }) => {
-        if (!size || slot.sized || byKey.get(slot.key) !== slot) return;
-        slot.w = size[0];
-        slot.h = size[1];
-        slot.sized = true;
+      preview("size", slot.page).then(({ size, estimated }) => {
+        const extent = size || estimated;
+        if (!extent || slot.sized || byKey.get(slot.key) !== slot) return;
+        // A short archive header can place a placeholder. It cannot
+        // qualify a page for joining until its preview verifies the file.
+        slot.w = extent[0];
+        slot.h = extent[1];
+        slot.sized = Boolean(size);
+        slot.estimated = !size;
         stale = true;
         host.schedule();
       }).catch(() => {});

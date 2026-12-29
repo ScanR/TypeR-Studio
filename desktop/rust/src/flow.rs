@@ -30,7 +30,7 @@ fn seek(r: &mut impl Seek, position: u64) -> Result<()> {
     Ok(())
 }
 
-fn dimensions(r: &mut (impl Read + Seek)) -> Result<[usize; 2]> {
+pub(crate) fn dimensions(r: &mut (impl Read + Seek)) -> Result<[usize; 2]> {
     let head = bytes::<30>(r)?;
     let be = |i: usize| u32::from_be_bytes(head[i..i + 4].try_into().unwrap()) as usize;
     let le = |i: usize| u32::from_le_bytes(head[i..i + 4].try_into().unwrap()) as usize;

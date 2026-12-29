@@ -7,6 +7,8 @@ use libdeflater::{CompressionLvl, Compressor, Decompressor, crc32};
 use serde_json::{Value, json};
 use std::io::{Read, Seek, SeekFrom, Write};
 
+mod measure;
+pub use measure::layout;
 pub mod package;
 mod rar;
 mod upload;

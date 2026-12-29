@@ -98,8 +98,8 @@ for(const kind of ["zip","rar"])test("Flow verifies "+kind+" members and follows
     }
     const a=await see("margins",real),b=await see("margins",current);
     checks.push(!!b?.margins&&JSON.stringify(a)===JSON.stringify(b));
-    // Laying out a long chapter must not unpack every member in parallel.
-    checks.push(!await see("size",current));
+    const {estimated}=await see("size",current);
+    checks.push(estimated?.[0]===677&&estimated?.[1]===941);
     return checks;
   });
   assert.deepEqual(result,[true,true,true,true]);
@@ -111,11 +111,16 @@ for(const kind of ["zip","rar"])test("Flow verifies "+kind+" members and follows
     const sizes=[];
     for(const h of [oldHandle,edited]){
       const packed=await TypeRDesktop.pagePreview("picture",h,null,80);
-      sizes.push([...new Uint32Array(packed,0,2)]);
+      const {estimated}=await TypeRDesktop.pagePreview("size",h);
+      sizes.push([...new Uint32Array(packed,0,2),...estimated]);
     }
     return sizes;
-  }),[[186,227],[186,227]]);
+  }),[[186,227,186,227],[186,227,186,227]]);
   fs.appendFileSync(file,"changed");
+  assert.equal(await app.evaluate(async()=>{
+    try{await TypeRDesktop.pagePreview("size",oldHandle);return false;}
+    catch(error){return error.name;}
+  }),"NotReadableError");
   assert.equal(await app.evaluate(async()=>{
     try{await TypeRDesktop.pagePreview("picture",oldHandle,null,100);return false;}
     catch(error){return error.name;}

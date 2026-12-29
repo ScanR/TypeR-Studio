@@ -406,6 +406,7 @@ impl Studio {
             "tiff" => return Ok(Output::Bytes(crate::tiff::decode(&self.files, args, body)?)),
             "zip/package" => return crate::archive::package::request(&self.files, args, body),
             "zip/index" => crate::archive::index(&self.files, args)?,
+            "zip/layout" => crate::archive::layout(&self.files, args)?,
             "zip/read" => return Ok(Output::Bytes(crate::archive::read(&self.files, args)?)),
             "zip/save" => crate::archive::save(&self.files, args, body)?,
             name if name.starts_with("zip/") => {

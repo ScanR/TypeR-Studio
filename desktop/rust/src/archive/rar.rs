@@ -89,6 +89,30 @@ pub(super) fn index(files: &Files, args: &Value) -> Result<Value> {
         ))
     })
 }
+pub(super) fn measure(mut file: &File, len: u64, rows: &mut Vec<Value>) -> Result<()> {
+    let (archive, blocks) = open(file, len)?;
+    for (entry, range) in archive.entries().iter().zip(&blocks.entries) {
+        // Compressed and solid RARs require the complete decoder, sometimes
+        // including earlier members. Leave their sizes to the real preview.
+        if !entry.is_file()
+            || !matches!(entry.method, rar_reader::Method::Store)
+            || entry.packed_size != entry.size
+            || !matches!(entry.checksum, Some(Checksum::Crc32(_)))
+        {
+            continue;
+        }
+        let Some(n) = super::measure::length(&entry.name, entry.size) else {
+            continue;
+        };
+        let at = range.end.checked_sub(entry.size).context("DataError")?;
+        ensure!(at >= range.start, "DataError");
+        file.seek(SeekFrom::Start(at))?;
+        if let Some(size) = super::measure::estimate(&mut file, n) {
+            rows.push(json!([entry.name, size]));
+        }
+    }
+    Ok(())
+}
 pub(super) fn read(files: &Files, args: &Value) -> Result<Vec<u8>> {
     let (key, stamp) = grant(args)?;
     let name = args["member"].as_str().context("DataError")?;
