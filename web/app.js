@@ -19479,15 +19479,18 @@
     const found = [];
     for (const [at, page] of closed.entries()) {
       try {
-        const file = await chapterFile(page, true);
-        const stamp = ops.fileStamp(file);
         let kept = pageDigests.get(page);
-        if (!kept || kept.stamp !== stamp) {
+        const host = window.TypeRDesktop;
+        const current = kept?.revision && !page.missing && await host?.samePageRevision?.(page.handle, kept.revision);
+        const file = current ? null : await chapterFile(page, true);
+        const stamp = current ? kept.stamp : ops.fileStamp(file);
+        const revision = current ? kept.revision : host?.pageRevision?.(file);
+        if (!kept || kept.stamp !== stamp || kept.revision !== revision) {
           working(fill(T("Reading the chapter's pages: {at} of {count}…"), { at: at + 1, count: closed.length }));
           await nextPaint();
           const read = await ops.readDetached(file, page.file.name);
           try {
-            kept = { stamp, digest: await Harmonize.digest(read) };
+            kept = { stamp, revision, digest: await Harmonize.digest(read) };
           } finally {
             ops.dropDetached(read);
           }

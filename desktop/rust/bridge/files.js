@@ -221,6 +221,26 @@ desktop.writePackage=async(entries,comment,time,day,method="write")=>{
   const out=await call("zip/package",{format:method},bytes).catch(()=>null);
   if(out)return method==="edit-idml"?out:new Blob([out]);
 };
+// The size and modification time exposed by a File can be identical
+// for pages from different chapters. Keep a separate revision for the
+// Harmonize cache, without retaining its File, channels or archive.
+const memberVersions=new WeakMap(),localVersions=new WeakMap();
+desktop.pageRevision=file=>{
+  const stamp=fileKeys.get(file)?.stamp;
+  if(!stamp)return memberVersions.get(file);
+  const version={};
+  localVersions.set(version,stamp);
+  return version;
+};
+desktop.samePageRevision=async(handle,revision)=>{
+  if(!revision)return false;
+  try{
+    if(handle?.kind==="archive")return revision===await handle.memberRevision?.();
+    const stamp=localVersions.get(revision);
+    if(stamp&&handle?.typerRustHandle===1)return stamp===(await call("fs/stat",{key:handle.key})).stamp;
+  }catch{} // The normal open reports the actual read error to the editor.
+  return false;
+};
 desktop.chapterZip=async(file,handle,rar=false)=>{
   const raw=fileKeys.get(file);
   if(!raw?.stamp||!handle?.typerRustHandle||JSON.stringify(handle.key)!==JSON.stringify(raw.key))return;
@@ -254,12 +274,27 @@ desktop.chapterZip=async(file,handle,rar=false)=>{
     entries,read,
     readMetadata:(entry,typed)=>call("decode/psd-text",{...grant,member:entry.name,typed}),
     readPreview:(entry,ask,longest)=>ask==="size"?layout(entry):flowPreview({...grant,member:entry.name},ask,longest),
+    async memberRevision(entry){
+      const version=memberVersions.get(entry);
+      if(!version)return;
+      const stamp=grant.stamp;
+      const meta=await call("fs/stat",{key:grant.key});
+      if(grant.stamp===stamp&&meta.stamp===stamp)return version;
+    },
     async readFile(entry,name,options,edit){
+      let page;
       if(edit&&entry.size>=1048576&&/\.ps[db]$/i.test(name)){
-        const page=await desktop.archivePsd?.({...grant,member:entry.name},entry.size,name,options);
-        if(page)return page;
+        page=await desktop.archivePsd?.({...grant,member:entry.name},entry.size,name,options);
       }
-      return byteFile([await read(entry)],name,options);
+      page??=byteFile([await read(entry)],name,options);
+      // Rewriting a member gives it a new entry. Unchanged neighbours
+      // retain their identity, subject to the archive revision check.
+      if(edit){
+        const version=memberVersions.get(entry)||{};
+        memberVersions.set(entry,version);
+        memberVersions.set(page,version);
+      }
+      return page;
     },
     async snapshot(){
       const current=await handle.getFile();

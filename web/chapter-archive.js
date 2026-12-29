@@ -258,6 +258,10 @@
         const current = members.get(key(entry.name)) || entry;
         if (!current.blob) return source.readPreview?.(current, ask, longest);
       } } : {}),
+      ...(source.memberRevision ? { memberRevision: () => {
+        const current = members.get(key(entry.name)) || entry;
+        if (!current.blob) return source.memberRevision?.(current);
+      } } : {}),
       ...(source.readMetadata ? { psdMetadata: (typed) => {
         const current = members.get(key(entry.name)) || entry;
         if (!current.blob) return source.readMetadata?.(current, typed);
