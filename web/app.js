@@ -19477,17 +19477,29 @@
   const closedDigests = async () => {
     const closed = chapter.pages.filter((page) => /\.ps[db]$/i.test(page.file.name) && !app.docs.some((doc) => doc.path === pageKey(page)));
     const found = [];
+    const host = window.TypeRDesktop;
+    let verified = 0, changed = -1;
     for (const [at, page] of closed.entries()) {
       try {
         let kept = pageDigests.get(page);
-        const host = window.TypeRDesktop;
-        const current = kept?.revision && !page.missing && await host?.samePageRevision?.(page.handle, kept.revision);
+        if (at >= verified && at !== changed && kept?.revision && !page.missing && host?.verifiedPages) {
+          const entries = [];
+          for (let i = at; i < closed.length && entries.length < 64; i++) {
+            const next = closed[i], version = pageDigests.get(next)?.revision;
+            if (next.missing || !version) break;
+            entries.push([next, version]);
+          }
+          verified = at + await host.verifiedPages(entries);
+          if (verified < at + entries.length) changed = verified;
+        }
+        const current = at < verified;
         const file = current ? null : await chapterFile(page, true);
         const stamp = current ? kept.stamp : ops.fileStamp(file);
         const revision = current ? kept.revision : host?.pageRevision?.(file);
         if (!kept || kept.stamp !== stamp || kept.revision !== revision) {
           working(fill(T("Reading the chapter's pages: {at} of {count}…"), { at: at + 1, count: closed.length }));
-          await nextPaint();
+          // An indexed PSD yields to the UI while Rust reads the page.
+          if (!(file.metadataOnly && host?.psdIndex)) await nextPaint();
           const read = await ops.readDetached(file, page.file.name);
           try {
             kept = { stamp, revision, digest: await Harmonize.digest(read) };

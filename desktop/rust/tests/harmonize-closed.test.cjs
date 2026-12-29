@@ -107,3 +107,106 @@ for(const kind of ["folder","zip","rar"])test("Harmonize reuses only verified cl
     assert.deepEqual(app.problems.map(log=>log[0]),Array(2).fill("TypeR web: a page of the chapter couldn't be read"));
   }else assert.deepEqual(app.problems,[]);
 });
+
+test("Harmonizing a folder rechecks pages after a slow read changes the rest of the chapter",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const {folder}=fixtures(work.profile,4,400,716);
+  const a=path.join(folder,"001.psd"),b=path.join(folder,"002.psd"),c=path.join(folder,"003.psd");
+  for(const name of [b,c]){
+    fs.unlinkSync(name);
+    fs.copyFileSync(a,name);
+  }
+  for(const name of [a,b,c])fs.utimesSync(name,at,at);
+  const change=name=>{
+    const f=path.join(work.dir,"changed");
+    sample(f,{w:716,h:400});fs.utimesSync(f,at,at);
+    fs.renameSync(f,name);
+  };
+  await app.evaluate(()=>TypeRApp.setWorkspace("solo",true));
+  await prepare(app,"rust",folder);
+  await app.evaluate(openChapter,4);
+  await app.evaluate(track);
+  assert.deepEqual(await app.evaluate(run),expected(["001.psd","002.psd","003.psd"],[400,400,400]));
+  await app.evaluate(()=>{
+    const D=TypeRDesktop,check=D.verifiedPages;
+    window.calls=[];
+    if(check)D.verifiedPages=async entries=>{
+      const n=await check(entries);
+      calls.push([entries.length,n]);
+      return n;
+    };
+    const h=TypeRHarmonize,read=h.digest;
+    h.digest=async doc=>{
+      if(!window.continueScan)await new Promise(r=>{window.continueScan=r;});
+      return read(doc);
+    };
+  });
+  assert.deepEqual(await app.evaluate(run),expected());
+  assert.deepEqual(await app.evaluate(()=>calls),[[3,3]]);
+  change(b);
+  await app.evaluate("(()=>{window.pauseScan=("+run+")();return true;})()");
+  await app.waitForFunction(()=>!!window.continueScan);
+  change(c);
+  assert.deepEqual(await app.evaluate(()=>{window.continueScan();return window.pauseScan;}),
+    expected(["002.psd","003.psd"],[716,716]));
+  assert.deepEqual(await app.evaluate(()=>calls),[[3,3],[3,1],[1,0]]);
+  assert.deepEqual(await app.evaluate(run),expected());
+  assert.deepEqual(app.problems,[]);
+});
+
+test("Page checks respect the limit and do not skip a complete group",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const {folder}=fixtures(work.profile,66,79,97);
+  await app.evaluate(()=>TypeRApp.setWorkspace("solo",true));
+  await prepare(app,"rust",folder);
+  await app.evaluate(openChapter,66);
+  await app.evaluate(track);
+  const first=await app.evaluate(run,null,30000);
+  assert.equal(first.digest.length,65);
+  const bad=await app.evaluate(async()=>{
+    const D=TypeRDesktop,check=D.verifiedPages;
+    window.calls=[];
+    D.verifiedPages=async entries=>{
+      const n=await check(entries);
+      calls.push([entries.length,n]);
+      return n;
+    };
+    return Promise.all([[],Array(65).fill({})].map(files=>
+      __typerTestCall("fs/verified",{files}).then(()=>"accepted",e=>e.name)));
+  });
+  assert.deepEqual(bad,["TypeMismatchError","TypeMismatchError"]);
+  assert.deepEqual(await app.evaluate(run),expected());
+  assert.deepEqual(await app.evaluate(()=>calls),[[64,64],[1,1]]);
+  assert.deepEqual(app.problems,[]);
+});
+
+test("A page assigned a new file during verification uses its new text immediately",async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const {folder}=fixtures(work.profile,3,400,716);
+  const replacement=path.join(work.dir,"002.psd");
+  sample(replacement,{w:716,h:400});
+  await app.evaluate(()=>TypeRApp.setWorkspace("solo",true));
+  await prepare(app,"rust",folder);
+  await app.evaluate(openChapter,3);
+  await app.evaluate(track);
+  assert.deepEqual(await app.evaluate(run),expected(["001.psd","002.psd"],[400,400]));
+  await app.pick(replacement);
+  await app.evaluate(async()=>{
+    const [handle]=await showOpenFilePicker();
+    const page=TypeRApp.chapterPage("web-file://002.psd"),file=await handle.getFile();
+    const D=TypeRDesktop,check=D.verifiedPages;
+    D.verifiedPages=entries=>{
+      D.verifiedPages=check;
+      const pending=check(entries);
+      page.handle=handle;
+      page.file=file;
+      return pending;
+    };
+  });
+  assert.deepEqual(await app.evaluate(run),expected(["002.psd"],[716]));
+  assert.deepEqual(await app.evaluate(run),expected());
+  assert.deepEqual(app.problems,[]);
+});

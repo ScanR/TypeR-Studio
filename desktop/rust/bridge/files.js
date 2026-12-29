@@ -224,7 +224,7 @@ desktop.writePackage=async(entries,comment,time,day,method="write")=>{
 // The size and modification time exposed by a File can be identical
 // for pages from different chapters. Keep a separate revision for the
 // Harmonize cache, without retaining its File, channels or archive.
-const memberVersions=new WeakMap(),localVersions=new WeakMap();
+const memberVersions=new WeakMap(),localVersions=new WeakMap(),books=new WeakMap();
 desktop.pageRevision=file=>{
   const stamp=fileKeys.get(file)?.stamp;
   if(!stamp)return memberVersions.get(file);
@@ -232,14 +232,37 @@ desktop.pageRevision=file=>{
   localVersions.set(version,stamp);
   return version;
 };
-desktop.samePageRevision=async(handle,revision)=>{
-  if(!revision)return false;
+// Consecutive members of a book need only one disk check. Stop at
+// the first change. Its read and digest can yield long enough for later
+// pages to change, so the caller checks those again when it resumes.
+desktop.verifiedPages=async entries=>{
+  const files=[],checks=[];
+  let previous;
+  for(const [page,version] of entries){
+    const handle=page.handle,book=books.get(version);
+    if(book){
+      if(handle?.memberRevision?.()!==version)break;
+      if(book!==previous)files.push({key:book.key,stamp:book.stamp});
+    }else{
+      const stamp=localVersions.get(version);
+      if(!stamp||handle?.typerRustHandle!==1)break;
+      files.push({key:handle.key,stamp});
+    }
+    previous=book;
+    checks.push({page,handle,version,book,index:files.length-1});
+  }
+  if(!files.length)return 0;
   try{
-    if(handle?.kind==="archive")return revision===await handle.memberRevision?.();
-    const stamp=localVersions.get(revision);
-    if(stamp&&handle?.typerRustHandle===1)return stamp===(await call("fs/stat",{key:handle.key})).stamp;
-  }catch{} // The normal open reports the actual read error to the editor.
-  return false;
+    const n=await call("fs/verified",{files});
+    if(!Number.isInteger(n)||n<0||n>files.length)return 0;
+    let valid=0;
+    for(const {page,handle,version,book,index} of checks){
+      if(index>=n||page.missing||page.handle!==handle)break;
+      if(book&&(book.stamp!==files[index].stamp||handle.memberRevision()!==version))break;
+      valid++;
+    }
+    return valid;
+  }catch{return 0;} // An ordinary read reports the actual error.
 };
 desktop.chapterZip=async(file,handle,rar=false)=>{
   const raw=fileKeys.get(file);
@@ -274,13 +297,7 @@ desktop.chapterZip=async(file,handle,rar=false)=>{
     entries,read,
     readMetadata:(entry,typed)=>call("decode/psd-text",{...grant,member:entry.name,typed}),
     readPreview:(entry,ask,longest,display)=>ask==="size"?layout(entry):flowPreview({...grant,member:entry.name},ask,longest,display),
-    async memberRevision(entry){
-      const version=memberVersions.get(entry);
-      if(!version)return;
-      const stamp=grant.stamp;
-      const meta=await call("fs/stat",{key:grant.key});
-      if(grant.stamp===stamp&&meta.stamp===stamp)return version;
-    },
+    memberRevision:entry=>memberVersions.get(entry),
     async readFile(entry,name,options,edit){
       let page;
       if(edit&&entry.size>=1048576&&/\.ps[db]$/i.test(name)){
@@ -291,6 +308,7 @@ desktop.chapterZip=async(file,handle,rar=false)=>{
       // retain their identity, subject to the archive revision check.
       if(edit){
         const version=memberVersions.get(entry)||{};
+        books.set(version,grant);
         memberVersions.set(entry,version);
         memberVersions.set(page,version);
       }

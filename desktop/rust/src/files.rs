@@ -865,6 +865,26 @@ impl Files {
         let id = || args["id"].as_str().context("InvalidStateError");
         Ok(match action {
             "stat" => self.stat(&key()?)?,
+            "verified" => {
+                let files = args["files"].as_array().context("TypeMismatchError")?;
+                ensure!((1..=64).contains(&files.len()), "TypeMismatchError");
+                let mut count = 0;
+                for file in files {
+                    let key = serde_json::from_value::<Key>(file["key"].clone())?;
+                    let stamp = file["stamp"].as_str().context("TypeMismatchError")?;
+                    let Ok(path) = self.path(&key, false, false) else {
+                        break;
+                    };
+                    let Ok((meta, actual)) = path_version(&path) else {
+                        break;
+                    };
+                    if !meta.is_file() || actual != stamp {
+                        break;
+                    }
+                    count += 1;
+                }
+                json!(count)
+            }
             "copy-psd" => self.copy_psd(
                 &key()?,
                 args["stamp"].as_str().context("NotReadableError")?,
