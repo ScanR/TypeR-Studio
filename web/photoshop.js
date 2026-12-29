@@ -3822,34 +3822,32 @@
   // Such a stroke drawn again from its points, piece by piece as it was painted
   const drawFaded = (ctx, op, mask) => {
     if (!op.points.length) return;
-    // The antialiasing of a subpixel path on one large surface can differ
-    // from the tiles used live. Replay the same tile intersections for
-    // opacity, erasure and masks so a long undo restores the exact pixels.
-    if (window.TypeRDesktop?.tiledStrokeReplay) {
-      const m = ctx.getTransform();
-      if (m.a === 1 && m.b === 0 && m.c === 0 && m.d === 1) {
-        // A hard stroke is a vector path. WebKit rounds its coverage
-        // differently if another path starts before the tile is sampled.
-        const live = { op, replay: op.hardness < 100 && window.TypeRDesktop.coalesceDabs };
-        const entry = { canvas: ctx.canvas, ctx };
-        try {
-          for (let i = 0; i < op.points.length; i++) {
-            const segment = i ? [op.points[i - 1], op.points[i]] : [op.points[i]];
-            fadeSegment(entry, live, segment, -m.e, -m.f, mask);
-          }
-          if (!live.replay) return;
-          // No preview is displayed during reconstruction. Accumulate all
-          // segments on the same tiles as a live stroke, then composite each
-          // tile once, without reading the full-size layer between points.
-          ctx.save();
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-          for (const tile of live.fade?.tiles.values() || []) {
-            layFaded(ctx, op, tile.cover, 0, 0, tile.w, tile.h, tile.x, tile.y, mask);
-          }
-          ctx.restore();
-        } finally { dropFade(live); }
-        return;
-      }
+    // Rebuild a translucent stroke using exactly the live tile boundaries.
+    // A single large cover rounds the antialiased edges differently.
+    const m = ctx.getTransform();
+    if (m.a === 1 && m.b === 0 && m.c === 0 && m.d === 1) {
+      // A hard stroke is a vector path. WebKit rounds its coverage
+      // differently if another path starts before the tile is sampled.
+      const live = { op, replay: op.hardness < 100 && window.TypeRDesktop?.coalesceDabs };
+      const entry = { canvas: ctx.canvas, ctx };
+      try {
+        for (let i = 0; i < op.points.length; i++) {
+          const segment = i ? [op.points[i - 1], op.points[i]] : [op.points[i]];
+          fadeSegment(entry, live, segment, -m.e, -m.f, mask);
+        }
+        if (!live.replay) return;
+        // No preview is displayed during reconstruction. Accumulate all
+        // segments on the same tiles as a live stroke, then composite each
+        // tile once, without reading the full-size layer between points.
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        for (const tile of live.fade?.tiles.values() || []) {
+          layFaded(ctx, op, tile.cover, 0, 0, tile.w, tile.h, tile.x, tile.y, mask);
+        }
+        ctx.restore();
+      } finally { dropFade(live); }
+      return;
+
     }
     const box = tipBox(op.points, op.size);
     const cover = canvasLike(ctx.canvas, box.width, box.height);
