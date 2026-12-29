@@ -4220,7 +4220,7 @@
   // dense paint keeps the ordinary tile bounds.
   const noteInk = (entry, rect) => {
     const boxes = entry.inkBoxes;
-    if (!boxes || !entry.paintedTiles || emptyRect(rect)) return;
+    if (!boxes || emptyRect(rect)) return;
     if (boxes.size > 32 || rect.right - rect.left > 4096 || rect.bottom - rect.top > 4096) {
       entry.inkBoxes = null;
       return;
@@ -4237,8 +4237,8 @@
     }
   };
   const notePainted = (entry, rect) => {
-    if (!entry.paintedTiles || emptyRect(rect)) return;
     noteInk(entry, rect);
+    if (!entry.paintedTiles || emptyRect(rect)) return;
     for (let y = Math.floor(rect.top / UNDO_TILE); y * UNDO_TILE < rect.bottom; y++) {
       for (let x = Math.floor(rect.left / UNDO_TILE); x * UNDO_TILE < rect.right; x++) entry.paintedTiles.add(y * 65536 + x);
     }
@@ -4325,7 +4325,7 @@
         const bytes = w * h * 4;
         if (live.savedBytes + bytes > UNDO_STROKE_MAX) {
           dropSavedTiles(live);
-          entry.paintedTiles = null;
+          entry.paintedTiles = entry.inkBoxes = null;
           return;
         }
         const canvas = canvasLike(entry.canvas, w, h);
@@ -4413,7 +4413,11 @@
       releaseRasterMark(mark);
     }
     const { width, height } = entry.canvas;
-    const pixels = readOften.has(entry.canvas) && window.TypeRDesktop?.capturePaint?.(entry.ctx, entry.paintedTiles, UNDO_TILE, entry.inkBoxes);
+    // A backed layer is never blank, even before its first mark. Capture
+    // just the changes to its immutable base, including transparent pixels
+    // erased from it, without treating any of its undo tiles as empty.
+    const tiles = entry.paintedTiles || (entry.bitmap && entry.inkBoxes?.size ? new Set(entry.inkBoxes.keys()) : null);
+    const pixels = readOften.has(entry.canvas) && window.TypeRDesktop?.capturePaint?.(entry.ctx, tiles, UNDO_TILE, entry.inkBoxes);
     const snapshot = pixels ? { pixels } : paintSnapshot(entry);
     const bytes = pixels ? pixels.bytes : snapshot.canvas.width * snapshot.canvas.height * 4;
     entry.marks.push({ ...snapshot, bytes, width, height, ops, count: ops.length, bitmap: entry.bitmap, cx0: entry.cx0, cy0: entry.cy0 });
@@ -4510,7 +4514,19 @@
       const canvas = reuse ? entry.canvas : newCanvas(cx1 - cx0, cy1 - cy0);
       const ctx = canvas.getContext("2d", cpu ? { willReadFrequently: true } : undefined);
       if (cpu) readOften.add(canvas);
-      if (reuse && (!mark || mark.pixels.keys)) {
+      // Restore just the previously touched part of a backed image. A
+      // fractional origin needs the original draw for identical sampling.
+      const patchBase = reuse && layer.bitmap && entry.inkBoxes && (!mark || mark.pixels.keys) &&
+        Number.isInteger(left - cx0) && Number.isInteger(top - cy0);
+      if (patchBase && entry.inkBoxes.size) {
+        const base = asCanvas(layer.bitmap);
+        for (const rect of entry.inkBoxes.values()) {
+          const x = rect.left + cx0, y = rect.top + cy0;
+          const w = rect.right - rect.left, h = rect.bottom - rect.top;
+          ctx.clearRect(x, y, w, h);
+          ctx.drawImage(base, x - left, y - top, w, h, x, y, w, h);
+        }
+      } else if (!patchBase && reuse && (!mark || mark.pixels.keys)) {
         ctx.save();
         ctx.resetTransform();
         if (entry.paintedTiles) {
@@ -4520,11 +4536,12 @@
         } else ctx.clearRect(0, 0, canvas.width, canvas.height);
         ctx.restore();
       }
-      if (mark?.pixels) mark.pixels.draw(ctx);
-      else if (mark?.tiles) copyPaintTiles(ctx, mark.canvas, mark.tiles, mark.columns, true);
-      else if (mark) ctx.drawImage(mark.canvas, mark.left, mark.top);
+      if (mark?.tiles) copyPaintTiles(ctx, mark.canvas, mark.tiles, mark.columns, true);
+      else if (mark?.canvas) ctx.drawImage(mark.canvas, mark.left, mark.top);
       if (!reuse) ctx.translate(-cx0, -cy0);
-      if (layer.bitmap && !mark) ctx.drawImage(asCanvas(layer.bitmap), left, top);
+      if (!patchBase && layer.bitmap && (!mark || mark.pixels?.keys)) ctx.drawImage(asCanvas(layer.bitmap), left, top);
+      // putImageData replaces the absolute patch, independent of translation.
+      mark?.pixels?.draw(ctx);
       const previous = rasterCache.get(layer.id);
       if (previous) {
         const keep = new Set(reusableMarks);
@@ -4540,8 +4557,8 @@
       }
       const markBytes = reusableMarks.reduce((sum, item) => sum + item.bytes, 0);
       const keys = mark?.pixels?.keys || mark?.tiles;
-      const paintedTiles = keys ? new Set(keys) : !layer.bitmap && !mark ? new Set() : null;
-      const inkBoxes = cpu && paintedTiles && window.TypeRDesktop?.capturePaint &&
+      const paintedTiles = layer.bitmap ? null : keys ? new Set(keys) : !mark ? new Set() : null;
+      const inkBoxes = cpu && (paintedTiles || layer.bitmap) && window.TypeRDesktop?.capturePaint &&
         (!mark || mark.pixels?.boxes) ? new Map(mark?.pixels?.boxes) : null;
       entry = { canvas, ctx, cx0, cy0, cx1, cy1, bitmap: layer.bitmap, paint: mark ? paint.slice(0, mark.count) : NONE, version: reuse ? entry.version + 1 : 0, docId: doc.id, marks: reusableMarks, undos: [], paintedTiles, inkBoxes, bytes: canvas.width * canvas.height * 4 + markBytes };
       rasterCache.set(layer.id, entry);
@@ -4569,7 +4586,7 @@
           if (bounded) dirty = unionOf(dirty, onC);
         } else {
           // A fill can change any pixel. A later stroke must not narrow it.
-          entry.paintedTiles = null;
+          entry.paintedTiles = entry.inkBoxes = null;
           bounded = false;
           dirty = null;
         }
@@ -5101,7 +5118,7 @@
       Object.assign(rt, { layerId: layer.id, ox: layer.dx || 0, oy: layer.dy || 0, all: Boolean(sampleAll || !layerId), lock: lockOf(layer, "transparency") });
       Object.assign(live, { layerId: layer.id, dx: rt.ox, dy: rt.oy });
       rt.entry = rasterEntry(layer, doc);
-      rt.entry.paintedTiles = null;
+      rt.entry.paintedTiles = rt.entry.inkBoxes = null;
       visualBoxes.delete(layer);
     }
     const selection = doc.state.selection;
@@ -5456,7 +5473,7 @@
     const found = ptEntry(pt);
     if (!found) return;
     const { entry } = found;
-    if (!pt.masked && entry.paintedTiles) {
+    if (!pt.masked && (entry.paintedTiles || entry.inkBoxes)) {
       // Preserve the bounds used by PSD export and undo checkpoints.
       const rect = withinCanvas({ left: area.left - pt.ox - found.x0, top: area.top - pt.oy - found.y0,
         right: area.right - pt.ox - found.x0, bottom: area.bottom - pt.oy - found.y0 }, entry.canvas);

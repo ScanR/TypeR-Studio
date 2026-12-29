@@ -70,7 +70,7 @@ test("Paint snapshots preserve distant marks, partial tiles and a backing image 
     assert.ok(sample.draws>=1&&sample.released>=1);
     assert.ok(sample.bytes.length>=2);
     assert.equal(sample.surfaces,1,"Reallocated the complete sheet");
-    assert.ok(sample.bytes.every(bytes=>sample.backed?bytes===sample.full:bytes>0&&bytes<sample.full/20));
+    assert.ok(sample.bytes.every(bytes=>bytes>0&&bytes<sample.full/20));
   }
   assert.deepEqual(app.problems,[]);
 });
@@ -127,5 +127,91 @@ test("Software checkpoints cover the outer pixel of tiny strokes on partial tile
   t.diagnostic(JSON.stringify(report));
   assert.equal(report.tests,8);
   assert.ok(report.checks>=48&&report.tight>=40);
+  assert.deepEqual(app.problems,[]);
+});
+
+test("A checkpoint restores erased areas and an offset base, but a fill still covers the page",
+  {skip:process.platform==="win32"},async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const samples=await app.evaluate(()=>{
+    const PS=TypeRPhotoshop,{ops}=PS,D=TypeRDesktop;
+    const saved=D.capturePaint,report=[];
+    const w=812,h=757;
+    const image=new ImageData(621,703);
+    for(let i=0;i<image.data.length;i+=4){
+      image.data[i]=i%255;
+      image.data[i+1]=(i>>2)%255;
+      image.data[i+2]=185;
+      image.data[i+3]=255-i%187;
+    }
+    for(const [left,top]of [[31,15],[-33,-37],[1.5,17.25]]){
+      const bitmap=PS.newCanvas(image.width,image.height);
+      bitmap.getContext("2d",{willReadFrequently:true}).putImageData(image,0,0);
+      const samples={left,top,copies:0,small:0,full:0};
+      const doc=ops.newDocument({name:"Offset",width:w,height:h,resolution:72});
+      const layer=PS.newRaster("Retouch",{bitmap,left,top});
+      ops.setLayers([layer],"Retouch",{activeIds:[layer.id]});
+      let wide=false;
+      const read=c=>new Uint32Array(c.getContext("2d").getImageData(0,0,c.width,c.height).data.buffer);
+      const same=(ref,next,label)=>{
+        const diff=ref.findIndex((v,i)=>v!==next[i]);
+        if(ref.length!==next.length||diff!==-1)throw Error(label+" "+left+" "+top+" at "+diff+": "+ref[diff]+" vs "+next[diff]);
+      };
+      D.capturePaint=(...params)=>{
+        const c=params[0].canvas,mark=saved(...params);
+        const copy=PS.newCanvas(c.width,c.height).getContext("2d",{willReadFrequently:true});
+        if(mark.keys){
+          if(wide)throw Error("Narrowed the layer after a fill");
+          copy.drawImage(bitmap,Math.max(left,0),Math.max(top,0));
+          samples.small++;
+        }else samples.full++;
+        mark.draw(copy);
+        same(read(c),read(copy.canvas),"Snapshot");
+        samples.copies++;
+        return mark;
+      };
+      try{
+        const stroke=i=>{
+          const color={red:72,green:i%256,blue:122};
+          if(!ops.beginStroke(layer.id,{color,size:17,opacity:i%3===1?.37:1,hardness:i%2?100:43,erase:i%5===1}))
+            throw Error("No stroke");
+          const [x,y]=[[225,235],[w-25,5],[5,30],[479,509],[561,607]][i%5];
+          ops.extendStroke(x+i%23,y+i%17);ops.extendStroke(x+25,y+27);ops.endStroke();
+        };
+        const target=()=>doc.state.layers.at(-1),visual=()=>PS.visualOf(target(),doc);
+        for(let i=0;i<64;i++)stroke(i);
+        const early=read(visual().canvas);
+        for(let i=64;i<166;i++)stroke(i);
+        const later=read(visual().canvas),head=doc.historyIndex;
+        const to=(step,expected)=>{
+          ops.stepDoc(doc,step);
+          const pixels=visual(),saved=ops.paintForFile(target(),doc);
+          same(expected,read(pixels.canvas),"History");
+          if(saved.x!==pixels.x||saved.y!==pixels.y)throw Error("Lost file position");
+          same(expected,read(saved.canvas),"Saved layer");
+        };
+        to(head-102,early);
+        to(head,later);
+        to(head-102,early);
+        // An unbounded operation followed by a small stroke must never
+        // narrow the saved image, even during batched history replay.
+        const loaded=target().paint.slice();
+        loaded[1]={t:"fill",clip:{x:0,y:0,width:w,height:h},color:{red:73,green:99,blue:25},opacity:1};
+        wide=true;
+        const filled=PS.newRaster("Fill",{bitmap,left,top,paint:loaded});
+        const made=PS.visualOf(filled,doc);
+        if(!made?.canvas)throw Error("Missing filled layer");
+      }finally{D.capturePaint=saved;ops.closeDoc(doc);}
+      report.push(samples);
+    }
+    return report;
+  },null,90000);
+  for(const sample of samples){
+    t.diagnostic(JSON.stringify(sample));
+    assert.ok(sample.copies>=4);
+    assert.ok(sample.small>=2);
+    assert.ok(sample.full>=1);
+  }
   assert.deepEqual(app.problems,[]);
 });
