@@ -1212,7 +1212,11 @@
     const as = viewKey ? `${viewKey} ${pageStamp}` : "";
     const sameSize = ui.canvas.width === w && ui.canvas.height === h;
     if (as && as === shownAs && sameSize) return;
-    const partial = Boolean(dirty && viewKey && viewKey === shownView && sameSize);
+    // At high magnification, changing the crop or clip shifts the nearest
+    // pixel on exact ties. Keep the viewport's sampling grid for a whole
+    // stroke and its undo. Only the changed layer area needs recomposing.
+    const partial = Boolean(dirty && viewKey && viewKey === shownView && sameSize &&
+      (app.doc.view.zoom < 2 || (Number.isInteger(ratio) && Number.isInteger(app.doc.view.zoom))));
     shownAs = as;
     shownView = viewKey;
     if (!sameSize) {
