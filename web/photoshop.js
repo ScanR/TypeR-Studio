@@ -8087,6 +8087,12 @@
     else {
       const pad = feather > 0 ? Math.ceil(feather * 3) + 2 : 0;
       const canvas = newCanvas(picture.canvas.width + pad * 2, picture.canvas.height + pad * 2);
+      if (pad && !canFilter && density === 1 &&
+          window.TypeRDesktop?.featherMask?.(picture.canvas, canvas, pad, picture.outside, feather)) {
+        result = { canvas, x: picture.x - pad, y: picture.y - pad, outside };
+        softened.set(picture.canvas, { key, picture: result });
+        return result;
+      }
       const c = canvas.getContext("2d");
       c.globalAlpha = 1 - density;
       c.fillRect(0, 0, canvas.width, canvas.height);

@@ -208,3 +208,69 @@ test("Feathered selections fade into transparency outside the canvas",{skip:proc
   });
   assert.deepEqual(app.problems,[]);
 });
+
+test("A feathered mask reads its own alpha with the original transparent or opaque border",{skip:process.platform==="win32"},async t=>{
+  const work=workspace(),app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const report=await app.evaluate(async()=>{
+    const source=await(await fetch("photoshop.js")).text(),PS=TypeRPhotoshop;
+    const a=source.indexOf("  const canFilter ="),b=source.indexOf("  const maskPicture =",a);
+    if(a<0||b<=a)throw Error("Mask filter was not found");
+    const make=Function("newCanvas","window",source.slice(a,b)+"\nreturn softenedMask;");
+    const run=(filter,hook,picture,density,sigma)=>{
+      let canvases=0;
+      const soft=make((w,h)=>{canvases++;return PS.newCanvas(w,h);},{TypeRDesktop:{featherAlpha:filter,featherMask:hook}});
+      const painted=soft(picture,density,sigma),canvas=painted.canvas;
+      const pad=Math.ceil(sigma*3)+2;
+      if(painted.x!==picture.x-pad||painted.y!==picture.y-pad||canvas.width!==picture.canvas.width+2*pad||
+         canvas.height!==picture.canvas.height+2*pad||painted.outside!==1-density*(1-picture.outside)||
+         painted!==soft(picture,density,sigma))throw Error("Incorrect mask bounds or cache");
+      const data=canvas.getContext("2d").getImageData(0,0,canvas.width,canvas.height).data;
+      PS.releaseCanvas(canvas);
+      return {data,canvases};
+    };
+    let samples=0,pixels=0,direct=0;
+    for(const [w,h,read] of [[1,83,false],[91,1,true],[303,159,true],[480,513,false],[1601,355,true]]){
+      const ctx=PS.newCanvas(w,h).getContext("2d",{willReadFrequently:read});
+      const image=ctx.createImageData(w,h);
+      const words=new Uint32Array(image.data.buffer);
+      for(let i=0;i<words.length;i++)words[i]=(Math.imul(i,3735937)^Math.imul(i%173,19231))>>>0;
+      ctx.putImageData(image,0,0);
+      if(!read){
+        ctx.globalCompositeOperation="xor";
+        ctx.beginPath();ctx.arc(w/2,h/2,Math.max(1,w/3),0,Math.PI*2);ctx.fill();
+      }
+      const before=ctx.getImageData(0,0,w,h).data;
+      for(const outside of [0,1])for(const sigma of [.12,.6,1,1.5,4,4.1,7,36]){
+        const picture={x:-19,y:72,outside,canvas:ctx.canvas};
+        const filter=TypeRDesktop.featherAlpha;
+        const expected=run(filter,null,picture,1,sigma);
+        const compare=(result,n)=>{
+          if(result.canvases!==n)throw Error("Unexpected number of surfaces "+result.canvases);
+          const data=result.data;
+          for(let j=0;j<data.length;j++)if(data[j]!==expected.data[j])throw Error([w,h,read,sigma,outside,j,data[j],expected.data[j]]);
+          pixels+=data.length/4;samples++;
+        };
+        const hook=(...args)=>{
+          if(!TypeRDesktop.featherMask(...args))throw Error("Native padding refused");
+          direct++;
+          return true;
+        };
+        compare(run(filter,hook,picture,1,sigma),1);
+        if(sigma===4.1){
+          compare(run(filter,()=>false,picture,1,sigma),3);
+          const partial=run(filter,()=>{throw Error("A partial density needs compositing");},picture,.63,sigma);
+          if(partial.canvases!==3)throw Error("Density not composited");
+        }
+      }
+      const after=ctx.getImageData(0,0,w,h).data;
+      if(!before.every((x,i)=>x===after[i]))throw Error("Source mask was modified");
+      PS.releaseCanvas(ctx.canvas);
+    }
+    return {samples,pixels,direct};
+  },undefined,90000);
+  assert.equal(report.samples,90);
+  assert.equal(report.direct,80);
+  t.diagnostic(JSON.stringify(report));
+  assert.deepEqual(app.problems,[]);
+});

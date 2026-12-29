@@ -1061,23 +1061,39 @@ function graphicsRetry(){
 
   // A soft selection at the page boundary must fade into transparent
   // pixels. WebKit's fallback clamps the edge and rounds tiny radii up.
-  desktop.featherAlpha=(source,ctx,w,h,sigma)=>{
+  // A full-density mask is already its final alpha. A read extending
+  // outside its canvas supplies the transparent border for free. When
+  // the mask reveals the exterior, set only the ring around the picture.
+  desktop.featherMask=(source,canvas,pad,outside,sigma)=>{
+    if(platform==="windows"||!Number.isInteger(pad)||pad<=0||(outside!==0&&outside!==1)||
+        source.width+pad*2!==canvas.width||source.height+pad*2!==canvas.height)return false;
+    const ctx=canvas.getContext("2d",{willReadFrequently:true});
+    return !!ctx&&soften(source,ctx,canvas.width,canvas.height,sigma,pad,outside);
+  };
+  desktop.featherAlpha=(source,ctx,w,h,sigma)=>soften(source,ctx,w,h,sigma,0,0);
+  function soften(source,ctx,w,h,sigma,pad,outside){
     const n=w*h;
     if(platform==="windows"||!(sigma>0&&sigma<=1200)||w>60000||h>60000)return false;
     const api=planes(n);
     if(!api)return false;
     try{
-      const data=source.getContext("2d").getImageData(0,0,w,h).data;
+      const data=source.getContext("2d").getImageData(-pad,-pad,w,h).data;
       const ptr=api.plane(0,n);
       if(!ptr)return false;
       bytes(api,ptr,n*4).set(data);
+      if(outside){
+        const border=new Uint32Array(api.memory.buffer,ptr,n);
+        border.fill(0xffffffff,0,pad*w+pad);
+        for(let i=pad+1;i<h-pad;i++)border.fill(0xffffffff,i*w-pad,i*w+pad);
+        border.fill(0xffffffff,n-pad*w-pad);
+      }
       retirePixels(data);
       if(!api.feather_alpha(w,h,sigma))return false;
       const pixels=new Uint8ClampedArray(api.memory.buffer,ptr,n*4);
       ctx.putImageData(new ImageData(pixels,w,h),0,0);
       return true;
     }catch{return false;}
-  };
+  }
 
   const bytes=(api,ptr,n)=>new Uint8Array(api.memory.buffer,ptr,n);
   // Use one area integral for both the initial image and a later
