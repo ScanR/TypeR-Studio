@@ -3626,6 +3626,20 @@
   // Such a stroke drawn again from its points, piece by piece as it was painted
   const drawFaded = (ctx, op, mask) => {
     if (!op.points.length) return;
+    // A long undo rebuilds the layer from its points. Keep the same tile
+    // boundaries and order as the live brush. Even on a software canvas,
+    // a single large cover rounds the antialiased edges differently.
+    const m = ctx.getTransform();
+    if (m.a === 1 && m.b === 0 && m.c === 0 && m.d === 1) {
+      const entry = { canvas: ctx.canvas, ctx }, live = { op };
+      try {
+        for (let i = 0; i < op.points.length; i++) {
+          const points = i ? [op.points[i - 1], op.points[i]] : [op.points[0]];
+          fadeSegment(entry, live, points, -m.e, -m.f, mask);
+        }
+      } finally { dropFade(live); }
+      return;
+    }
     const box = tipBox(op.points, op.size);
     const cover = canvasLike(ctx.canvas, box.width, box.height);
     const c = cover.getContext("2d");
