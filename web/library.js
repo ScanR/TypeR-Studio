@@ -385,7 +385,7 @@
   const drawTone = (tone, canvas, left, top, color, gradient) => {
     const { width, height } = canvas;
     const ctx = canvas.getContext("2d");
-    if (window.TypeRDesktop?.drawTone?.(tone, ctx, width, height, left, top, color, gradient)) return;
+    if ((window.TypeRDesktop || window.TypeRRaster)?.drawTone?.(tone, ctx, width, height, left, top, color, gradient)) return;
     const { toneAt } = window.TypeRInpaint;
     let dx, dy, start;
     if (gradient) {

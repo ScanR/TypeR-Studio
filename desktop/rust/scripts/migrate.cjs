@@ -9,7 +9,7 @@ const home=os.homedir();
 const base=process.platform==="darwin"?path.join(home,"Library/Application Support"):
   process.platform==="win32"?process.env.APPDATA:process.env.XDG_CONFIG_HOME||path.join(home,".config");
 function exists(file){try{fs.lstatSync(file);return true;}catch(error){if(error.code==="ENOENT")return false;throw error;}}
-function snapshot(src,dst){
+function snapshot(src,dst,ownsLock=false){
   const copy=(a,b)=>{
     const info=fs.lstatSync(a);
     if(info.isDirectory()){
@@ -18,7 +18,7 @@ function snapshot(src,dst){
     }else if(info.isFile())fs.copyFileSync(a,b,fs.constants.COPYFILE_FICLONE|fs.constants.COPYFILE_EXCL);
     else throw Error("Unexpected link or device in profile database");
   };
-  if(exists(path.join(src,"SingletonLock")))throw Error("Close TypeR Studio (Electron) before migrating");
+  if(!ownsLock&&exists(path.join(src,"SingletonLock")))throw Error("Close TypeR Studio (Electron) before migrating");
   fs.mkdirSync(dst,{mode:0o700});
   const local=path.join("Local Storage","leveldb");
   if(exists(path.join(src,local)))copy(path.join(src,local),path.join(dst,local));
@@ -29,7 +29,7 @@ function snapshot(src,dst){
     }
   }
 }
-function migrate({from=path.join(base,"TypeR Studio"),to,app}){
+function migrate({from=path.join(base,"TypeR Studio"),to,app,launcher}){
   if(!app)throw Error("Pass --app followed by the path to the Rust app or executable");
   const source=fs.realpathSync(from),dest=path.resolve(to||path.join(base,"TypeR Studio Rust"));
   const exe=fs.realpathSync(app.endsWith(".app")?path.join(app,"Contents/MacOS/typer-studio"):app);
@@ -40,10 +40,14 @@ function migrate({from=path.join(base,"TypeR Studio"),to,app}){
   const env={...process.env,TYPER_TRANSFER_STAGE:stage,TYPER_NO_UPDATE:"1"};
   for(const name of ["ELECTRON_RUN_AS_NODE","TYPER_USER_DATA","TYPER_RUST_AUTOMATION","NODE_OPTIONS"])delete env[name];
   try{
-    snapshot(source,path.join(stage,"copy"));
+    // The transition launcher owns the Electron single-instance lock and
+    // uses a separate sessionData directory. No editor opens these stores.
+    snapshot(source,path.join(stage,"copy"),!!launcher);
     fs.writeFileSync(path.join(stage,"export.lock"),"1",{flag:"wx",mode:0o600});
     const options={env,timeout:31*60*1000,encoding:"utf8",stdio:["ignore","ignore","pipe"]};
-    const read=spawnSync(require("electron"),[path.join(__dirname,"electron-export.cjs")],options);
+    const read=launcher
+      ?spawnSync(launcher,["--typer-export-copy"],options)
+      :spawnSync(require("electron"),[path.join(__dirname,"electron-export.cjs")],options);
     if(read.status!==0)throw Error(read.error?.message||read.stderr?.trim().slice(-600)||"Electron snapshot failed");
     fs.rmSync(path.join(stage,"copy"),{force:true,recursive:true,maxRetries:5});
     if(to)env.TYPER_USER_DATA=dest;

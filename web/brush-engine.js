@@ -267,7 +267,7 @@
     const color = options.color || [0, 0, 0];
     const sub = options.sub || [255, 255, 255];
     const seed = options.seed === undefined ? (Math.random() * 4294967296) >>> 0 : options.seed;
-    const native = globalThis.TypeRDesktop?.beginBrush?.({ brush, options, scale, seed, ink: color, sub, opacity });
+    const native = (globalThis.TypeRDesktop || globalThis.TypeRRaster)?.beginBrush?.({ brush, options, scale, seed, ink: color, sub, opacity });
     if (native) return native;
     const ready = prepare(brush);
     const mode = ready.mode;

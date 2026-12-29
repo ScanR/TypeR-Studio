@@ -18,7 +18,7 @@ const extension=cross?["--target",triple]:[];
 const bench=process.argv.includes("--bench");
 const profile=process.argv.includes("--production")?"production":"release";
 const product="TypeR Studio "+(bench?"Bench":"Rust");
-const out=path.join(root,"dist",arch);
+const out=path.resolve(root,process.env.TYPER_DIST_DIR||"dist",arch);
 fs.mkdirSync(out,{recursive:true});
 const app=path.join(out,product+".app");
 const temp=fs.mkdtempSync(path.join(out,"bundle-"));

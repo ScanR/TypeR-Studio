@@ -3497,7 +3497,7 @@
     const image = new ImageData(w, h);
     const px = image.data;
     const covered = gray ? new ImageData(w, h) : null;
-    const native = window.TypeRDesktop?.gradientPixels?.(spec, box, scale, table, image, covered);
+    const native = (window.TypeRDesktop || window.TypeRRaster)?.gradientPixels?.(spec, box, scale, table, image, covered);
     const grays = !native && gray ? new Float32Array(GRADIENT_STEPS + 1) : null;
     if (grays) for (let i = 0; i <= GRADIENT_STEPS; i++) grays[i] = 0.299 * table[i * 4] + 0.587 * table[i * 4 + 1] + 0.114 * table[i * 4 + 2];
     if (!native) for (let y = 0; y < h; y++) {
@@ -5162,7 +5162,7 @@
       const gray = grayOf(finger);
       rt.finger = rt.gray ? [gray, gray, gray, 255] : [finger.r, finger.g, finger.b, 255];
     }
-    rt.native = window.TypeRDesktop?.beginRetouch?.(rt, RT_TILE, RT_KEY);
+    rt.native = (window.TypeRDesktop || window.TypeRRaster)?.beginRetouch?.(rt, RT_TILE, RT_KEY);
     if (rt.native) rt.lay = null;
     else rt.kw = new Float32Array(rt.side * rt.side);
     doc.liveStroke = live;
@@ -8404,7 +8404,7 @@
   const softSelection = (picture) => {
     const { width, height } = picture.canvas;
     const px = picture.canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, width, height).data;
-    const native = window.TypeRDesktop?.selectionAlpha?.(px, width, height, picture.x, picture.y, 0);
+    const native = (window.TypeRDesktop || window.TypeRRaster)?.selectionAlpha?.(px, width, height, picture.x, picture.y, 0);
     if (native !== undefined) {
       const selection = maskResult(native, "mask");
       if (native?.alpha) selection.mask.alpha = native.alpha;
@@ -8598,7 +8598,7 @@
     if (!picture.canvas) return null;
     const { width, height } = picture.canvas;
     const data = picture.canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, width, height).data;
-    const native = window.TypeRDesktop?.selectionAlpha?.(data, width, height, picture.x, picture.y, defaultColor ? 2 : 1);
+    const native = (window.TypeRDesktop || window.TypeRRaster)?.selectionAlpha?.(data, width, height, picture.x, picture.y, defaultColor ? 2 : 1);
     if (native !== undefined) return native;
     const around = defaultColor ? 255 : 0;
     let x0 = width;
@@ -10061,7 +10061,7 @@
     for (let y = 0; y < canvas.height; y += rows) {
       const pixels = ctx.getImageData(0, y, canvas.width, Math.min(rows, canvas.height - y));
       const data = pixels.data;
-      const converted = window.TypeRDesktop?.grayscalePixels?.(data);
+      const converted = (window.TypeRDesktop || window.TypeRRaster)?.grayscalePixels?.(data);
       let changed = Boolean(converted);
       if (converted === undefined) for (let i = 0; i < data.length; i += 4) {
         if (!data[i + 3] || (data[i] === data[i + 1] && data[i] === data[i + 2])) continue;
@@ -10088,7 +10088,7 @@
       const picture = patternOf(pattern);
       if (!picture) return pattern;
       const { w, h, data } = picture;
-      let pixels = window.TypeRDesktop?.grayscalePixels?.(data, true);
+      let pixels = (window.TypeRDesktop || window.TypeRRaster)?.grayscalePixels?.(data, true);
       if (pixels === undefined) for (let i = 0; i < data.length; i += 4) {
         if (data[i] === data[i + 1] && data[i] === data[i + 2]) continue;
         pixels ||= new Uint8ClampedArray(data);
@@ -10479,7 +10479,7 @@
       return Math.abs(data[i] - r0) <= tolerance && Math.abs(data[i + 1] - g0) <= tolerance && Math.abs(data[i + 2] - b0) <= tolerance;
     };
     const contiguous = app.contiguous !== false;
-    const { seen, left, top, right, bottom } = window.TypeRDesktop?.wandPixels?.(data, w, h, sx, sy, tolerance, contiguous, false)
+    const { seen, left, top, right, bottom } = (window.TypeRDesktop || window.TypeRRaster)?.wandPixels?.(data, w, h, sx, sy, tolerance, contiguous, false)
       || floodMarks(w, h, sx, sy, similar, contiguous);
     const boxW = right - left + 1;
     const boxH = bottom - top + 1;
@@ -10573,7 +10573,7 @@
   // How far each cell of a grid is from the cells at 0, in thirds of a cell (a 3-4 chamfer,
   // close to a disc), in place. The grid's sides count as 0 too, unless they are `free`.
   const chamferDistance = (dist, gw, gh, free) => {
-    if (window.TypeRDesktop?.chamfer?.(dist, gw, gh, free)) return;
+    if ((window.TypeRDesktop || window.TypeRRaster)?.chamfer?.(dist, gw, gh, free)) return;
     for (let y = 0; y < gh; y++) {
       for (let x = 0; x < gw; x++) {
         const i = y * gw + x;
@@ -11022,7 +11022,7 @@
   // Kept between the previews of one dialog (32 MB), let go once it's been quiet a while
   let rangeMemoTimer = 0;
   const rangeCoverage = (data, w, h, settings, scale = 1) => {
-    const native = window.TypeRDesktop?.rangeCoverage?.(data, w, h, settings, scale);
+    const native = (window.TypeRDesktop || window.TypeRRaster)?.rangeCoverage?.(data, w, h, settings, scale);
     if (native) return native;
     const judge = rangeJudge(settings);
     const memo = w * h > 1 << 18 ? rangeMemo || (rangeMemo = new Uint16Array(1 << 24)) : null;
@@ -11096,7 +11096,7 @@
       const i = p * 4;
       return Math.abs(data[i] - r0) <= BUBBLE_TOLERANCE && Math.abs(data[i + 1] - g0) <= BUBBLE_TOLERANCE && Math.abs(data[i + 2] - b0) <= BUBBLE_TOLERANCE;
     };
-    const { seen, left, top, right, bottom } = window.TypeRDesktop?.wandPixels?.(data, w, h, sx, sy, BUBBLE_TOLERANCE, true, false)
+    const { seen, left, top, right, bottom } = (window.TypeRDesktop || window.TypeRRaster)?.wandPixels?.(data, w, h, sx, sy, BUBBLE_TOLERANCE, true, false)
       || floodMarks(w, h, sx, sy, similar, true);
     if (right < 0) return null;
     return { seen, w, bounds: rectFrom(left, top, right + 1, bottom + 1) };
@@ -11606,7 +11606,7 @@
       return Math.abs(data[i] - seed[0]) <= tolerance && Math.abs(data[i + 1] - seed[1]) <= tolerance && Math.abs(data[i + 2] - seed[2]) <= tolerance && Math.abs(data[i + 3] - seed[3]) <= tolerance;
     };
     const contiguous = bucket ? app.bucketContiguous : app.magicContiguous !== false;
-    const { seen, left, top, right, bottom } = window.TypeRDesktop?.wandPixels?.(data, w, h, sx, sy, tolerance, contiguous, true)
+    const { seen, left, top, right, bottom } = (window.TypeRDesktop || window.TypeRRaster)?.wandPixels?.(data, w, h, sx, sy, tolerance, contiguous, true)
       || floodMarks(w, h, sx, sy, similar, contiguous);
     if (right < 0) return null;
     const soft = bucket ? app.bucketAntiAlias : app.magicAntiAlias !== false;
@@ -11674,7 +11674,7 @@
         trigger,
       };
     }
-    const rings = edges || window.TypeRDesktop?.selectionRings?.(mask, boxW, boxH, left, top) || selectionRings(mask, boxW, boxH, left, top);
+    const rings = edges || (window.TypeRDesktop || window.TypeRRaster)?.selectionRings?.(mask, boxW, boxH, left, top) || selectionRings(mask, boxW, boxH, left, top);
     return {
       source,
       bounds: rectFrom(left, top, left + boxW, top + boxH),
@@ -11686,7 +11686,7 @@
   };
 
   const alphaSelection = (px, w, h) => {
-    const native = window.TypeRDesktop?.selectionMask?.("alpha", w, h, 0, 0, px);
+    const native = (window.TypeRDesktop || window.TypeRRaster)?.selectionMask?.("alpha", w, h, 0, 0, px);
     if (native) return native;
     const mask = new Uint8Array(w * h);
     for (let i = 0; i < mask.length; i++) mask[i] = px[i * 4 + 3] > 127 ? 1 : 0;
@@ -11741,7 +11741,7 @@
   // A selection from the pixels marked in `buf`, a `bw` × `bh` box of the page from (`x0`,
   // `y0`): cut down to what is marked (the box itself when it is all used)
   const fromBoxMask = (buf, x0, y0, bw, bh, source) => {
-    const native = window.TypeRDesktop?.selectionMask?.("crop", bw, bh, x0, y0, buf);
+    const native = (window.TypeRDesktop || window.TypeRRaster)?.selectionMask?.("crop", bw, bh, x0, y0, buf);
     if (native !== undefined) return maskResult(native, source);
     let left = bw;
     let top = -1;
@@ -11810,7 +11810,7 @@
   };
 
   const fullMaskOf = (doc, selection) => {
-    const native = selection.mask && window.TypeRDesktop?.selectionMask?.("full", doc.width, doc.height, 0, 0, selection);
+    const native = selection.mask && (window.TypeRDesktop || window.TypeRRaster)?.selectionMask?.("full", doc.width, doc.height, 0, 0, selection);
     if (native) return native;
     const full = new Uint8Array(doc.width * doc.height);
     paintSelection(doc, selection, full, 0, 0, doc.width, 1);
@@ -11829,7 +11829,7 @@
     const bw = box.right - box.left;
     const bh = box.bottom - box.top;
     if (bw <= 0 || bh <= 0) return null;
-    const native = window.TypeRDesktop?.selectionMask?.(mode, bw, bh, box.left, box.top, current, incoming);
+    const native = (window.TypeRDesktop || window.TypeRRaster)?.selectionMask?.(mode, bw, bh, box.left, box.top, current, incoming);
     if (native !== undefined) return maskResult(native);
     const out = boxMaskOf(doc, current, box);
     if (mode === "add") paintSelection(doc, incoming, out, box.left, box.top, bw, 1);
@@ -11842,7 +11842,7 @@
   };
 
   const invertSelection = (doc, selection) => {
-    const native = window.TypeRDesktop?.selectionMask?.("invert", doc.width, doc.height, 0, 0, selection);
+    const native = (window.TypeRDesktop || window.TypeRRaster)?.selectionMask?.("invert", doc.width, doc.height, 0, 0, selection);
     if (native !== undefined) return maskResult(native);
     const full = new Uint8Array(doc.width * doc.height).fill(1);
     paintSelection(doc, selection, full, 0, 0, doc.width, 0);
@@ -11872,7 +11872,7 @@
     if (radius < 0) ctx.globalCompositeOperation = "destination-out";
     ctx.stroke(path);
     const px = ctx.getImageData(0, 0, bw, bh).data;
-    const native = window.TypeRDesktop?.selectionMask?.("grow", bw, bh, x0, y0, px);
+    const native = (window.TypeRDesktop || window.TypeRRaster)?.selectionMask?.("grow", bw, bh, x0, y0, px);
     if (native !== undefined) return maskResult(native);
     const full = new Uint8Array(bw * bh);
     for (let i = 0; i < full.length; i++) full[i] = px[i * 4 + 3] > 127 ? 1 : 0;
@@ -11915,7 +11915,7 @@
 
   const selectionHistograms = (doc, selection) => {
     const data = sampleData(doc);
-    const native = window.TypeRDesktop?.selectionHistograms?.(data, doc.width, selectionBox(doc, selection), selection.mask);
+    const native = (window.TypeRDesktop || window.TypeRRaster)?.selectionHistograms?.(data, doc.width, selectionBox(doc, selection), selection.mask);
     if (native) return native;
     const hist = [new Array(256).fill(0), new Array(256).fill(0), new Array(256).fill(0)];
     rectMaskIterate(selection, (x, y) => {
@@ -14252,7 +14252,7 @@
   };
   const motionPlane = (plane, W, H, c, sn, length) => {
     if (length < 1 || !W || !H) return;
-    if (window.TypeRDesktop?.blurPixels?.(plane, W, H, { motion: [c, sn, length] }, true)) return;
+    if ((window.TypeRDesktop || window.TypeRRaster)?.blurPixels?.(plane, W, H, { motion: [c, sn, length] }, true)) return;
     const across = Math.abs(c) >= Math.abs(sn);
     // Pixels along: x for a line closer to horizontal, y otherwise; `step`: how far the other
     // way each one goes
@@ -14422,7 +14422,7 @@
   // A plane of W × H values blurred in place, across then down. Lines of nothing are skipped.
   const blurPlane = (plane, W, H, variance, clamp = true) => {
     if (!(variance > 1e-3)) return;
-    if (window.TypeRDesktop?.blurPixels?.(plane, W, H, blurSettings(variance), clamp)) return;
+    if ((window.TypeRDesktop || window.TypeRRaster)?.blurPixels?.(plane, W, H, blurSettings(variance), clamp)) return;
     const n = Math.max(W, H);
     const a = new Float64Array(n);
     const b = new Float64Array(n);
@@ -14454,7 +14454,7 @@
   // a Background, no alpha to weigh by. `keepAlpha`: Lock Transparent Pixels, only the colours.
   const blurImage = (image, variance, out, weight, opaque, keepAlpha) => {
     const { width: W, height: H, data } = image;
-    if (window.TypeRDesktop?.blurPixels?.(data, W, H, blurSettings(variance), true, out, weight, opaque, keepAlpha)) return;
+    if ((window.TypeRDesktop || window.TypeRRaster)?.blurPixels?.(data, W, H, blurSettings(variance), true, out, weight, opaque, keepAlpha)) return;
     const N = W * H;
     const ow = out.right - out.left;
     let alpha = null;
@@ -17115,7 +17115,7 @@
       const doc = app.doc;
       if (!doc) return false;
       const cover = rangeCoverage(source?.data || sampleData(doc, true), doc.width, doc.height, settings);
-      const native = window.TypeRDesktop?.selectionMask?.("threshold", doc.width, doc.height, 0, 0, cover, doc.state.selection);
+      const native = (window.TypeRDesktop || window.TypeRRaster)?.selectionMask?.("threshold", doc.width, doc.height, 0, 0, cover, doc.state.selection);
       let selection;
       if (native !== undefined) selection = maskResult(native, "colorRange");
       else {
@@ -17714,7 +17714,7 @@
       const pixels = visual.canvas.getContext("2d").getImageData(left - visual.x, top - visual.y, right - left, bottom - top).data;
       const width = right - left;
       const height = bottom - top;
-      const native = window.TypeRDesktop?.selectionMask?.("grow", width, height, left, top, pixels);
+      const native = (window.TypeRDesktop || window.TypeRRaster)?.selectionMask?.("grow", width, height, left, top, pixels);
       if (native !== undefined) {
         const selection = maskResult(native, "layer");
         return selection && (mode ? ops.userSelection(selection, "Load Selection", mode) : ops.quietSelection(selection, "Load Selection"));
@@ -18345,7 +18345,7 @@
       if (bw <= 0 || bh <= 0) return full;
       const alpha = maskOverPage(picture, left, top, bw, bh);
       const data = alpha.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, bw, bh).data;
-      const native = window.TypeRDesktop?.selectionMask?.("alpha", bw, bh, 0, 0, data);
+      const native = (window.TypeRDesktop || window.TypeRRaster)?.selectionMask?.("alpha", bw, bh, 0, 0, data);
       if (native) {
         if (bw === doc.width && bh === doc.height) return native;
         for (let y = 0; y < bh; y++) full.set(native.subarray(y * bw, (y + 1) * bw), (top + y) * doc.width + left);
@@ -20647,7 +20647,7 @@
         };
         if (box.right <= box.left || box.bottom <= box.top) return { error: "outside" };
       }
-      const native = window.TypeRDesktop?.beginLevels?.(ctx, box, selection, visual, histogram);
+      const native = (window.TypeRDesktop || window.TypeRRaster)?.beginLevels?.(ctx, box, selection, visual, histogram);
       if (native) {
         doc.levels = { id: layer.id, visual, canvas, box, native, shown: false, painted: null };
         return { histograms: native.histograms, selection: Boolean(selection), name: layer.name };

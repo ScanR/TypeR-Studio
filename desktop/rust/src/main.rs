@@ -512,6 +512,13 @@ fn run() -> Result<()> {
                 }
                 "alive" => {
                     watchdog = None;
+                    // Let the one-time Electron launcher retire only once the
+                    // actual editor has finished loading the imported profile.
+                    if studio.profile.join("electron-import.json").is_file()
+                        && !studio.profile.join("electron-ready").exists()
+                    {
+                        let _ = atomic_write(&studio.profile.join("electron-ready"), b"1");
+                    }
                     if let Err(error) = studio.updates.confirm(&studio.assets.info.id) {
                         log(&studio.profile, error);
                     }

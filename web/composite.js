@@ -115,7 +115,7 @@
 
   function adjust(p, a) {
     const mapped = a.type === "hue/saturation" ? null : lookup(a);
-    if (window.TypeRDesktop?.adjustPixels?.(p, a, mapped)) return;
+    if ((window.TypeRDesktop || window.TypeRRaster)?.adjustPixels?.(p, a, mapped)) return;
     if (!mapped) return hue(p, a);
     const [r, g, b] = mapped;
     if (a.type === "gradient map" || a.type === "threshold") {
@@ -166,7 +166,7 @@
   // Compute the source colour in the overlap only. Canvas then does source-over
   // once, including global opacity, the clip and the transparent backdrop.
   function mix(src, dst, mode, limits, opacity, x, y, width) {
-    if (window.TypeRDesktop?.mixPixels?.(src, dst, mode, limits, opacity, x, y, width)) return;
+    if ((window.TypeRDesktop || window.TypeRRaster)?.mixPixels?.(src, dst, mode, limits, opacity, x, y, width)) return;
     const fn = channels[mode];
     const lighter = mode === "lighter color", darker = mode === "darker color";
     for (let i = 0; i < src.length; i += 4) {
