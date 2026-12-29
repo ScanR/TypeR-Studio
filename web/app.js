@@ -19471,19 +19471,17 @@
   // What the pages of the chapter that no tab shows say of its bubbles (Harmonize.digest):
   // each read once without a tab, and again only once its file has changed. A picture has no
   // text to read. Answers [{ page, digest }], the pages with a text in a bubble.
-  const pageDigests = new Map();
+  // Two chapters can have the same names, sizes and modification dates.
+  // Keep the measurements only for the page they came from.
+  const pageDigests = new WeakMap();
   const closedDigests = async () => {
-    const keys = new Set(chapter.pages.map(pageKey));
-    Array.from(pageDigests.keys()).forEach((key) => {
-      if (!keys.has(key)) pageDigests.delete(key);
-    });
     const closed = chapter.pages.filter((page) => /\.ps[db]$/i.test(page.file.name) && !app.docs.some((doc) => doc.path === pageKey(page)));
     const found = [];
     for (const [at, page] of closed.entries()) {
       try {
         const file = await chapterFile(page, true);
         const stamp = ops.fileStamp(file);
-        let kept = pageDigests.get(pageKey(page));
+        let kept = pageDigests.get(page);
         if (!kept || kept.stamp !== stamp) {
           working(fill(T("Reading the chapter's pages: {at} of {count}…"), { at: at + 1, count: closed.length }));
           await nextPaint();
@@ -19493,7 +19491,7 @@
           } finally {
             ops.dropDetached(read);
           }
-          pageDigests.set(pageKey(page), kept);
+          pageDigests.set(page, kept);
         }
         if (kept.digest.items.length || kept.digest.unread) found.push({ page, digest: kept.digest });
       } catch (error) {
