@@ -233,3 +233,22 @@ ses données :
 - `productName`, `build.productName` et `build.appId` dans `package.json`
 - `TypeR Studio` dans `web/desktop.js`
 - `TypeRStudio.psd` et `typer-studio-updater` dans `build/installer.nsh`
+
+## Préparer la transition vers Rust hors ligne
+
+Le site sert directement les fichiers de `web/`. Après une modification de `desktop/rust/raster` ou de `desktop/rust/channels`, installer la cible avec `rustup target add wasm32-unknown-unknown`, puis exécuter `npm run build:web-raster` dans `desktop`. Commiter les deux modules WebAssembly générés. Tester avec `node ../scripts/test-web-raster.js`. Le navigateur essaie le module SIMD puis le module portable. L’éditeur garde ses traitements JavaScript si les deux échouent. La version Rust embarque son propre moteur et utilise les mêmes fonctions dans `web/raster-kernels.js`.
+
+La dernière mise à jour Electron garde son identifiant et son mécanisme de distribution habituels. Son numéro de version doit dépasser celui de la dernière Electron publiée et être identique à celui de Rust. Pour préparer les fichiers localement, sur chaque plateforme et architecture concernée, depuis `desktop` sur la branche Rust, par exemple pour Mac Apple Silicon :
+
+```sh
+npm run dist:rust
+export TYPER_UPDATE_KEY="$HOME/.config/typer-studio/update-signing.pem"
+node rust/scripts/manifest.cjs mac-arm64 rust/dist/arm64
+npm run dist:transition -- rust/dist/arm64 arm64 --zip
+```
+
+Utiliser le dossier de sortie et le nom de cible correspondants pour Windows et Linux (`win-x64`, `linux-x64`). Pour l’AppImage autonome, signer aussi `linux-x64-appimage`. Sans `--zip`, le lanceur utilise les formats Electron habituels. `--dir` ne construit que l’application. Le script impose `--publish never` et désactive la notarisation automatique. Avant une éventuelle distribution Mac, signer et notariser les deux applications, puis régénérer les manifestes et les archives à partir des fichiers finaux. Conserver les fichiers de mise à jour Electron avec les paquets Rust et leurs manifestes signés pour les utilisateurs qui n’ont pas encore migré. Tester le lanceur Mac avec `node rust/tests/transition.cjs "/chemin/TypeR Studio.app/Contents/MacOS/TypeR Studio"` après préparation de la référence Electron instrumentée.
+
+Au premier redémarrage, le lanceur vérifie le paquet embarqué et installe Rust pour l’utilisateur. Il lit une copie des bases Electron et importe les documents mémorisés avec leur historique, les préférences, les polices et les bibliothèques. Il garde le profil Electron et ne remplace jamais une installation Rust ni un profil Rust déjà rempli. Les fichiers liés restent à resélectionner, les pages importées nécessitent « Enregistrer sous » et les comptes une nouvelle connexion. Les clés des services, cookies et modèles téléchargés ne sont pas copiés.
+
+Après l’import, le raccourci Electron ouvre Rust. En cas d’échec, le lanceur note l’erreur dans `transition.log` du profil Electron et rouvre Electron. L’option `--typer-electron` permet aussi d’ouvrir l’ancien éditeur. Les deux profils évoluent séparément. La mise à jour du site seule ne migre aucun utilisateur. Le paquet Linux système reste géré par le gestionnaire de paquets.
