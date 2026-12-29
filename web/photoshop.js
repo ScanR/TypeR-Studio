@@ -5761,7 +5761,9 @@
       (!stroke || (stroke.size > 0 && !strokeIsGradient(stroke) && stroke.color && !aroundOf(stroke).length)) &&
       window.TypeRDesktop.drawGlyphs(ctx, lines, e, f, k, antiAlias, overlay || oneColourOf(layer), stroke, Fonts.resolve, weightOf, spacingOf,
         !straight, languageTagOf, stemWidthOf, directionOf(layer.params.layerText) === "rtl",
-        overlay ? strokeKeyOf(stroke) + "|" + antiAlias + "|" + Fonts.generation : null);
+        overlay ? strokeKeyOf(stroke) + "|" + antiAlias + "|" + Fonts.generation : null,
+        !skipFinish && !bands && antiAlias !== "antiAliasNone" ? blendedEdges(layer, stroke, opacity) : null);
+    if (direct === "blended") return true;
     if (!direct && whole === "native") return false;
     if (!direct) drawFromOutlines(canvas, ctx, transform, k, (g, x0, y0, tileW, tileH) => {
       if (lineBounds) {

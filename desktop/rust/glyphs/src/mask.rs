@@ -3,6 +3,7 @@ type Planes<'a> = (
     super::outline::Style,
     [[Option<&'a Mask>; 2]; 2],
     Option<&'a mut super::overlay::Colours>,
+    Option<&'a [[u8; 4]; 256]>,
 );
 #[derive(Clone, Copy, Default)]
 struct Pt(f64, f64);
@@ -265,7 +266,7 @@ impl Mask {
         [fill, outline]: [u32; 2],
         mut runs: Option<(&mut super::runs::Runs, bool)>,
         edge: Option<&Self>,
-        (style, planes, mut colours): Planes<'_>,
+        (style, planes, mut colours, blended): Planes<'_>,
     ) {
         let front = fill.to_le_bytes();
         let back = outline.to_le_bytes();
@@ -282,6 +283,44 @@ impl Mask {
         let stride = self.w + 1;
         let plain =
             runs.is_none() && planes[0][0].is_none() && planes[1][0].is_none() && !style.only();
+        if plain && edge.is_none() {
+            // Long runs of identical coverage are common both outside
+            // and inside the letters. Skip only groups with no change.
+            // Non-zero deltas must still be summed left to right in f32.
+            let plain_ink;
+            let palette = match blended {
+                Some(table) => table,
+                None => {
+                    let [r, g, b, _] = front;
+                    plain_ink = std::array::from_fn(|i| [r, g, b, i as u8]);
+                    &plain_ink
+                }
+            };
+            for (line, deltas) in out
+                .chunks_exact_mut(self.w * 4)
+                .zip(self.deltas.chunks_exact(stride))
+            {
+                let mut sum = 0.;
+                let (parts, tail) = line.as_chunks_mut::<4>().0.as_chunks_mut::<8>();
+                let mut value = palette[0];
+                for (pixels, steps) in parts.iter_mut().zip(deltas.as_chunks::<8>().0) {
+                    if steps.iter().all(|n| n.to_bits() == 0) {
+                        pixels.fill(value);
+                        continue;
+                    }
+                    for (dst, d) in pixels.iter_mut().zip(steps) {
+                        sum += d;
+                        value = palette[coverage(sum) as usize];
+                        *dst = value;
+                    }
+                }
+                for (dst, d) in tail.iter_mut().zip(&deltas[parts.len() * 8..]) {
+                    sum += d;
+                    *dst = palette[coverage(sum) as usize];
+                }
+            }
+            return;
+        }
         for (row, line) in out.chunks_exact_mut(self.w * 4).enumerate() {
             let (mut center, mut extra) = (0f32, 0f32);
             let mut contours = [[0f32; 2]; 2];
@@ -297,6 +336,9 @@ impl Mask {
                 if plain {
                     *pixel = front;
                     pixel[3] = a;
+                    if let Some(table) = blended {
+                        *pixel = table[a as usize];
+                    }
                     continue;
                 }
                 let mut layers = [0; 2];
@@ -318,6 +360,9 @@ impl Mask {
                 }
                 let entry = style.shade(row * self.w + col, ink);
                 *pixel = entry.paint(ink.face);
+                if let Some(table) = blended {
+                    *pixel = table[pixel[3] as usize];
+                }
                 if let Some(cache) = &mut colours {
                     cache.keep(entry);
                 }
@@ -379,6 +424,56 @@ mod tests {
             Default::default(),
         );
         pixels.as_chunks::<4>().0.iter().map(|p| p[3]).collect()
+    }
+    #[test]
+    fn coverage_palette_preserves_winding_rows_and_fractional_tails() {
+        let table = std::array::from_fn(|i| [i as u8, 39, 224, 255 - i as u8]);
+        for w in 1..=97 {
+            let mut mask = Mask::default();
+            mask.reset(w, 9);
+            for (i, d) in mask.deltas.iter_mut().enumerate() {
+                *d = match i % 53 {
+                    0..=18 => (i as f32 * 0.046 - 0.38).sin() * 0.081,
+                    27 => -0.625,
+                    39 => 0.875,
+                    40 => -0.125,
+                    _ => 0.,
+                };
+            }
+            // A zero edge exercises the independent general path without
+            // changing coverage. It also checks the origin of each row.
+            let mut edge = Mask::default();
+            edge.reset(w, 9);
+            for pad in [0., 0.75] {
+                let mut reference = vec![0; w * 9 * 4];
+                let mut actual = vec![0xff; w * 9 * 4];
+                let colour = [0x0044ff, 0];
+                mask.compose(
+                    &mut reference,
+                    pad,
+                    colour,
+                    None,
+                    Some(&edge),
+                    Default::default(),
+                );
+                mask.compose(&mut actual, pad, colour, None, None, Default::default());
+                assert_eq!(reference, actual, "width {w}, pad {pad}");
+                for pixel in reference.as_chunks_mut::<4>().0 {
+                    *pixel = table[pixel[3] as usize];
+                }
+                for other in [None, Some(&edge)] {
+                    mask.compose(
+                        &mut actual,
+                        pad,
+                        colour,
+                        None,
+                        other,
+                        (Default::default(), Default::default(), None, Some(&table)),
+                    );
+                    assert_eq!(reference, actual, "width {w}, pad {pad}");
+                }
+            }
+        }
     }
     #[test]
     fn exact_area_on_fractional_pixel_origins() {

@@ -464,7 +464,13 @@ pub extern "C" fn add_text(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn finish_text(pad: f64, fill: u32, outline: u32, part: u32) -> *const u8 {
+pub extern "C" fn finish_text(
+    pad: f64,
+    fill: u32,
+    outline: u32,
+    part: u32,
+    blend: bool,
+) -> *const u8 {
     GLYPHS.with_borrow_mut(|s| {
         let n = s.oversample;
         if n == 0 || s.width == 0 {
@@ -474,6 +480,20 @@ pub extern "C" fn finish_text(pad: f64, fill: u32, outline: u32, part: u32) -> *
         if part != 0 && !s.runs.prepare(area, part == 1) {
             return std::ptr::null();
         }
+        // Once the last run is shaped the input buffer can hold a table
+        // of straight RGBA pixels for a single ink. Only the final pass
+        // applies it, after any neighbouring runs have been composited.
+        let palette = if blend {
+            let (pixels, []) = s.data.as_chunks::<4>() else {
+                return std::ptr::null();
+            };
+            let Ok(table) = pixels.try_into() else {
+                return std::ptr::null();
+            };
+            Some(table)
+        } else {
+            None
+        };
         s.pixels.resize(area * 4, 0);
         s.copies.merge(&mut s.ink);
         for plane in &mut s.borders {
@@ -496,6 +516,7 @@ pub extern "C" fn finish_text(pad: f64, fill: u32, outline: u32, part: u32) -> *
                 s.border_style,
                 s.borders.each_ref().map(|b| b.masks()),
                 Some(&mut s.colours),
+                palette,
             ),
         );
         s.pixels.as_ptr()

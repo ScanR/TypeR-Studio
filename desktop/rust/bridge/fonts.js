@@ -973,7 +973,35 @@ if(platform==="mac"||platform==="linux"){
     ctx.putImageData(new ImageData(new Uint8ClampedArray(api.memory.buffer,ptr,w*h*4),w,h),0,0);
     return true;
   }
-  desktop.drawGlyphs=(ctx,lines,x0,y0,zoom,antiAlias,ink,stroke,resolve,weightOf,spacingOf,vertical=false,languageOf,stemWidthOf,rtl=false,overlayKey)=>{
+  // Each coverage value is read back as straight RGBA before blending.
+  // Ask the current canvas backend once per ink so low-alpha coloured
+  // edges retain exactly its premultiply and unpremultiply rounding.
+  const blendTables=new WeakMap();
+  function coveragePalette(ink,gamma){
+    let tables=blendTables.get(gamma);
+    if(!tables)blendTables.set(gamma,tables=new Map());
+    const colour=packed(ink);
+    let palette=tables.get(colour);
+    if(palette)return palette;
+    const sheet=document.createElement("canvas");
+    sheet.width=256;sheet.height=1;
+    const probe=sheet.getContext("2d",{willReadFrequently:true});
+    const data=new ImageData(256,1);
+    for(let i=0;i<256;i++)data.data.set([ink.r,ink.g,ink.b,i],i*4);
+    probe.putImageData(data,0,0);
+    palette=probe.getImageData(0,0,256,1).data;
+    sheet.width=0;
+    for(let i=0;i<1024;i+=4){
+      const a=palette[i+3];
+      if(!a||a===255&&!gamma.faded)continue;
+      const level=(palette[i]*77+palette[i+1]*150+palette[i+2]*29)>>8;
+      palette[i+3]=(gamma.rows[level]||gamma.row(level))[a];
+    }
+    if(tables.size>=16)tables.clear();
+    tables.set(colour,palette);
+    return palette;
+  }
+  desktop.drawGlyphs=(ctx,lines,x0,y0,zoom,antiAlias,ink,stroke,resolve,weightOf,spacingOf,vertical=false,languageOf,stemWidthOf,rtl=false,overlayKey,gamma)=>{
     if(!module||(ink&&!supported(ink))||(stroke&&!supported(stroke.color)))return false;
     const {width:w,height:h}=ctx.canvas;
     if(!w||!h||w*h>2097152)return false;
@@ -1013,7 +1041,7 @@ if(platform==="mac"||platform==="linux"){
           const rim=tint?packed(tint):base;
           // Adjacent runs can change outlines without changing the ink.
           if(current&&(current!==bytes||colour!==tone||rim!==outline)){
-            if(++parts>512||!api.finish_text(pad,colour,outline,parts===1?1:2)||
+            if(++parts>512||!api.finish_text(pad,colour,outline,parts===1?1:2,false)||
                 !api.begin_text(w,h,!!supersample,mode,alpha))return false;
           }
           if(!prepare(bytes,item.shown))return false;
@@ -1077,11 +1105,19 @@ if(platform==="mac"||platform==="linux"){
               edge,stroke?.size||0,flags,smallRatio(style,size,bytes),scaleX,scaleY,weight.right,weight.down,weight.page))return false;
         }
       }
-      const ptr=api.finish_text(pad,colour,outline,parts?3:0);
+      const table=gamma&&ink&&!stroke&&coveragePalette(ink,gamma);
+      if(table){
+        // All the outlines have been read. Reuse the text input buffer
+        // for the final 256 RGBA values, one for each possible coverage.
+        const slot=api.text_bytes(table.byteLength);
+        if(!slot)return false;
+        new Uint8Array(api.memory.buffer,slot,table.byteLength).set(table);
+      }
+      const ptr=api.finish_text(pad,colour,outline,parts?3:0,!!table);
       if(!ptr)return false;
       if(overlayKey)retainOverlay(lines,overlayKey,w,h);
       ctx.putImageData(new ImageData(new Uint8ClampedArray(api.memory.buffer,ptr,w*h*4),w,h),0,0);
-      return true;
+      return table?"blended":true;
     }catch{
       // Traps (e.g. geometry over budget) may leave a Wasm instance dirty.
       clearTimeout(expires);

@@ -22,11 +22,12 @@ async function layers({position,font,opacity,size,mode,vertical}){
       const stroke=args[7];
       if(stroke)passes.push([stroke.part||"whole",ok]);
       // Run without the geometry key too, forcing a fresh rasterization.
-      if(ok&&args.at(-1)){
+      const overlayKey=15;
+      if(ok&&args[overlayKey]){
         const ctx=args[0],{width,height}=ctx.canvas;
         const ref=PS.newCanvas(width,height).getContext("2d",{willReadFrequently:true});
         const undoKey=args.slice();
-        undoKey[0]=ref;undoKey[undoKey.length-1]=null;
+        undoKey[0]=ref;undoKey[overlayKey]=null;
         if(!draw(...undoKey))throw Error("Missing contour reference");
         const a=ctx.getImageData(0,0,width,height).data,b=ref.getImageData(0,0,width,height).data;
         const where=a.findIndex((v,i)=>v!==b[i]);
