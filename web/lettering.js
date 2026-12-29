@@ -532,7 +532,7 @@ window.TypeRLettering = function (host) {
         if (psd) {
           try { made = await host.readPage(file,item.page); } catch { /* decode without Flow */ }
         }
-        if (made?.bitmap) {
+        if (made?.bitmap || made?.paint) {
           if (direct) item.page.missing = false;
         } else {
           const source = file || made?.source || await host.chapterFile(item.page,true);
@@ -542,8 +542,13 @@ window.TypeRLettering = function (host) {
       const {width,height} = doc || made;
       const scale = Math.min(1,1500/width,12000/height);
       image = PS.newCanvas(Math.max(1,Math.round(width*scale)),Math.max(1,Math.round(height*scale)));
-      const ctx = image.getContext("2d");
+      const ctx = image.getContext("2d",made?.paint && scale===1 ? {willReadFrequently:true} : undefined);
       let source = made?.bitmap;
+      if (made?.paint) {
+        full = scale === 1 ? image : PS.newCanvas(width,height);
+        made.paint(full.getContext("2d"));
+        source = full;
+      }
       if (!source && doc===app.doc && host.composed(doc)) source = host.canvas();
       if (!source) {
         full = scale === 1 ? image : PS.newCanvas(width,height);

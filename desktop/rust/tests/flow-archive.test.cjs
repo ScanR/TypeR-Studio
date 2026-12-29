@@ -42,6 +42,12 @@ for(const kind of ["folder","zip","rar","layers"])test("Reading View keeps a clo
     const ref=TypeRApp.chapterPage("web-file://001.psd");
     if(!ref||TypeRPhotoshop.app.doc?.name!=="000.png")throw Error("Chapter import failed");
     const handle=ref.handle,raw=handle.getFile.bind(handle);
+    const send=Worker.prototype.postMessage;
+    window.composites=0;
+    Worker.prototype.postMessage=function(data,...rest){
+      if(data?.ask==="composite")composites++;
+      return send.call(this,data,...rest);
+    };
     window.testReads=0;
     handle.getFile=()=>{testReads++;return raw();};
     const command=TypeRApp.MENUS.flatMap(([,items])=>items).find(i=>i?.label==="Reading View…");
@@ -55,11 +61,11 @@ for(const kind of ["folder","zip","rar","layers"])test("Reading View keeps a clo
     const canvas=document.querySelector(".letter-page canvas");
     const pixel=canvas.getContext("2d").getImageData(0,0,1,1);
     const notes=Array.from(document.querySelectorAll(".letter-note textarea"),x=>x.value);
-    return {image:[canvas.width,canvas.height,...pixel.data],notes,reads:testReads,open:TypeRPhotoshop.app.docs.map(d=>d.name)};
+    return {image:[canvas.width,canvas.height,...pixel.data],notes,composites,reads:testReads,open:TypeRPhotoshop.app.docs.map(d=>d.name)};
   });
   if(kind==="layers"){
-    assert.deepEqual(got,{image:[w,h,33,44,55,255],notes:[],reads:1,open:["000.png"]});
-  }else assert.deepEqual(got,{image:[w,h,255,255,255,255],notes:[note],reads:0,open:["000.png"]});
+    assert.deepEqual(got,{image:[w,h,33,44,55,255],notes:[],composites:0,reads:1,open:["000.png"]});
+  }else assert.deepEqual(got,{image:[w,h,255,255,255,255],notes:[note],composites:0,reads:0,open:["000.png"]});
   await app.evaluate(async()=>{
     document.querySelector("dialog[open] .modal__foot button:last-child").click();
     await reviewDone;

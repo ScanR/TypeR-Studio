@@ -393,6 +393,10 @@
         if (result) {
           if (result.tiff) return await ask(what, result.tiff, longest);
           if (!(result instanceof ArrayBuffer)) return result;
+          if (what === "reading") {
+            const image = window.TypeRDesktop?.readingImage?.(result);
+            if (image) return image;
+          }
           return await ask("composite", result, longest);
         }
       } catch { /* use the same decoder as the web app, including layered-only PSDs */ }
