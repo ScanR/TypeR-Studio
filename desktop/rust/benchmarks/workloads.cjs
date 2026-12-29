@@ -251,7 +251,7 @@ module.exports={
   sfx:"("+require("./sfx.cjs")+")("+require("../tests/sfx-fixture.cjs")+")",
   textblock:'('+require("../tests/psd-type.cjs").exercise+')('+JSON.stringify({mode:"benchmark",count:240,size:160,repetitions:2})+')',
   typography:"("+require("./typography.cjs")+")()",
-  columns:"("+require("./columns.cjs")+")()",
+  columns:"("+require("./columns.cjs")+")("+JSON.stringify(process.platform)+")",
   lettering:"("+require("./lettering.cjs")+")("+require("../tests/lettering-fixture.cjs")+")",
   styles:"("+require("./styles.cjs")+")("+require("../tests/styles-fixture.cjs")+")",
   warp:"("+require("./warp.cjs")+")()",

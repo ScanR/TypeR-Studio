@@ -2,11 +2,16 @@
 // Start with activated fonts and a real page in memory. Change the size
 // of every dialogue at once, then force both layout and final coverage.
 // Alternate native CJK faces and a comic face missing the kana.
-module.exports=async function columns(){
+module.exports=async function columns(platform){
   const PS=TypeRPhotoshop,{ops}=PS;
   const samples=["「海と雪」","斬る","待って……","Sakuは12歳。","世界!?","月…!?…」「","今、ここに。","横浜の空","（誰）","ＡＢＥ","あさ 42！","見… …事。"];
-  const presets=[["Hiragino Sans","HiraginoSans-W3","W3"],["Wildjess","WildjessNormal","Normal"],
-                 ["PingFang SC","PingFangSC-Regular","Regular"],["Hiragino Mincho ProN","HiraMinProN-W3","W3"]];
+  // Both apps receive the same explicit PostScript names, including the
+  // Japanese and Simplified Chinese faces in the same Linux font collection.
+  const presets=platform==="linux"
+    ? [["Noto Sans CJK JP","NotoSansCJKjp-Regular","Regular"],["Wildjess","WildjessNormal","Normal"],
+       ["Noto Sans CJK SC","NotoSansCJKsc-Regular","Regular"],["Noto Serif CJK JP","NotoSerifCJKjp-Regular","Regular"]]
+    : [["Hiragino Sans","HiraginoSans-W3","W3"],["Wildjess","WildjessNormal","Normal"],
+       ["PingFang SC","PingFangSC-Regular","Regular"],["Hiragino Mincho ProN","HiraMinProN-W3","W3"]];
   const doc=ops.newDocument({name:"縦書き",width:1600,height:2100,resolution:72,background:"#ffffff"});
   const at=performance.now();
   await TypeRFonts.ready(presets.map(s=>s[1]));
