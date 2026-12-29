@@ -70,7 +70,7 @@ if(platform==="mac"){
 // tracked to undo individual strokes. Keep just the occupied runs if
 // strokes are far apart, without allocating a second page-sized canvas.
 if(desktop.pixelUndo){
-  desktop.capturePaint=(ctx,tiles,step)=>{
+  desktop.capturePaint=(ctx,tiles,step,ink)=>{
     const {width:w,height:h}=ctx.canvas;
     const keys=tiles?.size?Array.from(tiles).sort((a,b)=>a-b):null;
     const blocks=[];
@@ -93,13 +93,28 @@ if(desktop.pixelUndo){
         }
       }
     }else blocks.push({x:0,y:0,w,h});
+    // Clip after coalescing so a stroke spanning adjacent tiles still
+    // needs just one read. Keep these bounds immutable across restores.
+    const boxes=ink&&keys&&keys.length<=32&&keys.every(k=>ink.has(k))?new Map(ink):null;
     let bytes=0;
     for(const r of blocks){
+      if(boxes){
+        let left=r.x+r.w,top=r.y+r.h,right=r.x,bottom=r.y;
+        for(let y=r.y;y<r.y+r.h;y+=step)for(let x=r.x;x<r.x+r.w;x+=step){
+          const box=boxes.get(y/step*65536+x/step);
+          left=Math.min(left,box.left);top=Math.min(top,box.top);
+          right=Math.max(right,box.right);bottom=Math.max(bottom,box.bottom);
+        }
+        right=Math.min(r.x+r.w,right);bottom=Math.min(r.y+r.h,bottom);
+        r.x=Math.max(r.x,left);r.y=Math.max(r.y,top);
+        if(!(r.x<right&&r.y<bottom))return null;
+        r.w=right-r.x;r.h=bottom-r.y;
+      }
       r.pixels=ctx.getImageData(r.x,r.y,r.w,r.h);
       bytes+=r.pixels.data.byteLength;
     }
     return {
-      keys,bytes,
+      keys,bytes,boxes,
       draw(to){
         for(const r of blocks)to.putImageData(r.pixels,r.x,r.y);
       },

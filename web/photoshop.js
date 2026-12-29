@@ -4213,8 +4213,29 @@
     live.savedTiles = null;
     live.savedBytes = 0;
   };
+  // Each covered tile knows how far its brush strokes reached. Unknown or
+  // dense paint keeps the ordinary tile bounds.
+  const noteInk = (entry, rect) => {
+    const boxes = entry.inkBoxes;
+    if (!boxes || !entry.paintedTiles || emptyRect(rect)) return;
+    if (boxes.size > 32 || rect.right - rect.left > 4096 || rect.bottom - rect.top > 4096) {
+      entry.inkBoxes = null;
+      return;
+    }
+    const l = Math.floor(rect.left), t = Math.floor(rect.top), r = Math.ceil(rect.right), b = Math.ceil(rect.bottom);
+    for (let y = Math.floor(t / UNDO_TILE); y * UNDO_TILE < b; y++) {
+      for (let x = Math.floor(l / UNDO_TILE); x * UNDO_TILE < r; x++) {
+        const key = y * 65536 + x;
+        const old = boxes.get(key);
+        if (!old || l < old.left || t < old.top || r > old.right || b > old.bottom) {
+          boxes.set(key, unionOf(old, { left: l, top: t, right: r, bottom: b }));
+        }
+      }
+    }
+  };
   const notePainted = (entry, rect) => {
     if (!entry.paintedTiles || emptyRect(rect)) return;
+    noteInk(entry, rect);
     for (let y = Math.floor(rect.top / UNDO_TILE); y * UNDO_TILE < rect.bottom; y++) {
       for (let x = Math.floor(rect.left / UNDO_TILE); x * UNDO_TILE < rect.right; x++) entry.paintedTiles.add(y * 65536 + x);
     }
@@ -4248,6 +4269,7 @@
       captureBeforeStroke(entry, live, rect);
       return;
     }
+    noteInk(entry, rect);
     const empty = [];
     let blank = Boolean(entry.paintedTiles);
     if (blank) {
@@ -4277,6 +4299,7 @@
   };
   const captureBeforeStroke = (entry, live, rect) => {
     if (!live || !live.savedTiles || emptyRect(rect)) return;
+    noteInk(entry, rect);
     const tx0 = Math.floor(rect.left / UNDO_TILE);
     const tx1 = Math.floor((rect.right - 1) / UNDO_TILE);
     const ty0 = Math.floor(rect.top / UNDO_TILE);
@@ -4387,7 +4410,7 @@
       releaseRasterMark(mark);
     }
     const { width, height } = entry.canvas;
-    const pixels = readOften.has(entry.canvas) && window.TypeRDesktop?.capturePaint?.(entry.ctx, entry.paintedTiles, UNDO_TILE);
+    const pixels = readOften.has(entry.canvas) && window.TypeRDesktop?.capturePaint?.(entry.ctx, entry.paintedTiles, UNDO_TILE, entry.inkBoxes);
     const snapshot = pixels ? { pixels } : paintSnapshot(entry);
     const bytes = pixels ? pixels.bytes : snapshot.canvas.width * snapshot.canvas.height * 4;
     entry.marks.push({ ...snapshot, bytes, width, height, ops, count: ops.length, bitmap: entry.bitmap, cx0: entry.cx0, cy0: entry.cy0 });
@@ -4467,30 +4490,44 @@
       const cy0 = Math.min(0, -dy, layer.bitmap ? top : 0);
       const cx1 = Math.max(doc.width, doc.width - dx, left + w);
       const cy1 = Math.max(doc.height, doc.height - dy, top + h);
-      const canvas = newCanvas(cx1 - cx0, cy1 - cy0);
       // WebKitGTK switches backing stores after repeated pixel reads.
       // Mixing the two changes edge antialiasing when replaying pen history.
       const round = (doc.liveStroke?.layerId === layer.id && doc.liveStroke.op) || paint[0];
       const cpu = forPreset || window.TypeRDesktop?.softwarePaint || (entry && readOften.has(entry.canvas)) ||
         (window.TypeRDesktop?.pixelUndo && round?.t === "stroke" && !round.source);
-      const ctx = canvas.getContext("2d", cpu ? { willReadFrequently: true } : undefined);
-      if (cpu) readOften.add(canvas);
       // Undo starts from the nearest picture saved along the way, not from the first stroke
       const reusableMarks = entry ? entry.marks.filter((item) => item.bitmap === layer.bitmap &&
         (item.count <= paint.length ? item.ops.every((op, i) => op === paint[i]) :
           paint.every((op, i) => op === item.ops[i]))) : [];
-      const mark = reusableMarks.filter((item) => item.count <= paint.length && item.cx0 === cx0 && item.cy0 === cy0 && item.width === canvas.width && item.height === canvas.height).pop();
+      const mark = reusableMarks.filter((item) => item.count <= paint.length && item.cx0 === cx0 && item.cy0 === cy0 && item.width === cx1 - cx0 && item.height === cy1 - cy0).pop();
+      // A software checkpoint overwrites absolute pixel ranges. Keep the
+      // canvas and its origin, clearing the old ink outside those ranges.
+      const reuse = entry && window.TypeRDesktop?.pixelUndo && (!mark || mark.pixels) && entry.bitmap === layer.bitmap &&
+        entry.cx0 === cx0 && entry.cy0 === cy0 && entry.cx1 === cx1 && entry.cy1 === cy1 && readOften.has(entry.canvas);
+      const canvas = reuse ? entry.canvas : newCanvas(cx1 - cx0, cy1 - cy0);
+      const ctx = canvas.getContext("2d", cpu ? { willReadFrequently: true } : undefined);
+      if (cpu) readOften.add(canvas);
+      if (reuse && (!mark || mark.pixels.keys)) {
+        ctx.save();
+        ctx.resetTransform();
+        if (entry.paintedTiles) {
+          for (const key of entry.paintedTiles) {
+            ctx.clearRect(key % 65536 * UNDO_TILE, Math.floor(key / 65536) * UNDO_TILE, UNDO_TILE, UNDO_TILE);
+          }
+        } else ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.restore();
+      }
       if (mark?.pixels) mark.pixels.draw(ctx);
       else if (mark?.tiles) copyPaintTiles(ctx, mark.canvas, mark.tiles, mark.columns, true);
       else if (mark) ctx.drawImage(mark.canvas, mark.left, mark.top);
-      ctx.translate(-cx0, -cy0);
+      if (!reuse) ctx.translate(-cx0, -cy0);
       if (layer.bitmap && !mark) ctx.drawImage(asCanvas(layer.bitmap), left, top);
       const previous = rasterCache.get(layer.id);
       if (previous) {
         const keep = new Set(reusableMarks);
         rasterBytes -= previous.bytes;
         rasterCache.delete(layer.id);
-        releaseCanvas(previous.canvas);
+        if (!reuse) releaseCanvas(previous.canvas);
         previous.marks.forEach((item) => { if (!keep.has(item)) releaseRasterMark(item); });
         previous.marks.length = 0;
         if (previous.undos) {
@@ -4501,7 +4538,9 @@
       const markBytes = reusableMarks.reduce((sum, item) => sum + item.bytes, 0);
       const keys = mark?.pixels?.keys || mark?.tiles;
       const paintedTiles = keys ? new Set(keys) : !layer.bitmap && !mark ? new Set() : null;
-      entry = { canvas, ctx, cx0, cy0, cx1, cy1, bitmap: layer.bitmap, paint: mark ? paint.slice(0, mark.count) : NONE, version: 0, docId: doc.id, marks: reusableMarks, undos: [], paintedTiles, bytes: canvas.width * canvas.height * 4 + markBytes };
+      const inkBoxes = cpu && paintedTiles && window.TypeRDesktop?.capturePaint &&
+        (!mark || mark.pixels?.boxes) ? new Map(mark?.pixels?.boxes) : null;
+      entry = { canvas, ctx, cx0, cy0, cx1, cy1, bitmap: layer.bitmap, paint: mark ? paint.slice(0, mark.count) : NONE, version: reuse ? entry.version + 1 : 0, docId: doc.id, marks: reusableMarks, undos: [], paintedTiles, inkBoxes, bytes: canvas.width * canvas.height * 4 + markBytes };
       rasterCache.set(layer.id, entry);
       rasterBytes += entry.bytes;
       keepRasterInBudget();
