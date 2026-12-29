@@ -43,7 +43,12 @@ async function main() {
         ops.extendStroke(x + 24, y + 27);
         ops.endStroke();
       };
-      let copies = 0;
+      let copies = 0, draws = 0;
+      const stroke = context.stroke;
+      context.stroke = function(...args) {
+        if (this.canvas.width === w && this.canvas.height === h) draws++;
+        return stroke.apply(this, args);
+      };
       context.drawImage = function(from, ...args) {
         if (this !== probe && from.width === w && from.height === h && this.canvas.width * this.canvas.height > w * h / 2) copies++;
         return draw.call(this, from, ...args);
@@ -54,10 +59,14 @@ async function main() {
         for (let i = 96; i < 136; i++) mark(i);
         const last = sample(), head = doc.historyIndex;
         if (same(first)) throw Error("Missing edits");
+        draws = 0;
         ops.stepDoc(doc, head - 40);
         if (!same(first)) throw Error("Wrong undo");
+        if (draws) throw Error("Redrew " + draws + " strokes instead of restoring the saved step");
         ops.stepDoc(doc, head);
         if (!same(last)) throw Error("Wrong redo");
+        // Only the eight strokes after step 128 need a dot and a line each.
+        if (draws > 16) throw Error("Redrew " + draws + " strokes despite a recent step");
         ops.stepDoc(doc, head - 40);
         if (!same(first)) throw Error("Wrong second undo");
         mark(257);
@@ -66,16 +75,25 @@ async function main() {
         if (!same(first)) throw Error("Wrong undo after replacing a branch");
         ops.redo();
         if (!same(branch) || same(first)) throw Error("Wrong branch");
+        // Cross checkpoint boundaries on another branch with the exact same length.
+        for (let i = 258; i < 297; i++) mark(i);
+        const replacement = sample();
+        if (same(last)) throw Error("Stale colours from the old branch");
+        ops.stepDoc(doc, head - 40);
+        if (!same(first)) throw Error("Wrong branch origin");
+        ops.stepDoc(doc, head);
+        if (!same(replacement)) throw Error("Stale checkpoint after editing");
         const copy = PS.newRaster("Rebuilt", { paint: doc.state.layers[0].paint.slice() });
-        if (!same(branch, PS.visualOf(copy, doc).canvas)) throw Error("Wrong rebuild");
+        if (!same(replacement, PS.visualOf(copy, doc).canvas)) throw Error("Wrong rebuild");
         if (copies) throw Error("Made " + copies + " large copies for four small areas");
         // The PSD writer needs the original bounds, never the compact checkpoint.
         const saved = ops.paintForFile(doc.state.layers[0], doc);
         const out = PS.newCanvas(w, h);
         out.getContext("2d").drawImage(saved.canvas, saved.x, saved.y);
-        if (!same(branch, out)) throw Error("Wrong saved paint");
+        if (!same(replacement, out)) throw Error("Wrong saved paint");
       } finally {
         context.drawImage = draw;
+        context.stroke = stroke;
         ops.closeDoc(doc);
       }
     });
