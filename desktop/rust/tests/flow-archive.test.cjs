@@ -122,3 +122,55 @@ for(const kind of ["zip","rar"])test("Flow verifies "+kind+" members and follows
   }),"NotReadableError");
   assert.deepEqual(app.problems,[]);
 });
+
+test("A correction made from a scaled closed preview survives a chapter rewrite and restart",async t=>{
+  const work=workspace();
+  let app=await launch(work);
+  t.after(async()=>{try{await app.close();}finally{work.remove();}});
+  const {folder}=fixtures(work.profile,2,47,63);
+  const marker={approved:true,notes:[{x:0.31,y:0.52,text:"Avant"}]};
+  const text=Buffer.from(JSON.stringify([{kind:"reading",data:marker}])).toString("base64");
+  sample(path.join(folder,"001.psd"),{w:1701,h:2093,metadata:Buffer.from('<xmpmeta typer:studio="'+text+'"/>')});
+  const file=path.join(work.dir,"Notes.zip");
+  fs.writeFileSync(file,archive(["000.png","001.psd"].map(name=>({name,data:fs.readFileSync(path.join(folder,name))}))).bytes);
+  await app.pick(file);
+  await app.evaluate(async()=>{
+    const [handle]=await showOpenFilePicker();
+    await TypeRApp.openFiles([{file:await TypeRDesktop.openSource(handle),handle}]);
+    const menu=TypeRApp.MENUS.flatMap(([,items])=>items).find(i=>i?.label==="Reading View…");
+    window.reviewDone=menu.action();
+  });
+  await app.waitForFunction(()=>document.querySelector(".letter-nav button:nth-child(3)"));
+  await app.evaluate(()=>{document.querySelector(".letter-nav button:nth-child(3)").click();});
+  await app.waitForFunction(()=>document.querySelector(".letter-side strong")?.textContent==="001.psd");
+  const edit=await app.evaluate(async()=>{
+    const c=document.querySelector(".letter-page canvas");
+    const field=document.querySelector(".letter-note textarea");
+    const before=[c.width,c.height,field.value,TypeRPhotoshop.app.docs.length];
+    field.value="Décaler la bulle 章";
+    field.dispatchEvent(new Event("input",{bubbles:true}));
+    document.querySelector("dialog[open] .modal__foot button:last-child").click();
+    await reviewDone;
+    const doc=TypeRPhotoshop.app.docs.find(doc=>doc.name==="001.psd");
+    if(!doc||!doc.handle?.archive||!TypeRPhotoshop.isDirty(doc))throw Error("Correction not applied");
+    if(!await TypeRApp.save(doc))throw Error("Cannot save the correction");
+    return before;
+  },null,30000);
+  assert.deepEqual(edit,[1500,Math.round(2093*1500/1701),"Avant",1]);
+  assert.deepEqual(app.problems,[]);
+  await app.close({flush:true});
+  app=await launch(work);
+  await app.pick(file);
+  const found=await app.evaluate(async()=>{
+    const [handle]=await showOpenFilePicker();
+    const meta=await TypeRDesktop.openSource(handle);
+    const book=await TypeRChapterArchive.open(meta,handle,/\.psd$/);
+    const page=book.entries.find(p=>p.handle.name==="001.psd");
+    const packed=await TypeRDesktop.pagePreview("reading",page.handle,null,1500);
+    const preview=TypeRDesktop.readingImage(packed);
+    if(!preview)throw Error("Missing composite");
+    return [preview.width,preview.height,TypeRPSD.readingOfXmp(preview.xmp)];
+  });
+  assert.deepEqual(found,[1701,2093,{approved:false,notes:[{x:0.31,y:0.52,text:"Décaler la bulle 章"}]}]);
+  assert.deepEqual(app.problems,[]);
+});
