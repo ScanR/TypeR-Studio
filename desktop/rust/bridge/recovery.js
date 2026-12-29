@@ -401,13 +401,23 @@ desktop.recoveryV1=(()=>{
     keep.pixels=new Map(index.pixels);
     return record;
   }
+  function release(keep){
+    recent.delete(keep);
+    trackPackage(keep,null);
+  }
   return {
     opened,save,load,loadPixels,sharedViews:true,
     space:()=>request("space"),
     async forget(keep){
       if(keep.revision)await request("forget",{uid:keep.uid,rev:keep.revision});
-      recent.delete(keep);
-      trackPackage(keep,null);
+      release(keep);
+    },
+    async forgetMany(keeps){
+      const pages=keeps.map(({uid,revision:rev})=>({uid,rev}));
+      const done=await request("forget-many",{pages});
+      requireValid(Array.isArray(done)&&done.length===keeps.length&&done.every(ok=>typeof ok==="boolean"));
+      done.forEach((ok,i)=>{if(ok)release(keeps[i]);});
+      return done;
     }
   };
 })();

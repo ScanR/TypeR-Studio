@@ -196,3 +196,86 @@ fn a_damaged_block_never_supersedes_a_readable_page() {
     assert_ne!(repaired, updated);
     assert_eq!(store.read_block(&key).unwrap(), pixels);
 }
+
+#[test]
+fn closing_many_tabs_checks_each_revision_before_releasing_any_shared_blocks() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path());
+    let epoch = open(&store);
+    let common = write(&store, &epoch, &[71; 9998]);
+    let first = write(&store, &epoch, &[95; 8196]);
+    let one = commit(&store, &epoch, "one-doc", None, &[&common, &first], b"1").unwrap();
+    let two = commit(&store, &epoch, "two-doc", None, &[&common], b"2").unwrap();
+    let three = commit(&store, &epoch, "three-doc", None, &[&common], b"3").unwrap();
+    let valid = json!({"uid":"one-doc","rev":one});
+    let pages = vec![
+        valid.clone(),
+        json!({"uid":"two-doc","rev":"stale"}),
+        json!({"uid":"three-doc","rev":three}),
+        valid.clone(),
+        json!({"uid":"../two-doc","rev":two}),
+        json!({"uid":"two-doc"}),
+    ];
+    assert!(store.forget_many("old-editor", &pages).is_err());
+    assert!(store.forget_many(&epoch, &vec![valid; 65]).is_err());
+    assert!(store.forget_many(&epoch, &[]).is_err());
+    assert_eq!(
+        store.open().unwrap()["records"].as_array().unwrap().len(),
+        3
+    );
+    assert_eq!(
+        store.forget_many(&epoch, &pages).unwrap(),
+        json!([true, false, true, false, false, false])
+    );
+    assert!(!store.block(&first).exists());
+    assert_eq!(store.read_block(&common).unwrap(), vec![71; 9998]);
+    store.reset();
+    let now = open(&store);
+    assert_eq!(
+        store.open().unwrap()["records"],
+        json!([{"uid":"two-doc","rev":two,"at":0,"name":"A"}])
+    );
+    let pages = [json!({"uid":"two-doc","rev":two})];
+    let Output::Json(out) = store
+        .request("forget-many", &json!({"epoch":now,"pages":pages}), &[])
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(out, json!([true]));
+    assert!(!store.block(&common).exists());
+    assert_eq!(store.open().unwrap()["records"], json!([]));
+}
+
+#[test]
+fn a_failed_page_deletion_keeps_its_blocks_and_allows_its_neighbours_to_close() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path());
+    let epoch = open(&store);
+    let block = write(&store, &epoch, &[81; 7000]);
+    let mut pages = Vec::new();
+    for uid in ["west-page", "middle-page", "east-page"] {
+        let rev = commit(&store, &epoch, uid, None, &[&block], uid.as_bytes()).unwrap();
+        pages.push(json!({"uid":uid,"rev":rev}));
+    }
+    let file = store.page("middle-page");
+    let moved = temp.path().join("reserved");
+    fs::rename(&file, &moved).unwrap();
+    assert_eq!(
+        store.forget_many(&epoch, &pages).unwrap(),
+        json!([true, false, true])
+    );
+    assert_eq!(store.read_block(&block).unwrap(), vec![81; 7000]);
+    fs::rename(&moved, &file).unwrap();
+    store.reset();
+    let epoch = open(&store);
+    assert_eq!(
+        store.open().unwrap()["records"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        store.forget_many(&epoch, &pages).unwrap(),
+        json!([false, true, false])
+    );
+    assert!(!store.block(&block).exists());
+}

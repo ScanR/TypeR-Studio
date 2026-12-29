@@ -69,6 +69,41 @@ const exe=process.env.TYPER_RUST_BIN||path.resolve(__dirname,"../target/debug/ty
     assert.deepEqual(out,{...state,pixel:[23,75,237,255],dirty:true,setting:"Français 漢字",account:{service:"gemini"},valid:true,
       afterUndo:state.layers.slice(0,-1),afterRedo:state.layers});
     assert.deepEqual(page.problems,[]);
+    // A migrated tab still uses IndexedDB. Its failed cleanup must not
+    // stop recovery of a page edited in the same pass on the native side.
+    const mixed=await page.evaluate(async()=>{
+      await TypeRSession.restoring();
+      const {app,ops}=TypeRPhotoshop,imported=app.docs.find(d=>d.name==="Épisode 17.psd");
+      const next=ops.newDocument({name:"Suite",width:94,height:157,resolution:72,background:"#ffffff"});
+      ops.newText(11,14,"Peindre");
+      await TypeRSession.flush();
+      if(!TypeRSession.isKept(next))throw Error("Native page was not kept");
+      const transact=IDBDatabase.prototype.transaction;
+      let refused=false,saved=false;
+      IDBDatabase.prototype.transaction=function(stores,mode,...rest){
+        if(!refused&&mode==="readwrite"&&Array.isArray(stores)&&stores.includes("documents")){
+          refused=true;
+          throw new DOMException("Test unavailable store","QuotaExceededError");
+        }
+        return transact.call(this,stores,mode,...rest);
+      };
+      try{
+        ops.closeDoc(imported);
+        ops.newText(18,33,"Après fermeture");
+        await TypeRSession.flush();
+        saved=TypeRSession.isKept(next);
+      }finally{IDBDatabase.prototype.transaction=transact;}
+      await TypeRSession.flush();
+      return {refused,saved,names:app.docs.map(d=>d.name)};
+    });
+    assert.deepEqual(mixed,{refused:true,saved:true,names:["Suite"]});
+    await page.reload();
+    assert.deepEqual(await page.evaluate(async()=>{
+      await TypeRSession.restoring();
+      return TypeRPhotoshop.app.docs.map(doc=>[doc.name,doc.state.layers.map(l=>l.name).slice(-2)]);
+    }),[["Suite",["Peindre","Après fermeture"]]]);
+    assert.deepEqual(page.problems.map(log=>log[0]),["TypeR web: could not keep the open documents"]);
+    console.log("OK migrated tab cleanup retries without losing the following native edit");
     assert.deepEqual(fs.readdirSync(path.join(source.profile,"IndexedDB")),before);
     console.log("OK session, history, pixels, >8 MiB File, shared typed arrays, settings, no credentials, no overwrite");
   }finally{

@@ -297,24 +297,60 @@ impl Store {
         expected: Option<&str>,
         next: Option<(Head, Vec<u8>)>,
     ) -> Result<Value> {
-        ensure!(valid_uid(uid), "Invalid document id");
         let mut s = self.state.lock().unwrap();
         s.check(epoch)?;
+        let (reply, previous) = self.change(&mut s, uid, expected, next)?;
+        self.release(&mut s, previous);
+        Ok(reply)
+    }
+
+    // One directory barrier suffices for all page deletions in the same
+    // batch. A stale revision must not affect its neighbours. Keep every
+    // removed head until that barrier, including when a later unlink fails.
+    fn forget_many(&self, epoch: &str, pages: &[Value]) -> Result<Value> {
+        ensure!((1..=64).contains(&pages.len()), "Invalid recovery batch");
+        let mut s = self.state.lock().unwrap();
+        s.check(epoch)?;
+        let mut removed = Vec::with_capacity(pages.len());
+        let mut closed = Vec::with_capacity(pages.len());
+        for item in pages {
+            let uid = item["uid"].as_str().unwrap_or("");
+            let rev = item["rev"].as_str();
+            match self.change(&mut s, uid, rev, None) {
+                Ok((_, Some(head))) => {
+                    removed.push(head);
+                    closed.push(true);
+                }
+                _ => closed.push(false),
+            }
+        }
+        if !removed.is_empty() {
+            self.release(&mut s, removed);
+        }
+        Ok(json!(closed))
+    }
+
+    fn change(
+        &self,
+        s: &mut State,
+        uid: &str,
+        expected: Option<&str>,
+        next: Option<(Head, Vec<u8>)>,
+    ) -> Result<(Value, Option<Head>)> {
+        ensure!(valid_uid(uid), "Invalid document id");
         ensure!(!s.lost.contains(uid), "Unrecoverable document");
         let old = s.heads.get(uid);
         ensure!(
             old.map(|h| h.rev.as_str()) == expected,
             "InvalidModificationError"
         );
-        let prev = old.cloned();
-        let reply = if let Some((head, encoded)) = next {
+        if let Some((head, encoded)) = next {
             for key in &head.blocks {
                 ensure!(
                     valid_hash(key) && (s.counts.contains_key(key) || s.new.contains(key)),
                     "Missing recovery block"
                 );
-                self.check_block(&mut s, key)
-                    .context("RecoveryBlockError")?;
+                self.check_block(s, key).context("RecoveryBlockError")?;
             }
             let bytes = wrap(&head, &encoded)?;
             #[cfg(unix)]
@@ -327,14 +363,15 @@ impl Store {
                 *s.counts.entry(key.clone()).or_default() += 1;
             }
             let rev = head.rev.clone();
-            s.heads.insert(uid.to_owned(), head);
-            json!(rev)
+            Ok((json!(rev), s.heads.insert(uid.to_owned(), head)))
         } else {
-            ensure!(prev.is_some(), "NotFoundError");
+            ensure!(old.is_some(), "NotFoundError");
             fs::remove_file(self.page(uid))?;
-            s.heads.remove(uid);
-            Value::Null
-        };
+            Ok((Value::Null, s.heads.remove(uid)))
+        }
+    }
+
+    fn release(&self, s: &mut State, previous: impl IntoIterator<Item = Head>) {
         // If the filesystem cannot confirm the directory rename, leave
         // older blocks in place until the next successful open.
         #[cfg(unix)]
@@ -343,7 +380,7 @@ impl Store {
             .is_ok();
         #[cfg(not(unix))]
         let durable = true;
-        if let Some(prev) = prev {
+        for prev in previous {
             for key in &prev.blocks {
                 if let Some(count) = s.counts.get_mut(key) {
                     *count -= 1;
@@ -359,7 +396,6 @@ impl Store {
                 }
             }
         }
-        Ok(reply)
     }
     pub fn request(&self, op: &str, args: &Value, input: &[u8]) -> Result<Output> {
         if op == "open" {
@@ -419,6 +455,10 @@ impl Store {
                 self.replace(epoch, uid, prior, Some((head, encoded)))?
             }
             "forget" => self.replace(epoch, uid, prior, None)?,
+            "forget-many" => self.forget_many(
+                epoch,
+                args["pages"].as_array().context("Invalid recovery batch")?,
+            )?,
             _ => bail!("NotSupportedError"),
         };
         Ok(Output::Json(value))
