@@ -71,82 +71,154 @@ fn open(mut input: &File, len: u64) -> Result<(Reader<'_>, Blocks)> {
     ensure!(expanded <= MAX_BOOK, "QuotaExceededError");
     Ok((archive, blocks))
 }
-pub(super) fn index(files: &Files, args: &Value) -> Result<Value> {
-    let (key, stamp) = grant(args)?;
-    files.inspect(&key, Some(stamp), |input, len| {
-        let (archive, _) = open(input, len)?;
-        Ok(Value::Array(
-            archive
-                .entries()
-                .iter()
-                .map(|e| {
-                    json!({
-                        "name":e.name,"size":e.size,"dir":e.is_dir(),
-                        "time":e.modified.as_ref().map(|d|d.unix_seconds())
-                    })
-                })
-                .collect(),
-        ))
-    })
+fn catalog(archive: &Reader<'_>, blocks: &Blocks) -> Option<super::Catalog> {
+    // Keep directory order and the first instance of a duplicate
+    // name, including when that entry needs the full decoder.
+    if archive
+        .entries()
+        .iter()
+        .map(|e| e.name.len())
+        .sum::<usize>()
+        > super::catalog::MAX_NAMES
+    {
+        return None;
+    }
+    let rows = archive
+        .entries()
+        .iter()
+        .zip(&blocks.entries)
+        .map(|(entry, range)| Location {
+            name: entry.name.clone(),
+            body: Stored::new(entry, range),
+        })
+        .collect();
+
+    Some(super::Catalog::Rar(rows))
 }
-pub(super) fn measure(mut file: &File, len: u64, rows: &mut Vec<Value>) -> Result<()> {
-    let (archive, blocks) = open(file, len)?;
-    for (entry, range) in archive.entries().iter().zip(&blocks.entries) {
-        // Compressed and solid RARs require the complete decoder, sometimes
-        // including earlier members. Leave their sizes to the real preview.
-        if !entry.is_file()
-            || !matches!(entry.method, rar_reader::Method::Store)
-            || entry.packed_size != entry.size
-            || !matches!(entry.checksum, Some(Checksum::Crc32(_)))
-        {
-            continue;
+
+pub(super) fn index(input: &File, len: u64) -> Result<(Value, Option<super::Catalog>)> {
+    let (archive, blocks) = open(input, len)?;
+    let listing = Value::Array(
+        archive
+            .entries()
+            .iter()
+            .map(|e| {
+                json!({
+                    "name":e.name,"size":e.size,"dir":e.is_dir(),
+                    "time":e.modified.as_ref().map(|d|d.unix_seconds())
+                })
+            })
+            .collect(),
+    );
+    Ok((listing, catalog(&archive, &blocks)))
+}
+pub(super) fn measure(
+    file: &File,
+    len: u64,
+    rows: &mut Vec<Value>,
+    cached: Option<&super::Catalog>,
+) -> Result<()> {
+    // Compressed and solid RARs require the complete decoder, sometimes
+    // including earlier members. Leave their sizes to the real preview.
+    let mut add = |name: &str, body: &Stored| -> Result<()> {
+        if let Some(n) = super::measure::length(name, body.size as u64) {
+            body.seek_to(file)?;
+            if let Some(size) = super::measure::estimate(file, n) {
+                rows.push(json!([name, size]));
+            }
         }
-        let Some(n) = super::measure::length(&entry.name, entry.size) else {
-            continue;
-        };
-        let at = range.end.checked_sub(entry.size).context("DataError")?;
-        ensure!(at >= range.start, "DataError");
-        file.seek(SeekFrom::Start(at))?;
-        if let Some(size) = super::measure::estimate(&mut file, n) {
-            rows.push(json!([entry.name, size]));
+        Ok(())
+    };
+    if let Some(super::Catalog::Rar(pages)) = cached {
+        for page in pages {
+            if let Some(stored) = &page.body {
+                add(&page.name, stored)?;
+            }
+        }
+    } else {
+        let (archive, blocks) = open(file, len)?;
+        for (entry, range) in archive.entries().iter().zip(&blocks.entries) {
+            if let Some(body) = Stored::new(entry, range) {
+                add(&entry.name, &body)?;
+            }
         }
     }
     Ok(())
 }
-pub(super) fn read(files: &Files, args: &Value) -> Result<Vec<u8>> {
-    let (key, stamp) = grant(args)?;
-    let name = args["member"].as_str().context("DataError")?;
-    files.inspect(&key, Some(stamp), |input, len| {
-        let (mut archive, blocks) = open(input, len)?;
-        let idx = archive
-            .entries()
-            .iter()
-            .position(|e| e.name == name)
-            .context("NotFoundError")?;
-        let entry = &archive.entries()[idx];
-        if entry.is_dir() {
-            return Ok(Vec::new());
-        }
-        // A page stored as it is ends its own block. Read it at once.
-        if matches!(entry.method, rar_reader::Method::Store)
-            && entry.packed_size == entry.size
-            && let Some(Checksum::Crc32(expected)) = entry.checksum
+pub(super) struct Location {
+    pub name: String,
+    body: Option<Stored>,
+}
+struct Stored {
+    range: Range<u64>,
+    size: usize,
+    crc: u32,
+}
+impl Stored {
+    fn new(entry: &rar_reader::Entry, range: &Range<u64>) -> Option<Self> {
+        let Some(Checksum::Crc32(crc)) = entry.checksum else {
+            return None;
+        };
+        if !entry.is_file()
+            || !matches!(entry.method, rar_reader::Method::Store)
+            || entry.packed_size != entry.size
         {
-            let end = blocks.entries[idx].end;
-            let start = end.checked_sub(entry.size).context("DataError")?;
-            ensure!(start >= blocks.entries[idx].start, "DataError");
-            let mut file = input;
-            file.seek(SeekFrom::Start(start))?;
-            let bytes = crate::util::read_bytes(file, entry.size as usize)?;
-            ensure!(crc32(&bytes) == expected, "DataError");
-            return Ok(bytes);
+            return None;
         }
-        let mut bytes = Vec::with_capacity(archive.entries()[idx].size as usize);
-        archive
-            .extract(idx, &mut bytes)
-            .map_err(|_| anyhow::anyhow!("DataError"))?;
+        Some(Self {
+            range: range.clone(),
+            size: entry.size as usize,
+            crc,
+        })
+    }
+    fn seek_to(&self, mut file: &File) -> Result<()> {
+        let start = self
+            .range
+            .end
+            .checked_sub(self.size as u64)
+            .context("DataError")?;
+        ensure!(start >= self.range.start, "DataError");
+        file.seek(SeekFrom::Start(start))?;
+        Ok(())
+    }
+    fn read(&self, file: &File) -> Result<Vec<u8>> {
+        self.seek_to(file)?;
+        let bytes = crate::util::read_bytes(file, self.size)?;
+        ensure!(crc32(&bytes) == self.crc, "DataError");
         Ok(bytes)
-    })
+    }
+}
+pub(super) fn read(
+    input: &File,
+    len: u64,
+    name: &str,
+    cached: Option<&super::Catalog>,
+) -> Result<(Vec<u8>, Option<super::Catalog>)> {
+    if let Some(super::Catalog::Rar(rows)) = cached
+        && let Some(row) = rows.iter().find(|r| r.name == name)
+        && let Some(body) = &row.body
+    {
+        return Ok((body.read(input)?, None));
+    }
+    let (mut archive, blocks) = open(input, len)?;
+    let idx = archive
+        .entries()
+        .iter()
+        .position(|e| e.name == name)
+        .context("NotFoundError")?;
+    let entry = &archive.entries()[idx];
+    if entry.is_dir() {
+        return Ok((Vec::new(), None));
+    }
+    if let Some(body) = Stored::new(entry, &blocks.entries[idx]) {
+        let bytes = body.read(input)?;
+        return Ok((bytes, catalog(&archive, &blocks)));
+    }
+    let mut bytes = Vec::with_capacity(entry.size as usize);
+    archive
+        .extract(idx, &mut bytes)
+        .map_err(|_| anyhow::anyhow!("DataError"))?;
+    Ok((bytes, None))
 }
 fn copy_block(mut input: &File, out: &mut File, span: Range<u64>, cloned: bool) -> Result<()> {
     let size = span.end - span.start;
@@ -295,4 +367,69 @@ pub(super) fn save(files: &Files, args: &Value, body: &[u8]) -> Result<Value> {
     files.rewrite(&key, stamp, |input, len, out, cloned| {
         rewrite(input, len, out, &edit, cloned)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{archive, files::Key};
+    use std::{fs, sync::Arc};
+
+    #[test]
+    fn one_table_for_verified_consecutive_reads() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("chapter.rar");
+        let files = Files::new(&home.path().join("profile"));
+        let mut book = SIGNATURE.to_vec();
+        book.extend(wire::header(&[1, 0, 0]));
+        for (name, data) in [
+            ("1.psd", b"front"),
+            ("2.psd", b"later"),
+            ("2.psd", b"other"),
+            ("3.psd", b"wrong"),
+        ] {
+            let hash = if name == "3.psd" { 0 } else { crc32(data) };
+            book.extend(wire::member(name, 5, 0, hash, false));
+            book.extend(data);
+        }
+        book.extend(wire::header(&[5, 0, 0]));
+        fs::write(&path, &book)?;
+        let key: Key =
+            serde_json::from_value(files.grant(&[path], false, false)?[0]["key"].clone())?;
+        let meta = files.stat(&key)?;
+        let stamp = meta["stamp"].as_str().unwrap();
+        let request = |name: &str, format: &str| {
+            archive::read(
+                &files,
+                &json!({
+                    "key":key, "stamp":stamp, "format":format, "member":name
+                }),
+            )
+        };
+        let args = json!({"key":key, "stamp":stamp, "format":"rar"});
+        archive::index(&files, &args)?;
+        let original = files.chapter.get(&key, stamp);
+        assert_eq!(request("1.psd", "rar")?, b"front");
+        assert_eq!(request("2.psd", "rar")?, b"later");
+        assert!(request("1.psd", "zip").is_err());
+        assert_eq!(
+            request("3.psd", "rar").unwrap_err().to_string(),
+            "DataError"
+        );
+        assert!(files.chapter.get(&key, "different").is_none());
+        let other = Key {
+            token: key.token.clone(),
+            parts: vec!["other".into()],
+        };
+        assert!(files.chapter.get(&other, stamp).is_none());
+        if crate::files::strong_stamp(stamp) {
+            assert!(Arc::ptr_eq(
+                &original.unwrap(),
+                &files.chapter.get(&key, stamp).unwrap()
+            ));
+        } else {
+            assert!(original.is_none());
+        }
+        Ok(())
+    }
 }

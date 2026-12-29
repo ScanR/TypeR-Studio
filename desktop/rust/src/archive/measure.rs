@@ -53,12 +53,19 @@ pub fn layout(files: &Files, args: &Value) -> Result<Value> {
     let (key, stamp) = grant(args)?;
     files.inspect(&key, Some(stamp), |file, len| {
         let mut rows = Vec::new();
+        let cached = files.chapter.get(&key, stamp);
         if args["format"] == "rar" {
-            rar::measure(file, len, &mut rows)?;
+            rar::measure(file, len, &mut rows, cached.as_deref())?;
         } else {
-            let directory = Directory::parse(file, len, false)?;
-            for record in directory.entries {
-                if let Some(size) = entry(file, &record) {
+            let directory;
+            let entries = if let Some(super::Catalog::Zip(pages)) = cached.as_deref() {
+                pages
+            } else {
+                directory = Directory::parse(file, len, false)?;
+                &directory.entries
+            };
+            for record in entries {
+                if let Some(size) = entry(file, record) {
                     rows.push(json!([record.name, size]));
                 }
             }

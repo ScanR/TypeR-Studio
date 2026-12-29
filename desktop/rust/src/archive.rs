@@ -7,6 +7,9 @@ use libdeflater::{CompressionLvl, Compressor, Decompressor, crc32};
 use serde_json::{Value, json};
 use std::io::{Read, Seek, SeekFrom, Write};
 
+mod catalog;
+use catalog::Catalog;
+pub(crate) use catalog::ChapterCache;
 mod measure;
 pub use measure::layout;
 pub mod package;
@@ -343,36 +346,59 @@ fn grant(args: &Value) -> Result<(Key, &str)> {
         args["stamp"].as_str().context("NotReadableError")?,
     ))
 }
-pub fn index(files: &Files, args: &Value) -> Result<Value> {
-    if args["format"] == "rar" {
-        return rar::index(files, args);
-    }
+fn indexed<T>(
+    files: &Files,
+    args: &Value,
+    action: impl FnOnce(&std::fs::File, u64, Option<&Catalog>) -> Result<(T, Option<Catalog>)>,
+) -> Result<T> {
     let (key, stamp) = grant(args)?;
-    files.inspect(&key, Some(stamp), |file, len| {
+    let (result, record) = files.inspect(&key, Some(stamp), |file, len| {
+        let cached = files.chapter.get(&key, stamp);
+        action(file, len, cached.as_deref())
+    })?;
+    if let Some(record) = record {
+        files.chapter.put(key, stamp, record);
+    }
+    Ok(result)
+}
+pub fn index(files: &Files, args: &Value) -> Result<Value> {
+    indexed(files, args, |file, len, _| {
+        if args["format"] == "rar" {
+            return rar::index(file, len);
+        }
         let directory = Directory::parse(file, len, true)?;
-        Ok(Value::Array(
+        let listing = Value::Array(
             directory
                 .entries
                 .iter()
-                .map(|r| json!({"name":r.name,"size":r.size,"dir":r.name.ends_with('/')}))
+                .map(|r| {
+                    json!({
+                        "name":r.name,"size":r.size,"dir":r.name.ends_with('/')
+                    })
+                })
                 .collect(),
-        ))
+        );
+        Ok((listing, Some(Catalog::Zip(directory.entries))))
     })
 }
 pub fn read(files: &Files, args: &Value) -> Result<Vec<u8>> {
-    if args["format"] == "rar" {
-        return rar::read(files, args);
-    }
-    let (key, stamp) = grant(args)?;
     let name = args["member"].as_str().context("DataError")?;
-    files.inspect(&key, Some(stamp), |file, len| {
+    indexed(files, args, |file, len, cached| {
+        if args["format"] == "rar" {
+            return rar::read(file, len, name, cached);
+        }
+        let load = |rows: &[Record]| {
+            rows.iter()
+                .find(|r| r.name == name)
+                .context("NotFoundError")?
+                .read(file)
+        };
+        if let Some(Catalog::Zip(records)) = cached {
+            return Ok((load(records)?, None));
+        }
         let directory = Directory::parse(file, len, false)?;
-        directory
-            .entries
-            .iter()
-            .find(|r| r.name == name)
-            .context("NotFoundError")?
-            .read(file)
+        let bytes = load(&directory.entries)?;
+        Ok((bytes, Some(Catalog::Zip(directory.entries))))
     })
 }
 fn edit_name(args: &Value) -> Result<&str> {

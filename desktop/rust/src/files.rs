@@ -147,6 +147,12 @@ fn stamp(meta: &Metadata) -> String {
     format!("{len}:{ticks}")
 }
 
+// Require file identity and change time in addition to length and mtime.
+// Windows can return a shorter stamp on filesystems missing either property.
+pub(crate) fn strong_stamp(stamp: &str) -> bool {
+    stamp.split(':').count() == 6
+}
+
 pub(crate) fn file_stamp(_file: &File, meta: &Metadata) -> String {
     #[cfg(windows)]
     {
@@ -262,6 +268,7 @@ struct Active {
 }
 
 pub struct Files {
+    pub(crate) chapter: crate::archive::ChapterCache,
     store: PathBuf,
     grants: Mutex<BTreeMap<String, Grant>>,
     active: Mutex<Active>,
@@ -274,6 +281,7 @@ impl Files {
     pub fn new(profile: &Path) -> Self {
         let store = profile.join("grants.json");
         Self {
+            chapter: Default::default(),
             grants: Mutex::new(read_json(&store).unwrap_or_default()),
             store,
             active: Mutex::default(),
