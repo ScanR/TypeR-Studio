@@ -82,6 +82,23 @@ async function main() {
         same(pixels(partial), pixels(full), name);
       };
       draw(partial);
+      // An empty layer has no pixels to add, delete or move through
+      // history. A painted layer, even just pasted, still changes the page.
+      const unchanged = (name, action) => {
+        dirty = null;
+        action();
+        if (!dirty || dirty.left !== dirty.right || dirty.top !== dirty.bottom) throw Error("Redrew the page for " + name);
+        draw(full);
+        same(pixels(partial), pixels(full), name);
+      };
+      unchanged("new empty layer", () => ops.newLayer("Retouch"));
+      unchanged("undo empty layer", () => ops.undo());
+      unchanged("redo empty layer", () => ops.redo());
+      unchanged("delete empty layer", () => ops.deleteLayers());
+      const mark = PS.newCanvas(32, 24);
+      mark.getContext("2d").fillRect(0, 0, 32, 24);
+      compare("paste pixels", () => ops.newLayer("Paste", undefined, { bitmap: mark, left: 44, top: 87 }, true), false);
+      compare("delete pasted pixels", () => ops.deleteLayers(), false);
       let text;
       compare("insert", () => { text = ops.newText(360, 250, "Letters"); });
       compare("undo insertion", () => ops.undo());
