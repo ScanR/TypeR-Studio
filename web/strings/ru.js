@@ -2156,7 +2156,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.": "Перетаскивание: выделение · Shift: круг · Alt: от центра · Пробел: сдвиг · Shift/Alt до начала: добавить/вычесть.",
     "Drag around an area · Shift before: add · Alt before: subtract.": "Обведите область · Shift до начала: добавить · Alt до начала: вычесть.",
     "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.": "Щелчок: угол · Shift: 45° · Alt: от руки · Двойной щелчок / Enter: замкнуть · Backspace: отменить · Esc: отмена.",
-    "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.": "Щёлкните облачко: TypeR вставит следующую реплику · Shift: добавить · Alt: вычесть.",
+    "Click: bubble · Drag: rectangle or ellipse · Shift: add · Alt: subtract.": "Щелчок: облачко · Перетаскивание: прямоугольник или эллипс · Shift: добавить · Alt: вычесть.",
     "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.": "Рисуйте для выделения · Alt: вычесть · [ ]: размер · W: Волшебная палочка.",
     "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.": "Тяните края или нарисуйте рамку · Shift: пропорции · Alt: от центра · Enter: кадрировать · Esc: отмена.",
     "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.": "Рисование на пиксельном слое · [ ]: размер · Alt: пипетка · Alt + ПКМ и перетаскивание: размер / жёсткость.",

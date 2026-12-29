@@ -2156,7 +2156,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.": "Trascina: seleziona · Maiusc: cerchio · Alt: dal centro · Spazio: sposta · Maiusc/Alt prima: aggiungi/sottrai.",
     "Drag around an area · Shift before: add · Alt before: subtract.": "Trascina intorno a un’area · Maiusc prima: aggiungi · Alt prima: sottrai.",
     "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.": "Clic: vertice · Maiusc: 45° · Alt: mano libera · Doppio clic / Invio: chiudi · Backspace: annulla punto · Esc: annulla.",
-    "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.": "Clic su una nuvoletta: TypeR incolla la riga successiva · Maiusc: aggiungi · Alt: sottrai.",
+    "Click: bubble · Drag: rectangle or ellipse · Shift: add · Alt: subtract.": "Clic: nuvoletta · Trascina: rettangolo o ellisse · Maiusc: aggiungi · Alt: sottrai.",
     "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.": "Dipingi per selezionare · Alt: sottrai · [ ]: dimensione · W: Bacchetta magica.",
     "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.": "Trascina i bordi o disegna un riquadro · Maiusc: proporzioni · Alt: dal centro · Invio: ritaglia · Esc: annulla.",
     "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.": "Dipingi su un livello di pixel · [ ]: dimensione · Alt: contagocce · Alt + tasto destro e trascina: dimensione / durezza.",

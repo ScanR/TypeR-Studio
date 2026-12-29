@@ -2156,7 +2156,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.": "Arrastrar: seleccionar · Mayús: círculo · Alt: desde el centro · Espacio: mover · Mayús/Alt antes: añadir/restar.",
     "Drag around an area · Shift before: add · Alt before: subtract.": "Rodea una zona · Mayús antes: añadir · Alt antes: restar.",
     "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.": "Clic: vértice · Mayús: 45° · Alt: mano alzada · Doble clic / Intro: cerrar · Retroceso: deshacer · Esc: cancelar.",
-    "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.": "Clic en un bocadillo: TypeR pega la línea siguiente · Mayús: añadir · Alt: restar.",
+    "Click: bubble · Drag: rectangle or ellipse · Shift: add · Alt: subtract.": "Clic: bocadillo · Arrastrar: rectángulo o elipse · Mayús: añadir · Alt: restar.",
     "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.": "Pinta para seleccionar · Alt: restar · [ ]: tamaño · W: Varita mágica.",
     "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.": "Arrastra los bordes o dibuja un marco · Mayús: proporción · Alt: desde el centro · Intro: recortar · Esc: cancelar.",
     "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.": "Pinta en la capa de píxeles · [ ]: tamaño · Alt: cuentagotas · Alt + clic derecho arrastrando: tamaño / dureza.",

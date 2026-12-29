@@ -2156,7 +2156,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.": "السحب: تحديد · Shift: دائرة · Alt: من المركز · المسافة: تحريك · Shift/Alt قبل السحب: إضافة/طرح.",
     "Drag around an area · Shift before: add · Alt before: subtract.": "اسحب حول منطقة · Shift قبل السحب: إضافة · Alt قبل السحب: طرح.",
     "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.": "النقر: زاوية · Shift: 45° · Alt: رسم حر · نقر مزدوج / Enter: إغلاق · Backspace: تراجع · Esc: إلغاء.",
-    "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.": "انقر فقاعة: يلصق TypeR السطر التالي · Shift: إضافة · Alt: طرح.",
+    "Click: bubble · Drag: rectangle or ellipse · Shift: add · Alt: subtract.": "النقر: فقاعة · السحب: مستطيل أو شكل بيضاوي · Shift: إضافة · Alt: طرح.",
     "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.": "ارسم للتحديد · Alt: طرح · [ ]: الحجم · W: العصا السحرية.",
     "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.": "اسحب الحواف أو ارسم إطارًا · Shift: النسبة · Alt: من المركز · Enter: قص · Esc: إلغاء.",
     "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.": "ارسم على طبقة بكسل · [ ]: الحجم · Alt: القطارة · Alt + سحب بالزر الأيمن: الحجم / الصلابة.",

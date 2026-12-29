@@ -2156,7 +2156,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.": "Seret: seleksi · Shift: lingkaran · Alt: dari tengah · Spasi: geser · Shift/Alt sebelumnya: tambah/kurangi.",
     "Drag around an area · Shift before: add · Alt before: subtract.": "Seret mengelilingi area · Shift sebelumnya: tambah · Alt sebelumnya: kurangi.",
     "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.": "Klik: sudut · Shift: 45° · Alt: bebas · Klik ganda / Enter: tutup · Backspace: urungkan · Esc: batal.",
-    "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.": "Klik balon: TypeR menempelkan baris berikutnya · Shift: tambah · Alt: kurangi.",
+    "Click: bubble · Drag: rectangle or ellipse · Shift: add · Alt: subtract.": "Klik: balon · Seret: persegi panjang atau elips · Shift: tambah · Alt: kurangi.",
     "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.": "Sapukan untuk menyeleksi · Alt: kurangi · [ ]: ukuran · W: Magic Wand.",
     "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.": "Seret tepi atau gambar bingkai · Shift: rasio · Alt: dari tengah · Enter: crop · Esc: batal.",
     "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.": "Lukis di layer piksel · [ ]: ukuran · Alt: eyedropper · Alt + seret klik kanan: ukuran / kekerasan.",

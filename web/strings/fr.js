@@ -2157,7 +2157,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.": "Glisser : sélectionner · Maj : cercle · Alt : depuis le centre · Espace : déplacer · Maj/Alt avant : ajouter/soustraire.",
     "Drag around an area · Shift before: add · Alt before: subtract.": "Entourez une zone · Maj avant : ajouter · Alt avant : soustraire.",
     "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.": "Clic : sommet · Maj : 45° · Alt : main levée · Double-clic / Entrée : fermer · Retour arrière : retirer · Échap : annuler.",
-    "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.": "Clic sur une bulle : TypeR colle la ligne suivante · Maj : ajouter · Alt : soustraire.",
+    "Click: bubble · Drag: rectangle or ellipse · Shift: add · Alt: subtract.": "Clic : bulle · Glisser : rectangle ou ellipse · Maj : ajouter · Alt : soustraire.",
     "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.": "Peignez pour sélectionner · Alt : soustraire · [ ] : taille · W : Baguette magique.",
     "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.": "Glissez les bords ou tracez un cadre · Maj : proportions · Alt : depuis le centre · Entrée : recadrer · Échap : annuler.",
     "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.": "Peignez sur un calque de pixels · [ ] : taille · Alt : pipette · Alt + clic droit glissé : taille / dureté.",

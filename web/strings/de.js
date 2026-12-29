@@ -2156,7 +2156,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.": "Ziehen: auswählen · Umschalt: Kreis · Alt: von der Mitte · Leertaste: verschieben · Umschalt/Alt vorher: hinzufügen/abziehen.",
     "Drag around an area · Shift before: add · Alt before: subtract.": "Um einen Bereich ziehen · Umschalt vorher: hinzufügen · Alt vorher: abziehen.",
     "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.": "Klick: Ecke · Umschalt: 45° · Alt: Freihand · Doppelklick / Eingabe: schließen · Rücktaste: zurück · Esc: abbrechen.",
-    "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.": "Klick auf eine Sprechblase: TypeR fügt die nächste Zeile ein · Umschalt: hinzufügen · Alt: abziehen.",
+    "Click: bubble · Drag: rectangle or ellipse · Shift: add · Alt: subtract.": "Klick: Sprechblase · Ziehen: Rechteck oder Ellipse · Umschalt: hinzufügen · Alt: abziehen.",
     "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.": "Malen zum Auswählen · Alt: abziehen · [ ]: Größe · W: Zauberstab.",
     "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.": "Kanten ziehen oder Rahmen aufziehen · Umschalt: Seitenverhältnis · Alt: von der Mitte · Eingabe: freistellen · Esc: abbrechen.",
     "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.": "Auf Pixelebene malen · [ ]: Größe · Alt: Pipette · Alt + Rechtsziehen: Größe / Härte.",

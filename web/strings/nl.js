@@ -2156,7 +2156,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag: select · Shift: circle · Alt: from centre · Space: move · Shift/Alt before: add/subtract.": "Slepen: selecteren · Shift: cirkel · Alt: vanuit het midden · Spatie: verplaatsen · Shift/Alt vooraf: toevoegen/aftrekken.",
     "Drag around an area · Shift before: add · Alt before: subtract.": "Sleep om een gebied · Shift vooraf: toevoegen · Alt vooraf: aftrekken.",
     "Click: corner · Shift: 45° · Alt: freehand · Double-click / Enter: close · Backspace: undo · Esc: cancel.": "Klik: hoek · Shift: 45° · Alt: uit de hand · Dubbelklik / Enter: sluiten · Backspace: ongedaan · Esc: annuleren.",
-    "Click a bubble: TypeR pastes the next line · Shift: add · Alt: subtract.": "Klik op een ballon: TypeR plakt de volgende regel · Shift: toevoegen · Alt: aftrekken.",
+    "Click: bubble · Drag: rectangle or ellipse · Shift: add · Alt: subtract.": "Klik: ballon · Slepen: rechthoek of ellips · Shift: toevoegen · Alt: aftrekken.",
     "Paint to select · Alt: subtract · [ ]: size · W: Magic Wand.": "Schilder om te selecteren · Alt: aftrekken · [ ]: grootte · W: Toverstaf.",
     "Drag edges or draw a frame · Shift: ratio · Alt: from centre · Enter: crop · Esc: cancel.": "Sleep randen of trek een kader · Shift: verhouding · Alt: vanuit het midden · Enter: uitsnijden · Esc: annuleren.",
     "Paint on pixel layer · [ ]: size · Alt: eyedropper · Alt + right-drag: size / hardness.": "Schilder op pixellaag · [ ]: grootte · Alt: pipet · Alt + rechts slepen: grootte / hardheid.",
