@@ -111,7 +111,11 @@ test("Reading View reduces large composites without changing pixels, dimensions 
     {w:3002,h:173,pack:true,depth:16},
     {w:3999,h:289,mode:4},
     {w:4096,h:311,mode:4,pack:true},
-    {w:6000,h:373,pack:true,big:true}
+    {w:6000,h:373,pack:true,big:true},
+    {w:3584,h:310,mode:4,pack:true,depth:16},
+    {w:6143,h:319,pack:true,big:true,mode:4},
+    {w:6103,h:321,mode:1,depth:16},
+    {w:6144,h:701,mode:3,pack:true}
   ].entries()){
     const src=path.join(work.dir,"large"+index+(meta.big?".psb":".psd"));
     sample(src,meta);
@@ -143,8 +147,9 @@ test("Reading View reduces large composites without changing pixels, dimensions 
     assert.deepEqual(result.size,result.expected);
     assert.equal(result.xmp,xmp.toString());
     assert.equal(result.same,true,JSON.stringify(meta));
-    assert.equal(result.direct,meta.w!==3999&&meta.w!==6000);
-    assert.equal(result.reduced,index<3);
+    assert.equal(result.direct,true,JSON.stringify(meta));
+    const step=Math.max(1,Math.floor(meta.w/2048));
+    assert.equal(result.reduced,Math.floor(meta.w/1500/step)===2,JSON.stringify(meta));
   }
   // Cropping an odd row cannot hide a truncated last channel.
   const truncated=path.join(work.dir,"truncated.psd");

@@ -309,6 +309,27 @@ fn average(row: &mut [u8], sums: &[u32], black: &[u32], area: usize) {
     }
 }
 
+// Match the worker's second pass over already rounded RGB samples.
+// CMYK must apply black before this average, and large pages can
+// require both an initial reduction and this final pair of rows.
+fn halve_display(pixels: &mut [u8], width: usize, height: usize) {
+    let stride = width * 4;
+    let mut row = vec![255; width / 2 * 4];
+    for y in 0..height / 2 {
+        let start = 2 * y * stride;
+        let (top, bottom) = pixels[start..start + 2 * stride].split_at(stride);
+        let input = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
+        for (out, (a, b)) in row.as_chunks_mut::<4>().0.iter_mut().zip(input) {
+            for c in 0..3 {
+                let sum =
+                    u16::from(a[c]) + u16::from(a[c + 4]) + u16::from(b[c]) + u16::from(b[c + 4]);
+                out[c] = ((sum + 1 + ((sum >> 2) & 1)) >> 2) as u8;
+            }
+        }
+        pixels[y * row.len()..(y + 1) * row.len()].copy_from_slice(&row);
+    }
+}
+
 fn composite(
     r: &mut (impl Read + Seek),
     info: &Header,
@@ -359,9 +380,6 @@ fn composite(
         (width, height, step, by)
     };
     let mut data = Vec::with_capacity(HEADER + width * height * 4 + xmp.len());
-    for v in [w, h, width, height, by, xmp.len()] {
-        data.extend_from_slice(&(v as u32).to_le_bytes());
-    }
     data.resize(HEADER + width * height * 4, 255);
     let mut black = if used == 4 && step > 1 {
         vec![0u32; width * height]
@@ -449,6 +467,23 @@ fn composite(
             read_row(h - 1, &mut row)?;
         }
     }
+    let (width, height, by) = if display && by == 2 {
+        halve_display(&mut data[HEADER..], width, height);
+        let (w, h) = (width / 2, height / 2);
+        data.truncate(HEADER + 4 * w * h);
+        (w, h, 1)
+    } else {
+        (width, height, by)
+    };
+    for (field, v) in
+        data[..HEADER]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip([w, h, width, height, by, xmp.len()])
+    {
+        *field = (v as u32).to_le_bytes();
+    }
     data.extend_from_slice(xmp);
     Ok(Preview {
         data,
@@ -514,6 +549,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn reading_average_rounds_ties_even_and_skips_partial_edges() {
+        let w = 2 * 1021 + 1;
+        let mut pixels = vec![255; 4 * w * 3];
+        for sum in 0..=1020usize {
+            for (part, offset) in [0, 1, w, w + 1].into_iter().enumerate() {
+                let v = sum.saturating_sub(255 * part).min(255) as u8;
+                let start = 4 * (2 * sum + offset);
+                pixels[start..start + 4].copy_from_slice(&[v, 255 - v, 211, 255]);
+            }
+        }
+        halve_display(&mut pixels, w, 3);
+        for (sum, pixel) in pixels[..4 * 1021].as_chunks::<4>().0.iter().enumerate() {
+            let rounded = |n: usize| (n as f64 / 4.).round_ties_even() as u8;
+            assert_eq!(*pixel, [rounded(sum), rounded(1020 - sum), 211, 255]);
+        }
+    }
     #[test]
     fn reduced_rows_ignore_low_bytes_and_partial_groups() {
         for step in 2..=MAX_SIDE / 2048 {
