@@ -145,6 +145,31 @@ fn outside(link: &str) {
     }
 }
 
+// A CPU renderer pays for each transfer between a Canvas2D backing
+// store and the compositor, even when both are running on the same CPU.
+// Keep GL and compositing available for transitions and other views.
+fn software_display() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    if let Ok(value) = std::env::var("LIBGL_ALWAYS_SOFTWARE") {
+        return matches!(
+            value.to_ascii_lowercase().as_str(),
+            "1" | "yes" | "true" | "on"
+        );
+    }
+    if let Ok(driver) = std::env::var("GALLIUM_DRIVER") {
+        return matches!(driver.as_str(), "llvmpipe" | "softpipe");
+    }
+    // A local X server with no render devices (e.g. Xvfb). Do not
+    // infer the renderer from device paths over X forwarding.
+    std::env::var("DISPLAY").is_ok_and(|name| name.starts_with(':'))
+        && std::env::var_os("WAYLAND_DISPLAY").is_none()
+        && ["/dev/dri", "/dev/nvidiactl"]
+            .iter()
+            .all(|node| matches!(Path::new(node).try_exists(), Ok(false)))
+}
+
 pub fn init(studio: &Studio) -> Result<String> {
     let platform = if cfg!(target_os = "macos") {
         "mac"
@@ -159,12 +184,14 @@ pub fn init(studio: &Studio) -> Result<String> {
     const origin={origin};
     if (location.origin!==origin || window!==top || !["/web/","/web/index.html"].includes(location.pathname)) return;
     const platform="{platform}", credential="{session}", menuKey="{menu_key}", nativeInstaller={installer};
+    const softwareDisplay={software};
     const ua = navigator.userAgent+" TypeRStudio/{version}";
     Object.defineProperty(navigator,"userAgent",{{value:ua}});
     "#,
         origin = json!(ORIGIN),
         session = studio.credential,
         menu_key = studio.menu_key,
+        software = software_display(),
         installer = json!(studio.updates.native.installer)
     );
     #[allow(unused_mut)]

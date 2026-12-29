@@ -854,6 +854,10 @@
   /* ------------------------------- the view ------------------------------ */
 
   let docCanvas = document.createElement("canvas");
+  // On a software renderer, crossing between an accelerated canvas and a
+  // CPU canvas can copy the entire page for a tiny brush mark. Keep the
+  // screen, the composite, its reductions and their patches on one side.
+  const displayContext = window.TypeRDesktop?.softwareDisplay ? { willReadFrequently: true } : undefined;
   // WebKit can retain the entire backing store of every different source
   // frame until the GPU has presented it. A moving brush only updates a small
   // region. Give the display canvas a bounded source, including the filter
@@ -867,7 +871,7 @@
       const patch = displayPatch || (displayPatch = document.createElement("canvas"));
       if (patch.width < sw || patch.width > 2 * sw) patch.width = Math.ceil(sw / 64) * 64;
       if (patch.height < sh || patch.height > 2 * sh) patch.height = Math.ceil(sh / 64) * 64;
-      const buffer = patch.getContext("2d");
+      const buffer = patch.getContext("2d", displayContext);
       buffer.globalCompositeOperation = "copy";
       buffer.drawImage(source, sx, sy, sw, sh, 0, 0, sw, sh);
       source = patch;
@@ -1083,7 +1087,11 @@
     for (let k = 1; scale * 2 ** k <= 1 && from.width > 1 && from.height > 1; k++) {
       const w = Math.ceil(from.width / 2);
       const h = Math.ceil(from.height / 2);
-      if (!pageHalves[k - 1]) pageHalves[k - 1] = { canvas: document.createElement("canvas"), dirty: true };
+      if (!pageHalves[k - 1]) {
+        const canvas = document.createElement("canvas");
+        if (displayContext) canvas.getContext("2d", displayContext);
+        pageHalves[k - 1] = { canvas, dirty: true };
+      }
       const half = pageHalves[k - 1];
       if (half.canvas.width !== w || half.canvas.height !== h) {
         half.canvas.width = w;
@@ -1114,7 +1122,7 @@
       // Bound the extra lifetime of the first level on large, untoned scans.
       const share = window.TypeRDesktop?.screenDetector && scale <= 0.5 && docCanvas.width * docCanvas.height <= 16 * 1024 * 1024;
       const displayLevel = (k) => scale * 2 ** k <= 1 ? pageAt(2 ** -k) : null;
-      const tones = PS.toned(docCanvas, share ? displayLevel : null);
+      const tones = PS.toned(docCanvas, share ? displayLevel : null, displayContext);
       pageTones.set(doc, { tones, stale: false });
       return tones;
     }
@@ -1127,7 +1135,7 @@
         const result = await Flow?.detectTones(docCanvas).catch(() => null);
         // Ignore an old picture if the page changed while the worker was busy.
         if (!current()) return;
-        const tones = result ?? PS.toned(docCanvas);
+        const tones = result ?? PS.toned(docCanvas, null, displayContext);
         pageTones.set(doc, { tones, stale: false });
         if (tones === known.tones) return;
         shownAs = "";
@@ -1223,7 +1231,7 @@
       ui.canvas.width = w;
       ui.canvas.height = h;
     }
-    const ctx = ui.canvas.getContext("2d");
+    const ctx = ui.canvas.getContext("2d", displayContext);
     ctx.setTransform(ratio, 0, 0, ratio, under.l * ratio, under.t * ratio);
     const doc = app.doc;
     if (!doc) {
@@ -1345,7 +1353,7 @@
     if (doc && needCompose) {
       if (canvasLayers !== doc.state.layers) {
         canvasLayers = doc.state.layers;
-        const reads = PS.readsComposite(canvasLayers);
+        const reads = !!displayContext || PS.readsComposite(canvasLayers);
         if (reads !== canvasReads) {
           // A context's backing store is chosen on its first getContext.
           docCanvas.width = docCanvas.height = 0;

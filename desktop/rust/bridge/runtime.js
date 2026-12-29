@@ -59,6 +59,7 @@ const desktop = {
   tiledStrokeReplay:true,
   coalesceDabs:platform==="mac",
   softwarePaint:platform==="linux",
+  softwareDisplay:typeof softwareDisplay!=="undefined"&&softwareDisplay,
   pixelUndo:platform!=="windows",
   alive:()=>send("alive"),
   ready:()=>{

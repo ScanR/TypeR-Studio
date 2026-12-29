@@ -3191,7 +3191,7 @@
   };
   // Whether a page has screentones (see screentones.js): looked at a quarter and an eighth of its size
   // (smaller for a large page), where a screentone beats whatever its fineness
-  const toned = (source, displayLevel = null) => {
+  const toned = (source, displayLevel = null, displayContext) => {
     let first = 2;
     while ((source.width * source.height) / 4 ** first > 1.5e6) first++;
     let from = source;
@@ -3200,7 +3200,10 @@
     for (let k = 1; k <= first + 1 && !found && from.width >= 24 && from.height >= 24; k++) {
       const shared = typeof displayLevel === "function" && displayLevel(k);
       const half = shared || newCanvas(from.width / 2, from.height / 2);
-      if (!shared) halve(from, half);
+      if (!shared) {
+        if (displayContext) half.getContext("2d", displayContext);
+        halve(from, half);
+      }
       if (owned) from.width = from.height = 0;
       owned = !shared;
       from = half;
@@ -3211,7 +3214,7 @@
         continue;
       }
       const plain = newCanvas(half.width, half.height);
-      const ctx = plain.getContext("2d");
+      const ctx = plain.getContext("2d", displayContext);
       ctx.imageSmoothingQuality = "low";
       ctx.drawImage(source, 0, 0, half.width, half.height);
       found = window.TypeRScreentones(half, plain);
