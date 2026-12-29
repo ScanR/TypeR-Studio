@@ -1,6 +1,7 @@
 //! Text shaping and direct coverage of font contours at page resolution.
 //! This is an independent Wasm module. Its entire state can be discarded
 //! when the editor stops lettering or when the last font is released.
+mod atlas;
 #[cfg(feature = "color")]
 mod color;
 mod directions;
@@ -48,6 +49,7 @@ struct Workspace {
     border_style: outline::Style,
     colours: overlay::Colours,
     pixels: Vec<u8>,
+    atlas: atlas::Atlas,
     runs: runs::Runs,
     width: usize,
     height: usize,

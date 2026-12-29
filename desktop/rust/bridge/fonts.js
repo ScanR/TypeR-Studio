@@ -1001,7 +1001,21 @@ if(platform==="mac"||platform==="linux"){
     tables.set(colour,palette);
     return palette;
   }
-  desktop.drawGlyphs=(ctx,lines,x0,y0,zoom,antiAlias,ink,stroke,resolve,weightOf,spacingOf,vertical=false,languageOf,stemWidthOf,rtl=false,overlayKey,gamma)=>{
+  // The host may reclaim WebAssembly memory as soon as the draw ends.
+  // Keep the smaller sheet and copy its strip coordinates into JS.
+  function glyphAtlas(w,h){
+    const ptr=api.text_atlas(w,h);
+    if(!ptr)return;
+    const {buffer}=api.memory;
+    const [width,height,pixels,boxes,count]=new Uint32Array(buffer,ptr,5);
+    const strips=new Uint32Array(buffer,boxes,count*6).slice();
+    const sheet=document.createElement("canvas");
+    sheet.width=width;sheet.height=height;
+    const ctx=sheet.getContext("2d",{willReadFrequently:true});
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(buffer,pixels,width*height*4),width,height),0,0);
+    return {width:w,height:h,sheet,strips};
+  }
+  desktop.drawGlyphs=(ctx,lines,x0,y0,zoom,antiAlias,ink,stroke,resolve,weightOf,spacingOf,vertical=false,languageOf,stemWidthOf,rtl=false,overlayKey,gamma,entry)=>{
     if(!module||(ink&&!supported(ink))||(stroke&&!supported(stroke.color)))return false;
     const {width:w,height:h}=ctx.canvas;
     if(!w||!h||w*h>2097152)return false;
@@ -1116,7 +1130,13 @@ if(platform==="mac"||platform==="linux"){
       const ptr=api.finish_text(pad,colour,outline,parts?3:0,!!table);
       if(!ptr)return false;
       if(overlayKey)retainOverlay(lines,overlayKey,w,h);
-      ctx.putImageData(new ImageData(new Uint8ClampedArray(api.memory.buffer,ptr,w*h*4),w,h),0,0);
+      const atlas=table&&entry&&w*h>256*1024&&glyphAtlas(w,h);
+      if(atlas){
+        entry.canvas=atlas.sheet;
+        entry.atlas=atlas;
+      }else{
+        ctx.putImageData(new ImageData(new Uint8ClampedArray(api.memory.buffer,ptr,w*h*4),w,h),0,0);
+      }
       return table?"blended":true;
     }catch{
       // Traps (e.g. geometry over budget) may leave a Wasm instance dirty.

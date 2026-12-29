@@ -5740,7 +5740,7 @@
   // A text's lines on a canvas, through `transform`, then the anti-aliasing and the blend of
   // the letters' edges: into the page, or into the stroke they stand on.
   // `bands`: the only rows to draw (see keptRows)
-  const drawText = (canvas, ctx, transform, k, lines, stroke, layer, antiAlias, opacity, bands, skipFinish, whole, overlay) => {
+  const drawText = (canvas, ctx, transform, k, lines, stroke, layer, antiAlias, opacity, bands, skipFinish, whole, overlay, cache) => {
     const [a, b, c, d, e, f] = transform;
     const untransformed = a === 1 && b === 0 && c === 0 && d === 1;
     const straight = untransformed && !verticalOf(layer.params.layerText);
@@ -5762,7 +5762,8 @@
       window.TypeRDesktop.drawGlyphs(ctx, lines, e, f, k, antiAlias, overlay || oneColourOf(layer), stroke, Fonts.resolve, weightOf, spacingOf,
         !straight, languageTagOf, stemWidthOf, directionOf(layer.params.layerText) === "rtl",
         overlay ? strokeKeyOf(stroke) + "|" + antiAlias + "|" + Fonts.generation : null,
-        !skipFinish && !bands && antiAlias !== "antiAliasNone" ? blendedEdges(layer, stroke, opacity) : null);
+        !skipFinish && !bands && antiAlias !== "antiAliasNone" ? blendedEdges(layer, stroke, opacity) : null,
+        cache);
     if (direct === "blended") return true;
     if (!direct && whole === "native") return false;
     if (!direct) drawFromOutlines(canvas, ctx, transform, k, (g, x0, y0, tileW, tileH) => {
@@ -5988,10 +5989,10 @@
 
   // A straight text drawn on its canvas (`entry`, top left at its x and y): whole, or from
   // what it was
-  const drawTextFrom = (entry, ctx, pad, relative, stroke, layer, doc, antiAlias, opacity, entryKey, forLayout) => {
+  const drawTextFrom = (entry, ctx, pad, relative, stroke, layer, doc, antiAlias, opacity, entryKey, forLayout, strips) => {
     const { canvas, x, y } = entry;
     const k = outlineScale(relative.lines, 1);
-    const draw = (bands, scale, skipFinish, whole) => drawText(canvas, ctx, [1, 0, 0, 1, -x, -y], scale || k, relative.lines, stroke, layer, antiAlias, opacity, bands, skipFinish, whole);
+    const draw = (bands, scale, skipFinish, whole) => drawText(canvas, ctx, [1, 0, 0, 1, -x, -y], scale || k, relative.lines, stroke, layer, antiAlias, opacity, bands, skipFinish, whole, null, strips ? entry : null);
     // Drawn whole each time: letters large enough to be drawn at their own size, which is
     // quick, and whose edges a band would cut otherwise; a gradient, which spans all the
     // letters; and a stroke inside the letters or below 100%, drawn apart on canvases that
@@ -6557,10 +6558,26 @@
     }
     return { canvas: visual.canvas, x: Math.round(layout.anchor[0]) + visual.x, y: Math.round(layout.anchor[1]) + visual.y };
   };
+  // Draw only at 1:1, on integer pixels. A transform, mask or effect
+  // needs the original surface so its sampler can see across strips.
+  const drawTextAtlas = (ctx, { sheet, strips }, x, y, rect) => {
+    for (let i = 0; i < strips.length; i += 6) {
+      const dx = x + strips[i], dy = y + strips[i + 1];
+      const width = strips[i + 2], height = strips[i + 3];
+      const u = strips[i + 4], v = strips[i + 5];
+      if (!rect) {
+        ctx.drawImage(sheet, u, v, width, height, dx, dy, width, height);
+      } else {
+        const left = Math.max(dx, rect.left), top = Math.max(dy, rect.top);
+        const w = Math.min(dx + width, rect.right) - left, h = Math.min(dy + height, rect.bottom) - top;
+        if (w > 0 && h > 0) ctx.drawImage(sheet, u + left - dx, v + top - dy, w, h, left, top, w, h);
+      }
+    }
+  };
   const mixedTexts = new WeakMap();
   const fadedTexts = new WeakMap();
   // `opacity`: the layer's own, for a text drawn alone, which is blended with it (see textGamma)
-  const textVisual = (layer, doc, opacity = 1) => {
+  const textVisual = (layer, doc, opacity = 1, strips = false) => {
     // Photoshop's own letters, as opaque as they cover: blended as it blends them, unless
     // they are shown with their stroke
     if (layer.raster) return { canvas: layer.raster.display || (layer.raster.strokeDrawnIn || layer.unblended ? layer.raster.bitmap : blendedText(layer.raster.bitmap, undefined, opacity)), x: layer.raster.displayLeft !== undefined ? layer.raster.left + layer.raster.displayLeft : layer.raster.left, y: layer.raster.displayTop !== undefined ? layer.raster.top + layer.raster.displayTop : layer.raster.top };
@@ -6704,11 +6721,22 @@
         const canvas = newCanvas(Math.ceil(b.right + pad) - x, Math.ceil(b.bottom + pad) - y);
         const ctx = canvas.getContext("2d", { willReadFrequently: true });
         entry = { canvas, x, y };
-        drawTextFrom(entry, ctx, pad, relative, stroke, layer, doc, antiAlias, opacity, entryKey, forLayout);
+        drawTextFrom(entry, ctx, pad, relative, stroke, layer, doc, antiAlias, opacity, entryKey, forLayout, strips);
       }
       keepText(forLayout, entryKey, entry, layer);
     }
-    return { canvas: entry.canvas, x: Math.round(layout.anchor[0]) + entry.x, y: Math.round(layout.anchor[1]) + entry.y };
+    const x = Math.round(layout.anchor[0]) + entry.x, y = Math.round(layout.anchor[1]) + entry.y;
+    if (!entry.atlas) return { canvas: entry.canvas, x, y };
+    if (strips) return { atlas: entry.atlas, x, y };
+    // A transform or repeated hit test may read the same full surface
+    // many times. Let it go as soon as its last consumer releases it.
+    let canvas = entry.expanded?.deref();
+    if (!canvas || canvas.width !== entry.atlas.width || canvas.height !== entry.atlas.height) {
+      canvas = newCanvas(entry.atlas.width, entry.atlas.height);
+      drawTextAtlas(canvas.getContext("2d", { willReadFrequently: true }), entry.atlas, 0, 0);
+      if (typeof WeakRef === "function") entry.expanded = new WeakRef(canvas);
+    }
+    return { canvas, x, y };
   };
 
   /* ============================ layer effects ============================ */
@@ -8624,15 +8652,15 @@
     return kept.get(key);
   };
 
-  const visualOf = (layer, doc) => {
+  const visualOf = (layer, doc, strips = false) => {
     const filters = filtersOn(layer);
-    const visual = filters ? filteredVisual(smartContents(layer, doc), filters, doc) : layer.kind === "text" ? (layer.effects ? styledTextVisual(layer, doc) : textVisual(layer, doc, layer.unblended || layer.opacity === undefined ? 1 : layer.opacity)) : layer.kind === "raster" ? fadedVisual(rasterVisual(layer, doc), fillOf(layer)) : null;
+    const visual = filters ? filteredVisual(smartContents(layer, doc), filters, doc) : layer.kind === "text" ? (layer.effects ? styledTextVisual(layer, doc) : textVisual(layer, doc, layer.unblended || layer.opacity === undefined ? 1 : layer.opacity, strips)) : layer.kind === "raster" ? fadedVisual(rasterVisual(layer, doc), fillOf(layer)) : null;
     return applyMasks(visual, layer, doc);
   };
   // A layer as the page shows it: a pixel layer with its effects too
-  const pageVisualOf = (layer, doc) => {
+  const pageVisualOf = (layer, doc, strips = false) => {
     if (layer.kind === "raster" && rasterStrokeOf(layer)) return styledRasterVisual(layer, doc);
-    return layer.kind === "raster" && effectsOn(layer) ? applyMasks(styledRasterVisual(layer, doc), layer, doc) : visualOf(layer, doc);
+    return layer.kind === "raster" && effectsOn(layer) ? applyMasks(styledRasterVisual(layer, doc), layer, doc) : visualOf(layer, doc, strips);
   };
   // A pixel layer's own pixels have no stroke: its Fill fades them, kept by picture
   const faded = new WeakMap();
@@ -9355,6 +9383,16 @@
     const clip = clippingOf(layers);
     // `extra.underTo`: where the shadow and glow go instead, at `extra.underAlpha` (a clipping
     // base's, against the page). `extra.clip`: the base's shape, for a clipped layer's.
+    let aligned;
+    const canDrawStrips = () => {
+      if (aligned !== undefined) return aligned;
+      const transform = ctx.getTransform();
+      aligned = transform.a === 1 && transform.d === 1 && !transform.b && !transform.c &&
+        Number.isInteger(transform.e) && Number.isInteger(transform.f) &&
+        (!ctx.filter || ctx.filter === "none") && !ctx.shadowBlur && !ctx.shadowOffsetX && !ctx.shadowOffsetY &&
+        (!rect || [rect.left, rect.top, rect.right, rect.bottom].every(Number.isInteger));
+      return aligned;
+    };
     const place = (layer, target, alpha, blend, extra) => {
       // A layer whose mask isn't linked moves under its mask, which stays
       const moving = live && live.ids.has(layer.id);
@@ -9369,9 +9407,20 @@
       if (isQuick) quickTexts++;
       let visual;
       try {
-        visual = pageVisualOf(shown, doc);
+        const strips = shown.kind === "text" && window.TypeRDesktop?.drawGlyphs && target === ctx && alpha === 1 && blend === "source-over" &&
+          !doc.liveTransform?.ids.has(layer.id) && !extra && !maskOn(shown) && !vectorOn(shown) && canDrawStrips();
+        visual = pageVisualOf(shown, doc, strips);
       } finally {
         if (isQuick) quickTexts--;
+      }
+      if (visual?.atlas) {
+        const { atlas, x, y } = visual;
+        if (shown === layer) visualBoxes.set(layer, { x, y, width: atlas.width, height: atlas.height });
+        target.globalAlpha = 1;
+        target.globalCompositeOperation = blend;
+        const shift = moving && !loose;
+        drawTextAtlas(target, atlas, shift ? x + Math.round(live.dx) : x, shift ? y + Math.round(live.dy) : y, rect);
+        return;
       }
       if (!visual || !visual.canvas || !visual.canvas.width) return;
       // A text's shadow and glow reach past its letters
