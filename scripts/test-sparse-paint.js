@@ -8,7 +8,7 @@ async function main() {
   const errors = [];
   page.on("pageerror", e => errors.push(e));
   try {
-    await page.evaluate(async () => {
+    await page.evaluate(() => {
       const PS = TypeRPhotoshop, { ops } = PS;
       const w = 2033, h = 1745;
       const doc = ops.newDocument({ name: "Distant marks", width: w, height: h, resolution: 72 });
@@ -19,7 +19,7 @@ async function main() {
       // Keep reading the samples from a separate canvas. Reading the
       // drawing surface itself repeatedly can switch Chromium to software.
       const probe = PS.newCanvas(w, h).getContext("2d", { willReadFrequently: true });
-      const signature = async (canvas = source()) => {
+      const sample = (canvas = source()) => {
         probe.globalCompositeOperation = "copy";
         probe.drawImage(canvas, 0, 0);
         const image = probe.getImageData(0, 0, w, h);
@@ -29,7 +29,11 @@ async function main() {
           const alpha = rgba[i + 3];
           for (let c = i; c < i + 3; c++) rgba[c] = Math.round(rgba[c] * alpha / 255);
         }
-        return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", image.data))).join(".");
+        return new Uint32Array(rgba.buffer);
+      };
+      const same = (pixels, canvas) => {
+        const actual = sample(canvas);
+        return actual.every((value, i) => value === pixels[i]);
       };
       const mark = n => {
         const [x, y] = [[15, 20], [w - 17, 40], [16, h - 29], [w - 28, h - 40]][n % 4];
@@ -46,30 +50,30 @@ async function main() {
       };
       try {
         for (let i = 0; i < 96; i++) mark(i);
-        const first = await signature();
+        const first = sample();
         for (let i = 96; i < 136; i++) mark(i);
-        const last = await signature(), head = doc.historyIndex;
-        if (first === last) throw Error("Missing edits");
+        const last = sample(), head = doc.historyIndex;
+        if (same(first)) throw Error("Missing edits");
         ops.stepDoc(doc, head - 40);
-        if (await signature() !== first) throw Error("Wrong undo");
+        if (!same(first)) throw Error("Wrong undo");
         ops.stepDoc(doc, head);
-        if (await signature() !== last) throw Error("Wrong redo");
+        if (!same(last)) throw Error("Wrong redo");
         ops.stepDoc(doc, head - 40);
-        if (await signature() !== first) throw Error("Wrong second undo");
+        if (!same(first)) throw Error("Wrong second undo");
         mark(257);
-        const branch = await signature();
+        const branch = sample();
         ops.undo();
-        if (await signature() !== first) throw Error("Wrong undo after replacing a branch");
+        if (!same(first)) throw Error("Wrong undo after replacing a branch");
         ops.redo();
-        if (await signature() !== branch || branch === first) throw Error("Wrong branch");
+        if (!same(branch) || same(first)) throw Error("Wrong branch");
         const copy = PS.newRaster("Rebuilt", { paint: doc.state.layers[0].paint.slice() });
-        if (await signature(PS.visualOf(copy, doc).canvas) !== branch) throw Error("Wrong rebuild");
+        if (!same(branch, PS.visualOf(copy, doc).canvas)) throw Error("Wrong rebuild");
         if (copies) throw Error("Made " + copies + " large copies for four small areas");
         // The PSD writer needs the original bounds, never the compact checkpoint.
         const saved = ops.paintForFile(doc.state.layers[0], doc);
         const out = PS.newCanvas(w, h);
         out.getContext("2d").drawImage(saved.canvas, saved.x, saved.y);
-        if (await signature(out) !== branch) throw Error("Wrong saved paint");
+        if (!same(branch, out)) throw Error("Wrong saved paint");
       } finally {
         context.drawImage = draw;
         ops.closeDoc(doc);
