@@ -35,7 +35,7 @@ function migrate({from=path.join(base,"TypeR Studio"),to,app,launcher}){
   const exe=fs.realpathSync(app.endsWith(".app")?path.join(app,"Contents/MacOS/typer-studio"):app);
   if(!/^typer-studio(\.exe)?$/i.test(path.basename(exe)))throw Error("Expected the Rust executable");
   if(exists(dest)&&(!fs.lstatSync(dest).isDirectory()||fs.readdirSync(dest).length))throw Error("Destination must be a new profile");
-  if(!path.relative(source,dest).startsWith(".."+path.sep)&&path.parse(source).root===path.parse(dest).root)throw Error("Use a separate profile");
+  if(!(launcher&&dest===path.join(source,"TypeR Studio Rust"))&&!path.relative(source,dest).startsWith(".."+path.sep)&&path.parse(source).root===path.parse(dest).root)throw Error("Use a separate profile");
   const stage=fs.mkdtempSync(path.join(os.tmpdir(),"typer-transfer-"));
   const env={...process.env,TYPER_TRANSFER_STAGE:stage,TYPER_NO_UPDATE:"1"};
   for(const name of ["ELECTRON_RUN_AS_NODE","TYPER_USER_DATA","TYPER_RUST_AUTOMATION","NODE_OPTIONS"])delete env[name];
@@ -50,7 +50,7 @@ function migrate({from=path.join(base,"TypeR Studio"),to,app,launcher}){
       :spawnSync(require("electron"),[path.join(__dirname,"electron-export.cjs")],options);
     if(read.status!==0)throw Error(read.error?.message||read.stderr?.trim().slice(-600)||"Electron snapshot failed");
     fs.rmSync(path.join(stage,"copy"),{force:true,recursive:true,maxRetries:5});
-    if(to)env.TYPER_USER_DATA=dest;
+    if(to && dest!==path.join(base,"TypeR Studio Rust"))env.TYPER_USER_DATA=dest;
     const run=spawnSync(exe,["--import-electron"],options);
     const file=path.join(stage,"receipt.json");
     const receipt=exists(file)?JSON.parse(fs.readFileSync(file,"utf8")):null;

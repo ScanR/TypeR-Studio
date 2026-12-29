@@ -13,7 +13,10 @@ process.parentPort.once("message", ({ data }) => {
       throw Error("Existing Rust profile");
     const file = verify(folder, target, version, fs.readFileSync(path.join(__dirname, "update-key.pub.pem")));
     install(file, root);
-    const receipt = migrate({ from: source, app: executable(root), launcher });
+    const stores = ["IndexedDB", "Local Storage"].some(dir => fs.existsSync(path.join(source, dir)));
+    // A clean install has no databases yet. Never treat a failed export as a clean install.
+    const receipt = stores ? migrate({ from: source, to: profile, app: executable(root), launcher }) : { rows: 0, settings: 0 };
+    fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(profile, "electron-import.json"),
       JSON.stringify({ source, version, rows: receipt.rows, settings: receipt.settings }), { flag: "wx", mode: 0o600 });
     process.parentPort.postMessage({ ok: true });

@@ -9,16 +9,22 @@ const { location, executable } = require("./transition-install");
 const fallback = "--typer-electron";
 if (process.argv[1] === "--typer-export-copy" && process.env.TYPER_TRANSFER_STAGE) {
   require("../rust/scripts/electron-export.cjs");
-} else if (process.argv.includes(fallback) || !app.isPackaged || process.env.TYPER_USER_DATA) {
+} else if (process.argv.includes(fallback) || !app.isPackaged || (process.env.TYPER_USER_DATA && process.platform === "win32")) {
   require("./main");
 } else {
+  if (process.env.TYPER_USER_DATA) app.setPath("userData", path.resolve(process.env.TYPER_USER_DATA));
   start();
 }
 
 function start() {
   const source = fs.realpathSync.native(pathForProfile());
-  const profile = path.join(app.getPath("appData"), "TypeR Studio Rust");
-  const root = location(app.getPath("home"));
+  // A portable profile must never touch the machine's default installation
+  // or WebView store. Windows NSIS has a fixed target, so stays on Electron.
+  const portable = !!process.env.TYPER_USER_DATA;
+  const profile = path.join(portable ? source : app.getPath("appData"), "TypeR Studio Rust");
+  const root = location(portable ? source : app.getPath("home"));
+  const env = { ...process.env };
+  if (portable) env.TYPER_USER_DATA = profile;
   const file = executable(root);
   const forwarded = [];
   const add = args => forwarded.push(...args.filter(arg => path.isAbsolute(arg) || /^typer-studio:|^file:/i.test(arg)));
@@ -49,7 +55,8 @@ function start() {
           folder: path.join(process.resourcesPath, "transition") });
       });
     }
-    const rust = spawn(file, forwarded.splice(0), { detached: true, stdio: "ignore" });
+    const initial = forwarded.length;
+    const rust = spawn(file, forwarded.slice(), { detached: true, stdio: "ignore", env });
     await new Promise((resolve, reject) => {
       rust.once("error", reject);
       rust.once("exit", code => code === 0 ? resolve() : reject(Error("Rust exited " + code)));
@@ -61,7 +68,7 @@ function start() {
       });
     });
     rust.unref();
-    if (forwarded.length) spawn(file, forwarded, { detached: true, stdio: "ignore" }).unref();
+    if (forwarded.length > initial) spawn(file, forwarded.slice(initial), { detached: true, stdio: "ignore", env }).unref();
     app.exit(0);
   }).catch(error => {
     try { fs.writeFileSync(path.join(source, "transition.log"), error.message); } catch {}
