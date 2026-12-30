@@ -56,6 +56,8 @@
   };
   // How far each pixel is from the nearest pixel that is `on`, in pixels
   const distanceTo = (on, w, h) => {
+    const distances = root.TypeRDesktop?.bubbles?.distance(on, w, h);
+    if (distances) return distances;
     const n = Math.max(w, h);
     const f = new Float64Array(n);
     const d = new Float64Array(n);
@@ -83,12 +85,16 @@
   };
   // A shape grown, shrunk, opened or closed by a disc of radius r
   const grow = (mask, w, h, r) => {
+    const expanded = root.TypeRDesktop?.bubbles?.morph(mask, w, h, r, false);
+    if (expanded) return expanded;
     const d = distanceTo(mask, w, h);
     const out = new Uint8Array(w * h);
     for (let i = 0; i < w * h; i++) out[i] = d[i] <= r ? 1 : 0;
     return out;
   };
   const shrink = (mask, w, h, r) => {
+    const contracted = root.TypeRDesktop?.bubbles?.morph(mask, w, h, r, true);
+    if (contracted) return contracted;
     const d = distanceTo(not(mask), w, h);
     const out = new Uint8Array(w * h);
     for (let i = 0; i < w * h; i++) out[i] = mask[i] && d[i] > r ? 1 : 0;
@@ -169,6 +175,8 @@
   };
   // What a mask wraps, filled: the pixels that can't reach the window's edge without crossing it
   const fillHoles = (mask, w, h) => {
+    const filled = root.TypeRDesktop?.bubbles?.fill(mask, w, h);
+    if (filled) return filled;
     const outside = new Uint8Array(w * h);
     const queue = new Int32Array(w * h);
     let head = 0;
@@ -198,6 +206,8 @@
   };
   // The pieces of a mask, 4-connected: a label per pixel and each piece's size
   const pieces = (mask, w, h) => {
+    const components = root.TypeRDesktop?.bubbles?.pieces(mask, w, h);
+    if (components) return components;
     const label = new Int32Array(w * h);
     const sizes = [0];
     const queue = new Int32Array(w * h);
@@ -418,6 +428,14 @@
     const tolerance = options.tolerance === undefined ? 32 : options.tolerance;
     const x = clamp(Math.round(cx), 0, W - 1);
     const y = clamp(Math.round(cy), 0, H - 1);
+    const selection = root.TypeRDesktop?.bubbles?.pick(data, W, H, x, y, tolerance, true) || findRegion(data, W, H, x, y, tolerance);
+    if (selection.error) return selection;
+    const model = selection.model || inspect(page, selection.labels, selection.region, options);
+    if (!model.error) refineTail(model);
+    return model;
+  };
+
+  const findRegion = (data, W, H, x, y, tolerance) => {
     const leaks = (r) => {
       const edges = (r.box.left <= 0 ? 1 : 0) + (r.box.top <= 0 ? 1 : 0) + (r.box.right >= W ? 1 : 0) + (r.box.bottom >= H ? 1 : 0);
       return edges >= 3 || r.area > W * H * 0.3 || (r.box.right - r.box.left) * (r.box.bottom - r.box.top) > W * H * 0.6;
@@ -468,6 +486,11 @@
     }
     if (leaks(region)) return { error: "open" };
     if (region.area < 300) return { error: "small" };
+    return { labels, region };
+  };
+
+  const inspect = (page, labels, region, options) => {
+    const { data, width: W, height: H } = page;
 
     // A window around it, wide enough for its line, a halo and the page around
     const PAD = 80;
@@ -482,21 +505,8 @@
     let inside = fillHoles(plain, w, h);
     inside = shrink(grow(inside, w, h, 2), w, h, 2);
     inside = grow(shrink(inside, w, h, 1), w, h, 1);
-    // A thin tail's narrow inside is cut off: that tail is ink sticking out of the outline, cut
-    // out whole below, not a bit of outline and a bit of tail. Only one or two such channels:
-    // a shout's many spikes are its outline and stay.
-    {
-      const opened = grow(shrink(inside, w, h, 3), w, h, 3);
-      const thin = new Uint8Array(w * h);
-      for (let i = 0; i < w * h; i++) thin[i] = inside[i] && !opened[i] ? 1 : 0;
-      const { label, sizes } = pieces(thin, w, h);
-      const channels = [];
-      for (let id = 1; id < sizes.length; id++) if (sizes[id] >= 12) channels.push(id);
-      if (channels.length && channels.length <= 2) {
-        const gone = new Set(channels);
-        for (let i = 0; i < w * h; i++) if (gone.has(label[i])) inside[i] = 0;
-      }
-    }
+    // Keep the narrow channel up to the last connected inside pixel. Its two sides
+    // are the only reliable way to find the roots of a long, fine tail.
     {
       const { label, sizes } = pieces(inside, w, h);
       let best = 0;
@@ -584,7 +594,9 @@
     const widths = [];
     const ends = new Float32Array(N).fill(-1);
     if (peak >= 40) {
-      const threshold = peak / 2;
+      // On a grey page the paper itself may exceed half the ink contrast.
+      const background = median(Array.from({ length: N }, (_, i) => profiles[i * (REACH + 1) + 16]));
+      const threshold = background < peak * 0.9 ? (peak + background) / 2 : peak / 2;
       const crossing = (row, s) => {
         const a = profiles[row + s - 1];
         const b = profiles[row + Math.min(REACH, s)];
@@ -593,7 +605,8 @@
       // A halo is the bubble's own paper right past its line: as light as its inside
       const paper = Math.max(12, peak * 0.12);
       const paperRun = (row, from) => {
-        let t = from;
+        // Ignore the transition pixel at the antialiased edge.
+        let t = from + 1;
         while (t <= REACH && profiles[row + t] < paper) t++;
         return t > REACH ? 99 : t - from;
       };
@@ -630,13 +643,13 @@
         stroke = median(widths);
         line = stroke;
         let lightRuns = lights;
-        if (gaps.length > widths.length * 0.6 && percentile(gaps, 0.75) - percentile(gaps, 0.25) <= 4) {
+        if (gaps.length > widths.length * 0.6 && percentile(gaps, 0.75) - percentile(gaps, 0.25) <= 4 && percentile(outers, 0.75) - percentile(outers, 0.25) <= 4) {
           double = true;
           line = median(outers);
           lightRuns = afters;
         }
         const p = percentile(lightRuns, 0.3);
-        if (p >= 2 && p <= 14) halo = p;
+        if (p >= 2 && p <= 14 && percentile(lightRuns, 0.6) <= p + 3) halo = p;
       }
     }
     // Its colour, in its middle
@@ -675,14 +688,82 @@
     const footprint = new Uint8Array(w * h);
     for (let i = 0; i < w * h; i++) footprint[i] = reachOut[i] <= edge + 4 ? 1 : 0;
 
+    // The tail: what an opening by a disc leaves out, if one piece sticks out much further
+    let maxDepth = 0;
+    for (let i = 0; i < w * h; i++) if (inDepth[i] > maxDepth) maxDepth = inDepth[i];
+    const disc = Math.max(5, maxDepth * 0.4);
+    const body = grow(shrink(inside, w, h, disc), w, h, disc);
+    const fromBody = distanceTo(body, w, h);
+    const sticking = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) sticking[i] = inside[i] && fromBody[i] > 2 ? 1 : 0;
+    const { label: stickLabel, sizes: stickSizes } = pieces(sticking, w, h);
+    const reachOf = new Float32Array(stickSizes.length);
+    for (let i = 0; i < w * h; i++) if (stickLabel[i] && fromBody[i] > reachOf[stickLabel[i]]) reachOf[stickLabel[i]] = fromBody[i];
+    const order = [];
+    for (let id = 1; id < stickSizes.length; id++) if (reachOf[id] > Math.max(disc * 0.4, 7)) order.push(id);
+    order.sort((a, b) => stickSizes[b] - stickSizes[a]);
+    let tailId = 0;
+    if (order.length === 1 || (order.length > 1 && stickSizes[order[0]] > stickSizes[order[1]] * 2.5)) tailId = order[0];
+    const weight = new Float32Array(N);
+    let tail = null;
+    if (tailId) {
+      const grownTail = new Uint8Array(w * h);
+      for (let i = 0; i < w * h; i++) grownTail[i] = stickLabel[i] === tailId ? 1 : 0;
+      const nearTail = distanceTo(grownTail, w, h);
+      for (let i = 0; i < N; i++) {
+        const lx = clamp(Math.floor(pts[i * 2] - Math.sin(angle[i]) - win.left), 0, w - 1);
+        const ly = clamp(Math.floor(pts[i * 2 + 1] + Math.cos(angle[i]) - win.top), 0, h - 1);
+        const j = ly * w + lx;
+        if (nearTail[j] > 2.5) continue;
+        weight[i] = smoothstep((fromBody[j] - 1) / Math.max(4, disc * 0.6));
+      }
+      // One run along the outline only, the longest
+      let bestStart = -1;
+      let bestLength = 0;
+      for (let i = 0; i < N; i++) {
+        if (!weight[i] || weight[(i - 1 + N) % N]) continue;
+        let length = 0;
+        while (length < N && weight[(i + length) % N]) length++;
+        if (length > bestLength) {
+          bestLength = length;
+          bestStart = i;
+        }
+      }
+      if (bestStart < 0 && weight[0]) {
+        bestStart = 0;
+        bestLength = N;
+      }
+      if (bestStart >= 0 && bestLength > 6 && bestLength < N * 0.5) {
+        for (let i = 0; i < N; i++) {
+          const k = (i - bestStart + N) % N;
+          if (k >= bestLength) weight[i] = 0;
+        }
+        const a = (bestStart - 1 + N) % N;
+        const b = (bestStart + bestLength) % N;
+        const anchor = [(pts[a * 2] + pts[b * 2]) / 2, (pts[a * 2 + 1] + pts[b * 2 + 1]) / 2];
+        let tipIndex = bestStart;
+        let far = -1;
+        for (let k = 0; k < bestLength; k++) {
+          const i = (bestStart + k) % N;
+          const d = Math.hypot(pts[i * 2] - anchor[0], pts[i * 2 + 1] - anchor[1]);
+          if (d > far) {
+            far = d;
+            tipIndex = i;
+          }
+        }
+        if (far > 8) tail = { start: bestStart, length: bestLength, anchor, a: [pts[a * 2], pts[a * 2 + 1]], b: [pts[b * 2], pts[b * 2 + 1]], tip: [pts[tipIndex * 2], pts[tipIndex * 2 + 1]], tipIndex };
+        else weight.fill(0);
+      } else weight.fill(0);
+    }
+
     // A tail drawn as a thin spike, two lines and hardly any inside: ink that sticks out of the
     // line, narrow, and ends before the window does
     let spike = null;
     if (peak >= 40) {
-      const threshold = peak / 2;
+      const threshold = (peak + Math.abs(luma(outside) - fillLuma)) / 2;
       const ink = new Uint8Array(w * h);
       for (let i = 0; i < w * h; i++) {
-        if (reachOut[i] <= edge + 1.5 || reachOut[i] > 400) continue;
+        if (reachOut[i] <= line + 1.5 || reachOut[i] > 400) continue;
         const pi = i * 4;
         const L = source.rgba[pi] * 0.299 + source.rgba[pi + 1] * 0.587 + source.rgba[pi + 2] * 0.114;
         if (Math.abs(L - fillLuma) >= threshold) ink[i] = 1;
@@ -697,7 +778,10 @@
         const px = i % w;
         const py = (i - px) / w;
         if (px === 0 || py === 0 || px === w - 1 || py === h - 1) one.border = true;
-        if (reachOut[i] <= edge + 3.5) one.ring = true;
+        // If an inside channel was found, ignore unrelated strokes elsewhere
+        // on the outline, even if they extend further than its tip.
+        if (reachOut[i] <= line + 3.5 && (!tail ||
+          Math.hypot(px + win.left + 0.5 - tail.tip[0], py + win.top + 0.5 - tail.tip[1]) <= line + 6)) one.ring = true;
         if (reachOut[i] > one.reach) {
           one.reach = reachOut[i];
           one.tip = i;
@@ -707,8 +791,17 @@
       let best = 0;
       for (let id = 1; id < sizes.length; id++) {
         const one = info[id];
-        const reach = one.reach - edge;
-        if (one.border || !one.ring || reach < 10 || reach > longest * 0.9 || sizes[id] > reach * 16) continue;
+        const reach = one.reach - line;
+        if (one.border || !one.ring || reach < (tail ? 3 : 10) || reach > longest * 0.9 || sizes[id] > reach * 16) continue;
+        // A stroke branching off into the art can be much longer than the
+        // tail itself. Don't erase it or use its far end as the new handle.
+        if (tail) {
+          const dx = tail.tip[0] - tail.anchor[0], dy = tail.tip[1] - tail.anchor[1];
+          const ux = (one.tip % w) + win.left + 0.5 - tail.tip[0];
+          const uy = Math.floor(one.tip / w) + win.top + 0.5 - tail.tip[1];
+          const length = Math.hypot(dx, dy), extra = Math.hypot(ux, uy);
+          if (extra > length && dx * ux + dy * uy < 0.82 * length * extra) continue;
+        }
         if (!best || one.reach > info[best].reach) best = id;
       }
       // Its lines are the outline's own: a stroke of an SFX or of the art is thicker
@@ -720,11 +813,11 @@
         for (let i = 0; i < w * h; i++) if (label[i] === best && ink[i] && depth[i] > thickest) thickest = depth[i];
         // And it is short for its width where it leaves the outline, never widening: a line of
         // the art that touches the outline is long and thin all along.
-        const reach = info[best].reach - edge;
+        const reach = info[best].reach - line;
         const rows = new Float32Array(Math.ceil(reach) + 2);
         for (let i = 0; i < w * h; i++) {
           if (label[i] !== best) continue;
-          const d = Math.floor(reachOut[i] - edge);
+          const d = Math.floor(reachOut[i] - line);
           if (d >= 0 && d < rows.length) rows[d]++;
         }
         const widthOver = (from, to) => {
@@ -738,7 +831,12 @@
         };
         const near = widthOver(1, Math.max(2, reach * 0.3));
         const far = widthOver(reach * 0.6, reach * 0.9);
-        if (thickest > Math.max(stroke * 0.65 + 1.5, 3) || near < Math.max(4, stroke * 1.5) || reach > near * 5.5 || far > near * 1.25) best = 0;
+        // The two strokes merge near the tip. A taper distinguishes the resulting
+        // solid wedge from a line of the drawing that merely touches the bubble.
+        const tapered = far < near * 0.82 && near >= Math.max(3, stroke * 1.2);
+        const wedge = tapered && thickest <= Math.max(near * 0.55, stroke + 1) && reach <= near * 12;
+        const narrow = thickest <= Math.max(stroke * 0.65 + 1.5, 3) && near >= Math.max(4, stroke * 1.5) && reach <= near * 5.5 && far <= near * 1.25;
+        if (!wedge && !narrow && !(tail && reach < 10 && far <= near + 1)) best = 0;
       }
       if (best) {
         const mask = new Float32Array(w * h);
@@ -748,7 +846,7 @@
         {
           const close = distanceTo(piece, w, h);
           for (let i = 0; i < w * h; i++) {
-            if (piece[i] || close[i] > 3 || reachOut[i] <= edge * 0.4 || reachOut[i] > edge + 2) continue;
+            if (piece[i] || close[i] > 3 || reachOut[i] <= line * 0.4 || reachOut[i] > line + 2) continue;
             const L = source.rgba[i * 4] * 0.299 + source.rgba[i * 4 + 1] * 0.587 + source.rgba[i * 4 + 2] * 0.114;
             if (Math.abs(L - fillLuma) >= threshold) piece[i] = 1;
           }
@@ -759,8 +857,8 @@
         let rn = 0;
         for (let i = 0; i < w * h; i++) {
           if (near[i] <= 2.5) mask[i] = clamp(2.5 - near[i], 0, 1);
-          if (near[i] <= 3.5) footprint[i] = 1;
-          if (piece[i] && reachOut[i] <= edge + 4) {
+          if (near[i] <= 3.5 + halo) footprint[i] = 1;
+          if (piece[i] && reachOut[i] <= line + 4) {
             rx += i % w;
             ry += Math.floor(i / w);
             rn++;
@@ -830,81 +928,13 @@
       }
     }
 
-    // The tail: what an opening by a disc leaves out, if one piece sticks out much further
-    let maxDepth = 0;
-    for (let i = 0; i < w * h; i++) if (inDepth[i] > maxDepth) maxDepth = inDepth[i];
-    const disc = Math.max(5, maxDepth * 0.4);
-    const body = grow(shrink(inside, w, h, disc), w, h, disc);
-    const fromBody = distanceTo(body, w, h);
-    const sticking = new Uint8Array(w * h);
-    for (let i = 0; i < w * h; i++) sticking[i] = inside[i] && fromBody[i] > 2 ? 1 : 0;
-    const { label: stickLabel, sizes: stickSizes } = pieces(sticking, w, h);
-    const reachOf = new Float32Array(stickSizes.length);
-    for (let i = 0; i < w * h; i++) if (stickLabel[i] && fromBody[i] > reachOf[stickLabel[i]]) reachOf[stickLabel[i]] = fromBody[i];
-    const order = [];
-    for (let id = 1; id < stickSizes.length; id++) if (reachOf[id] > Math.max(disc * 1.1, 12)) order.push(id);
-    order.sort((a, b) => stickSizes[b] - stickSizes[a]);
-    let tailId = 0;
-    if (order.length === 1 || (order.length > 1 && stickSizes[order[0]] > stickSizes[order[1]] * 2.5)) tailId = order[0];
-    const weight = new Float32Array(N);
-    let tail = null;
-    if (tailId) {
-      const grownTail = new Uint8Array(w * h);
-      for (let i = 0; i < w * h; i++) grownTail[i] = stickLabel[i] === tailId ? 1 : 0;
-      const nearTail = distanceTo(grownTail, w, h);
-      for (let i = 0; i < N; i++) {
-        const lx = clamp(Math.floor(pts[i * 2] - Math.sin(angle[i]) - win.left), 0, w - 1);
-        const ly = clamp(Math.floor(pts[i * 2 + 1] + Math.cos(angle[i]) - win.top), 0, h - 1);
-        const j = ly * w + lx;
-        if (nearTail[j] > 2.5) continue;
-        weight[i] = smoothstep((fromBody[j] - 1) / Math.max(4, disc * 0.6));
-      }
-      // One run along the outline only, the longest
-      let bestStart = -1;
-      let bestLength = 0;
-      for (let i = 0; i < N; i++) {
-        if (!weight[i] || weight[(i - 1 + N) % N]) continue;
-        let length = 0;
-        while (length < N && weight[(i + length) % N]) length++;
-        if (length > bestLength) {
-          bestLength = length;
-          bestStart = i;
-        }
-      }
-      if (bestStart < 0 && weight[0]) {
-        bestStart = 0;
-        bestLength = N;
-      }
-      if (bestStart >= 0 && bestLength > 6 && bestLength < N * 0.5) {
-        for (let i = 0; i < N; i++) {
-          const k = (i - bestStart + N) % N;
-          if (k >= bestLength) weight[i] = 0;
-        }
-        const a = (bestStart - 1 + N) % N;
-        const b = (bestStart + bestLength) % N;
-        const anchor = [(pts[a * 2] + pts[b * 2]) / 2, (pts[a * 2 + 1] + pts[b * 2 + 1]) / 2];
-        let tipIndex = bestStart;
-        let far = -1;
-        for (let k = 0; k < bestLength; k++) {
-          const i = (bestStart + k) % N;
-          const d = Math.hypot(pts[i * 2] - anchor[0], pts[i * 2 + 1] - anchor[1]);
-          if (d > far) {
-            far = d;
-            tipIndex = i;
-          }
-        }
-        if (far > 8) tail = { start: bestStart, length: bestLength, anchor, a: [pts[a * 2], pts[a * 2 + 1]], b: [pts[b * 2], pts[b * 2 + 1]], tip: [pts[tipIndex * 2], pts[tipIndex * 2 + 1]], tipIndex };
-        else weight.fill(0);
-      } else weight.fill(0);
-    }
-
     // The body's box: the handles go around it
     let bl = Infinity;
     let bt = Infinity;
     let br = -Infinity;
     let bb = -Infinity;
     for (let i = 0; i < N; i++) {
-      if (weight[i] >= 0.5) continue;
+      if (weight[i] > 0) continue;
       bl = Math.min(bl, pts[i * 2]);
       br = Math.max(br, pts[i * 2]);
       bt = Math.min(bt, pts[i * 2 + 1]);
@@ -941,9 +971,174 @@
     model.corner = cornerReach(model);
     model.pattern = patternOf(model);
     model.kind = kindOf(model, inside, w, h);
-    // A shout's spikes are its outline, and a tail found whole is not found twice
-    if (model.spike && (model.kind === "pattern" || (tail && Math.hypot(model.spike.tip[0] - tail.tip[0], model.spike.tip[1] - tail.tip[1]) < 60))) model.spike = null;
+    if (model.kind === "pattern" && !tail) model.spike = null;
     return model;
+  };
+
+  // Short tails can fit entirely inside the opening disc, while a panel corner
+  // can stick out further. Look for one acute point between two inward turns.
+  // Several such points are part of a shout, not individual handles.
+  const pointedTail = (model) => {
+    const { points, count: n, angle } = model;
+    const turn = (i) => wrapPi(angle[(i + 5 + n) % n] - angle[(i - 5 + n) % n]);
+    const point = (i) => [points[i * 2], points[i * 2 + 1]];
+    const shoulder = (i, sign) => {
+      let best = -0.45;
+      let at = 0;
+      for (let k = 7; k < Math.min(n * 0.15, 100); k++) {
+        const d = turn(i + sign * k);
+        if (d < best) {
+          best = d;
+          at = k;
+        } else if (at && d > best + 0.27) break;
+      }
+      return at;
+    };
+    let match = null;
+    for (let i = 0; i < n; i++) {
+      const t = turn(i);
+      if (t < 2.1 || t < turn(i - 1) || t <= turn(i + 1)) continue;
+      const left = shoulder(i, -1);
+      const right = shoulder(i, 1);
+      if (!left || !right) continue;
+      const a = point((i - left + n) % n);
+      const b = point((i + right) % n);
+      const anchor = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      const tip = point(i);
+      const depth = Math.hypot(tip[0] - anchor[0], tip[1] - anchor[1]);
+      if (depth < 6 || depth < Math.hypot(a[0] - b[0], a[1] - b[1]) * 0.6) continue;
+      if (match) {
+        const gap = Math.abs(i - match.tipIndex);
+        if (Math.min(gap, n - gap) > 6) return null;
+        if (t <= turn(match.tipIndex)) continue;
+      }
+      match = { start: (i - left + 1 + n) % n, length: left + right - 1, anchor, a, b, tip, tipIndex: i };
+    }
+    return match;
+  };
+
+  // When the ink touches a screentone or the drawing, a connected component
+  // can include the whole panel. Follow only the taper directly ahead of the
+  // inside channel, stopping as soon as the ink breaks up into isolated dots.
+  const followInk = (model, tail) => {
+    const { source, fillLuma, ink } = model;
+    const stroke = tail.stroke;
+    const { tip, anchor } = tail;
+    const length = Math.hypot(tip[0] - anchor[0], tip[1] - anchor[1]);
+    const dx = (tip[0] - anchor[0]) / length;
+    const dy = (tip[1] - anchor[1]) / length;
+    const radius = Math.ceil(stroke * 1.35);
+    const contrast = luma(ink) - fillLuma;
+    const c = [0, 0, 0];
+    const path = [];
+    let offset = 0;
+    for (let s = 1; s <= Math.min(80, Math.max(stroke * 9, length * 2)); s++) {
+      const x = tip[0] + dx * s - dy * offset;
+      const y = tip[1] + dy * s + dx * offset;
+      if (x < source.left || x >= source.left + source.width || y < source.top || y >= source.top + source.height) break;
+      let lo = Infinity, hi = -Infinity, count = 0;
+      for (let k = -radius; k <= radius; k++) {
+        bilinear(source, x - dy * k, y + dx * k, c);
+        if ((luma(c) - fillLuma) / contrast < 0.55) continue;
+        lo = Math.min(lo, k);
+        hi = k;
+        count++;
+      }
+      if (!count || (s > stroke && count < Math.max(2, stroke * 0.55))) break;
+      const step = clamp((lo + hi) / 2, -0.6, 0.6);
+      offset += step;
+      path.push([x - dy * step, y + dx * step]);
+    }
+    if (path.length < 2) return null;
+    // Include the recovered ink in the same background repair as the body.
+    const { width, height } = source;
+    const reach = Math.ceil(stroke + 1);
+    for (const [x, y] of path) {
+      const px = Math.floor(x - source.left), py = Math.floor(y - source.top);
+      for (let yy = Math.max(0, py - reach); yy <= Math.min(height - 1, py + reach); yy++) {
+        for (let xx = Math.max(0, px - reach); xx <= Math.min(width - 1, px + reach); xx++) {
+          const i = yy * width + xx;
+          if (model.footprint[i] || (xx - px) ** 2 + (yy - py) ** 2 > reach * reach) continue;
+          model.footprint[i] = 1;
+          if (model.under) model.under.set(model.outside, i * 3);
+        }
+      }
+    }
+    return path[path.length - 1];
+  };
+
+  const refineTail = (model) => {
+    if (model.stroke < 0.8 || Math.abs(luma(model.ink) - model.fillLuma) < 30) return;
+    const candidate = pointedTail(model);
+    if (candidate) {
+      const { count, points, weight, tail } = model;
+      if (!tail || Math.hypot(candidate.tip[0] - tail.tip[0], candidate.tip[1] - tail.tip[1]) > 6) {
+        model.tail = candidate;
+        let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+        for (let i = 0; i < count; i++) {
+          weight[i] = (i - candidate.start + count) % count < candidate.length ? 1 : 0;
+          if (weight[i]) continue;
+          left = Math.min(left, points[2 * i]);
+          right = Math.max(right, points[2 * i]);
+          top = Math.min(top, points[2 * i + 1]);
+          bottom = Math.max(bottom, points[2 * i + 1]);
+        }
+        model.box = { left, right, top, bottom };
+        model.corner = cornerReach(model);
+      }
+      // A compound bubble can contribute just enough valleys to look like
+      // a cloud when the two shoulders of the tail are counted as lobes.
+      if (model.kind === "pattern" && model.pattern.valleys.length - 2 < 9) model.kind = "smooth";
+    }
+    if (!model.tail) return;
+    // A brush outline can be much heavier than the two lines of the tail.
+    const { tail, ends, count: n, stroke } = model;
+    const widths = [];
+    for (let k = 0; k < tail.length; k++) {
+      const width = ends[(tail.start + k) % n];
+      if (width > 0) widths.push(width);
+    }
+    const local = median(widths);
+    tail.stroke = local > 0 && !model.double ? clamp(local, stroke * 0.3, stroke) : stroke;
+    const tip = model.spike?.tip || (candidate && followInk(model, tail));
+    if (tip) joinTail(model, tip);
+  };
+
+  // Fit a single quadratic bend to both sides of the drawn tail. A shared
+  // offset keeps the opening tapering all the way to the tip. It also avoids
+  // magnifying the pixel steps of a scan into waves when stretching it.
+  const joinTail = (model, end) => {
+    const { tail, points, count: n } = model;
+    const { start, length, tipIndex, tip, anchor } = tail;
+    const left = (tipIndex - start + n) % n + 1;
+    const right = length + 1 - left;
+    const dx = tip[0] - anchor[0], dy = tip[1] - anchor[1];
+    const depth = Math.hypot(dx, dy);
+    const nx = -dy / depth, ny = dx / depth;
+    let sum = 0, norm = 0;
+    for (let k = 1; k <= length; k++) {
+      const i = (start + k - 1) % n;
+      const t = k <= left ? k / left : (length + 1 - k) / right;
+      const base = k <= left ? tail.a : tail.b;
+      const x = points[i * 2] - base[0] - (tip[0] - base[0]) * t;
+      const y = points[i * 2 + 1] - base[1] - (tip[1] - base[1]) * t;
+      const basis = 4 * t * (1 - t);
+      sum += (x * nx + y * ny) * basis;
+      norm += basis * basis;
+    }
+    const bend = clamp(sum / norm, -depth * 0.2, depth * 0.2);
+    for (let k = 1; k <= length; k++) {
+      const i = (start + k - 1) % n;
+      const t = k <= left ? k / left : (length + 1 - k) / right;
+      const base = k <= left ? tail.a : tail.b;
+      model.weight[i] = t;
+      const shift = 4 * t * (1 - t) * bend;
+      points[2 * i] = base[0] + (end[0] - base[0]) * t + nx * shift;
+      points[2 * i + 1] = base[1] + (end[1] - base[1]) * t + ny * shift;
+    }
+    model.spike = null;
+    tail.tip = end;
+    tail.joined = true;
   };
 
   // How far a rounded corner reaches along each side, from the box's corners
@@ -1100,15 +1295,21 @@
     const A = map(a[0], a[1]);
     const B = map(b[0], b[1]);
     const tipNew = turnedTip(anchor, tip, map, params);
+    // Retain a little of the original direction when the tip is dragged or
+    // stays aimed at a speaker. Both sides use the same quadratic offset.
+    const [ux, uy] = map.spin.turn(tip[0] - anchor[0], tip[1] - anchor[1]);
+    const vx = tipNew[0] - (A[0] + B[0]) / 2, vy = tipNew[1] - (A[1] + B[1]) / 2;
+    const bend = model.tail.joined ? 0.48 * (vx * uy - vy * ux) / Math.max(1, Math.hypot(ux, uy) * Math.hypot(vx, vy)) : 0;
     const det = (b[1] - tip[1]) * (a[0] - tip[0]) + (tip[0] - b[0]) * (a[1] - tip[1]);
     if (Math.abs(det) < 1) return null;
     return {
       tipNew,
-      map: (x, y) => {
+      map: (x, y, t) => {
         const l1 = ((b[1] - tip[1]) * (x - tip[0]) + (tip[0] - b[0]) * (y - tip[1])) / det;
         const l2 = ((tip[1] - a[1]) * (x - tip[0]) + (a[0] - tip[0]) * (y - tip[1])) / det;
         const l3 = 1 - l1 - l2;
-        return [l1 * A[0] + l2 * B[0] + l3 * tipNew[0], l1 * A[1] + l2 * B[1] + l3 * tipNew[1]];
+        const shift = bend * t * (1 - t);
+        return [l1 * A[0] + l2 * B[0] + l3 * tipNew[0] - vy * shift, l1 * A[1] + l2 * B[1] + l3 * tipNew[1] + vx * shift];
       },
     };
   };
@@ -1179,6 +1380,14 @@
 
   // The new outline: { x, y, src, n }. Each point knows the old point whose line it takes.
   const shapeOf = (model, params) => {
+    const native = root.TypeRDesktop?.bubbles?.shape?.(model, params);
+    if (native) {
+      native.tip = params.tip || null;
+      native.spin = spinOf(params);
+      native.turned = Boolean(params.angle);
+      if (!model.tail && model.spike) native.tipAt = spikePlace(model, native).tipNew;
+      return native;
+    }
     const kind = params.kind || model.kind;
     const { points, count: N, weight, tail } = model;
     // Turned about the box's middle, after its shape is made
@@ -1195,7 +1404,7 @@
     const put = (i) => {
       let [x, y] = map(points[i * 2], points[i * 2 + 1]);
       const wgt = weight[i];
-      if (wgt > 0 && triangle) [x, y] = triangle.map(points[i * 2], points[i * 2 + 1]);
+      if (wgt > 0 && triangle) [x, y] = triangle.map(points[i * 2], points[i * 2 + 1], wgt);
       else if (wgt > 0 && tmap) {
         const [tx, ty] = tmap(points[i * 2], points[i * 2 + 1]);
         x += (tx - x) * wgt;
@@ -1321,7 +1530,10 @@
       const [ddx, ddy] = spin.turn(pull.dx, pull.dy);
       const r2 = 2 * pull.r * pull.r;
       for (let k = 0; k < xs.length; k++) {
-        const wgt = Math.exp(-((xs[k] - px) ** 2 + (ys[k] - py) ** 2) / r2);
+        // A contour pull moves the shoulders, fading to zero at the tip
+        // so the drawn tail always ends at its on-screen handle.
+        const influence = tail ? 1 - weight[src[k]] : 1;
+        const wgt = influence * Math.exp(-((xs[k] - px) ** 2 + (ys[k] - py) ** 2) / r2);
         xs[k] += ddx * wgt;
         ys[k] += ddy * wgt;
       }
@@ -1385,6 +1597,8 @@
 
   // Colours carried into the unknown pixels from the known ones, coarser then finer (push-pull)
   const pushPull = (rgb, known, w, h) => {
+    const filled = root.TypeRDesktop?.bubbles?.complete(rgb, known, w, h);
+    if (filled) return filled;
     const levels = [];
     let lw = w;
     let lh = h;
@@ -1497,6 +1711,14 @@
       minY = Math.min(minY, shape.y[k]);
       maxY = Math.max(maxY, shape.y[k]);
     }
+    // A carried spike can land outside both the old window and the new body.
+    if (model.spike && shape.tipAt) {
+      const [x, y] = shape.tipAt;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    }
     const left = Math.max(0, Math.min(source.left, Math.floor(minX - R - 1)));
     const top = Math.max(0, Math.min(source.top, Math.floor(minY - R - 1)));
     const right = Math.min(page.width, Math.max(source.left + source.width, Math.ceil(maxX + R + 1)));
@@ -1504,6 +1726,8 @@
     const w = right - left;
     const h = bottom - top;
     if (w <= 0 || h <= 0) return null;
+    const picture = root.TypeRDesktop?.bubbles?.render(model, shape, options, left, top, w, h, model.spike && spikePlace(model, shape), scratchOf);
+    if (picture) return picture;
     const n = shape.n;
     // How much the outline turns at each point, over a few pixels: a corner where it's sharp
     const MITRE = 7;
@@ -1611,41 +1835,23 @@
       const L = Math.hypot(tip[0] - anchor[0], tip[1] - anchor[1]) || 1;
       const Ln = Math.hypot(tipNew[0] - anchorNew[0], tipNew[1] - anchorNew[1]) || 1;
       const u = [(tip[0] - anchor[0]) / L, (tip[1] - anchor[1]) / L];
-      // Its root turns as the outline turns there, so it leaves the outline as it did; it bends
-      // little by little towards where its tip goes, and stretches to reach it
-      const final = wrapPi(Math.atan2(tipNew[1] - anchorNew[1], tipNew[0] - anchorNew[0]) - Math.atan2(u[1], u[0]));
-      const bend = wrapPi(final - turnBy);
-      const stretch = Ln / L;
-      const ease = (t) => smoothstep(t / 0.7);
-      const turnAt = (t) => turnBy + bend * ease(t);
-      const stretchAt = (t) => 1 + (stretch - 1) * ease(t);
+      // Bend a solid spike along one arc. Its longitudinal coordinate is
+      // linear so the inverse stays exact, even on a very short tail.
+      const v = tipNew[0] === anchorNew[0] && tipNew[1] === anchorNew[1] ? u : [(tipNew[0] - anchorNew[0]) / Ln, (tipNew[1] - anchorNew[1]) / Ln];
+      const turn = Math.atan2(v[1], v[0]) - Math.atan2(u[1], u[0]);
+      const bend = Math.sin(turnBy - turn) * Math.min(L, Ln) * 0.36;
+      const shift = (t) => bend * t * (1 - t);
       const there = (x, y) => {
-        const dx = x - anchor[0];
-        const dy = y - anchor[1];
-        const along = dx * u[0] + dy * u[1];
-        const across = -dx * u[1] + dy * u[0];
-        const t = clamp(along / L, 0, 1);
-        const a = along * stretchAt(t);
-        const vx = a * u[0] - across * u[1];
-        const vy = a * u[1] + across * u[0];
-        const phi = turnAt(t);
-        return [anchorNew[0] + vx * Math.cos(phi) - vy * Math.sin(phi), anchorNew[1] + vx * Math.sin(phi) + vy * Math.cos(phi)];
+        const dx = x - anchor[0], dy = y - anchor[1];
+        const t = (dx * u[0] + dy * u[1]) / L;
+        const across = -dx * u[1] + dy * u[0] + shift(t);
+        return [anchorNew[0] + t * Ln * v[0] - across * v[1], anchorNew[1] + t * Ln * v[1] + across * v[0]];
       };
       const back = (x, y) => {
-        const dx = x - anchorNew[0];
-        const dy = y - anchorNew[1];
-        let t = clamp(Math.hypot(dx, dy) / Ln, 0, 1);
-        let along = 0;
-        let across = 0;
-        for (let step = 0; step < 4; step++) {
-          const phi = turnAt(t);
-          const wx = dx * Math.cos(phi) + dy * Math.sin(phi);
-          const wy = -dx * Math.sin(phi) + dy * Math.cos(phi);
-          along = (wx * u[0] + wy * u[1]) / stretchAt(t);
-          across = -wx * u[1] + wy * u[0];
-          t = clamp(along / L, 0, 1);
-        }
-        return [anchor[0] + along * u[0] - across * u[1], anchor[1] + along * u[1] + across * u[0]];
+        const dx = x - anchorNew[0], dy = y - anchorNew[1];
+        const t = (dx * v[0] + dy * v[1]) / Ln;
+        const across = -dx * v[1] + dy * v[0] - shift(t);
+        return [anchor[0] + t * L * u[0] - across * u[1], anchor[1] + t * L * u[1] + across * u[0]];
       };
       // Where the spike lands: its box, carried
       let x0 = Infinity;
@@ -1731,6 +1937,25 @@
         if (ds > N / 2) ds -= N;
         if (ds < -N / 2) ds += N;
         const sIdx = Math.abs(ds) <= 4 ? (((sa + ds * bestT) % N) + N) % N : bestT < 0.5 ? sa : sb;
+        // A joined tail is traced to the centre of its ink at the very tip.
+        // Shift from an inside edge to a centred stroke along each side. Sampling
+        // the page here would copy the old end or the background into the join.
+        const tail = model.tail;
+        if (tail?.joined) {
+          const k = (sIdx - tail.start + 1 + N) % N;
+          if (k <= tail.length + 6 || k >= N - 5) {
+            const mid = (tail.tipIndex - tail.start + N) % N + 1;
+            const t = Math.max(0, Math.min(k / mid, (tail.length + 1 - k) / (tail.length + 1 - mid)));
+            const width = stroke + ((tail.stroke ?? stroke) - stroke) * Math.min(1, t * 5);
+            const d = s + width * 0.5 * t;
+            let mix = clamp(d + 0.5, 0, 1);
+            if (model.double) mix *= Math.max(clamp(stroke + 0.5 - d, 0, 1), clamp(d - (line - stroke) + 0.5, 0, 1));
+            if (halo) mix *= clamp(line + width - stroke + 0.5 - d, 0, 1);
+            for (let ch = 0; ch < 3; ch++) rgba[i * 4 + ch] = model.fill[ch] + (S[ch] - model.fill[ch]) * mix;
+            alpha[i] = clamp(edge + width - stroke + 0.5 - d, 0, 1);
+            continue;
+          }
+        }
         let sx;
         let sy;
         // The old outline's point and direction this pixel is read from

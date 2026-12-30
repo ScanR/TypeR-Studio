@@ -3550,7 +3550,7 @@
     smudge: "Drag to smudge · Alt: Finger Painting · Shift + click: straight line · [ ]: size.",
     gradient: "Drag start to end · Shift: 45° · Alt: eyedropper · Drag ends to adjust.",
     clean: "Click: bubble · Drag: area · Ctrl: lasso · Alt: polygon · Shift: box.",
-    reshape: "Click a bubble · Drag outline to reshape (Alt: smaller) · ●: tail / rotate · Enter: apply · Esc: cancel.",
+    reshape: "Drag the orange dot to aim the tail · Alt-click to reset it · Blue dot to rotate · Drag outline to reshape (Alt: smaller) · Enter to apply · Esc to cancel.",
     eyedropper: "Click: foreground colour · Alt: background colour.",
     pen: "Click: corner · Drag: curve · Alt: handle / convert · Cmd: move points · Cmd+Enter: selection · Esc: finish.",
     text: "Click text: edit · Click elsewhere: add · Drag: text box · Esc / Cmd+Enter: finish.",
