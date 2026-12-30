@@ -1,6 +1,28 @@
 {
   "highlights": [
     {
+      "id": "bubble-reshaper",
+      "at": "2026-12-30T03:19:32Z",
+      "icon": "distance",
+      "title": {
+        "en": "Aim the tail of a speech bubble",
+        "fr": "Orienter la pointe d’une bulle"
+      },
+      "text": {
+        "en": "Drag the orange dot towards the speaker. The tip stays in place when you resize the bubble. Alt-click the dot to return to automatic placement.",
+        "fr": "Faites glisser le point orange vers le personnage. La pointe reste en place quand vous redimensionnez la bulle. Pour rétablir le placement automatique, maintenez Alt et cliquez sur le point."
+      },
+      "where": {
+        "en": "Bubble Reshaper (U)",
+        "fr": "Remodeleur de bulles (U)"
+      },
+      "demo": "bubble-reshaper.mp4",
+      "poster": "bubble-reshaper.webp",
+      "covers": [
+        "b7deceefcd2f"
+      ]
+    },
+    {
       "id": "bubble-reflow",
       "at": "2026-12-23T16:30:18+01:00",
       "icon": "sparkles",
