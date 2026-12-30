@@ -2222,7 +2222,7 @@ function graphicsRetry(){
       input.set([a.left,a.top,a.right,a.bottom,b.left,b.top,b.right,b.bottom,
         model.corner,angle||0,kind==="corners"?1:kind==="pattern"?2:0,
         +!!tip,tip?.[0]||0,tip?.[1]||0,+!!t]);
-      if(t)input.set([t.start,t.length,...t.anchor,...t.tip,...t.a||[0,0],...t.b||[0,0],+!!t.a],15);
+      if(t)input.set([t.start,t.length,...t.anchor,...t.tip,...t.a||[0,0],...t.b||[0,0],t.joined&&t.a?2:+!!t.a],15);
       else input.fill(0,15,26);
       input.set(model.points,26);
       input.set(model.weight,26+2*n);
@@ -2277,7 +2277,7 @@ function graphicsRetry(){
         // Joined tails share the sprite slot. The renderer follows both
         // sides of the contour all the way to their common tip.
         const tail=model.tail;
-        if(tail?.joined)header.set([tail.start,tail.length,(tail.tipIndex-tail.start+N)%N+1],18);
+        if(tail?.joined)header.set([tail.start,tail.length,(tail.tipIndex-tail.start+N)%N+1,tail.stroke??model.stroke],18);
       }
       const coords=new Float64Array(api.memory.buffer,contour,3*N+4*n);
       coords.set(model.points);coords.set(model.angle,N*2);
