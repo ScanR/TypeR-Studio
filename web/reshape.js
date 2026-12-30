@@ -1530,7 +1530,10 @@
       const [ddx, ddy] = spin.turn(pull.dx, pull.dy);
       const r2 = 2 * pull.r * pull.r;
       for (let k = 0; k < xs.length; k++) {
-        const wgt = Math.exp(-((xs[k] - px) ** 2 + (ys[k] - py) ** 2) / r2);
+        // A contour pull moves the shoulders, fading to zero at the tip
+        // so the drawn tail always ends at its on-screen handle.
+        const influence = tail ? 1 - weight[src[k]] : 1;
+        const wgt = influence * Math.exp(-((xs[k] - px) ** 2 + (ys[k] - py) ** 2) / r2);
         xs[k] += ddx * wgt;
         ys[k] += ddy * wgt;
       }

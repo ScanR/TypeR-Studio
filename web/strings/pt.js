@@ -2171,7 +2171,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag to smudge · Alt: Finger Painting · Shift + click: straight line · [ ]: size.": "Arraste para borrar · Alt: Pintura com o dedo · Shift + clique: linha reta · [ ]: tamanho.",
     "Drag start to end · Shift: 45° · Alt: eyedropper · Drag ends to adjust.": "Arraste do início ao fim · Shift: 45° · Alt: conta-gotas · Arraste as pontas para ajustar.",
     "Click: bubble · Drag: area · Ctrl: lasso · Alt: polygon · Shift: box.": "Clique: balão · Arrastar: área · Ctrl: laço · Alt: polígono · Shift: quadro.",
-    "Click a bubble · Drag outline to reshape (Alt: smaller) · ●: tail / rotate · Enter: apply · Esc: cancel.": "Clique num balão · Arraste o contorno para remodelar (Alt: menor) · ●: rabicho / girar · Enter: aplicar · Esc: cancelar.",
+    "Drag the orange dot to aim the tail · Alt-click to reset it · Blue dot to rotate · Drag outline to reshape (Alt: smaller) · Enter to apply · Esc to cancel.": "Arraste o ponto laranja para orientar o rabicho · Alt + clique para redefini-lo · Ponto azul para girar · Arraste o contorno para remodelar (Alt para ajuste fino) · Enter para aplicar · Esc para cancelar.",
     "Click: foreground colour · Alt: background colour.": "Clique: cor do primeiro plano · Alt: cor do plano de fundo.",
     "Click: corner · Drag: curve · Alt: handle / convert · Cmd: move points · Cmd+Enter: selection · Esc: finish.": "Clique: canto · Arrastar: curva · Alt: alça / converter · Cmd: mover pontos · Cmd+Enter: seleção · Esc: concluir.",
     "Click text: edit · Click elsewhere: add · Drag: text box · Esc / Cmd+Enter: finish.": "Clique no texto: editar · Clique fora: adicionar · Arrastar: caixa de texto · Esc / Cmd+Enter: concluir.",

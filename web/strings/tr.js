@@ -2171,7 +2171,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag to smudge · Alt: Finger Painting · Shift + click: straight line · [ ]: size.": "Dağıtmak için sürükle · Alt: Parmakla Boyama · Shift + tıkla: düz çizgi · [ ]: boyut.",
     "Drag start to end · Shift: 45° · Alt: eyedropper · Drag ends to adjust.": "Başlangıçtan bitişe sürükle · Shift: 45° · Alt: damlalık · Ayarlamak için uçları sürükle.",
     "Click: bubble · Drag: area · Ctrl: lasso · Alt: polygon · Shift: box.": "Tıkla: balon · Sürükle: alan · Ctrl: kement · Alt: çokgen · Shift: kutu.",
-    "Click a bubble · Drag outline to reshape (Alt: smaller) · ●: tail / rotate · Enter: apply · Esc: cancel.": "Bir balona tıkla · Yeniden biçimlendirmek için kenarı sürükle (Alt: daha küçük) · ●: kuyruk / döndür · Enter: uygula · Esc: iptal.",
+    "Drag the orange dot to aim the tail · Alt-click to reset it · Blue dot to rotate · Drag outline to reshape (Alt: smaller) · Enter to apply · Esc to cancel.": "Kuyruğu yönlendirmek için turuncu noktayı sürükle · Sıfırlamak için Alt ile tıkla · Mavi noktayla döndür · Şekillendirmek için kenarı sürükle (ince ayar için Alt) · Enter ile uygula · Esc ile iptal et.",
     "Click: foreground colour · Alt: background colour.": "Tıkla: ön plan rengi · Alt: arka plan rengi.",
     "Click: corner · Drag: curve · Alt: handle / convert · Cmd: move points · Cmd+Enter: selection · Esc: finish.": "Tıkla: köşe · Sürükle: eğri · Alt: tutamaç / dönüştür · Cmd: noktaları taşı · Cmd+Enter: seçim · Esc: bitir.",
     "Click text: edit · Click elsewhere: add · Drag: text box · Esc / Cmd+Enter: finish.": "Metne tıkla: düzenle · Boş yere tıkla: ekle · Sürükle: metin kutusu · Esc / Cmd+Enter: bitir.",

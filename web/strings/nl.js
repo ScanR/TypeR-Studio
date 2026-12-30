@@ -2171,7 +2171,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag to smudge · Alt: Finger Painting · Shift + click: straight line · [ ]: size.": "Sleep om uit te vegen · Alt: Vingerverf · Shift + klik: rechte lijn · [ ]: grootte.",
     "Drag start to end · Shift: 45° · Alt: eyedropper · Drag ends to adjust.": "Sleep van begin naar eind · Shift: 45° · Alt: pipet · Sleep uiteinden om bij te stellen.",
     "Click: bubble · Drag: area · Ctrl: lasso · Alt: polygon · Shift: box.": "Klik: ballon · Slepen: gebied · Ctrl: lasso · Alt: veelhoek · Shift: kader.",
-    "Click a bubble · Drag outline to reshape (Alt: smaller) · ●: tail / rotate · Enter: apply · Esc: cancel.": "Klik op een ballon · Sleep omtrek om te vervormen (Alt: kleiner) · ●: staart / draaien · Enter: toepassen · Esc: annuleren.",
+    "Drag the orange dot to aim the tail · Alt-click to reset it · Blue dot to rotate · Drag outline to reshape (Alt: smaller) · Enter to apply · Esc to cancel.": "Sleep de oranje stip om de staart te richten · Alt-klik om te herstellen · Blauwe stip om te draaien · Sleep de omtrek om te vervormen (Alt voor fijnere aanpassingen) · Enter om toe te passen · Esc om te annuleren.",
     "Click: foreground colour · Alt: background colour.": "Klik: voorgrondkleur · Alt: achtergrondkleur.",
     "Click: corner · Drag: curve · Alt: handle / convert · Cmd: move points · Cmd+Enter: selection · Esc: finish.": "Klik: hoek · Slepen: curve · Alt: greep / omzetten · Cmd: punten verplaatsen · Cmd+Enter: selectie · Esc: klaar.",
     "Click text: edit · Click elsewhere: add · Drag: text box · Esc / Cmd+Enter: finish.": "Klik op tekst: bewerken · Klik elders: toevoegen · Slepen: tekstvak · Esc / Cmd+Enter: klaar.",

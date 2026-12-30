@@ -2171,7 +2171,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag to smudge · Alt: Finger Painting · Shift + click: straight line · [ ]: size.": "Seret untuk menggosok · Alt: Lukis Jari · Shift + klik: garis lurus · [ ]: ukuran.",
     "Drag start to end · Shift: 45° · Alt: eyedropper · Drag ends to adjust.": "Seret dari awal ke akhir · Shift: 45° · Alt: eyedropper · Seret ujungnya untuk mengatur.",
     "Click: bubble · Drag: area · Ctrl: lasso · Alt: polygon · Shift: box.": "Klik: balon · Seret: area · Ctrl: lasso · Alt: poligon · Shift: kotak.",
-    "Click a bubble · Drag outline to reshape (Alt: smaller) · ●: tail / rotate · Enter: apply · Esc: cancel.": "Klik balon · Seret garis tepi untuk ubah bentuk (Alt: lebih kecil) · ●: ekor / putar · Enter: terapkan · Esc: batal.",
+    "Drag the orange dot to aim the tail · Alt-click to reset it · Blue dot to rotate · Drag outline to reshape (Alt: smaller) · Enter to apply · Esc to cancel.": "Seret titik oranye untuk mengarahkan ekor · Alt + klik untuk mengatur ulang · Titik biru untuk memutar · Seret garis tepi untuk mengubah bentuk (Alt untuk penyesuaian halus) · Enter untuk menerapkan · Esc untuk membatalkan.",
     "Click: foreground colour · Alt: background colour.": "Klik: warna foreground · Alt: warna background.",
     "Click: corner · Drag: curve · Alt: handle / convert · Cmd: move points · Cmd+Enter: selection · Esc: finish.": "Klik: sudut · Seret: kurva · Alt: pegangan / ubah · Cmd: geser titik · Cmd+Enter: seleksi · Esc: selesai.",
     "Click text: edit · Click elsewhere: add · Drag: text box · Esc / Cmd+Enter: finish.": "Klik teks: edit · Klik tempat lain: tambah · Seret: kotak teks · Esc / Cmd+Enter: selesai.",

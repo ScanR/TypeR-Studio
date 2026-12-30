@@ -370,6 +370,7 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .handle--bend { fill: var(--blue); stroke: #fff; shape-rendering: auto; }
 .warp-edge { fill: none; stroke: var(--blue); stroke-width: 1.5px; }
 .reshape-line { fill: none; stroke: var(--blue); stroke-width: 1px; stroke-dasharray: 5 3; opacity: 0.9; }
+.reshape-tip { fill: #f46612; stroke: #fff; stroke-width: 2px; filter: drop-shadow(0 0 1px #502300); }
 .reshape-stem { stroke: var(--blue); stroke-width: 1px; }
 .reshape-frame { fill: none; stroke: var(--blue); stroke-width: 1px; shape-rendering: crispEdges; opacity: 0.6; }
 .warp-grid { fill: none; stroke: var(--blue); stroke-width: 1px; opacity: 0.45; }

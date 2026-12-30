@@ -2171,7 +2171,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag to smudge · Alt: Finger Painting · Shift + click: straight line · [ ]: size.": "드래그해 문지르기 · Alt: 핑거 페인팅 · Shift + 클릭: 직선 · [ ]: 크기.",
     "Drag start to end · Shift: 45° · Alt: eyedropper · Drag ends to adjust.": "시작에서 끝으로 드래그 · Shift: 45° · Alt: 스포이드 · 양끝을 드래그해 조정.",
     "Click: bubble · Drag: area · Ctrl: lasso · Alt: polygon · Shift: box.": "클릭: 말풍선 · 드래그: 영역 · Ctrl: 올가미 · Alt: 다각형 · Shift: 상자.",
-    "Click a bubble · Drag outline to reshape (Alt: smaller) · ●: tail / rotate · Enter: apply · Esc: cancel.": "말풍선 클릭 · 윤곽선 드래그로 변형 (Alt: 축소) · ●: 꼬리 / 회전 · Enter: 적용 · Esc: 취소.",
+    "Drag the orange dot to aim the tail · Alt-click to reset it · Blue dot to rotate · Drag outline to reshape (Alt: smaller) · Enter to apply · Esc to cancel.": "주황색 점을 드래그하여 꼬리 방향 조절 · Alt + 클릭으로 초기화 · 파란색 점으로 회전 · 윤곽선을 드래그하여 변형(Alt로 미세 조정) · Enter로 적용 · Esc로 취소.",
     "Click: foreground colour · Alt: background colour.": "클릭: 전경색 · Alt: 배경색.",
     "Click: corner · Drag: curve · Alt: handle / convert · Cmd: move points · Cmd+Enter: selection · Esc: finish.": "클릭: 각진 점 · 드래그: 곡선 · Alt: 핸들 / 전환 · Cmd: 점 이동 · Cmd+Enter: 선택 영역 · Esc: 완료.",
     "Click text: edit · Click elsewhere: add · Drag: text box · Esc / Cmd+Enter: finish.": "텍스트 클릭: 편집 · 다른 곳 클릭: 추가 · 드래그: 텍스트 상자 · Esc / Cmd+Enter: 완료.",
