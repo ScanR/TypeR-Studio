@@ -2272,7 +2272,13 @@ function graphicsRetry(){
       if(spike){
         header.set([model.spike.anchorIndex,...spike.anchor,...spike.anchorNew,...spike.tip,...spike.tipNew,spike.turnBy],18);
         new Float32Array(api.memory.buffer,sprite,b).set(model.spike.mask);
-      }else header.fill(0,18);
+      }else{
+        header.fill(0,18);
+        // Joined tails share the sprite slot. The renderer follows both
+        // sides of the contour all the way to their common tip.
+        const tail=model.tail;
+        if(tail?.joined)header.set([tail.start,tail.length,(tail.tipIndex-tail.start+N)%N+1],18);
+      }
       const coords=new Float64Array(api.memory.buffer,contour,3*N+4*n);
       coords.set(model.points);coords.set(model.angle,N*2);
       coords.set(shape.x,N*3);coords.set(shape.y,N*3+n);coords.set(shape.src,N*3+2*n);coords.set(shape.angle,N*3+3*n);
@@ -2281,7 +2287,7 @@ function graphicsRetry(){
       if(under)bytes(api,background,3*b).set(under);
       const quick=!!options.quick,painted=(model.plainOutside||!!under)&&options.paintGap!==false;
       const flags=(shape.inverted?1:0)|(model.plainOutside?2:0)|(model.flat||quick?4:0)|(options.cleared?8:0)|
-        (model.halo?16:0)|(painted?32:0);
+        (model.halo?16:0)|(painted?32:0)|(model.tail?.joined?64:0)|(model.double?128:0);
       const gapCount=api.bubble_render(w,h,sw,sh,flags);
       if(gapCount<0)return;
       const out=(key,Type,ptr,len)=>{
