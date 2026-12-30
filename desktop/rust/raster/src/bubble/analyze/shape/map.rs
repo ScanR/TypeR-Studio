@@ -96,6 +96,8 @@ enum Warp {
         tip: Point,
         to_a: Point,
         to_b: Point,
+        bend: f64,
+        normal: Point,
     },
     Vector {
         start: Point,
@@ -116,13 +118,25 @@ impl Tail {
         let d = (b[1] - tip[1]) * (a[0] - tip[0]) + (tip[0] - b[0]) * (a[1] - tip[1]);
         let destination = map.adjusted_tip(anchor, tip, p);
         let mapping = if p[25] != 0. && d.abs() >= 1. {
+            let to_a = map.point(a);
+            let to_b = map.point(b);
+            let [ux, uy] = map.turn([tip[0] - anchor[0], tip[1] - anchor[1]]);
+            let vx = destination[0] - (to_a[0] + to_b[0]) / 2.;
+            let vy = destination[1] - (to_a[1] + to_b[1]) / 2.;
+            let bend = if p[25] == 2. {
+                0.48 * (vx * uy - vy * ux) / (hypot(ux, uy) * hypot(vx, vy)).max(1.)
+            } else {
+                0.
+            };
             Warp::Triangle {
                 a,
                 b,
                 d,
                 tip,
-                to_a: map.point(a),
-                to_b: map.point(b),
+                to_a,
+                to_b,
+                bend,
+                normal: [-vy, vx],
             }
         } else {
             let to = map.point(anchor);
@@ -157,11 +171,16 @@ impl Tail {
                 tip,
                 to_a,
                 to_b,
+                bend,
+                normal,
             } => {
                 let la = ((b[1] - tip[1]) * (x - tip[0]) + (tip[0] - b[0]) * (y - tip[1])) / d;
                 let lb = ((tip[1] - a[1]) * (x - tip[0]) + (a[0] - tip[0]) * (y - tip[1])) / d;
                 let lc = 1. - la - lb;
-                std::array::from_fn(|c| la * to_a[c] + lb * to_b[c] + lc * self.destination[c])
+                let shift = bend * weight * (1. - weight);
+                std::array::from_fn(|c| {
+                    la * to_a[c] + lb * to_b[c] + lc * self.destination[c] + normal[c] * shift
+                })
             }
             Warp::Vector {
                 start,

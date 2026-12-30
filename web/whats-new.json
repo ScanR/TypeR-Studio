@@ -1,4 +1,5 @@
 {"notes": [
+  {"id":"b7deceefcd2f","at":"2026-12-30T04:00:15+01:00","kind":"feat","text":"Aim smooth, attached tails with the orange dot in Bubble Reshaper (U)","lang":{"fr":"Dans le Remodeleur de bulles (U), déplacez le point orange pour orienter la pointe. Elle reste attachée et garde une courbe régulière au redimensionnement"}},
   {"id":"687a3d900e2f","at":"2026-12-29T18:11:45+01:00","kind":"feat","text":"Drag with the Magic Wand (W) to select a rectangle or ellipse","lang":{"fr":"Avec la Baguette magique (W), cliquez et glissez pour sélectionner un rectangle ou une ellipse"}},
   {"id":"3ebf6d3bfe23","at":"2026-12-29T06:45:21+01:00","kind":"fix","text":"Keep brush edges intact when redoing strokes after a pixel check","lang":{"fr":"Rétablir un trait de pinceau après avoir prélevé des pixels conserve son contour"}},
   {"id":"20329704756d","at":"2026-12-29T06:24:51+01:00","kind":"fix","text":"Undoing a brush stroke at high zoom keeps nearby pixels in place","lang":{"fr":"Annuler un trait à fort zoom ne décale plus les pixels autour de la retouche"}},
@@ -147,6 +148,5 @@
   {"id":"8baa22150c10","at":"2026-12-08T10:14:25+01:00","kind":"feat","text":"Add Image > Brightness/Contrast… to whiten a scan's paper and deepen its blacks","lang":{"fr":"Nouvelle commande Image > Luminosité/Contraste… pour blanchir le papier d’un scan et foncer ses noirs"}},
   {"id":"7edc5dfd4ec3","at":"2026-12-08T10:12:07+01:00","kind":"feat","text":"Hovering a font in the font list of the SFX tool (K) previews it on the SFX","lang":{"fr":"Survoler une police dans la liste de l’outil SFX (K) l’affiche en aperçu sur le SFX"}},
   {"id":"129051065390","at":"2026-12-08T10:11:50+01:00","kind":"feat","text":"Batch Save: name each format's subfolder, or save all files in the chosen folder","lang":{"fr":"Enregistrer par lot : nommez le sous-dossier de chaque format, ou enregistrez tous les fichiers dans le dossier choisi"}},
-  {"id":"dfff437afba6","at":"2026-12-08T10:10:50+01:00","kind":"feat","text":"Each selection tool keeps its mode (Subtract from selection…) after a restart","lang":{"fr":"Chaque outil de sélection garde son mode (Soustraire de la sélection…) après un redémarrage"}},
-  {"id":"815a24ea002a","at":"2026-12-08T10:10:50+01:00","kind":"feat","text":"A PSD dropped on the page is placed where it lands, as with Place Embedded","lang":{"fr":"Un PSD glissé sur la page y est importé là où il est lâché, comme avec Importer et incorporer"}}
+  {"id":"dfff437afba6","at":"2026-12-08T10:10:50+01:00","kind":"feat","text":"Each selection tool keeps its mode (Subtract from selection…) after a restart","lang":{"fr":"Chaque outil de sélection garde son mode (Soustraire de la sélection…) après un redémarrage"}}
 ]}

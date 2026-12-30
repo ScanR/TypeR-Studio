@@ -23,7 +23,7 @@ impl Stroke {
         self.xy.push(point);
         self.source.push(i);
     }
-    fn pull(&mut self, map: &Map, pulls: &[[f64; 5]]) {
+    fn pull(&mut self, map: &Map, pulls: &[[f64; 5]], tail_weights: Option<&[f64]>) {
         let [l, t, r, b] = map.to;
         for &[u, v, dx, dy, radius] in pulls {
             let [x, y] = map.spin([l + (r - l) * u, t + (b - t) * v]);
@@ -32,8 +32,10 @@ impl Stroke {
             if scale == 0. {
                 continue;
             }
-            for p in &mut self.xy {
-                let k = exp(-((p[0] - x).powi(2) + (p[1] - y).powi(2)) / scale);
+            for (p, &index) in self.xy.iter_mut().zip(&self.source) {
+                // Keep the tip on its handle when the nearby outline moves.
+                let influence = tail_weights.map_or(1., |weights| 1. - weights[index]);
+                let k = influence * exp(-((p[0] - x).powi(2) + (p[1] - y).powi(2)) / scale);
                 p[0] += delta[0] * k;
                 p[1] += delta[1] * k;
             }
@@ -160,7 +162,7 @@ impl Edit {
         if stroke.xy.len().saturating_mul(shape.pulls.len()) > 16 * 1024 * 1024 {
             return None;
         }
-        stroke.pull(&map, shape.pulls);
+        stroke.pull(&map, shape.pulls, tail.as_ref().map(|_| weights));
         stroke.sample(n, tail.map_or([0.; 2], |t| t.destination), &mut self.out)
     }
 }

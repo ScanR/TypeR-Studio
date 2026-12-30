@@ -2171,7 +2171,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag to smudge · Alt: Finger Painting · Shift + click: straight line · [ ]: size.": "ドラッグで指先 · Alt：フィンガーペイント · Shift + クリック：直線 · [ ]：サイズ。",
     "Drag start to end · Shift: 45° · Alt: eyedropper · Drag ends to adjust.": "始点から終点へドラッグ · Shift：45° · Alt：スポイト · 両端をドラッグして調整。",
     "Click: bubble · Drag: area · Ctrl: lasso · Alt: polygon · Shift: box.": "クリック：吹き出し · ドラッグ：範囲 · Ctrl：なげなわ · Alt：多角形 · Shift：枠。",
-    "Click a bubble · Drag outline to reshape (Alt: smaller) · ●: tail / rotate · Enter: apply · Esc: cancel.": "吹き出しをクリック · 輪郭をドラッグで変形（Alt：縮小）· ●：尻尾 / 回転 · Enter：適用 · Esc：キャンセル。",
+    "Drag the orange dot to aim the tail · Alt-click to reset it · Blue dot to rotate · Drag outline to reshape (Alt: smaller) · Enter to apply · Esc to cancel.": "オレンジの点をドラッグして尻尾の向きを調整 · Alt＋クリックでリセット · 青い点で回転 · 輪郭をドラッグして変形（Alt で微調整）· Enter で適用 · Esc でキャンセル。",
     "Click: foreground colour · Alt: background colour.": "クリック：描画色 · Alt：背景色。",
     "Click: corner · Drag: curve · Alt: handle / convert · Cmd: move points · Cmd+Enter: selection · Esc: finish.": "クリック：角 · ドラッグ：曲線 · Alt：ハンドル / 切り替え · Cmd：点を移動 · Cmd+Enter：選択範囲 · Esc：完了。",
     "Click text: edit · Click elsewhere: add · Drag: text box · Esc / Cmd+Enter: finish.": "テキストをクリック：編集 · 別の場所をクリック：追加 · ドラッグ：テキストボックス · Esc / Cmd+Enter：完了。",

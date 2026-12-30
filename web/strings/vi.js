@@ -2171,7 +2171,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag to smudge · Alt: Finger Painting · Shift + click: straight line · [ ]: size.": "Kéo để nhòe · Alt: Vẽ bằng ngón tay · Shift + nhấp: đường thẳng · [ ]: cỡ.",
     "Drag start to end · Shift: 45° · Alt: eyedropper · Drag ends to adjust.": "Kéo từ đầu đến cuối · Shift: 45° · Alt: hút màu · Kéo hai đầu để chỉnh.",
     "Click: bubble · Drag: area · Ctrl: lasso · Alt: polygon · Shift: box.": "Nhấp: bong bóng · Kéo: vùng · Ctrl: lasso · Alt: đa giác · Shift: khung.",
-    "Click a bubble · Drag outline to reshape (Alt: smaller) · ●: tail / rotate · Enter: apply · Esc: cancel.": "Nhấp bong bóng · Kéo viền để chỉnh dáng (Alt: nhỏ hơn) · ●: đuôi / xoay · Enter: áp dụng · Esc: hủy.",
+    "Drag the orange dot to aim the tail · Alt-click to reset it · Blue dot to rotate · Drag outline to reshape (Alt: smaller) · Enter to apply · Esc to cancel.": "Kéo chấm cam để chỉnh hướng đuôi · Alt + nhấp để đặt lại · Chấm xanh dương để xoay · Kéo viền để đổi hình dạng (Alt để tinh chỉnh) · Enter để áp dụng · Esc để hủy.",
     "Click: foreground colour · Alt: background colour.": "Nhấp: màu tiền cảnh · Alt: màu nền.",
     "Click: corner · Drag: curve · Alt: handle / convert · Cmd: move points · Cmd+Enter: selection · Esc: finish.": "Nhấp: góc · Kéo: cong · Alt: tay nắm / đổi điểm · Cmd: dời điểm · Cmd+Enter: vùng chọn · Esc: xong.",
     "Click text: edit · Click elsewhere: add · Drag: text box · Esc / Cmd+Enter: finish.": "Nhấp chữ: sửa · Nhấp chỗ khác: thêm · Kéo: khung chữ · Esc / Cmd+Enter: xong.",

@@ -389,7 +389,7 @@
   };
   const HANDLES = [["nw", 0, 0], ["n", 0.5, 0], ["ne", 1, 0], ["e", 1, 0.5], ["se", 1, 1], ["s", 0.5, 1], ["sw", 0, 1], ["w", 0, 0.5]];
   const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><g stroke="#fff" stroke-width="4"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></g><g stroke="#000" stroke-width="2"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></g></svg>')}") 12 12, crosshair`;
-  const CURSOR = { nw: "nwse-resize", se: "nwse-resize", ne: "nesw-resize", sw: "nesw-resize", n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize", tip: "move", move: "move", pull: "grab", rotate: ROTATE_CURSOR };
+  const CURSOR = { nw: "nwse-resize", se: "nwse-resize", ne: "nesw-resize", sw: "nesw-resize", n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize", tip: "grab", move: "move", pull: "grab", rotate: ROTATE_CURSOR };
   let handles = [];
   const drawOverlay = () => {
     const g = overlay();
@@ -432,7 +432,11 @@
     const tip = s.shape && s.shape.tipAt;
     if (tip) {
       const [x, y] = screen(tip[0], tip[1]);
-      svg("circle", { class: "handle handle--bend", cx: x, cy: y, r: touch() ? 8 : 4.5 }, g);
+      // Screen-sized so even a short tail stays easy to grab when zoomed out.
+      // A white centre marks a target pinned to the page by hand.
+      const radius = touch() ? 10 : 6;
+      svg("circle", { class: "reshape-tip", cx: x, cy: y, r: radius }, g);
+      if (s.params.tip) svg("circle", { cx: x, cy: y, r: radius * 0.4, fill: "white" }, g);
       handles.push({ kind: "tip", x, y });
     }
   };
@@ -467,14 +471,19 @@
     const [sx, sy] = stagePoint(event);
     const reach = event.pointerType === "touch" ? 22 : 8;
     let best = null;
-    let near = reach;
-    handles.forEach((h) => {
+    let near = Infinity;
+    for (const h of handles) {
       const d = Math.hypot(h.x - sx, h.y - sy);
+      if (h.kind === "tip") {
+        // The visible dot sits on top of any frame handle beneath it.
+        if (d <= (touch() ? 10 : 6)) return "tip";
+        if (d > Math.max(12, reach)) continue;
+      } else if (d > reach) continue;
       if (d <= near) {
         near = d;
         best = h.kind;
       }
-    });
+    }
     if (best) return best;
     if (s.shape) {
       const zoom = App().view().zoom;
@@ -513,7 +522,10 @@
     }
     const from = clone(s.params);
     const g = Object.assign(base, { kind: "reshape", mode: over, from });
-    if (over === "pull") {
+    if (over === "tip") {
+      g.tipStart = s.shape.tipAt;
+      $("stage").style.cursor = "grabbing";
+    } else if (over === "pull") {
       const b = s.params.box;
       const [lx, ly] = toFrame(s.params, point[0], point[1]);
       const pull = {
@@ -552,7 +564,8 @@
     } else if (mode === "move") {
       s.params.box = { left: from.box.left + dx, top: from.box.top + dy, right: from.box.right + dx, bottom: from.box.bottom + dy };
     } else if (mode === "tip") {
-      s.params.tip = [point[0], point[1]];
+      // Keep the grab offset, especially for a finger near the edge of the dot.
+      s.params.tip = [current.tipStart[0] + dx, current.tipStart[1] + dy];
     } else if (mode === "pull") {
       current.pull.dx = ldx;
       current.pull.dy = ldy;
@@ -625,7 +638,11 @@
     const s = session;
     if (!s) return;
     if (cancelled) s.params = clone(current.from);
-    else if (current.mode === "pull" && Math.hypot(current.pull.dx, current.pull.dy) < 0.5) s.params.pulls.pop();
+    else if (current.mode === "tip") {
+      if (current.moved) move(current, event, point);
+      else if (current.altAtStart) s.params.tip = null;
+    } else if (current.mode === "pull" && Math.hypot(current.pull.dx, current.pull.dy) < 0.5) s.params.pulls.pop();
+    if (current.mode === "tip") $("stage").style.cursor = "grab";
     // The bubble as it will be, its inside shaded, now that the handle is let go
     show();
     App().renderOptions();

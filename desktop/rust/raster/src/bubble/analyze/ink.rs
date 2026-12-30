@@ -121,7 +121,17 @@ impl Line {
         if peak < 40. {
             return result;
         }
-        let threshold = peak / 2.;
+        let background = median(
+            &mut profiles
+                .iter()
+                .map(|row| row[16] as f64)
+                .collect::<Vec<_>>(),
+        );
+        let threshold = if background < peak * 0.9 {
+            (peak + background) / 2.
+        } else {
+            peak / 2.
+        };
         let paper = (peak * 0.12).max(12.);
         let (mut widths, mut lights, mut gaps, mut outers, mut afters) =
             (vec![], vec![], vec![], vec![], vec![]);
@@ -132,10 +142,11 @@ impl Line {
                 (k - 1) as f64 + (a - threshold) / (a - b).max(1e-6)
             };
             let run = |from: usize| {
-                row[from..]
+                // Skip the antialiased transition pixel at the edge.
+                row[from + 1..]
                     .iter()
                     .position(|&y| f64::from(y) >= paper)
-                    .unwrap_or(99) as f64
+                    .map_or(99, |k| k + 1) as f64
             };
             let Some(mut k) = row[..5].iter().position(|&y| f64::from(y) >= threshold) else {
                 continue;
@@ -172,21 +183,20 @@ impl Line {
         }
         result.stroke = median(&mut widths);
         result.double = gaps.len() as f64 > widths.len() as f64 * 0.6
-            && percentile(&mut gaps, 0.75) - percentile(&mut gaps, 0.25) <= 4.;
+            && percentile(&mut gaps, 0.75) - percentile(&mut gaps, 0.25) <= 4.
+            && percentile(&mut outers, 0.75) - percentile(&mut outers, 0.25) <= 4.;
         result.outer = if result.double {
             median(&mut outers)
         } else {
             result.stroke
         };
-        let halo = percentile(
-            if result.double {
-                &mut afters
-            } else {
-                &mut lights
-            },
-            0.3,
-        );
-        if (2.0..=14.0).contains(&halo) {
+        let runs = if result.double {
+            &mut afters
+        } else {
+            &mut lights
+        };
+        let halo = percentile(runs, 0.3);
+        if (2.0..=14.0).contains(&halo) && percentile(runs, 0.6) <= halo + 3. {
             result.halo = halo;
         }
         result.edge = result.outer + result.halo;

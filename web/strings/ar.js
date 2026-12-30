@@ -2171,7 +2171,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag to smudge · Alt: Finger Painting · Shift + click: straight line · [ ]: size.": "اسحب للتلطيخ · Alt: الرسم بالإصبع · Shift + نقر: خط مستقيم · [ ]: الحجم.",
     "Drag start to end · Shift: 45° · Alt: eyedropper · Drag ends to adjust.": "اسحب من البداية إلى النهاية · Shift: 45° · Alt: القطارة · اسحب الطرفين للضبط.",
     "Click: bubble · Drag: area · Ctrl: lasso · Alt: polygon · Shift: box.": "النقر: فقاعة · السحب: منطقة · Ctrl: اللاسو · Alt: مضلع · Shift: مربع.",
-    "Click a bubble · Drag outline to reshape (Alt: smaller) · ●: tail / rotate · Enter: apply · Esc: cancel.": "انقر فقاعة · اسحب المحيط لإعادة التشكيل (Alt: أصغر) · ●: الذيل / تدوير · Enter: تطبيق · Esc: إلغاء.",
+    "Drag the orange dot to aim the tail · Alt-click to reset it · Blue dot to rotate · Drag outline to reshape (Alt: smaller) · Enter to apply · Esc to cancel.": "اسحب النقطة البرتقالية لتوجيه الذيل · انقر مع Alt لإعادة ضبطه · النقطة الزرقاء للتدوير · اسحب المحيط لتغيير الشكل (Alt لضبط أدق) · Enter للتطبيق · Esc للإلغاء.",
     "Click: foreground colour · Alt: background colour.": "النقر: لون المقدمة · Alt: لون الخلفية.",
     "Click: corner · Drag: curve · Alt: handle / convert · Cmd: move points · Cmd+Enter: selection · Esc: finish.": "النقر: زاوية · السحب: منحنى · Alt: مقبض / تحويل · Cmd: تحريك النقاط · Cmd+Enter: تحديد · Esc: إنهاء.",
     "Click text: edit · Click elsewhere: add · Drag: text box · Esc / Cmd+Enter: finish.": "النقر على نص: تحرير · النقر في مكان آخر: إضافة · السحب: مربع نص · Esc / Cmd+Enter: إنهاء.",

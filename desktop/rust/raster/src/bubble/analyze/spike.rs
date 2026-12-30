@@ -1,6 +1,6 @@
 //! Separate a narrow spike drawn in ink from a filled speech tail.
 //! Reject structures that reach the window border or widen at the tip.
-use super::{Image, Point, Workspace, ink::Line};
+use super::{Image, Point, Workspace, hypot, ink::Line};
 #[derive(Default, Clone)]
 struct Item {
     border: bool,
@@ -21,15 +21,18 @@ impl Image {
         out: &[f32],
         line: &Line,
         base: f64,
+        outside: f64,
         footprint: &mut [u8],
         points: &[Point],
+        tip: Option<(Point, Point)>,
     ) -> Option<Spike> {
         if line.peak < 40. {
             return None;
         }
         let (w, h) = (self.w, self.h);
-        let edge = line.edge;
-        let dark = |i: usize| (self.lum(i) - base).abs() >= line.peak / 2.;
+        let edge = line.outer;
+        let dark =
+            |i: usize| (self.lum(i) - base).abs() >= (line.peak + (outside - base).abs()) / 2.;
         let mut ink = vec![0u8; w * h];
         let mut any = false;
         for (i, &d) in out.iter().enumerate() {
@@ -56,7 +59,11 @@ impl Image {
                 item.border = true;
             }
             let distance = f64::from(out[i]);
-            if distance <= edge + 3.5 {
+            if distance <= edge + 3.5
+                && tip.is_none_or(|([tx, ty], _)| {
+                    hypot(x as f64 + self.x + 0.5 - tx, y as f64 + self.y + 0.5 - ty) <= edge + 6.
+                })
+            {
                 item.ring = true;
             }
             if distance > item.reach {
@@ -69,11 +76,21 @@ impl Image {
             let reach = item.reach - edge;
             if item.border
                 || !item.ring
-                || reach < 10.
+                || reach < if tip.is_some() { 3. } else { 10. }
                 || reach > self.longest * 0.9
                 || f64::from(s.sizes[k]) > reach * 16.
             {
                 continue;
+            }
+            // Reject a branch that follows the artwork away from the tail.
+            if let Some(([tx, ty], [ax, ay])) = tip {
+                let (dx, dy) = (tx - ax, ty - ay);
+                let ux = (item.tip % w) as f64 + self.x + 0.5 - tx;
+                let uy = (item.tip / w) as f64 + self.y + 0.5 - ty;
+                let (length, extra) = (hypot(dx, dy), hypot(ux, uy));
+                if extra > length && dx * ux + dy * uy < 0.82 * length * extra {
+                    continue;
+                }
             }
             if best == 0 || item.reach > items[best].reach {
                 best = k;
@@ -112,11 +129,14 @@ impl Image {
         };
         let near = width(1., (reach * 0.3).max(2.));
         let far = width(reach * 0.6, reach * 0.9);
-        if thickest > (line.stroke * 0.65 + 1.5).max(3.)
-            || near < (line.stroke * 1.5).max(4.)
-            || reach > near * 5.5
-            || far > near * 1.25
-        {
+        let tapered = far < near * 0.82 && near >= (line.stroke * 1.2).max(3.);
+        let wedge =
+            tapered && thickest <= (near * 0.55).max(line.stroke + 1.) && reach <= near * 12.;
+        let narrow = thickest <= (line.stroke * 0.65 + 1.5).max(3.)
+            && near >= (line.stroke * 1.5).max(4.)
+            && reach <= near * 5.5
+            && far <= near * 1.25;
+        if !(wedge || narrow || (tip.is_some() && reach < 10. && far <= near + 1.)) {
             return None;
         }
         let mut piece = ink;
@@ -136,7 +156,7 @@ impl Image {
             if distance <= 2.5 {
                 mask[i] = (2.5 - distance).clamp(0., 1.);
             }
-            if distance <= 3.5 {
+            if distance <= 3.5 + line.halo as f32 {
                 footprint[i] = 1;
             }
             if piece[i] != 0 && f64::from(out[i]) <= edge + 4. {

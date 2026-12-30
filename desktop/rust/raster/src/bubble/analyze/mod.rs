@@ -85,20 +85,6 @@ impl Workspace {
         self.fill_holes(&mut inside, w);
         self.expand_contract(&mut inside, w, h, 2., false);
         self.expand_contract(&mut inside, w, h, 1., true);
-        let mut narrow = inside.clone();
-        self.expand_contract(&mut narrow, w, h, 3., true);
-        for (v, &p) in narrow.iter_mut().zip(&inside) {
-            *v = u8::from(p != 0 && *v == 0);
-        }
-        self.components(&narrow, w);
-        let n = self.sizes.iter().filter(|&&v| v >= 12).take(3).count();
-        if (1..=2).contains(&n) {
-            for (p, &id) in inside.iter_mut().zip(&self.labels) {
-                if self.sizes[id as usize] >= 12 {
-                    *p = 0;
-                }
-            }
-        }
         self.components(&inside, w);
         let mut best = 0;
         for i in 1..self.sizes.len() {
@@ -204,12 +190,21 @@ impl Model {
             .iter()
             .map(|&d| u8::from(f64::from(d) <= edge + 4.))
             .collect();
-        let mut spike = image.spike(s, &out, &line, light, &mut cover, &points);
+        let (weight, tail) = image.tail(s, &inside, f64::from(deepest), &points, &angles);
+        let mut spike = image.spike(
+            s,
+            &out,
+            &line,
+            light,
+            ink::luma(outside),
+            &mut cover,
+            &points,
+            tail.as_ref().map(|t| (points[t.tip], t.anchor)),
+        );
         if !uniform && let Some(filled) = image.background(&out, edge, &cover) {
             self.under = filled;
         }
         drop(out);
-        let (weight, tail) = image.tail(s, &inside, f64::from(deepest), &points, &angles);
         let (bounds, corner) = pattern::corners(&points, &weight, line.stroke);
         let u = bounds[2] - bounds[0];
         let v = bounds[3] - bounds[1];
@@ -223,13 +218,7 @@ impl Model {
         } else {
             0.
         };
-        if let Some(q) = spike.as_ref()
-            && (pattern.strong
-                || tail.as_ref().is_some_and(|t| {
-                    let p = points[t.tip];
-                    hypot(q.tip[0] - p[0], q.tip[1] - p[1]) < 60.
-                }))
-        {
+        if pattern.strong && tail.is_none() {
             spike = None;
         }
         let out = &mut self.header;
