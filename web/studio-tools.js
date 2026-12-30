@@ -1389,7 +1389,7 @@ window.TypeRStudioTools = function (host) {
     smart: () => !host.maskPainting() && activeLayers().length === 1 && PS.isSmart(activeLayer()),
     view:[command("Guides and Grid…",guides),{...command("Rulers",toggleRulers,hasDoc,"Cmd+R"),check:() => rulers}],
     file:[command("Preflight…",preflight), lettering.review],
-    edit:[command("Find and Replace…",replace,hasDoc,"Shift+Cmd+H"),
+    edit:[command("Find and Replace…",replace,hasDoc,"Shift+Cmd+F"),
       {...command("Perspective",() => deform(false),canFilter),id:"perspectivePixels"},command("Warp…",() => deform(false,true),canFilter)],
     layer:[
       ...lettering.commands,

@@ -17620,7 +17620,7 @@
     action: () => press(button()),
   });
   // Each menu owns its row, but the shortcut follows the original command.
-  const fontFixerItem = { label: "Font FixeR", keys: "Shift+Cmd+F", action: openFontFixer };
+  const fontFixerItem = { label: "Font FixeR", keys: "Shift+Cmd+H", action: openFontFixer };
   const upscalerItem = { id: "Upscale pages…", label: "UpscaleR", title: () => T("Upscale pages…"), keys: "Shift+Cmd+U", action: openUpscaler };
   const typerTool = (item, title = item.label) => ({
     label: `TypeR: ${item.label}`,

@@ -211,6 +211,20 @@ async function main() {
     await fields.first().press("Escape");
     assert.equal(await page.evaluate(() => TypeRPhotoshop.app.doc.width), 300);
     console.log("Image Size validation, Enter and Escape OK");
+    await page.locator("#stage").focus();
+    await page.keyboard.press(cmd + "+f");
+    await page.locator(".search .font-menu__search").waitFor();
+    await page.keyboard.press("Escape");
+    for (const modifier of ["Control", "Meta"]) {
+      await page.keyboard.press(modifier + "+Shift+f");
+      const title = page.locator("dialog.modal--form[open] .modal__head");
+      assert.equal(await title.innerText(), "Find and Replace");
+      await page.keyboard.press("Escape");
+      await title.waitFor({ state: "hidden" });
+    }
+    await page.keyboard.press(cmd + "+Shift+h");
+    await page.getByRole("dialog", { name: "Font FixeR" }).waitFor();
+    console.log("Search, Find and Replace and Font FixeR shortcuts OK");
   } finally {
     await browser.close();
     server.close();
