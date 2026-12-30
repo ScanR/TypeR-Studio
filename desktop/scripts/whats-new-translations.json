@@ -1,5 +1,7 @@
 {
   "en": {
+    "40443eeddbe3": "Find and replace text across a chapter (Ctrl+Shift+F)",
+    "b87bb48951d0": "Edit individual letters and export a TTF with Font FixeR (Ctrl+Shift+H)",
     "16d22da7092e": "TypeR Studio starts faster when you have many fonts installed",
     "d4bbe74895b1": "TypeR enables One Generation (Alt+Shift+G) by default when you use the Gemini app. Remove Text uses at most one generation per page and none for plain backgrounds. You can edit the prompt in Generative Fill settings",
     "5a295110e11a": "PSD files saved by TypeR open in Photoshop without an error",
@@ -17,6 +19,8 @@
     "555a81522e60": "Scale text box with size is now an option for paragraph text, under Size in the Character panel"
   },
   "fr": {
+    "40443eeddbe3": "Recherchez et remplacez du texte dans tout le chapitre (Ctrl+Maj+F)",
+    "b87bb48951d0": "Modifiez chaque lettre et exportez votre police en TTF avec Font FixeR (Ctrl+Maj+H)",
     "16d22da7092e": "TypeR Studio démarre plus vite quand vous avez beaucoup de polices installées",
     "d4bbe74895b1": "Le mode « Une seule génération par page » (Alt+Maj+G) est activé par défaut avec l’application Gemini. Effacer le texte utilise au maximum une génération par page et aucune sur les fonds unis. Vous pouvez modifier le prompt dans les réglages du Remplissage génératif",
     "2426e6b1a4e8": "Remplissage génératif avec LaMa Manga, calculé sur l’appareil",
