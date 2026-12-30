@@ -2171,7 +2171,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag to smudge · Alt: Finger Painting · Shift + click: straight line · [ ]: size.": "Trascina per sfumare · Alt: Pittura a dita · Maiusc + clic: linea retta · [ ]: dimensione.",
     "Drag start to end · Shift: 45° · Alt: eyedropper · Drag ends to adjust.": "Trascina dall’inizio alla fine · Maiusc: 45° · Alt: contagocce · Trascina le estremità per regolare.",
     "Click: bubble · Drag: area · Ctrl: lasso · Alt: polygon · Shift: box.": "Clic: nuvoletta · Trascina: area · Ctrl: lazo · Alt: poligono · Maiusc: riquadro.",
-    "Click a bubble · Drag outline to reshape (Alt: smaller) · ●: tail / rotate · Enter: apply · Esc: cancel.": "Fai clic su una nuvoletta · Trascina il contorno per rimodellarlo (Alt: più fine) · ●: coda / ruota · Invio: applica · Esc: annulla.",
+    "Drag the orange dot to aim the tail · Alt-click to reset it · Blue dot to rotate · Drag outline to reshape (Alt: smaller) · Enter to apply · Esc to cancel.": "Trascina il punto arancione per orientare la coda · Alt + clic per ripristinarla · Punto blu per ruotare · Trascina il contorno per modellarlo (Alt per affinare) · Invio per applicare · Esc per annullare.",
     "Click: foreground colour · Alt: background colour.": "Clic: colore di primo piano · Alt: colore di sfondo.",
     "Click: corner · Drag: curve · Alt: handle / convert · Cmd: move points · Cmd+Enter: selection · Esc: finish.": "Clic: angolo · Trascina: curva · Alt: maniglia / converti · Cmd: sposta punti · Cmd+Invio: selezione · Esc: fine.",
     "Click text: edit · Click elsewhere: add · Drag: text box · Esc / Cmd+Enter: finish.": "Clic sul testo: modifica · Clic altrove: aggiungi · Trascina: riquadro di testo · Esc / Cmd+Invio: fine.",

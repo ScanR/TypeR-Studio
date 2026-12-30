@@ -2171,7 +2171,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag to smudge · Alt: Finger Painting · Shift + click: straight line · [ ]: size.": "ลากเพื่อเกลี่ยสี · Alt: ระบายด้วยนิ้ว · Shift + คลิก: เส้นตรง · [ ]: ขนาด",
     "Drag start to end · Shift: 45° · Alt: eyedropper · Drag ends to adjust.": "ลากจากจุดเริ่มถึงปลาย · Shift: 45° · Alt: ดูดสี · ลากปลายเพื่อปรับ",
     "Click: bubble · Drag: area · Ctrl: lasso · Alt: polygon · Shift: box.": "คลิก: บอลลูน · ลาก: พื้นที่ · Ctrl: บ่วงบาศ · Alt: หลายเหลี่ยม · Shift: กรอบ",
-    "Click a bubble · Drag outline to reshape (Alt: smaller) · ●: tail / rotate · Enter: apply · Esc: cancel.": "คลิกบอลลูน · ลากขอบเพื่อปรับทรง (Alt: ย่อ) · ●: หาง / หมุน · Enter: ใช้ · Esc: ยกเลิก",
+    "Drag the orange dot to aim the tail · Alt-click to reset it · Blue dot to rotate · Drag outline to reshape (Alt: smaller) · Enter to apply · Esc to cancel.": "ลากจุดสีส้มเพื่อปรับทิศทางหาง · Alt + คลิกเพื่อรีเซ็ต · จุดสีน้ำเงินใช้หมุน · ลากขอบเพื่อปรับทรง (Alt เพื่อปรับละเอียด) · Enter เพื่อใช้ · Esc เพื่อยกเลิก",
     "Click: foreground colour · Alt: background colour.": "คลิก: สีพื้นหน้า · Alt: สีพื้นหลัง",
     "Click: corner · Drag: curve · Alt: handle / convert · Cmd: move points · Cmd+Enter: selection · Esc: finish.": "คลิก: มุม · ลาก: โค้ง · Alt: จุดจับ / แปลงจุด · Cmd: ย้ายจุด · Cmd+Enter: ส่วนที่เลือก · Esc: เสร็จ",
     "Click text: edit · Click elsewhere: add · Drag: text box · Esc / Cmd+Enter: finish.": "คลิกข้อความ: แก้ไข · คลิกที่อื่น: เพิ่ม · ลาก: กล่องข้อความ · Esc / Cmd+Enter: เสร็จ",

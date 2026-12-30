@@ -2171,7 +2171,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Drag to smudge · Alt: Finger Painting · Shift + click: straight line · [ ]: size.": "拖动涂抹 · Alt：手指绘画 · Shift + 单击：直线 · [ ]：大小。",
     "Drag start to end · Shift: 45° · Alt: eyedropper · Drag ends to adjust.": "从起点拖至终点 · Shift：45° · Alt：吸管 · 拖动两端调整。",
     "Click: bubble · Drag: area · Ctrl: lasso · Alt: polygon · Shift: box.": "单击：气泡 · 拖动：区域 · Ctrl：套索 · Alt：多边形 · Shift：方框。",
-    "Click a bubble · Drag outline to reshape (Alt: smaller) · ●: tail / rotate · Enter: apply · Esc: cancel.": "单击气泡 · 拖动轮廓变形（Alt：缩小）· ●：气泡尾 / 旋转 · Enter：应用 · Esc：取消。",
+    "Drag the orange dot to aim the tail · Alt-click to reset it · Blue dot to rotate · Drag outline to reshape (Alt: smaller) · Enter to apply · Esc to cancel.": "拖动橙色圆点调整气泡尾的方向 · Alt + 单击重置 · 拖动蓝色圆点旋转 · 拖动轮廓变形（按住 Alt 微调）· Enter 应用 · Esc 取消。",
     "Click: foreground colour · Alt: background colour.": "单击：前景色 · Alt：背景色。",
     "Click: corner · Drag: curve · Alt: handle / convert · Cmd: move points · Cmd+Enter: selection · Esc: finish.": "单击：角点 · 拖动：曲线 · Alt：手柄 / 转换 · Cmd：移动锚点 · Cmd+Enter：转为选区 · Esc：完成。",
     "Click text: edit · Click elsewhere: add · Drag: text box · Esc / Cmd+Enter: finish.": "单击文字：编辑 · 单击别处：新建 · 拖动：文本框 · Esc / Cmd+Enter：完成。",

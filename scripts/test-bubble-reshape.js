@@ -109,6 +109,17 @@ for (const sample of samples) {
   assert.ok(tip, sample.name + " not detected");
   const [dx,dy] = orient(sample.offset, 64 + sample.length, sample.turns || 0);
   assert.ok(Math.hypot(tip[0] - center - dx, tip[1] - center - dy) < 9, sample.name + " tip " + tip);
+  if (sample.name === "short") {
+    // A pull near the base must not leave the handle floating off the ink.
+    const params = R.startParams(m);
+    params.tip = [tip[0] + 14, tip[1] + 7];
+    params.box.left += 12;
+    params.angle = 0.1;
+    params.pulls = [{ u: 0.55, v: 1, dx: -25, dy: -6, r: 45 }];
+    const shape = R.shapeOf(m, params);
+    assert.deepEqual(shape.tipAt, params.tip);
+    checkInk(page, R.render(m, shape), params.tip, sample);
+  }
   if (sample.halo) assert.ok(m.halo);
   if (sample.double) assert.ok(m.double);
   for (const [sx,sy,angle,drag] of [[0.55,0.6,0], [1.6,0.72,0], [0.7,1.35,0.42], [1.2,0.9,0,true]]) {
