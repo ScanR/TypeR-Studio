@@ -1,10 +1,6 @@
-use super::{Color, Point, Render, reset, wrap};
+use super::{Color, Point, Render, reset};
 fn luma(c: Color) -> f64 {
     c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114
-}
-fn ease(t: f64) -> f64 {
-    let u = (t / 0.7).clamp(0., 1.);
-    u * u * (3. - 2. * u)
 }
 impl Render<'_> {
     // Bend the pointed tail progressively between the two anchors. The
@@ -22,40 +18,32 @@ impl Render<'_> {
         let old = length(tip, anchor);
         let new = length(end, target);
         let u = [(tip[0] - anchor[0]) / old, (tip[1] - anchor[1]) / old];
-        let angle = wrap((end[1] - target[1]).atan2(end[0] - target[0]) - u[1].atan2(u[0]));
-        let bend = wrap(angle - turn);
-        let stretch = new / old;
+        let v = if end == target {
+            u
+        } else {
+            [(end[0] - target[0]) / new, (end[1] - target[1]) / new]
+        };
+        let angle = v[1].atan2(v[0]) - u[1].atan2(u[0]);
+        let bend = (turn - angle).sin() * old.min(new) * 0.36;
+        let shift = |t: f64| bend * t * (1. - t);
         let forward = |x: f64, y: f64| {
             let dx = x - anchor[0];
             let dy = y - anchor[1];
-            let along = dx * u[0] + dy * u[1];
-            let across = -dx * u[1] + dy * u[0];
-            let t = ease(along / old);
-            let a = along * (1. + (stretch - 1.) * t);
-            let vx = a * u[0] - across * u[1];
-            let vy = a * u[1] + across * u[0];
-            let (sin, cos) = (turn + bend * t).sin_cos();
+            let t = (dx * u[0] + dy * u[1]) / old;
+            let across = -dx * u[1] + dy * u[0] + shift(t);
             [
-                target[0] + vx * cos - vy * sin,
-                target[1] + vx * sin + vy * cos,
+                target[0] + t * new * v[0] - across * v[1],
+                target[1] + t * new * v[1] + across * v[0],
             ]
         };
         let back = |x: f64, y: f64| {
             let dx = x - target[0];
             let dy = y - target[1];
-            let mut t = ease(dx.hypot(dy) / new);
-            let (mut along, mut across) = (0., 0.);
-            for _ in 0..4 {
-                let (sin, cos) = (turn + bend * t).sin_cos();
-                let wx = dx * cos + dy * sin;
-                let wy = -dx * sin + dy * cos;
-                along = (wx * u[0] + wy * u[1]) / (1. + (stretch - 1.) * t);
-                across = -wx * u[1] + wy * u[0];
-                t = ease(along / old);
-            }
+            let t = (dx * v[0] + dy * v[1]) / new;
+            let across = -dx * v[1] + dy * v[0] - shift(t);
             [
-                anchor[0] + along * u[0] - across * u[1],
-                anchor[1] + along * u[1] + across * u[0],
+                anchor[0] + t * old * u[0] - across * u[1],
+                anchor[1] + t * old * u[1] + across * u[0],
             ]
         };
         let (mut l, mut r, mut t, mut b) = (

@@ -207,14 +207,15 @@ impl Render<'_> {
                 let known = (d as f32) <= -1.5;
                 // The two sides converge at the centre of the ink. Interpolate
                 // the offset from each root to keep the stroke continuous there.
-                if let Some([start, length, mid]) = b.tail {
+                if let Some([start, length, mid, local]) = b.tail {
                     let n = p.old_angle.len() as f64;
                     let k = (p.source_index(&near) - start + 1. + n) % n;
                     if k <= length + 6. || k >= n - 5. {
                         let t = (k / mid)
                             .min((length + 1. - k) / (length + 1. - mid))
                             .max(0.);
-                        let offset = d + b.stroke * 0.5 * t;
+                        let width = b.stroke + (local - b.stroke) * (t * 5.).min(1.);
+                        let offset = d + width * 0.5 * t;
                         let mut mix = (offset + 0.5).clamp(0., 1.);
                         if b.double {
                             mix *= (b.stroke + 0.5 - offset)
@@ -222,12 +223,13 @@ impl Render<'_> {
                                 .clamp(0., 1.);
                         }
                         if b.halo {
-                            mix *= (b.line + 0.5 - offset).clamp(0., 1.);
+                            mix *= (b.line + width - b.stroke + 0.5 - offset).clamp(0., 1.);
                         }
                         for c in 0..3 {
                             self.dst[i][c] = byte(b.fill[c] + (b.ink[c] - b.fill[c]) * mix);
                         }
-                        self.canvas.alpha[i] = (b.edge + 0.5 - offset).clamp(0., 1.) as f32;
+                        self.canvas.alpha[i] =
+                            (b.edge + width - b.stroke + 0.5 - offset).clamp(0., 1.) as f32;
                         if !b.flat && inside && known && self.canvas.alpha[i] >= 1. {
                             self.canvas.known[i] = 1;
                         }

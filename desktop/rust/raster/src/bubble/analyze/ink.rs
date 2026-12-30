@@ -183,21 +183,20 @@ impl Line {
         }
         result.stroke = median(&mut widths);
         result.double = gaps.len() as f64 > widths.len() as f64 * 0.6
-            && percentile(&mut gaps, 0.75) - percentile(&mut gaps, 0.25) <= 4.;
+            && percentile(&mut gaps, 0.75) - percentile(&mut gaps, 0.25) <= 4.
+            && percentile(&mut outers, 0.75) - percentile(&mut outers, 0.25) <= 4.;
         result.outer = if result.double {
             median(&mut outers)
         } else {
             result.stroke
         };
-        let halo = percentile(
-            if result.double {
-                &mut afters
-            } else {
-                &mut lights
-            },
-            0.3,
-        );
-        if (2.0..=14.0).contains(&halo) {
+        let runs = if result.double {
+            &mut afters
+        } else {
+            &mut lights
+        };
+        let halo = percentile(runs, 0.3);
+        if (2.0..=14.0).contains(&halo) && percentile(runs, 0.6) <= halo + 3. {
             result.halo = halo;
         }
         result.edge = result.outer + result.halo;

@@ -24,7 +24,7 @@ impl Image {
         outside: f64,
         footprint: &mut [u8],
         points: &[Point],
-        tip: Option<Point>,
+        tip: Option<(Point, Point)>,
     ) -> Option<Spike> {
         if line.peak < 40. {
             return None;
@@ -60,7 +60,7 @@ impl Image {
             }
             let distance = f64::from(out[i]);
             if distance <= edge + 3.5
-                && tip.is_none_or(|[tx, ty]| {
+                && tip.is_none_or(|([tx, ty], _)| {
                     hypot(x as f64 + self.x + 0.5 - tx, y as f64 + self.y + 0.5 - ty) <= edge + 6.
                 })
             {
@@ -81,6 +81,16 @@ impl Image {
                 || f64::from(s.sizes[k]) > reach * 16.
             {
                 continue;
+            }
+            // Reject a branch that follows the artwork away from the tail.
+            if let Some(([tx, ty], [ax, ay])) = tip {
+                let (dx, dy) = (tx - ax, ty - ay);
+                let ux = (item.tip % w) as f64 + self.x + 0.5 - tx;
+                let uy = (item.tip / w) as f64 + self.y + 0.5 - ty;
+                let (length, extra) = (hypot(dx, dy), hypot(ux, uy));
+                if extra > length && dx * ux + dy * uy < 0.82 * length * extra {
+                    continue;
+                }
             }
             if best == 0 || item.reach > items[best].reach {
                 best = k;
