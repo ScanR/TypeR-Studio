@@ -56,6 +56,8 @@ struct Balloon<'a> {
     spike: &'a [f32],
     anchor: usize,
     placement: &'a [f64],
+    tail: Option<[f64; 3]>,
+    double: bool,
     edge: f64,
     band: f64,
     inner: f64,
@@ -227,6 +229,9 @@ pub extern "C" fn bubble_render(w: usize, h: usize, sw: usize, sh: usize, flags:
                 spike: &data.spike,
                 anchor: m[18] as usize,
                 placement: &m[19..],
+                // A joined contour and a separate ink sprite are mutually exclusive.
+                tail: (flags & 64 != 0).then_some([m[18], m[19], m[20]]),
+                double: flags & 128 != 0,
                 stroke: m[4],
                 edge: m[5],
                 band: m[5] + 1.5,

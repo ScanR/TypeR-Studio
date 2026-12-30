@@ -92,7 +92,7 @@ pub fn corners(pts: &[Point], weight: &[f32], stroke: f64) -> ([f64; 4], f64) {
         f64::NEG_INFINITY,
     );
     for (&[x, y], &a) in pts.iter().zip(weight) {
-        if a < 0.5 {
+        if a == 0. {
             l = l.min(x);
             t = t.min(y);
             r = r.max(x);

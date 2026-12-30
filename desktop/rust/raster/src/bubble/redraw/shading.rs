@@ -36,11 +36,10 @@ impl Path<'_> {
         nearest
     }
 
-    fn trace(&self, p: &Projection, x: f64, y: f64) -> (Point, Point, f64) {
+    fn source_index(&self, p: &Projection) -> f64 {
         let a = p.k;
         let b = self.next(a);
         let n = self.old_angle.len() as f64;
-        let angle = self.angle[a] + wrap(self.angle[b] - self.angle[a]) * p.t + self.flip();
         let sa = self.src[a];
         let sb = self.src[b];
         let mut ds = sb - sa;
@@ -50,13 +49,19 @@ impl Path<'_> {
         if ds < -n * 0.5 {
             ds += n;
         }
-        let s = if ds.abs() <= 4. {
+        if ds.abs() <= 4. {
             ((sa + ds * p.t) % n + n) % n
         } else if p.t < 0.5 {
             sa
         } else {
             sb
-        };
+        }
+    }
+    fn trace(&self, p: &Projection, x: f64, y: f64) -> (Point, Point, f64) {
+        let a = p.k;
+        let b = self.next(a);
+        let angle = self.angle[a] + wrap(self.angle[b] - self.angle[a]) * p.t + self.flip();
+        let s = self.source_index(p);
         let (point, old) = self.old_at(s);
         let (sin, cos) = (old - angle).sin_cos();
         let dx = x - p.origin[0];
@@ -200,6 +205,35 @@ impl Render<'_> {
                     continue;
                 }
                 let known = (d as f32) <= -1.5;
+                // The two sides converge at the centre of the ink. Interpolate
+                // the offset from each root to keep the stroke continuous there.
+                if let Some([start, length, mid]) = b.tail {
+                    let n = p.old_angle.len() as f64;
+                    let k = (p.source_index(&near) - start + 1. + n) % n;
+                    if k <= length + 6. || k >= n - 5. {
+                        let t = (k / mid)
+                            .min((length + 1. - k) / (length + 1. - mid))
+                            .max(0.);
+                        let offset = d + b.stroke * 0.5 * t;
+                        let mut mix = (offset + 0.5).clamp(0., 1.);
+                        if b.double {
+                            mix *= (b.stroke + 0.5 - offset)
+                                .max(offset - (b.line - b.stroke) + 0.5)
+                                .clamp(0., 1.);
+                        }
+                        if b.halo {
+                            mix *= (b.line + 0.5 - offset).clamp(0., 1.);
+                        }
+                        for c in 0..3 {
+                            self.dst[i][c] = byte(b.fill[c] + (b.ink[c] - b.fill[c]) * mix);
+                        }
+                        self.canvas.alpha[i] = (b.edge + 0.5 - offset).clamp(0., 1.) as f32;
+                        if !b.flat && inside && known && self.canvas.alpha[i] >= 1. {
+                            self.canvas.known[i] = 1;
+                        }
+                        continue;
+                    }
+                }
                 let miter = if d > 0. && (self.scratch.turn[near.k] as f64) > 0.45 {
                     self.corner(near.k, x, y, d)
                 } else {

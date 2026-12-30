@@ -33,7 +33,7 @@ impl Image {
         let mut a = 0;
         let mut b = 0;
         for (id, &d) in reach.iter().enumerate().skip(1) {
-            if f64::from(d) <= (disc * 1.1).max(12.) {
+            if f64::from(d) <= (disc * 0.4).max(7.) {
                 continue;
             }
             if s.sizes[id] > s.sizes[a] {
