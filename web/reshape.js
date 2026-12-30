@@ -431,7 +431,7 @@
     const selection = root.TypeRDesktop?.bubbles?.pick(data, W, H, x, y, tolerance, true) || findRegion(data, W, H, x, y, tolerance);
     if (selection.error) return selection;
     const model = selection.model || inspect(page, selection.labels, selection.region, options);
-    if (model.tail && model.spike) joinTail(model);
+    if (!model.error) refineTail(model);
     return model;
   };
 
@@ -643,13 +643,13 @@
         stroke = median(widths);
         line = stroke;
         let lightRuns = lights;
-        if (gaps.length > widths.length * 0.6 && percentile(gaps, 0.75) - percentile(gaps, 0.25) <= 4) {
+        if (gaps.length > widths.length * 0.6 && percentile(gaps, 0.75) - percentile(gaps, 0.25) <= 4 && percentile(outers, 0.75) - percentile(outers, 0.25) <= 4) {
           double = true;
           line = median(outers);
           lightRuns = afters;
         }
         const p = percentile(lightRuns, 0.3);
-        if (p >= 2 && p <= 14) halo = p;
+        if (p >= 2 && p <= 14 && percentile(lightRuns, 0.6) <= p + 3) halo = p;
       }
     }
     // Its colour, in its middle
@@ -793,6 +793,15 @@
         const one = info[id];
         const reach = one.reach - line;
         if (one.border || !one.ring || reach < (tail ? 3 : 10) || reach > longest * 0.9 || sizes[id] > reach * 16) continue;
+        // A stroke branching off into the art can be much longer than the
+        // tail itself. Don't erase it or use its far end as the new handle.
+        if (tail) {
+          const dx = tail.tip[0] - tail.anchor[0], dy = tail.tip[1] - tail.anchor[1];
+          const ux = (one.tip % w) + win.left + 0.5 - tail.tip[0];
+          const uy = Math.floor(one.tip / w) + win.top + 0.5 - tail.tip[1];
+          const length = Math.hypot(dx, dy), extra = Math.hypot(ux, uy);
+          if (extra > length && dx * ux + dy * uy < 0.82 * length * extra) continue;
+        }
         if (!best || one.reach > info[best].reach) best = id;
       }
       // Its lines are the outline's own: a stroke of an SFX or of the art is thicker
@@ -966,31 +975,169 @@
     return model;
   };
 
-  // A hollow tail ends in solid ink where the two sides meet. Move both as a
-  // single contour, including the last pixel of ink in the handle and the erase
-  // mask. Keep the original bend on each side by distributing the extension
-  // from zero at its root to the full displacement at the tip.
-  const joinTail = (model) => {
-    const { tail, spike, points, count: n, stroke } = model;
-    const { start, length, tipIndex, tip } = tail;
+  // Short tails can fit entirely inside the opening disc, while a panel corner
+  // can stick out further. Look for one acute point between two inward turns.
+  // Several such points are part of a shout, not individual handles.
+  const pointedTail = (model) => {
+    const { points, count: n, angle } = model;
+    const turn = (i) => wrapPi(angle[(i + 5 + n) % n] - angle[(i - 5 + n) % n]);
+    const point = (i) => [points[i * 2], points[i * 2 + 1]];
+    const shoulder = (i, sign) => {
+      let best = -0.45;
+      let at = 0;
+      for (let k = 7; k < Math.min(n * 0.15, 100); k++) {
+        const d = turn(i + sign * k);
+        if (d < best) {
+          best = d;
+          at = k;
+        } else if (at && d > best + 0.27) break;
+      }
+      return at;
+    };
+    let match = null;
+    for (let i = 0; i < n; i++) {
+      const t = turn(i);
+      if (t < 2.1 || t < turn(i - 1) || t <= turn(i + 1)) continue;
+      const left = shoulder(i, -1);
+      const right = shoulder(i, 1);
+      if (!left || !right) continue;
+      const a = point((i - left + n) % n);
+      const b = point((i + right) % n);
+      const anchor = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      const tip = point(i);
+      const depth = Math.hypot(tip[0] - anchor[0], tip[1] - anchor[1]);
+      if (depth < 6 || depth < Math.hypot(a[0] - b[0], a[1] - b[1]) * 0.6) continue;
+      if (match) {
+        const gap = Math.abs(i - match.tipIndex);
+        if (Math.min(gap, n - gap) > 6) return null;
+        if (t <= turn(match.tipIndex)) continue;
+      }
+      match = { start: (i - left + 1 + n) % n, length: left + right - 1, anchor, a, b, tip, tipIndex: i };
+    }
+    return match;
+  };
+
+  // When the ink touches a screentone or the drawing, a connected component
+  // can include the whole panel. Follow only the taper directly ahead of the
+  // inside channel, stopping as soon as the ink breaks up into isolated dots.
+  const followInk = (model, tail) => {
+    const { source, fillLuma, ink } = model;
+    const stroke = tail.stroke;
+    const { tip, anchor } = tail;
+    const length = Math.hypot(tip[0] - anchor[0], tip[1] - anchor[1]);
+    const dx = (tip[0] - anchor[0]) / length;
+    const dy = (tip[1] - anchor[1]) / length;
+    const radius = Math.ceil(stroke * 1.35);
+    const contrast = luma(ink) - fillLuma;
+    const c = [0, 0, 0];
+    const path = [];
+    let offset = 0;
+    for (let s = 1; s <= Math.min(80, Math.max(stroke * 9, length * 2)); s++) {
+      const x = tip[0] + dx * s - dy * offset;
+      const y = tip[1] + dy * s + dx * offset;
+      if (x < source.left || x >= source.left + source.width || y < source.top || y >= source.top + source.height) break;
+      let lo = Infinity, hi = -Infinity, count = 0;
+      for (let k = -radius; k <= radius; k++) {
+        bilinear(source, x - dy * k, y + dx * k, c);
+        if ((luma(c) - fillLuma) / contrast < 0.55) continue;
+        lo = Math.min(lo, k);
+        hi = k;
+        count++;
+      }
+      if (!count || (s > stroke && count < Math.max(2, stroke * 0.55))) break;
+      const step = clamp((lo + hi) / 2, -0.6, 0.6);
+      offset += step;
+      path.push([x - dy * step, y + dx * step]);
+    }
+    if (path.length < 2) return null;
+    // Include the recovered ink in the same background repair as the body.
+    const { width, height } = source;
+    const reach = Math.ceil(stroke + 1);
+    for (const [x, y] of path) {
+      const px = Math.floor(x - source.left), py = Math.floor(y - source.top);
+      for (let yy = Math.max(0, py - reach); yy <= Math.min(height - 1, py + reach); yy++) {
+        for (let xx = Math.max(0, px - reach); xx <= Math.min(width - 1, px + reach); xx++) {
+          const i = yy * width + xx;
+          if (model.footprint[i] || (xx - px) ** 2 + (yy - py) ** 2 > reach * reach) continue;
+          model.footprint[i] = 1;
+          if (model.under) model.under.set(model.outside, i * 3);
+        }
+      }
+    }
+    return path[path.length - 1];
+  };
+
+  const refineTail = (model) => {
+    if (model.stroke < 0.8 || Math.abs(luma(model.ink) - model.fillLuma) < 30) return;
+    const candidate = pointedTail(model);
+    if (candidate) {
+      const { count, points, weight, tail } = model;
+      if (!tail || Math.hypot(candidate.tip[0] - tail.tip[0], candidate.tip[1] - tail.tip[1]) > 6) {
+        model.tail = candidate;
+        let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+        for (let i = 0; i < count; i++) {
+          weight[i] = (i - candidate.start + count) % count < candidate.length ? 1 : 0;
+          if (weight[i]) continue;
+          left = Math.min(left, points[2 * i]);
+          right = Math.max(right, points[2 * i]);
+          top = Math.min(top, points[2 * i + 1]);
+          bottom = Math.max(bottom, points[2 * i + 1]);
+        }
+        model.box = { left, right, top, bottom };
+        model.corner = cornerReach(model);
+      }
+      // A compound bubble can contribute just enough valleys to look like
+      // a cloud when the two shoulders of the tail are counted as lobes.
+      if (model.kind === "pattern" && model.pattern.valleys.length - 2 < 9) model.kind = "smooth";
+    }
+    if (!model.tail) return;
+    // A brush outline can be much heavier than the two lines of the tail.
+    const { tail, ends, count: n, stroke } = model;
+    const widths = [];
+    for (let k = 0; k < tail.length; k++) {
+      const width = ends[(tail.start + k) % n];
+      if (width > 0) widths.push(width);
+    }
+    const local = median(widths);
+    tail.stroke = local > 0 && !model.double ? clamp(local, stroke * 0.3, stroke) : stroke;
+    const tip = model.spike?.tip || (candidate && followInk(model, tail));
+    if (tip) joinTail(model, tip);
+  };
+
+  // Fit a single quadratic bend to both sides of the drawn tail. A shared
+  // offset keeps the opening tapering all the way to the tip. It also avoids
+  // magnifying the pixel steps of a scan into waves when stretching it.
+  const joinTail = (model, end) => {
+    const { tail, points, count: n } = model;
+    const { start, length, tipIndex, tip, anchor } = tail;
     const left = (tipIndex - start + n) % n + 1;
     const right = length + 1 - left;
-    model.spike = null;
-    if (stroke < 0.8) return;
+    const dx = tip[0] - anchor[0], dy = tip[1] - anchor[1];
+    const depth = Math.hypot(dx, dy);
+    const nx = -dy / depth, ny = dx / depth;
+    let sum = 0, norm = 0;
     for (let k = 1; k <= length; k++) {
       const i = (start + k - 1) % n;
       const t = k <= left ? k / left : (length + 1 - k) / right;
-      // The sampled inside ends in a rounded cap. Taper that cap to one
-      // point instead of magnifying it when stretching the balloon sideways.
       const base = k <= left ? tail.a : tail.b;
-      const taper = smoothstep((t - 0.7) / 0.3);
-      for (let c = 0; c < 2; c++) {
-        const j = 2 * i + c;
-        const bend = points[j] - (base[c] + (tip[c] - base[c]) * t);
-        points[j] = base[c] + (spike.tip[c] - base[c]) * t + bend * (1 - taper);
-      }
+      const x = points[i * 2] - base[0] - (tip[0] - base[0]) * t;
+      const y = points[i * 2 + 1] - base[1] - (tip[1] - base[1]) * t;
+      const basis = 4 * t * (1 - t);
+      sum += (x * nx + y * ny) * basis;
+      norm += basis * basis;
     }
-    tail.tip = spike.tip;
+    const bend = clamp(sum / norm, -depth * 0.2, depth * 0.2);
+    for (let k = 1; k <= length; k++) {
+      const i = (start + k - 1) % n;
+      const t = k <= left ? k / left : (length + 1 - k) / right;
+      const base = k <= left ? tail.a : tail.b;
+      model.weight[i] = t;
+      const shift = 4 * t * (1 - t) * bend;
+      points[2 * i] = base[0] + (end[0] - base[0]) * t + nx * shift;
+      points[2 * i + 1] = base[1] + (end[1] - base[1]) * t + ny * shift;
+    }
+    model.spike = null;
+    tail.tip = end;
     tail.joined = true;
   };
 
@@ -1148,15 +1295,21 @@
     const A = map(a[0], a[1]);
     const B = map(b[0], b[1]);
     const tipNew = turnedTip(anchor, tip, map, params);
+    // Retain a little of the original direction when the tip is dragged or
+    // stays aimed at a speaker. Both sides use the same quadratic offset.
+    const [ux, uy] = map.spin.turn(tip[0] - anchor[0], tip[1] - anchor[1]);
+    const vx = tipNew[0] - (A[0] + B[0]) / 2, vy = tipNew[1] - (A[1] + B[1]) / 2;
+    const bend = model.tail.joined ? 0.48 * (vx * uy - vy * ux) / Math.max(1, Math.hypot(ux, uy) * Math.hypot(vx, vy)) : 0;
     const det = (b[1] - tip[1]) * (a[0] - tip[0]) + (tip[0] - b[0]) * (a[1] - tip[1]);
     if (Math.abs(det) < 1) return null;
     return {
       tipNew,
-      map: (x, y) => {
+      map: (x, y, t) => {
         const l1 = ((b[1] - tip[1]) * (x - tip[0]) + (tip[0] - b[0]) * (y - tip[1])) / det;
         const l2 = ((tip[1] - a[1]) * (x - tip[0]) + (a[0] - tip[0]) * (y - tip[1])) / det;
         const l3 = 1 - l1 - l2;
-        return [l1 * A[0] + l2 * B[0] + l3 * tipNew[0], l1 * A[1] + l2 * B[1] + l3 * tipNew[1]];
+        const shift = bend * t * (1 - t);
+        return [l1 * A[0] + l2 * B[0] + l3 * tipNew[0] - vy * shift, l1 * A[1] + l2 * B[1] + l3 * tipNew[1] + vx * shift];
       },
     };
   };
@@ -1251,7 +1404,7 @@
     const put = (i) => {
       let [x, y] = map(points[i * 2], points[i * 2 + 1]);
       const wgt = weight[i];
-      if (wgt > 0 && triangle) [x, y] = triangle.map(points[i * 2], points[i * 2 + 1]);
+      if (wgt > 0 && triangle) [x, y] = triangle.map(points[i * 2], points[i * 2 + 1], wgt);
       else if (wgt > 0 && tmap) {
         const [tx, ty] = tmap(points[i * 2], points[i * 2 + 1]);
         x += (tx - x) * wgt;
@@ -1679,41 +1832,23 @@
       const L = Math.hypot(tip[0] - anchor[0], tip[1] - anchor[1]) || 1;
       const Ln = Math.hypot(tipNew[0] - anchorNew[0], tipNew[1] - anchorNew[1]) || 1;
       const u = [(tip[0] - anchor[0]) / L, (tip[1] - anchor[1]) / L];
-      // Its root turns as the outline turns there, so it leaves the outline as it did; it bends
-      // little by little towards where its tip goes, and stretches to reach it
-      const final = wrapPi(Math.atan2(tipNew[1] - anchorNew[1], tipNew[0] - anchorNew[0]) - Math.atan2(u[1], u[0]));
-      const bend = wrapPi(final - turnBy);
-      const stretch = Ln / L;
-      const ease = (t) => smoothstep(t / 0.7);
-      const turnAt = (t) => turnBy + bend * ease(t);
-      const stretchAt = (t) => 1 + (stretch - 1) * ease(t);
+      // Bend a solid spike along one arc. Its longitudinal coordinate is
+      // linear so the inverse stays exact, even on a very short tail.
+      const v = tipNew[0] === anchorNew[0] && tipNew[1] === anchorNew[1] ? u : [(tipNew[0] - anchorNew[0]) / Ln, (tipNew[1] - anchorNew[1]) / Ln];
+      const turn = Math.atan2(v[1], v[0]) - Math.atan2(u[1], u[0]);
+      const bend = Math.sin(turnBy - turn) * Math.min(L, Ln) * 0.36;
+      const shift = (t) => bend * t * (1 - t);
       const there = (x, y) => {
-        const dx = x - anchor[0];
-        const dy = y - anchor[1];
-        const along = dx * u[0] + dy * u[1];
-        const across = -dx * u[1] + dy * u[0];
-        const t = clamp(along / L, 0, 1);
-        const a = along * stretchAt(t);
-        const vx = a * u[0] - across * u[1];
-        const vy = a * u[1] + across * u[0];
-        const phi = turnAt(t);
-        return [anchorNew[0] + vx * Math.cos(phi) - vy * Math.sin(phi), anchorNew[1] + vx * Math.sin(phi) + vy * Math.cos(phi)];
+        const dx = x - anchor[0], dy = y - anchor[1];
+        const t = (dx * u[0] + dy * u[1]) / L;
+        const across = -dx * u[1] + dy * u[0] + shift(t);
+        return [anchorNew[0] + t * Ln * v[0] - across * v[1], anchorNew[1] + t * Ln * v[1] + across * v[0]];
       };
       const back = (x, y) => {
-        const dx = x - anchorNew[0];
-        const dy = y - anchorNew[1];
-        let t = clamp(Math.hypot(dx, dy) / Ln, 0, 1);
-        let along = 0;
-        let across = 0;
-        for (let step = 0; step < 4; step++) {
-          const phi = turnAt(t);
-          const wx = dx * Math.cos(phi) + dy * Math.sin(phi);
-          const wy = -dx * Math.sin(phi) + dy * Math.cos(phi);
-          along = (wx * u[0] + wy * u[1]) / stretchAt(t);
-          across = -wx * u[1] + wy * u[0];
-          t = clamp(along / L, 0, 1);
-        }
-        return [anchor[0] + along * u[0] - across * u[1], anchor[1] + along * u[1] + across * u[0]];
+        const dx = x - anchorNew[0], dy = y - anchorNew[1];
+        const t = (dx * v[0] + dy * v[1]) / Ln;
+        const across = -dx * v[1] + dy * v[0] - shift(t);
+        return [anchor[0] + t * L * u[0] - across * u[1], anchor[1] + t * L * u[1] + across * u[0]];
       };
       // Where the spike lands: its box, carried
       let x0 = Infinity;
@@ -1808,12 +1943,13 @@
           if (k <= tail.length + 6 || k >= N - 5) {
             const mid = (tail.tipIndex - tail.start + N) % N + 1;
             const t = Math.max(0, Math.min(k / mid, (tail.length + 1 - k) / (tail.length + 1 - mid)));
-            const d = s + stroke * 0.5 * t;
+            const width = stroke + ((tail.stroke ?? stroke) - stroke) * Math.min(1, t * 5);
+            const d = s + width * 0.5 * t;
             let mix = clamp(d + 0.5, 0, 1);
             if (model.double) mix *= Math.max(clamp(stroke + 0.5 - d, 0, 1), clamp(d - (line - stroke) + 0.5, 0, 1));
-            if (halo) mix *= clamp(line + 0.5 - d, 0, 1);
+            if (halo) mix *= clamp(line + width - stroke + 0.5 - d, 0, 1);
             for (let ch = 0; ch < 3; ch++) rgba[i * 4 + ch] = model.fill[ch] + (S[ch] - model.fill[ch]) * mix;
-            alpha[i] = clamp(edge + 0.5 - d, 0, 1);
+            alpha[i] = clamp(edge + width - stroke + 0.5 - d, 0, 1);
             continue;
           }
         }

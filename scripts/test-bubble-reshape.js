@@ -67,7 +67,30 @@ function checkInk(page, result, tip, sample) {
   assert.equal(components.length, sample.double ? 2 : 1, sample.name + " ink fragments " + components);
 }
 
+// An S-shaped wobble reverses the sign of the turn along one side.
+// Check the actual resampled contour, including tails that cross index zero.
+function checkCurve(model, shape, label) {
+  const { start, length, tipIndex } = model.tail;
+  const mid = (tipIndex - start + model.count) % model.count + 1;
+  const { x, y, src, n } = shape;
+  const along = i => (src[i] - start + 1 + model.count) % model.count;
+  for (const [lo, hi] of [[0, mid], [mid, length + 1]]) {
+    let sign = 0, samples = 0;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n, k = (i + 2) % n;
+      if (along(i) < lo || along(i) >= hi || along(k) > hi || along(k) < along(i)) continue;
+      const turn = (x[j]-x[i]) * (y[k]-y[j]) - (y[j]-y[i]) * (x[k]-x[j]);
+      samples++;
+      if (Math.abs(turn) < 1e-6) continue;
+      if (sign) assert.equal(Math.sign(turn), sign, label + " has a wavy tail");
+      sign = Math.sign(turn);
+    }
+    assert.ok(samples > 2, label + " missing tail side");
+  }
+}
+
 const samples = [
+  { name: "short", base: 12, length: 22, offset: 9, line: 2 },
   { name: "thin", base: 9, length: 54, offset: 12, line: 2 },
   { name: "wide", base: 28, length: 57, offset: -18, turns: 1 },
   { name: "curved", base: 22, length: 63, bend: -36, offset: 25, turns: 2 },
@@ -95,6 +118,10 @@ for (const sample of samples) {
     if (drag) params.tip = [center + dx * 1.22, center + dy * 1.22];
     const shape = R.shapeOf(m, params);
     if (drag) assert.deepEqual(shape.tipAt, params.tip);
+    if (sample.name === "curved" || sample.name === "short") {
+      assert.ok(m.tail?.joined, sample.name);
+      checkCurve(m, shape, sample.name);
+    }
     const preview = R.render(m, shape, { quick:true });
     const final = R.render(m, shape);
     assert.deepEqual(preview.rgba, final.rgba, sample.name + " preview mismatch");

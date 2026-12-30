@@ -199,7 +199,7 @@ impl Model {
             ink::luma(outside),
             &mut cover,
             &points,
-            tail.as_ref().map(|t| points[t.tip]),
+            tail.as_ref().map(|t| (points[t.tip], t.anchor)),
         );
         if !uniform && let Some(filled) = image.background(&out, edge, &cover) {
             self.under = filled;
