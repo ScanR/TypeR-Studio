@@ -1,4 +1,5 @@
 {"notes": [
+  {"id":"b7deceefcd2f","at":"2026-12-30T04:00:15+01:00","kind":"feat","text":"Aim smooth, attached tails with the orange dot in Bubble Reshaper (U)","lang":{"fr":"Dans le Remodeleur de bulles (U), déplacez le point orange pour orienter la pointe. Elle reste attachée et garde une courbe régulière au redimensionnement"}},
   {"id":"687a3d900e2f","at":"2026-12-29T18:11:45+01:00","kind":"feat","text":"Drag with the Magic Wand (W) to select a rectangle or ellipse","lang":{"fr":"Avec la Baguette magique (W), cliquez et glissez pour sélectionner un rectangle ou une ellipse"}},
   {"id":"3ebf6d3bfe23","at":"2026-12-29T06:45:21+01:00","kind":"fix","text":"Keep brush edges intact when redoing strokes after a pixel check","lang":{"fr":"Rétablir un trait de pinceau après avoir prélevé des pixels conserve son contour"}},
   {"id":"20329704756d","at":"2026-12-29T06:24:51+01:00","kind":"fix","text":"Undoing a brush stroke at high zoom keeps nearby pixels in place","lang":{"fr":"Annuler un trait à fort zoom ne décale plus les pixels autour de la retouche"}},
@@ -147,6 +148,5 @@
   {"id":"c73003fe9db4","at":"2026-12-08T02:13:29+01:00","kind":"fix","text":"A colour that recent Photoshop versions save in a style is read as it is","lang":{"fr":"Une couleur que les versions récentes de Photoshop enregistrent dans un style est lue telle qu'elle est"}},
   {"id":"558b4cd36fd4","at":"2026-12-08T02:13:29+01:00","kind":"fix","text":"Detect Text and Remove Text find the dots of a bubble that only says “……”","lang":{"fr":"Détecter le texte et Effacer le texte trouvent les points d'une bulle qui ne dit que « …… »"}},
   {"id":"b2d308f28fb9","at":"2026-12-08T02:13:24+01:00","kind":"fix","text":"Typing in a large text block stays responsive","lang":{"fr":"Taper dans un grand bloc de texte reste fluide"}},
-  {"id":"dd342b5ae8bd","at":"2026-12-08T02:13:14+01:00","kind":"fix","text":"The SFX bank keeps both SFX given the same name, and asks before removing one","lang":{"fr":"La Banque de SFX garde les deux SFX qui portent le même nom, et demande confirmation avant d'en retirer un"}},
-  {"id":"948b7e4df77f","at":"2026-12-08T02:13:14+01:00","kind":"fix","text":"An SFX from the SFX bank keeps its look on a page of another resolution","lang":{"fr":"Un SFX de la Banque de SFX garde son aspect sur une page d'une autre résolution"}}
+  {"id":"dd342b5ae8bd","at":"2026-12-08T02:13:14+01:00","kind":"fix","text":"The SFX bank keeps both SFX given the same name, and asks before removing one","lang":{"fr":"La Banque de SFX garde les deux SFX qui portent le même nom, et demande confirmation avant d'en retirer un"}}
 ]}
