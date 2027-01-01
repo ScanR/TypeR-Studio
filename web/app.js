@@ -2384,7 +2384,7 @@
   /* ---- Free Transform ---- */
 
   // Nothing changes until it is applied: the layers are only drawn through a matrix.
-  // Any change to the document from elsewhere ends it.
+  // Apply it before the next edit reads the layers. A stale preview cannot be replayed on another state.
   let transform = null;
   // Photoshop's: a bent arrow with a head at each end, bowed out toward where the pointer is
   // around the frame. Drawn for the top (0°), turned by eighths of a turn for the others.
@@ -2520,7 +2520,8 @@
   const showTransform = () => {
     const t = transform;
     // On a large page, only where the layers were and are is drawn again
-    schedule(true, t.quad ? ops.setLiveTransform(t.ids, null, { from: baseCorners(t), to: t.quad }) : ops.setLiveTransform(t.ids, transformMatrix(t)));
+    const quad = t.quad ? { from: baseCorners(t), to: t.quad } : null;
+    schedule(true, ops.setLiveTransform(t.ids, quad ? null : transformMatrix(t), quad, settleTransform));
   };
   const canTransform = () => ops.transformableIds().length > 0;
   // Just outside a corner of the move tool's controls is where a drag turns the layer
@@ -2660,6 +2661,16 @@
     // Photoshop's Transform step: W, H, angle and skew, and where the middle went
     recordStep("transform", { sx: t.sx, sy: t.sy, angle: (t.angle * 180) / Math.PI, kh: t.kh || 0, kv: t.kv || 0, dx: t.cx - t.base.xMid, dy: t.cy - t.base.yMid, turned: Boolean(t.base.frame) });
   };
+  // A transform waiting on the page is applied before it's left, as when the tool changes.
+  // When it can't be, the page stays on screen with its message.
+  const settleTransform = () => {
+    if (!transform) return true;
+    // A number just typed in the options bar takes effect on blur.
+    if (ui.options.contains(document.activeElement)) document.activeElement.blur();
+    commitTransform();
+    return !transformOf();
+  };
+
   /* ---- Place Embedded ---- */
 
   // File > Place Embedded…, as Photoshop's: the image comes as a new layer above the active
@@ -2761,7 +2772,7 @@
   // An action's Transform step on the active layers, as Free Transform would commit it:
   // { sx, sy, angle (degrees), kh, kv (tangents), dx, dy }
   const applyTransform = (step) => {
-    if (transformOf()) cancelTransform();
+    if (!settleTransform()) return false;
     const tool = app.tool;
     if (!beginTransform()) {
       setTool(tool);
@@ -3663,7 +3674,7 @@
     if (app.tool !== tool) window.TypeRApp?.lettering?.quick.cancel();
     if (!ui.editor.hidden && tool !== "text") endEdit();
     // A frame worked on is cropped on the way out. One that only opened on a selection isn't.
-    commitTransform();
+    if (!settleTransform()) return;
     hideStampPreview();
     cancelPolygon();
     shapeHold = null;
@@ -12570,6 +12581,7 @@
     }
     // With the Pen, on a page that has a path: what the path can become
     if (app.tool === "pen" && !gesture && window.TypeRPen && window.TypeRPen.contextMenu(event)) return;
+    if (!settleTransform()) return;
     const point = toDoc(event);
     const hit = ops.hitLayer(point[0], point[1]);
     if (hit && !app.doc.state.activeIds.includes(hit.id)) ops.selectLayer(hit.id);
@@ -13895,7 +13907,7 @@
   // Fill: 0 makes the hollow text an SFX has; a text drawn by Photoshop is drawn again here
   const setFill = (layers, amount, coalesce) => {
     const doc = app.doc;
-    if (!doc) return;
+    if (!doc || !settleTransform()) return;
     const chosen = new Set(layers.filter((layer) => !layer.isBackground && !layer.adjustment).map((layer) => layer.id));
     if (!chosen.size) return;
     const value = Math.round(amount * 100) / 100;
@@ -15411,9 +15423,16 @@
   ui.layers.addEventListener("click", (event) => {
     if (event.target === ui.layers && app.doc && app.doc.state.activeIds.length) ops.clearActiveLayers();
   });
-  // A click in the list applies a transform waiting on the page first, as in Photoshop: the
-  // layer it picks or the eye it turns off would otherwise drop it
-  ui.layers.addEventListener("click", () => commitTransform(), true);
+  // Include the locks and footer. Wait for the click or drag: applying on pointerdown
+  // would replace the row under the pointer before it receives the click.
+  const beforeLayerAction = (event) => {
+    if (settleTransform()) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  for (const type of ["click", "contextmenu", "dragstart"]) {
+    $("pane-layers").addEventListener(type, beforeLayerAction, true);
+  }
   ui.layers.addEventListener("contextmenu", (event) => {
     if (event.target !== ui.layers || Shell.touch) return;
     event.preventDefault();
@@ -16745,13 +16764,6 @@
     renderMenusState();
     $("tool-undo").disabled = !app.doc || app.doc.historyIndex <= 0;
     $("tool-redo").disabled = !app.doc || app.doc.historyIndex >= app.doc.history.length - 1;
-  };
-
-  // A transform waiting on the page is applied before it's left, as when the tool changes.
-  // When it can't be, the page stays on screen with its message.
-  const settleTransform = () => {
-    commitTransform();
-    return !transformOf();
   };
 
   const switchDoc = (doc) => {
@@ -21628,7 +21640,7 @@
         const left = back ? copiedFrom.left : Math.round(x - bitmap.width / 2);
         const top = back ? copiedFrom.top : Math.round(y - bitmap.height / 2);
         if (!ui.editor.hidden) endEdit();
-        cancelTransform();
+        if (!settleTransform()) return;
         ops.newLayer(T("Pasted layer"), undefined, { bitmap, left, top }, true);
         // The pasted layer comes with its handles, ready to be placed
         if (!Shell.touch && !whole) beginTransform();
@@ -21641,12 +21653,13 @@
     if (copiedTexts && app.layerClipboard && text && text.replace(/\r\n?/g, "\n") === copiedTexts.words) {
       event.preventDefault();
       if (!ui.editor.hidden) endEdit();
-      cancelTransform();
+      if (!settleTransform()) return;
       ops.pasteLayers();
       return;
     }
     if (text) {
       event.preventDefault();
+      if (!settleTransform()) return;
       const doc = app.doc;
       ops.newText(doc.width / 2, doc.height / 2, text.replace(/\r\n?|\n/g, "\r"));
     }
@@ -26124,7 +26137,6 @@
   const topRowsOf = (list) => Array.from(list.querySelectorAll(":scope > .menu__item:not(:disabled), :scope > .menu__subwrap > .menu__item:not(:disabled)"));
   const runMenuItem = (item, via = "menu") => {
     closeMenus();
-    if (!item.keepsTransform && !VIEW_ITEMS.has(item)) commitTransform();
     countUse(item, via);
     runCommand(item);
   };
@@ -26145,9 +26157,11 @@
     if (name) Stats.count(name, via);
   };
   const countTool = (id, via) => countUse(TOOL_ITEMS.find((item) => item.entry[0] === id), via);
-  // Every command, from a menu, its keys or the search, goes through here: the Actions panel
-  // records it while recording (actions.js)
-  const runCommand = (item) => (window.TypeRActions ? window.TypeRActions.command(item) : item.action());
+  // Commit before the Actions panel records a command, whether from a menu, search or shortcut.
+  const runCommand = (item) => {
+    if (!item.virtual && !item.keepsTransform && !VIEW_ITEMS.has(item) && !settleTransform()) return;
+    return window.TypeRActions ? window.TypeRActions.command(item) : item.action();
+  };
 
   const buildMenus = () => {
     ui.menus.textContent = "";
@@ -26355,7 +26369,6 @@
       }
       row.addEventListener("click", () => {
         closeContextMenu();
-        if (!item.keepsTransform && !VIEW_ITEMS.has(item)) commitTransform();
         countUse(item, "context");
         runCommand(item);
       });
@@ -26758,7 +26771,7 @@
       const on = file && (!file.enabled || file.enabled());
       if (file && (on || !file.browserWhenOff)) {
         event.preventDefault();
-        if (on) file.action();
+        if (on && (file.keepsTransform || settleTransform())) file.action();
       }
       return;
     }
@@ -26811,19 +26824,11 @@
       return;
     }
     const turning = !fromPanel && !isField(event.target) && transformOf();
-    if (turning) {
-      if (event.key === "Enter" || event.key === "Escape" || (key === "z" && command)) {
-        event.preventDefault();
-        if (event.key === "Enter") commitTransform();
-        else cancelTransform();
-        return;
-      }
-      // Only the view goes on while a transform waits: the rest would work on the document
-      const shortcut = allShortcuts().find((item) => matches(event, item.keys) || (item.alias && matches(event, item.alias)));
-      if (shortcut && !VIEW_ITEMS.has(shortcut) && !shortcut.virtual) {
-        event.preventDefault();
-        return;
-      }
+    if (turning && (event.key === "Enter" || event.key === "Escape" || (key === "z" && command))) {
+      event.preventDefault();
+      if (event.key === "Enter") commitTransform();
+      else cancelTransform();
+      return;
     }
     // What the panel handled, or its own Settings, keep the keys from the tools and the rest
     const panelBusy = fromPanel && (event.defaultPrevented || event.target.ownerDocument.querySelector(".app-modal:not(.app-modal--walkthrough):not(.app-modal--coached)"));
@@ -28540,7 +28545,7 @@
       showMotionBlur,
       applyMotionBlur,
       applyTransform,
-      cancelTransform,
+      settleTransform,
       playPlaceFile,
       askRadius,
       playContentAwareFill,

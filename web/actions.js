@@ -1442,9 +1442,9 @@
       await sayUnplayable(new Unplayable(unplayable));
       return null;
     }
+    if (!host.settleTransform()) return null;
     const set = setOfAction(action);
     if (recorder.on && set) addSteps([ATN.make.play({ action: action.name, set: set.name })]);
-    host.cancelTransform();
     const run = startRun(action, false);
     run.doc = app.doc;
     const marks = historyMarks();
@@ -1477,7 +1477,7 @@
       await sayUnplayable(new Unplayable(unplayable));
       return null;
     }
-    host.cancelTransform();
+    if (!host.settleTransform()) return null;
     const run = startRun(action, true);
     const front = app.doc;
     const report = { done: 0, failed: [], total: docs.length };
@@ -1722,6 +1722,8 @@
           recorder.depth--;
         }
       }
+      // Record the placement before raising depth, which hides nested operations.
+      if (!host.settleTransform()) return;
       const d = app.doc;
       const was = d ? { doc: d, state: d.state, width: d.width, height: d.height, resolution: d.resolution, active: d.state.activeIds.slice(), sole: d.state.activeIds.length === 1 && d.state.activeIds[0] === args[0], names: new Map(d.state.layers.map((layer) => [layer.id, layer.name])) } : null;
       recorder.depth++;

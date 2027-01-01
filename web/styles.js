@@ -322,6 +322,7 @@
     if (host.modalOpen()) return 0;
     // The words being typed go in first, as before any other change of the layer
     if (A.isEditing()) A.endEdit();
+    if (!host.settleTransform()) return 0;
     const chosen = host.activeLayers();
     const targets = chosen.filter((layer) => canTake(layer) && !layer.locked);
     if (!d || !targets.length) {

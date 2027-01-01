@@ -16731,6 +16731,13 @@
     return { width, height, resolution, layers: [layer] };
   };
 
+  // An edit can come straight from a panel or a key. Apply the preview before looking up
+  // layers or history entries: the transform replaces both, so commitState would be too late.
+  const layerEditDoc = () => {
+    const doc = app.doc;
+    return doc?.liveTransform?.settle?.() === false ? null : doc;
+  };
+
   const ops = {
     convertColorMode(mode) {
       const doc = app.doc;
@@ -16765,7 +16772,7 @@
     // Gives back the part of the page to draw again, when it can be told: where the layers
     // showed through the matrix before, and where they show through this one. `quad`, in
     // place of the matrix: { from, to }, the texts put in perspective (see perspectiveText).
-    setLiveTransform(ids, matrix, quad) {
+    setLiveTransform(ids, matrix, quad, settle) {
       const doc = app.doc;
       if (!doc) return undefined;
       const last = doc.liveTransform;
@@ -16773,7 +16780,7 @@
         const chosen = new Set(ids);
         if (doc.state.layers.some(layer => layer.kind === "raster" && chosen.has(layer.id))) window.TypeRDesktop.prepareTransform();
       }
-      doc.liveTransform = ids ? { ids: new Set(ids), matrix: quad ? null : matrix, layers: quad ? perspectiveTexts(doc, ids, quad) : null, area: null } : null;
+      doc.liveTransform = ids ? { ids: new Set(ids), settle, matrix: quad ? null : matrix, layers: quad ? perspectiveTexts(doc, ids, quad) : null, area: null } : null;
       if (!ids) {
         doc.sampleCache = null;
         return undefined;
@@ -17226,7 +17233,7 @@
       return null;
     },
     selectLayer(id, additive) {
-      const doc = app.doc;
+      const doc = layerEditDoc();
       if (!doc) return;
       const ids = additive ? (doc.state.activeIds.includes(id) ? doc.state.activeIds.filter((item) => item !== id) : doc.state.activeIds.concat([id])) : [id];
       setActiveIds(doc, ids);
@@ -17236,7 +17243,7 @@
     },
     // No active layer: on a touch screen, what hides the handles and the text's actions
     clearActiveLayers() {
-      const doc = app.doc;
+      const doc = layerEditDoc();
       if (!doc || !doc.state.activeIds.length) return;
       setActiveIds(doc, []);
       emit("history");
@@ -17246,19 +17253,20 @@
     // Several layers chosen at once (a Shift + click), without a word to anyone: the caller draws
     // them. An undo keeps them chosen, as selectLayer's.
     chooseLayers(ids) {
-      const doc = app.doc;
+      const doc = layerEditDoc();
       if (doc) setActiveIds(doc, ids.slice());
     },
     toggleLayer(id) {
-      const doc = app.doc;
+      const doc = layerEditDoc();
       if (!doc) return;
       const layer = doc.state.layers.find((item) => item.id === id);
       if (!layer) return;
       commitState(doc, layer.visible === false ? "Show Layer" : "Hide Layer", { layers: replaceLayer(doc, layer, { visible: layer.visible === false }) });
     },
     setLayerProps(id, changes, name, coalesce) {
-      const doc = app.doc;
-      const layer = doc && doc.state.layers.find((item) => item.id === id);
+      const doc = layerEditDoc();
+      if (!doc) return;
+      const layer = doc.state.layers.find((item) => item.id === id);
       if (!layer) return;
       commitState(doc, name || "Layer Properties", { layers: replaceLayer(doc, layer, changes) }, coalesce);
     },
@@ -17471,7 +17479,7 @@
     },
     // A paste is a layer too: one step that also drops the selection, as in Photoshop
     newLayer(name, above, fields, pasted) {
-      const doc = app.doc;
+      const doc = layerEditDoc();
       if (!doc) return null;
       const count = doc.state.layers.filter((layer) => layer.kind === "raster" && !layer.clean).length + 1;
       const layer = newRaster(name || `${(app.names && app.names.layer) || "Layer"} ${count}`, fields);
@@ -17493,14 +17501,14 @@
       return layer;
     },
     newGroup(name) {
-      const doc = app.doc;
+      const doc = layerEditDoc();
       if (!doc) return null;
       const group = { id: newId(), kind: "group", name: name || "Group", visible: true, opacity: 1, blend: "pass through", open: true, group: null };
       commitState(doc, "New Group", { layers: doc.state.layers.concat([group]), activeIds: [group.id] });
       return group;
     },
     duplicateLayers() {
-      const doc = app.doc;
+      const doc = layerEditDoc();
       if (!doc) return;
       const layers = doc.state.layers.slice();
       const created = [];
@@ -17568,7 +17576,7 @@
     },
     // The selected layers in a new group, where the topmost of them was
     groupLayers(name) {
-      const doc = app.doc;
+      const doc = layerEditDoc();
       if (!doc) return null;
       const layers = doc.state.layers;
       const chosen = doc.state.activeIds.filter((id) => {
@@ -17618,7 +17626,7 @@
       return layers.length;
     },
     pasteLayers(at) {
-      const doc = app.doc;
+      const doc = layerEditDoc();
       const held = app.layerClipboard;
       if (!doc || !held) return 0;
       const ids = new Map(held.layers.map((layer) => [layer.id, newId()]));
@@ -17773,7 +17781,7 @@
       return entry.id;
     },
     deleteLayers() {
-      const doc = app.doc;
+      const doc = layerEditDoc();
       if (!doc || !doc.state.activeIds.length) return;
       const gone = new Set();
       let refused = false;
@@ -17796,7 +17804,7 @@
     // Several layers at once, as the Layers panel drags them: each with what its folder holds,
     // in their order. With `copy` (Alt in Photoshop), copies go there and the layers stay.
     reorderLayers(ids, targetId, position, copy) {
-      const doc = app.doc;
+      const doc = layerEditDoc();
       if (!doc) return;
       const plan = reorderPlan(doc.state.layers, ids, targetId, position, copy);
       if (!plan) return;
@@ -19978,7 +19986,7 @@
     // at the top, as a Chinese or Japanese page sets them, where a horizontal text is centred.
     // `look` (from newTextLook): the style it takes instead of the Type tool's settings
     newText(x, y, value, box, orientation, look, centre = false) {
-      const doc = app.doc;
+      const doc = layerEditDoc();
       if (!doc) return null;
       const d = app.textDefaults;
       const text = value || "";
@@ -20399,7 +20407,7 @@
     // letters of `range` when text is selected in the editor. A patch can be a function of
     // each style, for what is relative to it.
     setTextStyle(ids, patch, paragraphPatch, coalesce, range) {
-      const doc = app.doc;
+      const doc = layerEditDoc();
       if (!doc) return;
       endStylePreview(doc);
       commitState(doc, "Character", { layers: styledTexts(doc, ids, patch, paragraphPatch, range) }, coalesce);
@@ -21205,7 +21213,7 @@
       firePanelEvent(EVENT_HISTORY);
     },
     setTextAntiAlias(ids, value) {
-      const doc = app.doc;
+      const doc = layerEditDoc();
       if (!doc) return;
       const set = new Set(ids);
       const layers = doc.state.layers.map((layer) => {
@@ -21221,7 +21229,7 @@
     // colour goes on all the letters, those given their own included (see tintsIn): `plain`
     // says which one was picked ("strokeTint", "outerTint"), even if it is the text's already.
     setTextStroke(ids, stroke, coalesce, plain) {
-      const doc = app.doc;
+      const doc = layerEditDoc();
       if (!doc) return;
       const set = new Set(ids);
       const strokeOf = typeof stroke === "function" ? stroke : () => stroke;
@@ -21243,7 +21251,7 @@
     // pixels stay as they are, Photoshop's own included: only what is drawn around and on them
     // changes.
     setLayerEffects(ids, effects, coalesce) {
-      const doc = app.doc;
+      const doc = layerEditDoc();
       if (!doc) return;
       const set = new Set(ids);
       const effectsOf = typeof effects === "function" ? effects : () => effects;
